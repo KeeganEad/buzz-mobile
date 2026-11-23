@@ -783,6 +783,20 @@ class _MessageList extends HookConsumerWidget {
     }, [itemScrollController]);
 
     _useInitialThreadRoute(context, ref);
+    _useMessageReveal(
+      context,
+      ref,
+      controller: itemScrollController,
+      positions: itemPositionsListener.itemPositions,
+      indexOf: reversedIndexOf,
+      viewportHeight: () => timelineViewportHeight.value,
+      bottomInset: timelineBottomInset(),
+      onJump: () {
+        followsLatest.value = false;
+        hasUserScrolled.value = false;
+        isAtLatest.value = false;
+      },
+    );
 
     // Pages and live posts move the target's index; re-place it until released.
     final target = (messageTarget, initialMessageId, initialThreadRootId);

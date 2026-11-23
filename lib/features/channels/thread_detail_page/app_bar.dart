@@ -1,26 +1,34 @@
 part of '../thread_detail_page.dart';
 
+/// The conversation's name as its own header shows it.
+String _threadConversationName(
+  WidgetRef ref,
+  Channel channel,
+  String? currentPubkey,
+) => channel.isDm
+    ? ref.watch(
+        identityNameSourcesProvider.select(
+          (names) => resolveDmChannelDisplayLabel(
+            channel,
+            currentPubkey: currentPubkey,
+            names: names,
+          ),
+        ),
+      )
+    : channel.name;
+
 FrostedAppBar _threadAppBar(
   BuildContext context,
   WidgetRef ref,
   Channel? channel,
   String? currentPubkey,
+  _ThreadUpLevel up,
 ) {
   final channelDisplayName = channel == null
       ? ''
-      : channel.isDm
-      ? ref.watch(
-          identityNameSourcesProvider.select(
-            (names) => resolveDmChannelDisplayLabel(
-              channel,
-              currentPubkey: currentPubkey,
-              names: names,
-            ),
-          ),
-        )
-      : channel.name;
-  // A thread that is the selected page of a split view has no Back: it
-  // would only empty the pane.
+      : _threadConversationName(ref, channel, currentPubkey);
+  final upRow = up.row;
+  // A selected split-view thread has no page to go back to.
   final implyLeading = ConversationPaneScope.showsBackOf(context);
   final usesNativeIosGlassBackButton =
       implyLeading &&
@@ -60,7 +68,13 @@ FrostedAppBar _threadAppBar(
     horizontalInset: Theme.of(context).platform == TargetPlatform.android
         ? Grid.gutter
         : Grid.xxs,
-    bottomHeight: conversationNavigationBottomPadding(context),
+    bottomHeight: conversationNavigationBottomPadding(context) + up.height,
+    bottom: upRow == null
+        ? null
+        : Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(height: up.height, child: upRow),
+          ),
     nativePaneSoftEdge: true,
     alignWithStatusRegion: true,
     automaticallyImplyLeading: implyLeading,
@@ -190,8 +204,8 @@ class _ThreadHeaderTitle extends StatelessWidget {
   }
 }
 
-double _threadHeaderHeight(BuildContext context) => frostedAppBarHeight(
+double _threadHeaderHeight(BuildContext context, _ThreadUpLevel up) => frostedAppBarHeight(
   context,
-  bottomHeight: conversationNavigationBottomPadding(context),
+  bottomHeight: conversationNavigationBottomPadding(context) + up.height,
   alignWithStatusRegion: true,
 );

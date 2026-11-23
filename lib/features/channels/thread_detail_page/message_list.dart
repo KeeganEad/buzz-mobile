@@ -6,6 +6,9 @@ class _ThreadMessageList extends HookWidget {
   final double headHeight;
   final ValueChanged<double> onHeadHeightChanged;
   final LaidOutViewport viewport;
+
+  /// Height of the "up one level" row pinned under the app bar.
+  final double topInset;
   final VoidCallback onUserScrollStart;
   final VoidCallback onUserScrollEnd;
   final bool visible;
@@ -42,6 +45,7 @@ class _ThreadMessageList extends HookWidget {
     required this.headHeight,
     required this.onHeadHeightChanged,
     required this.viewport,
+    required this.topInset,
     required this.onUserScrollStart,
     required this.onUserScrollEnd,
     required this.visible,
@@ -236,6 +240,8 @@ class _ThreadMessageList extends HookWidget {
       liveMessages,
       readLiveMessages,
     );
+    final headerHeight =
+        frostedAppBarHeight(context, alignWithStatusRegion: true) + topInset;
     final headLink = useMemoized(LayerLink.new);
     final loadingHeadLink = useMemoized(LayerLink.new);
     final headScrollPosition = useRef<ScrollPosition?>(null);
@@ -291,7 +297,7 @@ class _ThreadMessageList extends HookWidget {
                         left: messageListHorizontalGutter,
                         right: messageListHorizontalGutter,
                         // The same height the thread header measures itself by.
-                        top: _threadHeaderHeight(context),
+                        top: headerHeight,
                         bottom: Grid.xs + bottomInset,
                       ),
                       // Head + replies + a stable zero-content tail target. The
@@ -503,7 +509,7 @@ class _ThreadMessageList extends HookWidget {
                 Positioned(
                   left: messageListHorizontalGutter,
                   right: messageListHorizontalGutter,
-                  top: _threadHeaderHeight(context),
+                  top: headerHeight,
                   child: CompositedTransformTarget(
                     link: loadingHeadLink,
                     child: const SizedBox(),
@@ -523,7 +529,7 @@ class _ThreadMessageList extends HookWidget {
                       scrollPosition: () => headScrollPosition.value,
                       positions: itemPositionsListener.itemPositions,
                       viewportTopEdge:
-                          _threadHeaderHeight(context) / constraints.maxHeight,
+                          headerHeight / constraints.maxHeight,
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                           maxHeight: visible
@@ -531,7 +537,7 @@ class _ThreadMessageList extends HookWidget {
                               : math.max(
                                   0,
                                   constraints.maxHeight -
-                                      _threadHeaderHeight(context) -
+                                      headerHeight -
                                       Grid.xs -
                                       bottomInset,
                                 ),

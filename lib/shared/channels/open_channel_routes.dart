@@ -52,6 +52,11 @@ class OpenChannelRoute {
 /// conversation that is already open goes back to that page.
 class OpenChannelRoutes {
   final _routes = <String, List<OpenChannelRoute>>{};
+  final _reveals = Expando<void Function(String messageId)>();
+
+  /// Asks the mounted timeline on [route] to reveal [messageId].
+  void reveal(Route<Object?> route, String messageId) =>
+      _reveals[route]?.call(messageId);
 
   /// A popped chat still has live listeners during its reverse animation,
   /// even though the page below already handles keyboard shortcuts.
@@ -171,4 +176,23 @@ useOpenChannelRoute(
     pendingTarget: delivered ?? initialTarget,
     timelineHosted: timelineHosted,
   );
+}
+
+/// Lets a page above this one's route ask its timeline for a message, through
+/// [OpenChannelRoutes.reveal].
+void useOpenChannelReveal(
+  WidgetRef ref,
+  void Function(String messageId) reveal,
+) {
+  final route = ModalRoute.of(useContext());
+  final latest = useRef(reveal)..value = reveal;
+  useEffect(() {
+    if (route == null) return null;
+    final routes = ref.read(openChannelRoutesProvider);
+    void forward(String messageId) => latest.value(messageId);
+    routes._reveals[route] = forward;
+    return () {
+      if (routes._reveals[route] == forward) routes._reveals[route] = null;
+    };
+  }, [route]);
 }
