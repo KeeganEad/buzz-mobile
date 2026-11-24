@@ -50,11 +50,13 @@ import 'channel_messages_provider.dart';
 import 'channel_typing_provider.dart';
 import 'inline_agent_typing.dart';
 import '../../shared/me/me_assistants.dart';
+import '../../shared/me/me_sync.dart';
 import 'thread_replies_provider.dart';
 import 'open_channel_routes.dart';
 import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
 import 'compose_bar.dart';
+import 'conversation_list_icon.dart';
 import 'composer_dock_size_reporter.dart';
 import 'composer_geometry.dart';
 import 'date_formatters.dart';
@@ -100,7 +102,7 @@ part 'thread_detail_page/landing_highlight.dart';
 part 'thread_detail_page/geometry.dart';
 part 'thread_detail_page/page_route.dart';
 part 'thread_detail_page/up_level.dart';
-part 'thread_detail_page/up_level_row.dart';
+part 'thread_detail_page/up_level_title.dart';
 
 class _ThreadDetailView extends HookConsumerWidget {
   const _ThreadDetailView(this.page);
@@ -1041,7 +1043,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                       return false;
                     },
                     child: _ThreadMessageList(
-                      topInset: up.height,
+                      titleContentHeight: _threadTitleContentHeight(context, up),
                       tailPhysics: tailPhysics,
                       dateScrollActivity: dateScrollActivity,
                       headHeight: headHeight.value ?? 0,

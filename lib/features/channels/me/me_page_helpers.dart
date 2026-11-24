@@ -236,7 +236,7 @@ class _MeChatRow extends ConsumerWidget {
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: ConversationRowIcon(
-                    glyph: BuzzIcons.messageCircle,
+                    glyph: soloChatListIcon,
                     size: Grid.inventoryIconSize,
                     color: messages && isUnread
                         ? color
