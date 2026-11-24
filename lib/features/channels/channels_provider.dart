@@ -841,7 +841,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         : const <String>[];
     return Channel(
       id: data.id,
-      name: data.name,
+      name: shownChannelName(data),
       channelType: data.channelType,
       labels: data.labels,
       visibility: data.visibility,
