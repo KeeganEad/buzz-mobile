@@ -134,6 +134,12 @@ void main() {
           ).toMap(),
         );
         const channelId = '10000000-0000-4000-8000-000000000001';
+        final media = 'https://relay.test/media/${'4a' * 32}';
+        final firstMessage = '\n![video]($media.mp4)\n[notes.txt]($media.txt)';
+        final firstMessageTags = [
+          ['imeta', 'url $media.mp4', 'm video/mp4'],
+          ['imeta', 'url $media.txt', 'm text/plain', 'filename notes.txt'],
+        ];
         final relay = _Relay(profile, [
           if (recoverExisting)
             for (final kind in [39000, 39002])
@@ -313,12 +319,18 @@ void main() {
           sections.lock();
           await tester.pumpAndSettle();
           final composer = tester.widget<ComposeBar>(find.byType(ComposeBar));
-          // A fixed send time a few seconds back, so a stamp whose
-          // `createdAt` went missing would sign the real time instead.
+          // Only attachments, as the composer sends them, at a fixed send
+          // time a few seconds back so a stamp whose `createdAt` went
+          // missing would sign the real time instead. The name comes from
+          // the `imeta` tags: without them the file's link would name it.
           unawaited(
             withClock(
               Clock.fixed(sendTime),
-              () => composer.onSend('Mobile Solo', const []),
+              () => composer.onSend(
+                firstMessage,
+                const [],
+                mediaTags: firstMessageTags,
+              ),
             ).catchError((_) {}),
           );
         }
@@ -424,9 +436,10 @@ void main() {
           expect(find.text('Retry'), findsNothing);
         } else {
           final pending = MeChatCreation.pending(sync)!;
-          expect(pending.name, 'Mobile Solo');
+          expect(pending.name, '2 attachments');
           expect(pending.project, 'gone');
-          expect(pending.initialMessage?.content, 'Mobile Solo');
+          expect(pending.initialMessage?.content, firstMessage);
+          expect(pending.initialMessage?.tags, containsAll(firstMessageTags));
           expect(pending.initialMessage?.pubkey, owner.public);
           expect(
             pending.initialMessage?.tags,
@@ -444,6 +457,11 @@ void main() {
           expect(values(first, 'ms').single, '123');
           expect(first.createdAt, sendTime.millisecondsSinceEpoch ~/ 1000);
           expect(command.kind, 9007);
+          expect(
+            command.getTagValue('name'),
+            '2 attachments',
+            reason: 'The stored name is readable, not the message source',
+          );
           expect(command.pubkey, owner.public);
           expect(command.tags, contains(equals(['t', 'buzz.solo'])));
           expect(command.tags, contains(equals(['channel_type', 'stream'])));
