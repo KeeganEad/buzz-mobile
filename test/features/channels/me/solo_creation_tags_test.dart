@@ -322,7 +322,7 @@ void main() {
           // Only attachments, as the composer sends them, at a fixed send
           // time a few seconds back so a stamp whose `createdAt` went
           // missing would sign the real time instead. The name comes from
-          // the `imeta` tags: without them the file's link would name it.
+          // the `imeta` tags: without them it would be the message's source.
           unawaited(
             withClock(
               Clock.fixed(sendTime),
