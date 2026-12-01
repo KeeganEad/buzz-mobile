@@ -243,6 +243,7 @@ class _ThreadMessageList extends HookWidget {
     final headerHeight = frostedAppBarHeight(
       context,
       titleContentHeight: titleContentHeight,
+      bottomHeight: conversationNavigationBottomPadding(context),
       alignWithStatusRegion: true,
     );
     final headLink = useMemoized(LayerLink.new);
@@ -531,8 +532,7 @@ class _ThreadMessageList extends HookWidget {
                       onUserScrollEnd: onUserScrollEnd,
                       scrollPosition: () => headScrollPosition.value,
                       positions: itemPositionsListener.itemPositions,
-                      viewportTopEdge:
-                          headerHeight / constraints.maxHeight,
+                      viewportTopEdge: headerHeight / constraints.maxHeight,
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                           maxHeight: visible

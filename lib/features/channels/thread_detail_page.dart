@@ -45,18 +45,15 @@ import 'channel_management_provider.dart' show currentPubkeyProvider;
 import 'channel_identity_names_provider.dart';
 import 'channel_link_navigation.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
-import 'open_conversation.dart';
 import 'channel_messages_provider.dart';
 import 'channel_typing_provider.dart';
 import 'inline_agent_typing.dart';
 import '../../shared/me/me_assistants.dart';
 import '../../shared/me/me_sync.dart';
 import 'thread_replies_provider.dart';
-import 'open_channel_routes.dart';
 import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
 import 'compose_bar.dart';
-import 'conversation_list_icon.dart';
 import 'composer_dock_size_reporter.dart';
 import 'composer_geometry.dart';
 import 'date_formatters.dart';
@@ -1043,7 +1040,10 @@ class _ThreadDetailView extends HookConsumerWidget {
                       return false;
                     },
                     child: _ThreadMessageList(
-                      titleContentHeight: _threadTitleContentHeight(context, up),
+                      titleContentHeight: _threadTitleContentHeight(
+                        context,
+                        up,
+                      ),
                       tailPhysics: tailPhysics,
                       dateScrollActivity: dateScrollActivity,
                       headHeight: headHeight.value ?? 0,
