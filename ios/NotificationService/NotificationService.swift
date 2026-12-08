@@ -140,6 +140,7 @@ final class NotificationService: UNNotificationServiceExtension {
     _ request: UNNotificationRequest,
     withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
   ) {
+    let receivedAt = Date()
     resolvedScope = nil
     handoff = BuzzNotificationHandoff(handler: contentHandler)
     guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
@@ -156,7 +157,9 @@ final class NotificationService: UNNotificationServiceExtension {
     var cleanUserInfo = content.userInfo
     cleanUserInfo.removeValue(forKey: BuzzPushNavigationTarget.userInfoKey)
     cleanUserInfo.removeValue(forKey: BuzzNotificationReplyContext.userInfoKey)
-    content.userInfo = cleanUserInfo
+    // Until the outcome is known, this content is delivered only if time runs out.
+    content.userInfo = BuzzGenericNotificationMarker.setting(
+      .expired(receivedAt: receivedAt), in: cleanUserInfo)
     // Only a resolved message offers Reply; the extension sets it below.
     content.categoryIdentifier = ""
 
@@ -168,9 +171,9 @@ final class NotificationService: UNNotificationServiceExtension {
     self.session = session
     let resolver = makeResolver(session: session)
     self.resolver = resolver
-    resolver.resolve { [weak self] resolution in
+    resolver.resolveOutcome { [weak self] outcome in
       guard let self else { return }
-      if let resolution {
+      if let resolution = outcome.resolution {
         guard let scope = resolution.notificationScope, self.isCurrent(scope),
           self.resolver?.isStillAuthorized() == true
         else {
@@ -178,6 +181,9 @@ final class NotificationService: UNNotificationServiceExtension {
           return
         }
         self.resolvedScope = scope
+        // Cleared before anything else, so content that expiry delivers part-way
+        // through never shows a message and still carries the marker.
+        content.userInfo = BuzzGenericNotificationMarker.setting(nil, in: content.userInfo)
         content.title = resolution.title
         content.body = resolution.body
         if let subtitle = resolution.subtitle {
@@ -204,6 +210,11 @@ final class NotificationService: UNNotificationServiceExtension {
           self.communicationPresenter.present(ordinaryContent: content, resolution: resolution))
         return
       }
+      // Says what the generic notification is waiting on, or clears the marker when
+      // a message was claimed and no later push will offer it again.
+      content.userInfo = BuzzGenericNotificationMarker.setting(
+        BuzzGenericNotificationMarker(outcome: outcome, receivedAt: receivedAt),
+        in: content.userInfo)
       self.finish(content)
     }
   }
@@ -261,7 +272,8 @@ final class NotificationService: UNNotificationServiceExtension {
     var userInfo = fallback.userInfo
     userInfo.removeValue(forKey: BuzzPushNavigationTarget.userInfoKey)
     userInfo.removeValue(forKey: BuzzNotificationReplyContext.userInfoKey)
-    fallback.userInfo = userInfo
+    // Deliberately generic, so a later run must not treat it as waiting on a relay.
+    fallback.userInfo = BuzzGenericNotificationMarker.setting(nil, in: userInfo)
     return fallback
   }
 
