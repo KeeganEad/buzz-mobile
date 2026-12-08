@@ -95,13 +95,14 @@ public struct PushLeaseFilter: Codable, Equatable, Sendable {
     self.eTags = eTags
   }
 
-  public func queryFilter(since: Int?, limit: Int) -> [String: Any] {
+  public func queryFilter(since: Int?, until: Int? = nil, limit: Int) -> [String: Any] {
     var filter: [String: Any] = ["kinds": kinds, "limit": limit]
     if let authors { filter["authors"] = authors }
     if let pTags { filter["#p"] = pTags }
     if let hTags { filter["#h"] = hTags }
     if let eTags { filter["#e"] = eTags }
     if let since { filter["since"] = since }
+    if let until { filter["until"] = until }
     return filter
   }
 

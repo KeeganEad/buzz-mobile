@@ -327,13 +327,17 @@ struct BuzzNotificationCacheTests {
         waitingOn: waitingOn))
   }
 
-  /// Claims repairs and names each pairing "placeholder>message", in the order returned.
+  /// Claims repairs and names each pairing "placeholder>message", in the order returned,
+  /// then each placeholder the claim left undecided as "placeholder?".
   private func repairs(
     _ cache: BuzzNotificationCache, _ placeholders: [BuzzNotificationRepairPlaceholder],
-    _ candidates: [Candidate]
+    _ candidates: [Candidate], limit: Int = .max
   ) throws -> [String] {
-    try cache.claimRepairs(for: placeholders, from: candidates, scopes: candidates.map(\.scope))
-      .map { "\($0.placeholderIdentifier)>\(candidates[$0.candidate].event.id)" }
+    let claim = try cache.claimRepairs(
+      for: placeholders, from: candidates, scopes: candidates.map(\.scope), limit: limit)
+    return claim.pairings.map {
+      "\($0.placeholderIdentifier)>\(candidates[$0.candidate].event.id)"
+    } + claim.undecided.sorted().map { "\($0)?" }
   }
 
   @Test("A repair takes a message from the placeholder's time window and its failed relays")
@@ -409,9 +413,14 @@ struct BuzzNotificationCacheTests {
         == ["p1>first", "p2>second"])
     // A placeholder whose message is gone is not given another one.
     #expect(try repairs(cache(), [p2], candidates(latest, first, unnoticed, shown)) == [])
-    // Later placeholders get what is left, one message each.
+    // Later placeholders get what is left, one message each. A limit counts the
+    // pairings returned and leaves the placeholders after them undecided.
     let p3 = placeholder("p3", at: Self.start + 45 * minute)
     let p4 = placeholder("p4", at: Self.start + 50 * minute)
+    #expect(
+      try repairs(
+        cache(), [p4, p3, p1], candidates(latest, second, first, unnoticed, shown), limit: 1)
+        == ["p1>first", "p3?", "p4?"])
     #expect(
       try repairs(cache(), [p4, p3], candidates(latest, second, first, unnoticed, shown))
         == ["p3>unnoticed"])
@@ -454,17 +463,18 @@ struct BuzzNotificationCacheTests {
     let p = placeholder("p", at: Self.start)
     #expect(try repairs(cache, [p], [(new, scope), (old, scope)]) == ["p>new"])
 
-    // An unreadable store pairs nothing; the next run starts over.
+    // An unreadable store pairs nothing and leaves the placeholder undecided; the
+    // next run starts over.
     let saved = try Data(contentsOf: file)
     try Data("{broken".utf8).write(to: file)
     let q = placeholder("q", at: Self.start + 60)
     let later = message("later", at: Self.start + 30)
-    #expect(try repairs(cache, [q], [(later, scope)]) == [])
+    #expect(try repairs(cache, [q], [(later, scope)]) == ["q?"])
     try saved.write(to: file)
 
     // A pairing that can't be recorded isn't made.
     try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.path)
-    #expect(try repairs(cache, [q], [(later, scope)]) == [])
+    #expect(try repairs(cache, [q], [(later, scope)]) == ["q?"])
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: store.path)
     #expect(try repairs(cache, [q], [(later, scope)]) == ["q>later"])
 

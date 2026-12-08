@@ -57,6 +57,30 @@ public struct BuzzCommunicationNotificationDescriptor: Equatable, Sendable {
   import Intents
   import UserNotifications
 
+  extension BuzzPushResolution {
+    /// Writes the message into `content`: its sender and text, the conversation it
+    /// groups under, where a tap leads and, in the community selected in the app, the
+    /// Reply action. A push's own notification and a repaired one are both built here.
+    public func apply(to content: UNMutableNotificationContent, selectedCommunityID: String?) {
+      content.title = title
+      content.body = body
+      if let subtitle {
+        content.subtitle = subtitle
+      }
+      if let threadIdentifier {
+        content.threadIdentifier = threadIdentifier
+      }
+      guard let navigationTarget else { return }
+      var userInfo = content.userInfo
+      userInfo[BuzzPushNavigationTarget.userInfoKey] = navigationTarget.userInfoValue
+      if let replyContext, navigationTarget.communityID == selectedCommunityID {
+        userInfo[BuzzNotificationReplyContext.userInfoKey] = replyContext.userInfoValue
+        content.categoryIdentifier = BuzzNotificationReplyContext.categoryIdentifier
+      }
+      content.userInfo = userInfo
+    }
+  }
+
   /// Applies Apple's Communication Notifications intent to an incoming message.
   ///
   /// The intent is not donated: iOS renders the sender avatar and app badge

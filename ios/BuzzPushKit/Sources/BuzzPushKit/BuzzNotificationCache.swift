@@ -80,6 +80,17 @@ public struct BuzzNotificationRepairPairing: Equatable, Sendable {
   public let candidate: Int
 }
 
+/// What one repair claim decided about the placeholders it was given.
+public struct BuzzNotificationRepairClaim: Equatable, Sendable {
+  /// The placeholders that have a message, oldest placeholder first.
+  public let pairings: [BuzzNotificationRepairPairing]
+  /// Identifiers of placeholders the claim could not decide: a store one depends on
+  /// could not be read or written, or the claim's limit was reached first. Any of them
+  /// may still have a message, so they must be left showing. A placeholder in neither
+  /// list has no message among the candidates.
+  public let undecided: Set<String>
+}
+
 /// Failures callers must report; revoked accounts must never use stale cache results.
 public enum BuzzNotificationCacheError: Error {
   case revoked, invalidRecord, oversizedRecord, corruptStore
@@ -422,18 +433,33 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// community offers no candidates this time. One lock covers the whole selection.
   /// Unlike ``claimFirstUnpresented(_:scopes:)``, storage that can't be read or
   /// written pairs nothing: the placeholder is still showing, and a message posted
-  /// without a record could be posted again for another placeholder.
+  /// without a record could be posted again for another placeholder. Such a
+  /// placeholder is reported as undecided, as is every placeholder left once `limit`
+  /// pairings have been returned.
   public func claimRepairs(
     for placeholders: [BuzzNotificationRepairPlaceholder],
     from candidates: [(event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)],
-    scopes: [BuzzNotificationCacheScope]
-  ) throws -> [BuzzNotificationRepairPairing] {
-    guard !placeholders.isEmpty else { return [] }
+    scopes: [BuzzNotificationCacheScope],
+    limit: Int = .max
+  ) throws -> BuzzNotificationRepairClaim {
+    guard !placeholders.isEmpty else {
+      return BuzzNotificationRepairClaim(pairings: [], undecided: [])
+    }
     return try locked {
-      let ledgers = unlockedLedgers(scopes + candidates.map(\.scope))
+      let known = scopes + candidates.map(\.scope)
+      let ledgers = unlockedLedgers(known)
       func ledger(_ scope: BuzzNotificationCacheScope) -> Ledger? {
         ledgers[scope.directoryName].flatMap { try? $0.get() }
       }
+      // A revoked community has nothing to offer; any other failure hides what its
+      // store says was shown.
+      let unreadable = Set(
+        known.filter {
+          switch ledgers[$0.directoryName] {
+          case .failure(BuzzNotificationCacheError.revoked), .success, nil: return false
+          case .failure: return true
+          }
+        }.map(\.communityID))
       var existing: [String: (eventID: String, directory: String)] = [:]
       var taken: Set<String> = []
       for (directory, result) in ledgers.sorted(by: { $0.key < $1.key }) {
@@ -455,9 +481,14 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           ? $0.identifier < $1.identifier : $0.marker.receivedAt < $1.marker.receivedAt
       }
       var pairings: [BuzzNotificationRepairPairing] = []
+      var undecided: Set<String> = []
       var unrecorded: [String: (scope: BuzzNotificationCacheScope, entries: [RepairedMessage])] =
         [:]
       for placeholder in outstanding {
+        guard pairings.count < limit else {
+          undecided.insert(placeholder.identifier)
+          continue
+        }
         if let pairing = existing[placeholder.identifier] {
           if let match = oldestFirst.first(where: {
             $0.element.event.id == pairing.eventID
@@ -479,7 +510,12 @@ public final class BuzzNotificationCache: @unchecked Sendable {
             return event.createdAt > ledger.forgottenThrough ?? .min
               && !ledger.presented.contains { $0.id == event.id }
           })
-        else { continue }
+        else {
+          if unreadable.contains(where: placeholder.marker.isWaiting(on:)) {
+            undecided.insert(placeholder.identifier)
+          }
+          continue
+        }
         let event = match.element.event
         taken.insert(event.id)
         unrecorded[match.element.scope.directoryName, default: (match.element.scope, [])]
@@ -490,7 +526,6 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           BuzzNotificationRepairPairing(
             placeholderIdentifier: placeholder.identifier, candidate: match.offset))
       }
-      var lost: Set<String> = []
       for (scope, entries) in unrecorded.values {
         do {
           try unlockedAccess(scope, write: true) { state in
@@ -498,10 +533,12 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           }
         } catch {
           NSLog("Notification repair not recorded: %@", String(describing: error))
-          lost.formUnion(entries.map(\.placeholder))
+          undecided.formUnion(entries.map(\.placeholder))
         }
       }
-      return pairings.filter { !lost.contains($0.placeholderIdentifier) }
+      return BuzzNotificationRepairClaim(
+        pairings: pairings.filter { !undecided.contains($0.placeholderIdentifier) },
+        undecided: undecided)
     }
   }
 

@@ -1,0 +1,512 @@
+import Foundation
+
+/// A notification in Notification Center, as much of it as a repair reads.
+public struct BuzzDeliveredNotification {
+  public let identifier: String
+  public let userInfo: [AnyHashable: Any]
+
+  public init(identifier: String, userInfo: [AnyHashable: Any]) {
+    self.identifier = identifier
+    self.userInfo = userInfo
+  }
+}
+
+/// A message to post in place of a generic notification.
+public struct BuzzGenericRepairReplacement: Equatable {
+  /// Derived from the message, so posting it twice shows it once.
+  public let identifier: String
+  public let resolution: BuzzPushResolution
+}
+
+/// The Notification Center calls a repair makes. The service extension and the app
+/// both reach the same notifications through `UNUserNotificationCenter`.
+public protocol BuzzGenericRepairCenter: AnyObject {
+  func deliveredNotifications(completion: @escaping ([BuzzDeliveredNotification]) -> Void)
+  /// Adds `replacement` without a sound and without lighting the screen, and
+  /// completes with nil once it is in Notification Center. `communicationStyle` asks
+  /// for the sender's name and avatar, as a message's first notification has.
+  func post(
+    _ replacement: BuzzGenericRepairReplacement, communicationStyle: Bool,
+    completion: @escaping (Error?) -> Void)
+  /// Asks for the notifications to be removed. Returns before they are.
+  func removeDelivered(identifiers: [String])
+}
+
+/// iOS behaviour the repair depends on that has not been checked on a device. Each
+/// item is decided here and read in one place, so a device test changes one line.
+public enum BuzzGenericRepairPlatform {
+  /// Assumed: a notification service extension may list the app's delivered
+  /// notifications and add local ones. Apple's documentation doesn't say. Set to
+  /// false and the extension resolves each push as it did before repairs existed.
+  public static let serviceExtensionRepairs = true
+
+  /// Not assumed: that the delivered list always comes back to an extension. A pass
+  /// waits this long for it, then goes on without repairing.
+  static let deliveredListTimeout: TimeInterval = 1
+
+  /// Not assumed: that replacing a delivered remote notification works by adding one
+  /// under its identifier. A replacement is a new notification named after its
+  /// message, and the generic one is removed afterwards. Assumed: adding under an
+  /// identifier a local notification already has replaces it, as the app's own
+  /// notifications rely on, so two runs that post one message show it once.
+  public static func replacementIdentifier(eventID: String) -> String {
+    "buzz.message.\(eventID)"
+  }
+
+  /// Not assumed: that a removal requested just before the extension hands its
+  /// content back still happens. A pass reads the delivered list again until the
+  /// notifications are gone, up to `maximumRemovalChecks` times. Set
+  /// `confirmsRemovals` to false if a device shows the wait is unnecessary.
+  static let confirmsRemovals = true
+  static let removalCheckInterval: TimeInterval = 0.1
+  static let maximumRemovalChecks = 10
+
+  /// Not assumed: that a local notification added by the extension, which has no
+  /// communication entitlement of its own, can carry communication styling. When
+  /// such an add fails it is tried once more with ordinary styling.
+  static let retriesWithOrdinaryStyle = true
+
+  /// Assumed: a notification shows the time it was added and nothing can change
+  /// that. With this true, replacements are added one at a time, oldest first, and
+  /// all before the push that triggered the repair is handed back, so they keep
+  /// their order below it. If a device shows the order doesn't follow the adds, set
+  /// it to false and they are added newest first instead.
+  static let addsOldestFirst = true
+}
+
+/// What one repair pass does to the delivered generic notifications.
+struct BuzzGenericRepairPlan: Equatable {
+  struct Replacement: Equatable {
+    let placeholderIdentifier: String
+    /// Index of the message in the candidates the pairing was claimed from.
+    let candidate: Int
+    let identifier: String
+    /// An earlier run added the replacement but its generic notification is still
+    /// there, so only the removal is left to do.
+    let isDelivered: Bool
+  }
+
+  /// Generic notifications that have a message, oldest first.
+  var replacements: [Replacement] = []
+  /// Generic notifications with nothing left to wait for. They are removed without a
+  /// replacement: every message they could stand for has been shown or is gone.
+  var settled: [String] = []
+
+  /// The marked generic notifications among `delivered`, oldest first.
+  static func placeholders(
+    in delivered: [BuzzDeliveredNotification]
+  ) -> [BuzzNotificationRepairPlaceholder] {
+    delivered.compactMap { notification in
+      BuzzGenericNotificationMarker.decodeIfPresent(from: notification.userInfo).map {
+        BuzzNotificationRepairPlaceholder(identifier: notification.identifier, marker: $0)
+      }
+    }.sorted {
+      $0.marker.receivedAt == $1.marker.receivedAt
+        ? $0.identifier < $1.identifier : $0.marker.receivedAt < $1.marker.receivedAt
+    }
+  }
+
+  /// The placeholders a pass may find a message for: those waiting on a community
+  /// that answered this time.
+  static func claimable(
+    _ placeholders: [BuzzNotificationRepairPlaceholder], answered: Set<String>
+  ) -> [BuzzNotificationRepairPlaceholder] {
+    placeholders.filter { placeholder in answered.contains(where: placeholder.marker.isWaiting(on:)) }
+  }
+
+  /// Decides each of `placeholders` from what the pass learned.
+  ///
+  /// - `claim` is the cache's answer for the claimable ones.
+  /// - `configured` are the communities in the account snapshot, and `answered`
+  ///   those whose relay replied to this pass.
+  ///
+  /// A placeholder is settled once every configured community it waits on has
+  /// answered and none offered it a message. A community that has been removed is no
+  /// longer waited on. A pass that reached no relay learned nothing and changes
+  /// nothing.
+  init(
+    placeholders: [BuzzNotificationRepairPlaceholder],
+    claim: BuzzNotificationRepairClaim,
+    candidateEventIDs: [String],
+    delivered: Set<String>,
+    configured: Set<String>,
+    answered: Set<String>
+  ) {
+    guard !answered.isEmpty else { return }
+    let paired = Dictionary(
+      claim.pairings.map { ($0.placeholderIdentifier, $0.candidate) },
+      uniquingKeysWith: { first, _ in first })
+    for placeholder in placeholders {
+      if let candidate = paired[placeholder.identifier] {
+        let identifier = BuzzGenericRepairPlatform.replacementIdentifier(
+          eventID: candidateEventIDs[candidate])
+        replacements.append(
+          Replacement(
+            placeholderIdentifier: placeholder.identifier, candidate: candidate,
+            identifier: identifier, isDelivered: delivered.contains(identifier)))
+      } else if !claim.undecided.contains(placeholder.identifier),
+        configured.filter(placeholder.marker.isWaiting(on:)).allSatisfy(answered.contains)
+      {
+        settled.append(placeholder.identifier)
+      }
+    }
+  }
+}
+
+/// One pass over the generic "You have a new message." notifications still in
+/// Notification Center: it lists them, asks the relays they wait on for the messages
+/// they may stand for, pairs each with one, adds that message as a silent
+/// notification and then removes the generic one.
+///
+/// The service extension runs a pass with every push, which also resolves the push's
+/// own message. A caller with no push of its own runs the same pass without one.
+public final class BuzzGenericNotificationRepair: @unchecked Sendable {
+  /// What a pass changed in Notification Center.
+  public struct Report: Equatable, Sendable {
+    /// Identifiers of the replacements it added.
+    public var posted: [String] = []
+    /// Identifiers of the generic notifications it asked to have removed.
+    public var removed: [String] = []
+  }
+
+  /// Runs an action after a delay. Injected so tests don't wait on a clock.
+  public typealias Schedule = (TimeInterval, @escaping () -> Void) -> Void
+
+  /// The most replacements one pass adds. Later passes add the rest.
+  public static let maximumReplacements = 5
+  /// How long a pass may spend repairing once its push's own content is ready. The
+  /// extension has about 30 seconds in all, most of which belongs to that content.
+  public static let defaultBudget: TimeInterval = 2
+  /// Runs delayed actions by the clock.
+  public static let wallClock: Schedule = { delay, action in
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: action)
+  }
+
+  private let resolver: BuzzPushNotificationResolver
+  private let cache: BuzzNotificationCache?
+  private let center: BuzzGenericRepairCenter?
+  private let deliverIfAllowed: (() -> Void) -> Bool
+  private let budget: TimeInterval
+  private let schedule: Schedule
+  private let queue = DispatchQueue(label: "buzz.notification.repair")
+  private let stopLock = NSLock()
+  private var stopped = false
+  // Read and written on `queue` only.
+  private var completion: ((Report) -> Void)?
+  private var report = Report()
+
+  /// - Parameters:
+  ///   - cache: Records the pairings. Without one nothing is repaired.
+  ///   - center: Where replacements go. Without one nothing is repaired.
+  ///   - deliverIfAllowed: The age-restriction gate every add passes through. It
+  ///     runs its closure synchronously and returns true, or returns false.
+  ///   - budget: How long repairing may take once the push's own content is ready.
+  public init(
+    resolver: BuzzPushNotificationResolver,
+    cache: BuzzNotificationCache?,
+    center: BuzzGenericRepairCenter?,
+    deliverIfAllowed: @escaping (() -> Void) -> Bool,
+    budget: TimeInterval = BuzzGenericNotificationRepair.defaultBudget,
+    schedule: @escaping Schedule = BuzzGenericNotificationRepair.wallClock
+  ) {
+    self.resolver = resolver
+    self.cache = cache
+    self.center = center
+    self.deliverIfAllowed = deliverIfAllowed
+    self.budget = budget
+    self.schedule = schedule
+  }
+
+  /// Runs the pass. With `ownPush`, the newest message not yet shown is claimed for
+  /// the caller's push first and reported through it as soon as it is ready, before
+  /// any repair; pass nil when there is no push to resolve.
+  ///
+  /// `completion` runs once: when the repair is done and its removals have taken
+  /// effect, or when the budget runs out. Both closures run on a private queue.
+  public func run(
+    ownPush: ((BuzzPushResolveOutcome) -> Void)?,
+    completion: @escaping (Report) -> Void
+  ) {
+    queue.async { [self] in
+      self.completion = completion
+      listDelivered { [self] delivered in
+        let placeholders = BuzzGenericRepairPlan.placeholders(in: delivered)
+        guard ownPush != nil || !placeholders.isEmpty else {
+          finish()
+          return
+        }
+        resolver.fetchCandidates(covering: placeholders) { [self] fetched in
+          guard let ownPush else {
+            queue.async { [self] in
+              repair(placeholders, delivered: delivered, fetched: fetched)
+            }
+            return
+          }
+          resolver.claimNewest(from: fetched) { [self] outcome in
+            queue.async { [self] in
+              ownPush(outcome)
+              repair(placeholders, delivered: delivered, fetched: fetched)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /// Stops the pass: nothing more is added or removed and `completion` is not
+  /// called. A pairing already recorded is finished by the next pass.
+  public func cancel() {
+    stopLock.lock()
+    stopped = true
+    stopLock.unlock()
+  }
+
+  private var isActive: Bool {
+    stopLock.lock()
+    defer { stopLock.unlock() }
+    return !stopped && completion != nil
+  }
+
+  private func finish() {
+    guard let completion else { return }
+    let active = isActive
+    self.completion = nil
+    if active { completion(report) }
+  }
+
+  private func listDelivered(completion: @escaping ([BuzzDeliveredNotification]) -> Void) {
+    guard let center, cache != nil else {
+      completion([])
+      return
+    }
+    var completion: (([BuzzDeliveredNotification]) -> Void)? = completion
+    let answer: ([BuzzDeliveredNotification]) -> Void = { delivered in
+      guard let done = completion else { return }
+      completion = nil
+      done(delivered)
+    }
+    schedule(BuzzGenericRepairPlatform.deliveredListTimeout) { [queue] in
+      queue.async { answer([]) }
+    }
+    center.deliveredNotifications { [queue] delivered in queue.async { answer(delivered) } }
+  }
+
+  private func repair(
+    _ placeholders: [BuzzNotificationRepairPlaceholder],
+    delivered: [BuzzDeliveredNotification],
+    fetched: BuzzPushCandidates
+  ) {
+    guard let cache, !placeholders.isEmpty, isActive else {
+      finish()
+      return
+    }
+    schedule(budget) { [self] in queue.async { [self] in finish() } }
+    let answered = Set(fetched.eligibleCommunityIDs).subtracting(fetched.failedCommunityIDs)
+    let claimable = BuzzGenericRepairPlan.claimable(placeholders, answered: answered)
+    let candidates = fetched.newestFirst.compactMap { candidate in
+      BuzzNotificationCacheScope(community: candidate.community).map {
+        (candidate: candidate, scope: $0)
+      }
+    }
+    // A message with nothing to show can still be what a generic notification stands
+    // for. It is paired like any other, so no second notification takes it, and its
+    // generic notification stays as it is. Those pairings add nothing, so they don't
+    // count towards the pass's limit.
+    let showable = candidates.map {
+      !BuzzPushNotificationResolver.previewBody($0.candidate.event.content).isEmpty
+    }
+    var claim = BuzzNotificationRepairClaim(
+      pairings: [], undecided: Set(claimable.map(\.identifier)))
+    if !claimable.isEmpty {
+      do {
+        claim = try cache.claimRepairs(
+          for: claimable,
+          from: candidates.map { (event: $0.candidate.event, scope: $0.scope) },
+          scopes: fetched.communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+          limit: Self.maximumReplacements + showable.filter { !$0 }.count)
+      } catch {
+        // The generic notifications stay; the next pass tries again.
+        NSLog("Notification repair unavailable: %@", String(describing: error))
+      }
+    }
+    let plan = BuzzGenericRepairPlan(
+      placeholders: placeholders, claim: claim,
+      candidateEventIDs: candidates.map(\.candidate.event.id),
+      delivered: Set(delivered.map(\.identifier)),
+      configured: Set(fetched.configuredCommunityIDs), answered: answered)
+    remove(
+      plan.settled + plan.replacements.filter(\.isDelivered).map(\.placeholderIdentifier))
+    // The oldest are repaired first whichever way round they are then added.
+    let oldestFirst = plan.replacements.filter { !$0.isDelivered && showable[$0.candidate] }
+      .prefix(Self.maximumReplacements)
+    let additions =
+      BuzzGenericRepairPlatform.addsOldestFirst ? Array(oldestFirst) : oldestFirst.reversed()
+    guard !additions.isEmpty else {
+      confirmRemovals()
+      return
+    }
+    // Sender and conversation are looked up together, then the adds go one at a time.
+    var resolutions = [BuzzPushResolution?](repeating: nil, count: additions.count)
+    var pending = additions.count
+    for (index, addition) in additions.enumerated() {
+      resolver.present(candidates[addition.candidate].candidate) { [self] resolution in
+        queue.async { [self] in
+          resolutions[index] = resolution
+          pending -= 1
+          guard pending == 0 else { return }
+          post(
+            additions.enumerated().map {
+              (
+                replacement: $1, candidate: candidates[$1.candidate].candidate,
+                resolution: resolutions[$0]
+              )
+            })
+        }
+      }
+    }
+  }
+
+  private typealias Addition = (
+    replacement: BuzzGenericRepairPlan.Replacement, candidate: BuzzPushCandidate,
+    resolution: BuzzPushResolution?
+  )
+
+  /// Adds `additions` from `index` on, in order. Each generic notification is removed
+  /// only once its replacement is in Notification Center; if the message can no
+  /// longer be shown, or the add fails, it stays.
+  private func post(_ additions: [Addition], from index: Int = 0) {
+    guard isActive else { return }
+    guard index < additions.count else {
+      confirmRemovals()
+      return
+    }
+    let addition = additions[index]
+    // The same checks the push's own content passes before it is handed back.
+    guard let resolution = addition.resolution, resolver.isStillAuthorized(addition.candidate)
+    else {
+      post(additions, from: index + 1)
+      return
+    }
+    let replacement = BuzzGenericRepairReplacement(
+      identifier: addition.replacement.identifier, resolution: resolution)
+    add(replacement, communicationStyle: true) { [self] added in
+      guard isActive else { return }
+      if added {
+        report.posted.append(replacement.identifier)
+        remove([addition.replacement.placeholderIdentifier])
+      }
+      post(additions, from: index + 1)
+    }
+  }
+
+  /// Completes on `queue` with whether the replacement is in Notification Center.
+  private func add(
+    _ replacement: BuzzGenericRepairReplacement, communicationStyle: Bool,
+    completion: @escaping (Bool) -> Void
+  ) {
+    guard let center else {
+      completion(false)
+      return
+    }
+    let allowed = deliverIfAllowed {
+      center.post(replacement, communicationStyle: communicationStyle) { [self] error in
+        queue.async { [self] in
+          guard let error else {
+            completion(true)
+            return
+          }
+          NSLog("Notification repair not posted: %@", String(describing: error))
+          guard communicationStyle, BuzzGenericRepairPlatform.retriesWithOrdinaryStyle else {
+            completion(false)
+            return
+          }
+          add(replacement, communicationStyle: false, completion: completion)
+        }
+      }
+    }
+    if !allowed { completion(false) }
+  }
+
+  private func remove(_ identifiers: [String]) {
+    guard let center, !identifiers.isEmpty else { return }
+    center.removeDelivered(identifiers: identifiers)
+    report.removed += identifiers
+  }
+
+  /// Finishes once the removals asked for no longer show in the delivered list.
+  private func confirmRemovals(check: Int = 0) {
+    guard let center, BuzzGenericRepairPlatform.confirmsRemovals, !report.removed.isEmpty,
+      check < BuzzGenericRepairPlatform.maximumRemovalChecks, isActive
+    else {
+      finish()
+      return
+    }
+    center.deliveredNotifications { [self] delivered in
+      queue.async { [self] in
+        guard !Set(delivered.map(\.identifier)).isDisjoint(with: report.removed) else {
+          finish()
+          return
+        }
+        schedule(BuzzGenericRepairPlatform.removalCheckInterval) { [self] in
+          queue.async { [self] in confirmRemovals(check: check + 1) }
+        }
+      }
+    }
+  }
+}
+
+#if os(iOS)
+  import UserNotifications
+
+  /// Repairs through the process's own `UNUserNotificationCenter`.
+  public final class BuzzUserNotificationRepairCenter: BuzzGenericRepairCenter {
+    private let center: UNUserNotificationCenter
+    private let presenter: BuzzCommunicationNotificationPresenter
+    private let selectedCommunityID: () -> String?
+
+    /// `selectedCommunityID` names the community whose notifications offer Reply.
+    public init(
+      center: UNUserNotificationCenter = .current(),
+      presenter: BuzzCommunicationNotificationPresenter = BuzzCommunicationNotificationPresenter(),
+      selectedCommunityID: @escaping () -> String?
+    ) {
+      self.center = center
+      self.presenter = presenter
+      self.selectedCommunityID = selectedCommunityID
+    }
+
+    public func deliveredNotifications(
+      completion: @escaping ([BuzzDeliveredNotification]) -> Void
+    ) {
+      center.getDeliveredNotifications { delivered in
+        completion(
+          delivered.map {
+            BuzzDeliveredNotification(
+              identifier: $0.request.identifier, userInfo: $0.request.content.userInfo)
+          })
+      }
+    }
+
+    public func post(
+      _ replacement: BuzzGenericRepairReplacement, communicationStyle: Bool,
+      completion: @escaping (Error?) -> Void
+    ) {
+      let ordinary = UNMutableNotificationContent()
+      replacement.resolution.apply(to: ordinary, selectedCommunityID: selectedCommunityID())
+      // The generic notification already alerted for this message.
+      ordinary.sound = nil
+      ordinary.interruptionLevel = .passive
+      let content =
+        communicationStyle
+        ? presenter.present(ordinaryContent: ordinary, resolution: replacement.resolution)
+        : ordinary
+      center.add(
+        UNNotificationRequest(identifier: replacement.identifier, content: content, trigger: nil),
+        withCompletionHandler: completion)
+    }
+
+    public func removeDelivered(identifiers: [String]) {
+      center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+  }
+#endif
