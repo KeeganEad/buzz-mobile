@@ -60,6 +60,26 @@ public struct BuzzNotificationAvatar: Codable, Equatable, Sendable {
   public let savedAt: Date
 }
 
+/// A delivered generic notification that a repair may replace with a message.
+public struct BuzzNotificationRepairPlaceholder: Equatable, Sendable {
+  /// The delivered notification's request identifier. It names the placeholder in the
+  /// pairing record, so it must be the same on every run that lists the notification.
+  public let identifier: String
+  public let marker: BuzzGenericNotificationMarker
+
+  public init(identifier: String, marker: BuzzGenericNotificationMarker) {
+    self.identifier = identifier
+    self.marker = marker
+  }
+}
+
+/// A placeholder and the message that replaces it.
+public struct BuzzNotificationRepairPairing: Equatable, Sendable {
+  public let placeholderIdentifier: String
+  /// Index of the message in the candidates the claim was made from.
+  public let candidate: Int
+}
+
 /// Failures callers must report; revoked accounts must never use stale cache results.
 public enum BuzzNotificationCacheError: Error {
   case revoked, invalidRecord, oversizedRecord, corruptStore
@@ -84,6 +104,13 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     /// Messages already shown in a notification, newest first. Optional so stores
     /// written before it existed still decode.
     var presented: [PresentedMessage]?
+    /// Generic notifications paired with the message that replaces them, newest
+    /// pairing first. Optional for the same reason.
+    var repaired: [RepairedMessage]?
+    /// The newest `createdAt` that retention has dropped from `presented` or
+    /// `repaired`. A message at or before it that is in neither list may still have
+    /// been shown, so a repair leaves it alone. Set whenever either list is written.
+    var forgottenThrough: Int?
   }
 
   private struct PresentedMessage: Codable {
@@ -94,6 +121,20 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     /// `createdAt` capped at the time it was shown, so a future-dated event can't hold
     /// back later messages.
     let watermark: Int
+  }
+
+  private struct RepairedMessage: Codable {
+    /// The request identifier of the generic notification the message replaces.
+    let placeholder: String
+    let id: String
+    let createdAt: Int
+  }
+
+  /// What one scope's store says has been shown and repaired.
+  private struct Ledger {
+    let presented: [PresentedMessage]
+    let repaired: [RepairedMessage]
+    let forgottenThrough: Int?
   }
 
   /// How far before the newest shown message a message may be and still be shown.
@@ -113,6 +154,28 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// Retention keeps up to this many entries by `watermark` and as many by `createdAt`,
   /// so neither future-dated entries nor a burst of recent ones can evict the other.
   static let maximumPresentedMessages = 256
+
+  /// How long before a generic notification arrived its message may have been created:
+  /// the hour the relay keeps trying to deliver a push, plus the `created_at` drift it
+  /// accepts.
+  public static let repairLookBack = 60 * 60 + presentationReorderWindow
+  /// How long after a generic notification arrived its message may claim to have been
+  /// created, to allow for a sender's clock running ahead of this device's.
+  public static let repairLookAhead = 60
+  /// Retention keeps the pairings of this many messages, newest `createdAt` first.
+  static let maximumRepairedMessages = 256
+
+  /// The `created_at` range a message must fall in to replace a generic notification
+  /// that arrived at `receivedAt`. Nil when the time can't be a real one. Saturates
+  /// for the same reason as ``presentationCutoff(after:)``.
+  public static func repairWindow(receivedAt: Date) -> ClosedRange<Int>? {
+    guard let received = Int(exactly: receivedAt.timeIntervalSince1970.rounded(.down)) else {
+      return nil
+    }
+    let (lower, underflow) = received.subtractingReportingOverflow(repairLookBack)
+    let (upper, overflow) = received.addingReportingOverflow(repairLookAhead)
+    return (underflow ? .min : lower)...(overflow ? .max : upper)
+  }
 
   public init(
     directory: URL,
@@ -284,11 +347,12 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     }
   }
 
-  /// Claims the first of `candidates`, newest first, that hasn't been shown and isn't
-  /// older than the newest message shown in any of `scopes` by more than
-  /// ``presentationReorderWindow``, and returns its index. A push carries no event
-  /// reference, so without this every push whose own event isn't the newest match would
-  /// repeat the same message. One lock covers the whole selection, so concurrent pushes
+  /// Claims the first of `candidates`, newest first, that hasn't been shown, hasn't
+  /// replaced a generic notification, and isn't older than the newest message shown in
+  /// any of `scopes` by more than ``presentationReorderWindow``, and returns its index.
+  /// A push carries no event reference, so without this every push whose own event
+  /// isn't the newest match would repeat the same message.
+  /// One lock covers the whole selection, so concurrent pushes
   /// can't claim against a stale view, and only a claim writes. A revoked scope is
   /// skipped. Broken storage must not hide messages, so a candidate whose store can't
   /// be read or written is returned without being recorded.
@@ -297,26 +361,26 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     scopes: [BuzzNotificationCacheScope]
   ) throws -> Int? {
     try locked {
-      var shown: [String: Result<[PresentedMessage], Error>] = [:]
-      func presented(_ scope: BuzzNotificationCacheScope) -> Result<[PresentedMessage], Error> {
-        if let cached = shown[scope.directoryName] { return cached }
-        let result = Result { try unlockedAccess(scope) { $0.presented ?? [] } }
-        shown[scope.directoryName] = result
-        return result
-      }
-      let newestShown = (scopes + candidates.map(\.scope))
-        .compactMap { try? presented($0).get().map(\.watermark).max() }.max()
+      let ledgers = unlockedLedgers(scopes + candidates.map(\.scope))
+      let readable = ledgers.values.compactMap { try? $0.get() }
+      let newestShown = readable.compactMap { $0.presented.map(\.watermark).max() }.max()
+      // A repaired message is already in a notification of its own, whichever
+      // community's store recorded it.
+      let repaired = Set(readable.flatMap { $0.repaired.map(\.id) })
       let now = Int(now().timeIntervalSince1970)
       for (index, candidate) in candidates.enumerated() {
         let watermark = min(candidate.event.createdAt, now)
-        switch presented(candidate.scope) {
+        guard let ledger = ledgers[candidate.scope.directoryName] else { continue }
+        switch ledger {
         case .failure(BuzzNotificationCacheError.revoked):
           continue
         case .failure(let error):
           NSLog("Notification dedupe unavailable: %@", String(describing: error))
           return index
-        case .success(let entries):
-          guard !entries.contains(where: { $0.id == candidate.event.id }) else { continue }
+        case .success(let ledger):
+          guard !ledger.presented.contains(where: { $0.id == candidate.event.id }),
+            !repaired.contains(candidate.event.id)
+          else { continue }
           if let newestShown, watermark < Self.presentationCutoff(after: newestShown) {
             continue
           }
@@ -337,6 +401,126 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       }
       return nil
     }
+  }
+
+  /// Pairs each of `placeholders`, oldest first, with the oldest of `candidates` that
+  /// may be the message it stands for, records the pairings and returns them in that
+  /// order. A push carries no event reference, so a generic notification can't be
+  /// matched to its own message; a message qualifies when it:
+  ///
+  /// - comes from a community the placeholder waits on,
+  /// - was created within ``repairWindow(receivedAt:)`` of the placeholder,
+  /// - has not been shown or paired with another placeholder, and
+  /// - is newer than anything retention has dropped, so it is known not to have been.
+  ///
+  /// A placeholder paired by an earlier call keeps its message: the pairing is
+  /// returned again while the message is among `candidates`, and the placeholder is
+  /// never given a different one. Two runs repairing the same placeholders therefore
+  /// agree, and a run that stopped before posting is finished by the next.
+  ///
+  /// `scopes` are the current communities, so a pairing is found even when its
+  /// community offers no candidates this time. One lock covers the whole selection.
+  /// Unlike ``claimFirstUnpresented(_:scopes:)``, storage that can't be read or
+  /// written pairs nothing: the placeholder is still showing, and a message posted
+  /// without a record could be posted again for another placeholder.
+  public func claimRepairs(
+    for placeholders: [BuzzNotificationRepairPlaceholder],
+    from candidates: [(event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)],
+    scopes: [BuzzNotificationCacheScope]
+  ) throws -> [BuzzNotificationRepairPairing] {
+    guard !placeholders.isEmpty else { return [] }
+    return try locked {
+      let ledgers = unlockedLedgers(scopes + candidates.map(\.scope))
+      func ledger(_ scope: BuzzNotificationCacheScope) -> Ledger? {
+        ledgers[scope.directoryName].flatMap { try? $0.get() }
+      }
+      var existing: [String: (eventID: String, directory: String)] = [:]
+      var taken: Set<String> = []
+      for (directory, result) in ledgers.sorted(by: { $0.key < $1.key }) {
+        for entry in (try? result.get().repaired) ?? [] {
+          if existing[entry.placeholder] == nil {
+            existing[entry.placeholder] = (entry.id, directory)
+          }
+          taken.insert(entry.id)
+        }
+      }
+      let oldestFirst = candidates.enumerated().sorted {
+        $0.element.event.createdAt == $1.element.event.createdAt
+          ? $0.element.event.id < $1.element.event.id
+          : $0.element.event.createdAt < $1.element.event.createdAt
+      }
+      var listed: Set<String> = []
+      let outstanding = placeholders.filter { listed.insert($0.identifier).inserted }.sorted {
+        $0.marker.receivedAt == $1.marker.receivedAt
+          ? $0.identifier < $1.identifier : $0.marker.receivedAt < $1.marker.receivedAt
+      }
+      var pairings: [BuzzNotificationRepairPairing] = []
+      var unrecorded: [String: (scope: BuzzNotificationCacheScope, entries: [RepairedMessage])] =
+        [:]
+      for placeholder in outstanding {
+        if let pairing = existing[placeholder.identifier] {
+          if let match = oldestFirst.first(where: {
+            $0.element.event.id == pairing.eventID
+              && $0.element.scope.directoryName == pairing.directory
+          }) {
+            pairings.append(
+              BuzzNotificationRepairPairing(
+                placeholderIdentifier: placeholder.identifier, candidate: match.offset))
+          }
+          continue
+        }
+        guard let window = Self.repairWindow(receivedAt: placeholder.marker.receivedAt),
+          let match = oldestFirst.first(where: { candidate in
+            let event = candidate.element.event
+            guard window.contains(event.createdAt), !taken.contains(event.id),
+              placeholder.marker.isWaiting(on: candidate.element.scope.communityID),
+              let ledger = ledger(candidate.element.scope)
+            else { return false }
+            return event.createdAt > ledger.forgottenThrough ?? .min
+              && !ledger.presented.contains { $0.id == event.id }
+          })
+        else { continue }
+        let event = match.element.event
+        taken.insert(event.id)
+        unrecorded[match.element.scope.directoryName, default: (match.element.scope, [])]
+          .entries.append(
+            RepairedMessage(
+              placeholder: placeholder.identifier, id: event.id, createdAt: event.createdAt))
+        pairings.append(
+          BuzzNotificationRepairPairing(
+            placeholderIdentifier: placeholder.identifier, candidate: match.offset))
+      }
+      var lost: Set<String> = []
+      for (scope, entries) in unrecorded.values {
+        do {
+          try unlockedAccess(scope, write: true) { state in
+            state.repaired = entries.reversed() + (state.repaired ?? [])
+          }
+        } catch {
+          NSLog("Notification repair not recorded: %@", String(describing: error))
+          lost.formUnion(entries.map(\.placeholder))
+        }
+      }
+      return pairings.filter { !lost.contains($0.placeholderIdentifier) }
+    }
+  }
+
+  /// Reads each scope's shown and repaired messages once, for a caller that holds the
+  /// lock. Keyed by ``BuzzNotificationCacheScope/directoryName``.
+  private func unlockedLedgers(
+    _ scopes: [BuzzNotificationCacheScope]
+  ) -> [String: Result<Ledger, Error>] {
+    var ledgers: [String: Result<Ledger, Error>] = [:]
+    for scope in scopes where ledgers[scope.directoryName] == nil {
+      ledgers[scope.directoryName] = Result {
+        try unlockedAccess(scope) { state in
+          Ledger(
+            presented: state.presented ?? [], repaired: state.repaired ?? [],
+            forgottenThrough: state.forgottenThrough)
+        }
+      }
+    }
+    return ledgers
   }
 
   /// Deletes abandoned sign-ins on the extension's next execution.
@@ -405,6 +589,11 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         try FileManager.default.removeItem(at: file)
         throw BuzzNotificationCacheError.corruptStore
       }
+      // A store written before repairs existed dropped every shown message older
+      // than the reorder window and kept no record of doing so.
+      if state.forgottenThrough == nil, let newest = state.presented?.map(\.watermark).max() {
+        state.forgottenThrough = max(Self.presentationCutoff(after: newest), .min + 1) - 1
+      }
     }
     let result = try operation(&state)
     guard isCurrent(scope) else { throw BuzzNotificationCacheError.revoked }
@@ -414,12 +603,14 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       let profileAuthors = Set(
         state.metadata.filter { $0.event.kind == 0 }.map { $0.event.pubkey })
       state.avatarRequests = state.avatarRequests?.filter { profileAuthors.contains($0.key) }
-      if let presented = state.presented, let newest = presented.map(\.watermark).max() {
-        // The age check rejects anything older than the window, so those entries can
-        // go. A future-dated entry stays while the relay may still rank it first.
-        let cutoff = Self.presentationCutoff(after: newest)
+      var dropped: [Int] = []
+      if let presented = state.presented {
+        // Kept by count, not age. A push never shows a message older than the reorder
+        // window, but a repair reaches back further and has to tell a message that was
+        // shown from one that never was. A future-dated entry stays while the relay
+        // may still rank it first.
         // Entries are newest claim first, so ties keep the most recent claims.
-        let current = Array(presented.filter { $0.createdAt >= cutoff }.enumerated())
+        let current = Array(presented.enumerated())
         func newestIDs(by key: (PresentedMessage) -> Int) -> [String] {
           current.sorted {
             key($0.element) == key($1.element)
@@ -427,7 +618,22 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           }.prefix(Self.maximumPresentedMessages).map(\.element.id)
         }
         let retained = Set(newestIDs(by: \.watermark)).union(newestIDs(by: \.createdAt))
-        state.presented = current.map(\.element).filter { retained.contains($0.id) }
+        state.presented = presented.filter { retained.contains($0.id) }
+        dropped += presented.filter { !retained.contains($0.id) }.map(\.createdAt)
+      }
+      if let repaired = state.repaired {
+        // Entries are newest pairing first, so ties keep the most recent pairings.
+        let retained = Set(
+          repaired.enumerated().sorted {
+            $0.element.createdAt == $1.element.createdAt
+              ? $0.offset < $1.offset : $0.element.createdAt > $1.element.createdAt
+          }.prefix(Self.maximumRepairedMessages).map(\.offset))
+        let current = Array(repaired.enumerated())
+        state.repaired = current.filter { retained.contains($0.offset) }.map(\.element)
+        dropped += current.filter { !retained.contains($0.offset) }.map(\.element.createdAt)
+      }
+      if state.presented != nil || state.repaired != nil {
+        state.forgottenThrough = max(state.forgottenThrough ?? .min, dropped.max() ?? .min)
       }
       let encoder = JSONEncoder()
       var data = try encoder.encode(state)

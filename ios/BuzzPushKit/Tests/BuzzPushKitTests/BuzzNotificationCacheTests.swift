@@ -8,11 +8,13 @@ import Testing
 struct BuzzNotificationCacheTests {
   private let key = String(repeating: "0", count: 63) + "1"
 
-  private func scope(_ session: String = "login-one") throws -> BuzzNotificationCacheScope {
+  private func scope(
+    _ session: String = "login-one", community: String = "community"
+  ) throws -> BuzzNotificationCacheScope {
     try #require(
       BuzzNotificationCacheScope(
         community: PushLeaseCommunity(
-          id: "community", name: "Test", relayUrl: "wss://relay.example",
+          id: community, name: "Test", relayUrl: "wss://relay.example",
           pubkey: "account", policies: [], notificationSessionID: session)))
   }
 
@@ -299,6 +301,195 @@ struct BuzzNotificationCacheTests {
     try bootstrap.replaceCommunities([])
     try bootstrap.replaceCommunities([community])
     #expect(try session() != first)
+  }
+
+  // MARK: Repairing generic notifications
+
+  private static let start = 1_700_000_000
+  private typealias Candidate = (event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)
+
+  /// A message as the relay would return it. Claims go by id and time only.
+  private func message(_ id: String, at createdAt: Int) -> VerifiedNostrEvent {
+    VerifiedNostrEvent(
+      id: id, pubkey: "sender", createdAt: createdAt, kind: 9, tags: [], content: id, sig: "")
+  }
+
+  /// A generic notification delivered at `receivedAt` because `waitingOn` didn't answer.
+  private func placeholder(
+    _ identifier: String, at receivedAt: Int,
+    reason: BuzzGenericNotificationMarker.Reason = .relayFailed,
+    waitingOn: [String] = ["community"]
+  ) -> BuzzNotificationRepairPlaceholder {
+    BuzzNotificationRepairPlaceholder(
+      identifier: identifier,
+      marker: BuzzGenericNotificationMarker(
+        reason: reason, receivedAt: Date(timeIntervalSince1970: TimeInterval(receivedAt)),
+        waitingOn: waitingOn))
+  }
+
+  /// Claims repairs and names each pairing "placeholder>message", in the order returned.
+  private func repairs(
+    _ cache: BuzzNotificationCache, _ placeholders: [BuzzNotificationRepairPlaceholder],
+    _ candidates: [Candidate]
+  ) throws -> [String] {
+    try cache.claimRepairs(for: placeholders, from: candidates, scopes: candidates.map(\.scope))
+      .map { "\($0.placeholderIdentifier)>\(candidates[$0.candidate].event.id)" }
+  }
+
+  @Test("A repair takes a message from the placeholder's time window and its failed relays")
+  func repairEligibility() throws {
+    typealias Reason = BuzzGenericNotificationMarker.Reason
+    let lookBack = BuzzNotificationCache.repairLookBack
+    #expect(lookBack == 75 * 60)
+    let rows: [(name: String, offset: Int, reason: Reason, waitingOn: [String], paired: Bool)] = [
+      ("created 75 minutes before", -lookBack, .relayFailed, ["community"], true),
+      ("created a second earlier still", -lookBack - 1, .relayFailed, ["community"], false),
+      ("created a minute after", 60, .relayFailed, ["community"], true),
+      ("created a second later still", 61, .relayFailed, ["community"], false),
+      ("another relay failed", -10, .relayFailed, ["elsewhere"], false),
+      ("every relay answered", -10, .nothingNew, [], false),
+      ("the outcome was never known", -10, .expired, [], true),
+      ("no relay was queried", -10, .notQueried, [], true),
+    ]
+    for row in rows {
+      let root = try directory()
+      defer { try? FileManager.default.removeItem(at: root) }
+      let scope = try scope()
+      let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+      let pairings = try repairs(
+        cache,
+        [placeholder("p", at: Self.start, reason: row.reason, waitingOn: row.waitingOn)],
+        [(message("m", at: Self.start + row.offset), scope)])
+      #expect(pairings == (row.paired ? ["p>m"] : []), "\(row.name)")
+    }
+    #expect(
+      BuzzNotificationCache.repairWindow(receivedAt: Date(timeIntervalSince1970: .infinity)) == nil)
+  }
+
+  @Test("Each placeholder is repaired once, oldest first, and never with a shown message")
+  func repairJourney() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    var clock = Self.start
+    // A cache per run models the separate processes that may repair.
+    func cache() -> BuzzNotificationCache {
+      let now = Date(timeIntervalSince1970: TimeInterval(clock))
+      return BuzzNotificationCache(directory: root, now: { now }, isCurrent: { $0 == scope })
+    }
+    func candidates(_ events: VerifiedNostrEvent...) -> [Candidate] { events.map { ($0, scope) } }
+    let minute = 60
+
+    // A message is shown, but the push for one sent just before it fails. Then the
+    // relay becomes unreachable and two more pushes fail.
+    let shown = message("shown", at: clock)
+    #expect(try cache().claimFirstUnpresented(candidates(shown), scopes: [scope]) == 0)
+    let early = message("early", at: clock - 30)
+    let p0 = placeholder("p0", at: clock + 5)
+    let unnoticed = message("unnoticed", at: clock + 10 * minute)
+    let first = message("first", at: clock + 20 * minute - 5)
+    let second = message("second", at: clock + 40 * minute - 5)
+    let p1 = placeholder("p1", at: clock + 20 * minute)
+    let p2 = placeholder("p2", at: clock + 40 * minute)
+
+    // Hours later a push gets through and shows its own message.
+    clock += 600 * minute
+    let latest = message("latest", at: clock)
+    #expect(
+      try cache().claimFirstUnpresented(candidates(latest, second, first, shown), scopes: [scope])
+        == 0)
+    #expect(
+      try repairs(cache(), [p2, p1, p0], candidates(latest, second, first, shown, early))
+        == ["p0>early", "p1>first", "p2>second"],
+      "oldest first, skipping only the message shown before the relay went away")
+
+    // A second run agrees, even when the relay now offers an older unshown message.
+    #expect(
+      try repairs(cache(), [p1, p2], candidates(latest, second, first, unnoticed, shown))
+        == ["p1>first", "p2>second"])
+    // A placeholder whose message is gone is not given another one.
+    #expect(try repairs(cache(), [p2], candidates(latest, first, unnoticed, shown)) == [])
+    // Later placeholders get what is left, one message each.
+    let p3 = placeholder("p3", at: Self.start + 45 * minute)
+    let p4 = placeholder("p4", at: Self.start + 50 * minute)
+    #expect(
+      try repairs(cache(), [p4, p3], candidates(latest, second, first, unnoticed, shown))
+        == ["p3>unnoticed"])
+
+    // A push doesn't show a message a repair has already posted.
+    let recent = message("recent", at: clock + 30)
+    clock += minute
+    #expect(
+      try repairs(cache(), [placeholder("p5", at: clock - 20)], candidates(recent, latest))
+        == ["p5>recent"])
+    #expect(try cache().claimFirstUnpresented(candidates(recent, latest), scopes: [scope]) == nil)
+  }
+
+  @Test("A repair pairs nothing it can't check or record, and its record stays bounded")
+  func repairStorage() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let other = try self.scope(community: "elsewhere")
+    var current = [scope, other]
+    let cache = BuzzNotificationCache(directory: root, isCurrent: { current.contains($0) })
+    let store = root.appendingPathComponent(scope.directoryName, isDirectory: true)
+    let file = store.appendingPathComponent("metadata.json")
+    let old = message("old", at: Self.start - 20 * 60)
+    let new = message("new", at: Self.start - 10 * 60)
+
+    // A revoked community's messages are passed over.
+    current = [other]
+    let anywhere = placeholder("anywhere", at: Self.start, reason: .expired, waitingOn: [])
+    #expect(try repairs(cache, [anywhere], [(old, scope), (new, other)]) == ["anywhere>new"])
+    current = [scope, other]
+
+    // A store from before repairs existed dropped shown messages by age, so anything
+    // older than its window may have been shown already.
+    try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+    try Data(
+      #"{"version":1,"metadata":[],"avatars":[],"presented":[{"id":"shown","createdAt":\#(Self.start),"watermark":\#(Self.start)}]}"#
+        .utf8
+    ).write(to: file)
+    let p = placeholder("p", at: Self.start)
+    #expect(try repairs(cache, [p], [(new, scope), (old, scope)]) == ["p>new"])
+
+    // An unreadable store pairs nothing; the next run starts over.
+    let saved = try Data(contentsOf: file)
+    try Data("{broken".utf8).write(to: file)
+    let q = placeholder("q", at: Self.start + 60)
+    let later = message("later", at: Self.start + 30)
+    #expect(try repairs(cache, [q], [(later, scope)]) == [])
+    try saved.write(to: file)
+
+    // A pairing that can't be recorded isn't made.
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.path)
+    #expect(try repairs(cache, [q], [(later, scope)]) == [])
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: store.path)
+    #expect(try repairs(cache, [q], [(later, scope)]) == ["q>later"])
+
+    // The record keeps the newest messages, and one it has dropped is not offered again.
+    let surplus = 4
+    let count = BuzzNotificationCache.maximumRepairedMessages + surplus
+    let burst = (0..<count).map { message(String(format: "burst-%04d", $0), at: Self.start + 100 + $0) }
+    let waiting = (0..<count).map { placeholder(String(format: "w-%04d", $0), at: Self.start + 600) }
+    #expect(try repairs(cache, waiting, burst.map { ($0, scope) }).count == count)
+    let state = try #require(
+      try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    let recorded = try #require(state["repaired"] as? [[String: Any]])
+    #expect(recorded.count == BuzzNotificationCache.maximumRepairedMessages)
+    #expect(!recorded.contains { $0["id"] as? String == "burst-0000" })
+    #expect(
+      try repairs(cache, [placeholder("z", at: Self.start + 600)], burst.map { ($0, scope) }) == [])
+  }
+
+  @Test("The cache stays where earlier versions wrote it")
+  func cacheLocation() throws {
+    let caches = try #require(
+      FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+    #expect(
+      BuzzNotificationStorage.cacheRoot()
+        == caches.appendingPathComponent("notification-enrichment-v1", isDirectory: true))
   }
 
   private func signedEvent(

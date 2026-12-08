@@ -95,10 +95,7 @@ final class NotificationService: UNNotificationServiceExtension {
     return try? JSONDecoder().decode(BuzzOrganizationSession.self, from: data)
   }
 
-  private var notificationCacheRoot: URL? {
-    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-      .appendingPathComponent("notification-enrichment-v1", isDirectory: true)
-  }
+  private var notificationCacheRoot: URL? { BuzzNotificationStorage.cacheRoot() }
 
   private lazy var notificationCache: BuzzNotificationCache? = {
     guard let directory = notificationCacheRoot else { return nil }
