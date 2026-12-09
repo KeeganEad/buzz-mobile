@@ -1,6 +1,6 @@
 # Buzz domain language
 
-Shared terminology for Buzz product behavior. This glossary currently covers mobile [push suppression](#push-suppression), the [notification body](#notification-body), the [notification reply](#notification-reply), [mobile builds](#mobile-builds), [build-time extensions](#build-time-extension), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send) and the [open-channel directory](#open-channel-directory); it is not a complete model of Buzz.
+Shared terminology for Buzz product behavior. This glossary currently covers mobile [push suppression](#push-suppression), the [notification body](#notification-body), the [notification reply](#notification-reply), [generic notifications](#generic-notification) and their [repair](#notification-repair), [mobile builds](#mobile-builds), [build-time extensions](#build-time-extension), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send) and the [open-channel directory](#open-channel-directory); it is not a complete model of Buzz.
 
 ## Notifications
 
@@ -27,6 +27,18 @@ The text a [mobile push notification](#mobile-push-notification) shows for a mes
 ### Notification reply
 
 A reply the user types into a [mobile push notification](#mobile-push-notification) for a message and sends without opening the app. It goes in a subthread under that message and mentions its sender. See [ADR 0004](docs/adr/0004-notification-reply.md).
+
+### Generic notification
+
+The [mobile push notification](#mobile-push-notification) a device shows when a [wake signal](#wake-signal) arrives and it has no message to show in time, usually because the relay can't be reached: "You have a new message." on iOS, "New activity" on Android. It names no sender or conversation, and a tap only opens the app. The notification that withholds a message on purpose ("Open Buzz to view this message.") is not one. See [ADR 0009](docs/adr/0009-generic-notifications-are-repaired.md).
+
+_Avoid_: Fallback notification
+
+### Notification repair
+
+Putting a [generic notification](#generic-notification) right after the fact. A later [wake signal](#wake-signal) that reaches the relay replaces it with a message it may have stood for, without alerting again. Opening the app and connecting to that relay removes it, since the app then shows what is unread. A generic notification the person dismissed is not repaired. See [ADR 0009](docs/adr/0009-generic-notifications-are-repaired.md).
+
+_Avoid_: Notification sync, retry
 
 ### Push suppression
 
