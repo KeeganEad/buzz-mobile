@@ -4,8 +4,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * What the generic notification waits on after each kind of wake, and which
- * messages it has already alerted for.
+ * What the generic notification waits on after each kind of wake and once
+ * the app has been open and connected to a community, and which messages it
+ * has already alerted for.
  */
 class PendingGenericTest {
     private val waiting = PendingGeneric(firstPostedAtMillis = 1_000, failedCommunityIds = setOf("a", "b"))
@@ -59,6 +60,21 @@ class PendingGenericTest {
         )
         for (row in rows) {
             assertEquals(row.expected, waiting.stillFailing(row.failed), row.why)
+        }
+    }
+
+    private class Seen(val why: String, val current: PendingGeneric, val communityId: String, val expected: Set<String>)
+
+    @Test
+    fun theNotificationStopsWaitingOnACommunityTheAppHasBeenOpenAndConnectedTo() {
+        val rows = listOf(
+            Seen("one of the two it waits on", waiting, "a", setOf("b")),
+            Seen("the only one it waits on", waiting.copy(failedCommunityIds = setOf("b")), "b", emptySet()),
+            Seen("one it was not waiting on", waiting, "c", setOf("a", "b")),
+            Seen("it waits on nothing", waiting.copy(failedCommunityIds = emptySet()), "a", emptySet()),
+        )
+        for (row in rows) {
+            assertEquals(row.expected, row.current.afterSeenInForeground(row.communityId), row.why)
         }
     }
 

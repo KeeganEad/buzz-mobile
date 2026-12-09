@@ -254,17 +254,24 @@ Future<void> shareSelectedCommunityWithNotifications(
   }
 }
 
-/// Tells iOS that the app is on screen with [communityId]'s relay connected.
-/// From then on the app shows what is unread there, so iOS removes the generic
-/// "You have a new message." notifications that waited on that community, and
-/// its notification extension stops replacing them with messages the app has
-/// already shown.
+/// Tells the platform that the app is on screen with [communityId]'s relay
+/// connected. From then on the app shows what is unread there, so the
+/// platform stops its generic notification from standing in for it:
 ///
-/// Returns false when iOS did nothing because the app is not on screen. iOS
-/// decides that itself: after a launch in the background the app's own
-/// lifecycle state still reads as resumed.
+/// - iOS removes the "You have a new message." notifications that waited on
+///   that community, and its notification extension stops replacing them
+///   with messages the app has already shown.
+/// - Android stops its "New activity" notification waiting on that
+///   community, and removes it once it waits on no other.
+///
+/// Returns false when the platform did nothing because the app is not on
+/// screen. The platform decides that itself: after a launch in the
+/// background the app's own lifecycle state still reads as resumed.
 Future<bool> reportCommunitySeenInForeground(String communityId) async {
-  if (defaultTargetPlatform != TargetPlatform.iOS) return true;
+  if (defaultTargetPlatform != TargetPlatform.iOS &&
+      defaultTargetPlatform != TargetPlatform.android) {
+    return true;
+  }
   try {
     return await _channel.invokeMethod<bool>('communitySeenInForeground', {
           'communityId': communityId,

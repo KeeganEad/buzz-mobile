@@ -107,7 +107,8 @@ internal data class WakeNotification(
  * conversation, and the generic one for a wake that found nothing in time.
  * What the generic one waits on is kept in [pending], since it has to
  * outlive the notification. Messages it alerted for are then posted without
- * a second alert (see [postConversations]).
+ * a second alert (see [postConversations]), and the open app takes over
+ * from it one community at a time (see [seenInForeground]).
  */
 internal class WakeNotifier(
     private val context: Context,
@@ -361,6 +362,25 @@ internal class WakeNotifier(
         }
         pending.clear()
         if (!isLost(activeGeneric())) manager.cancel(GENERIC_TAG, GENERIC_ID)
+        return false
+    }
+
+    /**
+     * The app is on screen and connected to [communityId], and has recorded
+     * that community's unshown messages as shown, so the generic notification
+     * no longer waits on it. Removes the notification once it waits on no
+     * other community, and with it one that waits on nothing or stands in
+     * for a lost message: the app is showing what is unread. Returns whether
+     * it still waits.
+     */
+    fun seenInForeground(communityId: String): Boolean {
+        val stillWaiting = pending.read()?.afterSeenInForeground(communityId).orEmpty()
+        if (stillWaiting.isNotEmpty()) {
+            pending.recordFailure(stillWaiting)
+            return true
+        }
+        pending.clear()
+        manager.cancel(GENERIC_TAG, GENERIC_ID)
         return false
     }
 

@@ -27,6 +27,13 @@ internal data class PendingGeneric(
         if (failed == null) failedCommunityIds else failedCommunityIds intersect failed
 
     /**
+     * The communities it still waits on once the app has been on screen and
+     * connected to [communityId]. The app shows what is unread there and has
+     * recorded it as shown, so no wake has anything left to read for it.
+     */
+    fun afterSeenInForeground(communityId: String): Set<String> = failedCommunityIds - communityId
+
+    /**
      * Whether the notification already alerted for the messages a post adds
      * to a conversation, created at [createdAtMillis]: every one was created
      * at or before its first post, so the wake that posted it, or an earlier

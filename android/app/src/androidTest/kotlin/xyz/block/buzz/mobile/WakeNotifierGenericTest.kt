@@ -22,8 +22,9 @@ import kotlin.test.fail
  * The generic notification against the real notification manager and the
  * saved record of what it waits on: a card kept for a lost message survives
  * later wakes, one the user cleared stays cleared, one waiting on a
- * community stays until a wake reads that community, and the messages it
- * alerted for are posted without a second alert.
+ * community stays until a wake reads that community or the app has been open
+ * and connected to it, and the messages it alerted for are posted without a
+ * second alert.
  */
 @RunWith(AndroidJUnit4::class)
 class WakeNotifierGenericTest {
@@ -105,6 +106,30 @@ class WakeNotifierGenericTest {
         assertFalse(notifier.cancelGeneric(setOf(FIRST)))
         awaitGeneric(Generic.NONE)
 
+        // The app is opened and connects to one of two communities a card
+        // waits on: the card stays for the other. Connecting to a community
+        // it does not wait on changes nothing. Connecting to the other
+        // removes it.
+        clock = 4_000
+        notifier.postGeneric(failedCommunityIds = setOf(FIRST, SECOND))
+        awaitGeneric(Generic.SHOWING)
+        assertTrue(notifier.seenInForeground(FIRST))
+        assertTrue(notifier.seenInForeground(THIRD))
+        drain()
+        assertEquals(Generic.SHOWING, generic())
+        assertEquals(PendingGeneric(4_000, setOf(SECOND)), pending.read())
+        assertFalse(notifier.seenInForeground(SECOND))
+        awaitGeneric(Generic.NONE)
+        assertNull(pending.read())
+
+        // A card that can't say what it waits on goes once the app has been
+        // open and connected to any community.
+        notifier.postGeneric()
+        awaitGeneric(Generic.SHOWING)
+        assertFalse(notifier.seenInForeground(FIRST))
+        awaitGeneric(Generic.NONE)
+        assertNull(pending.read())
+
         // A card alerts for the messages its wake could not read. The wake
         // that reads them posts a conversation silently when every message
         // is from before the card was first posted, and with an alert when
@@ -173,6 +198,18 @@ class WakeNotifierGenericTest {
         // Nothing posted this wake yet: the kept card is posted.
         assertTrue(notifier.keepGeneric(shownThisWake = false, silent = false))
         awaitGeneric(Generic.LOST)
+
+        // No wake removes a card kept for a lost message. The open app does,
+        // once it is connected to the last community the card waits on.
+        paceUpdate()
+        assertTrue(notifier.keepGeneric(shownThisWake = false, silent = true, failedCommunityIds = setOf(FIRST)))
+        assertEquals(setOf(FIRST), pending.read()?.failedCommunityIds)
+        assertTrue(notifier.seenInForeground(SECOND))
+        drain()
+        assertEquals(Generic.LOST, generic())
+        assertFalse(notifier.seenInForeground(FIRST))
+        awaitGeneric(Generic.NONE)
+        assertNull(pending.read())
     }
 
     private enum class Generic { NONE, SHOWING, LOST }

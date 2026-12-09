@@ -125,6 +125,83 @@ void main() {
       expect(result.notifications.map((n) => n.eventId), [missed.id]);
     });
 
+    test('or was open and connected for, after a wake that could not read '
+        'the relay, does not notify on the next wake', () async {
+      const timeouts = PushWakeTimeouts(
+        request: Duration(milliseconds: 150),
+        total: Duration(milliseconds: 600),
+      );
+      final relay = fixture.addCommunity();
+      final other = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      final missed = [
+        relay.message(dm, friend, 'first, with the relay out of reach'),
+        relay.message(dm, friend, 'second, with the relay out of reach'),
+      ];
+      final elsewhere = other.message(
+        other.dmChannel(),
+        other.person('Friend'),
+        'in a community the app is not connected to',
+      );
+
+      // The wake for them reads neither relay, so its caller falls back to
+      // the generic notification, waiting on both communities.
+      relay.unreachable = true;
+      other.unreachable = true;
+      final failed = await fixture.wake(timeouts: timeouts);
+      expect(failed.notifications, isEmpty);
+      expect(failed.failedCommunityIds, [relay.communityId, other.communityId]);
+
+      // The app is opened while the relay is still out of reach: nothing is
+      // recorded, and the app is told the community was not read.
+      expect(await fixture.catchUp(relay, timeouts: timeouts), isFalse);
+
+      // It connects. Everything unshown in that community is recorded, with
+      // no lookup of the names only a notification needs.
+      relay.unreachable = false;
+      expect(await fixture.catchUp(relay), isTrue);
+      expect(messageQueries(relay), hasLength(relay.queries.length));
+      expect(other.queries, isEmpty);
+
+      // A message that arrives after the app is closed notifies. The ones
+      // the app was showing do not, and the other community's still does.
+      other.unreachable = false;
+      final later = relay.message(dm, friend, 'after the app was closed');
+      final next = await fixture.wake();
+      expect(next.incomplete, isFalse);
+      expect(next.notifications.map((n) => n.eventId).toSet(), {
+        later.id,
+        elsewhere.id,
+      });
+      for (final message in missed) {
+        expect(
+          await fixture.openStore().claim(
+            relay.communityId,
+            message.id,
+            DateTime.fromMillisecondsSinceEpoch(
+              message.createdAt * 1000,
+              isUtc: true,
+            ),
+          ),
+          isFalse,
+          reason: message.content,
+        );
+      }
+
+      // A community no wake reads has nothing to record, and counts as read
+      // without a request.
+      final asked = relay.queries.length;
+      expect(
+        await fixture.catchUp(
+          relay,
+          community: relay.community.copyWith(pushNotificationsEnabled: false),
+        ),
+        isTrue,
+      );
+      expect(relay.queries, hasLength(asked));
+    });
+
     test('does not hide an older one it never received', () async {
       final relay = fixture.addCommunity();
       final dm = relay.dmChannel();

@@ -1,7 +1,15 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:buzz/shared/auth/auth_provider.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
+import 'package:buzz/shared/http/app_http_client.dart';
+import 'package:buzz/shared/push/foreground_shown_recorder.dart';
 import 'package:buzz/shared/push/generic_notification_handoff.dart';
+import 'package:buzz/shared/push/shown_message_store.dart';
+import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/relay/relay_provider.dart';
 import 'package:buzz/shared/relay/relay_session.dart';
 import 'package:clock/clock.dart';
@@ -11,8 +19,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 
 import '../../helpers/fake_relay.dart';
+import '../../helpers/push_wake_fixture.dart';
 
 const _channel = MethodChannel('buzz/push');
 
@@ -42,18 +52,24 @@ void main() {
 
   /// The app with [active] as its community, connected to a fake relay, and
   /// every call it makes on the push channel. The channel answers a report
-  /// with [answer]'s result.
+  /// with [answer]'s result. The lifecycle states arrive one step at a time,
+  /// as the engine sends them.
   ({
     FakeRelay relay,
     List<List<Object?>> calls,
     SessionStatus Function() status,
     void Function(Community) switchTo,
+    void Function() leaveApp,
+    void Function() returnToApp,
+    void Function() glanceAway,
+    void Function() reconnect,
     void Function() dispose,
   })
   launch(
     FakeAsync async,
     Community Function(FakeRelay) active, {
     required Object? Function() answer,
+    List<Override> overrides = const [],
   }) {
     final relay = FakeRelay(now: () => clock.now());
     final calls = <List<Object?>>[];
@@ -69,6 +85,7 @@ void main() {
         relaySessionProvider.overrideWith(() => relay.session),
         authProvider.overrideWith(_SignedIn.new),
         activeCommunityProvider.overrideWith((ref) async => community),
+        ...overrides,
       ],
     );
     // The rest of the app keeps the session alive whatever this provider does.
@@ -78,14 +95,44 @@ void main() {
       (_, _) {},
     );
     _settle(async);
+    SessionStatus status() => container.read(relaySessionProvider).status;
+    void moveThrough(List<AppLifecycleState> states) {
+      states.forEach(binding.handleAppLifecycleStateChanged);
+      _settle(async);
+    }
+
     return (
       relay: relay,
       calls: calls,
-      status: () => container.read(relaySessionProvider).status,
+      status: status,
       switchTo: (next) {
         community = next;
         container.invalidate(activeCommunityProvider);
         _settle(async);
+      },
+      leaveApp: () => moveThrough(const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]),
+      returnToApp: () => moveThrough(const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]),
+      glanceAway: () => moveThrough(const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]),
+      reconnect: () {
+        relay.drop();
+        // The session waits longer each time a connection drops soon after
+        // it opened, up to half a minute.
+        for (var waits = 0; waits < 16; waits++) {
+          async.elapse(_pastReconnect);
+          if (status() == SessionStatus.connected) break;
+        }
+        expect(status(), SessionStatus.connected);
       },
       dispose: () {
         subscription.close();
@@ -120,32 +167,12 @@ void main() {
       );
       final session = app.relay.session;
       final expected = <List<Object?>>[];
-      // The states arrive one step at a time, as the engine sends them.
-      void moveThrough(List<AppLifecycleState> states) {
-        states.forEach(binding.handleAppLifecycleStateChanged);
-        _settle(async);
-      }
-
-      void leaveApp() => moveThrough(const [
-        AppLifecycleState.inactive,
-        AppLifecycleState.hidden,
-        AppLifecycleState.paused,
-      ]);
-      void returnToApp() => moveThrough(const [
-        AppLifecycleState.hidden,
-        AppLifecycleState.inactive,
-        AppLifecycleState.resumed,
-      ]);
-      void glanceAway() => moveThrough(const [
-        AppLifecycleState.inactive,
-        AppLifecycleState.resumed,
-      ]);
-
-      void reconnect() {
-        app.relay.drop();
-        async.elapse(_pastReconnect);
-        expect(app.status(), SessionStatus.connected);
-      }
+      final (:leaveApp, :returnToApp, :glanceAway, :reconnect) = (
+        leaveApp: app.leaveApp,
+        returnToApp: app.returnToApp,
+        glanceAway: app.glanceAway,
+        reconnect: app.reconnect,
+      );
 
       // Launch: one report once the relay accepts the connection.
       expect(app.calls, expected..add(seen(first)));
@@ -220,14 +247,120 @@ void main() {
     });
   });
 
+  test('on Android, records what the community holds as shown before it '
+      'tells Android, and tells it only once the relay was read', () {
+    fakeAsync((async) {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      // The relay's HTTP side, which a wake and the app's catch-up read. The
+      // times are real ones: the catch-up looks back from the real clock.
+      final wakes = PushWakeFixture(Directory('unused'));
+      final http = wakes.addCommunity();
+      final dm = http.dmChannel();
+      final friend = http.person('Friend');
+      NostrEvent arrive(String text) => http.message(
+        dm,
+        friend,
+        text,
+        at: DateTime.now().subtract(const Duration(minutes: 1)),
+      );
+      // A wake could not read the relay for this one, and left "New
+      // activity" in its place.
+      final missed = arrive('with the relay out of reach');
+      final community = http.community;
+      final shown = _MemoryShownStore();
+      // What the wake's record held each time Android was told, and what
+      // Android answers: true once it took the report, false when it finds
+      // the app is not on screen.
+      final shownWhenTold = <Set<String>>[];
+      var taken = true;
+      final app = launch(
+        async,
+        (_) => community,
+        answer: () {
+          shownWhenTold.add(shown.ids.toSet());
+          return taken;
+        },
+        overrides: [
+          shownMessageStoreOpenerProvider.overrideWithValue(() async => shown),
+          hostedHttpClientFactoryProvider.overrideWithValue(
+            ({HttpTraffic traffic = HttpTraffic.api}) => wakes.client,
+          ),
+        ],
+      );
+      final expected = <List<Object?>>[];
+
+      // Launch: once the relay accepts the connection the missed message is
+      // recorded as shown, so no later wake notifies for it, and only then
+      // is Android told.
+      expect(app.calls, expected..add(seen(community)));
+      expect(shownWhenTold.last, {missed.id});
+      // Names and avatars are for notifications, and it posts none.
+      expect(http.queries, hasLength(1));
+
+      // The socket reconnects while the relay's HTTP side is out of reach:
+      // the messages can't be read, so Android is not told and its
+      // notification stays. Nothing tries again until the next connection.
+      http.unreachable = true;
+      app.reconnect();
+      app.glanceAway();
+      expect(app.calls, expected);
+      http.unreachable = false;
+      final second = arrive('while the app could not read the relay');
+      app.reconnect();
+      expect(app.calls, expected..add(seen(community)));
+      expect(shownWhenTold.last, {missed.id, second.id});
+
+      // The app is left while it is still reading: what it read is
+      // recorded, but Android is not told, since the app is no longer
+      // showing the community. Nothing is read in the background.
+      final third = arrive('as the app was left');
+      final answering = http.hold = Completer<void>();
+      app.reconnect();
+      app.leaveApp();
+      answering.complete();
+      http.hold = null;
+      _settle(async);
+      expect(shown.ids, contains(third.id));
+      expect(app.calls, expected);
+      final asked = http.queries.length;
+      async.elapse(_pastBackgroundGrace);
+      expect(http.queries, hasLength(asked));
+
+      // Coming back reads again and tells Android.
+      app.returnToApp();
+      expect(app.status(), SessionStatus.connected);
+      expect(http.queries, hasLength(asked + 1));
+      expect(app.calls, expected..add(seen(community)));
+
+      // Android finds the app is not on screen: the catch-up and the report
+      // are repeated each time the app is resumed until Android takes it,
+      // and not again after that.
+      taken = false;
+      app.reconnect();
+      expect(app.calls, expected..add(seen(community)));
+      final fourth = arrive('before Android took the report');
+      app.glanceAway();
+      expect(app.calls, expected..add(seen(community)));
+      expect(shownWhenTold.last, contains(fourth.id));
+      taken = true;
+      app.glanceAway();
+      expect(app.calls, expected..add(seen(community)));
+      app.glanceAway();
+      expect(app.calls, expected);
+
+      app.dispose();
+    });
+  });
+
   test('reports nothing where no generic notification is handed over', () {
     final cases = <String, void Function()>{
-      'on Android': () =>
-          debugDefaultTargetPlatformOverride = TargetPlatform.android,
-      'in a build without a push gateway': () {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        Env.debugPushGatewayUrlOverride = '';
-      },
+      'on a platform with no generic notification': () =>
+          debugDefaultTargetPlatformOverride = TargetPlatform.macOS,
+      for (final platform in [TargetPlatform.iOS, TargetPlatform.android])
+        'on ${platform.name} in a build without a push gateway': () {
+          debugDefaultTargetPlatformOverride = platform;
+          Env.debugPushGatewayUrlOverride = '';
+        },
     };
     for (final MapEntry(key: name, value: configure) in cases.entries) {
       fakeAsync((async) {
@@ -253,4 +386,34 @@ class _SignedIn extends AuthNotifier {
   @override
   Future<AuthState> build() async =>
       const AuthState(status: AuthStatus.authenticated);
+}
+
+/// The record wakes and the app share, kept in memory: real files would not
+/// answer under fake time.
+class _MemoryShownStore implements ShownMessageStore {
+  final ids = <String>{};
+
+  @override
+  Future<ShownRecordNewest?> newestShown(String community) async => null;
+
+  @override
+  Future<void> recordBaseline(
+    String community,
+    DateTime at, {
+    bool restart = false,
+  }) async {}
+
+  @override
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt,
+  ) async => ids.add(eventId);
+
+  @override
+  Future<void> recordShown(
+    String community,
+    String eventId,
+    DateTime createdAt,
+  ) async => ids.add(eventId);
 }

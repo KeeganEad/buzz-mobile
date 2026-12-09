@@ -276,6 +276,9 @@ const pushWakeAnswerMargin = Duration(milliseconds: 100);
 /// that has none) gets no titles. With [avatars], each notification also gets
 /// its sender's profile picture when the open app has saved it.
 ///
+/// With [claimOnly] it claims the same messages and returns none of them, so
+/// it looks up no names or avatars: see [claimUnshownPushMessages].
+///
 /// It runs headless, with no UI and no Riverpod state, so it is safe to run
 /// in a background engine. Callers run it one at a time per process; see
 /// `PushWakeRunner`.
@@ -288,6 +291,7 @@ Future<PushWakeResult> resolvePushWake({
   PushWakeAvatars? avatars,
   PushWakeTimeouts timeouts = const PushWakeTimeouts(),
   DateTime Function()? now,
+  bool claimOnly = false,
 }) async {
   final clock = now ?? DateTime.now;
   // The budget starts here, so reading the community list spends it too.
@@ -323,6 +327,7 @@ Future<PushWakeResult> resolvePushWake({
           avatars: avatars,
           timeouts: timeouts,
           clock: clock,
+          claimOnly: claimOnly,
         ).catchError((Object error) {
           run.failed.add(community.id);
           if (error is RelayException && error.statusCode == 503) {
@@ -342,9 +347,12 @@ Future<PushWakeResult> resolvePushWake({
     // that finishes after this point is not returned, so it is unreported.
     // A message with nothing to show would not be returned anyway. Its body
     // is formatted only here, so claims that answer in time never pay for it.
-    final unreported = run.claiming.values.any(
-      (event) => notificationBody(event.content).isNotEmpty,
-    );
+    // A run that returns nothing by design has nothing to lose track of.
+    final unreported =
+        !claimOnly &&
+        run.claiming.values.any(
+          (event) => notificationBody(event.content).isNotEmpty,
+        );
     for (final community in eligible) {
       if (!run.done.contains(community.id)) run.failed.add(community.id);
     }
@@ -370,6 +378,47 @@ Future<PushWakeResult> resolvePushWake({
 /// How long claims already running get to finish once the wake's budget is
 /// spent. Bounded, so a claim that never answers can't hold the wake.
 const _claimGrace = Duration(milliseconds: 250);
+
+/// Time limits of [claimUnshownPushMessages]. The app runs it while it is
+/// open, where the limit a push handler works within does not apply, so a
+/// slow network gets longer than a wake would give it.
+const pushWakeCatchUpTimeouts = PushWakeTimeouts(
+  request: Duration(seconds: 8),
+  total: Duration(seconds: 20),
+);
+
+/// Records every message of [community] a wake would notify for as shown,
+/// and notifies for none.
+///
+/// The open app runs it once it is on screen and connected to the
+/// community's relay. From then on it shows what is unread there, so the
+/// messages an earlier wake could not read must not notify later. It claims
+/// exactly what [resolvePushWake] would for this community alone, from the
+/// same record, and skips what only a notification needs: names and avatars.
+/// [httpClient] carries whatever the relay needs beyond the request
+/// signature, and is closed when the run ends.
+///
+/// Returns whether the community was read to the end. False leaves the
+/// messages it did not reach unclaimed, for a later call or wake. A community
+/// no wake reads (push off, or nothing subscribed) has nothing to claim and
+/// counts as read.
+Future<bool> claimUnshownPushMessages({
+  required Community community,
+  required ShownMessageStore store,
+  http.Client? httpClient,
+  PushWakeTimeouts timeouts = pushWakeCatchUpTimeouts,
+  DateTime Function()? now,
+}) async {
+  final result = await resolvePushWake(
+    store: store,
+    loadCommunities: () async => [community],
+    httpClient: httpClient,
+    timeouts: timeouts,
+    now: now,
+    claimOnly: true,
+  );
+  return !result.incomplete;
+}
 
 class _WakeRun {
   final notifications = <PushWakeNotification>[];
@@ -434,6 +483,7 @@ Future<void> _resolveCommunity(
   required PushWakeAvatars? avatars,
   required PushWakeTimeouts timeouts,
   required DateTime Function() clock,
+  required bool claimOnly,
 }) async {
   final nsec = community.nsec!;
   final mine = (community.pubkey ?? pubkeyFromNsec(nsec))?.toLowerCase();
@@ -674,7 +724,9 @@ Future<void> _resolveCommunity(
         // so a claim the wake has stopped waiting for is still counted.
         run.claiming.remove(community.id);
       }
-      if (!won) continue;
+      // A claim-only run returns nothing, so with no notification to name
+      // the steps below ask the relay for nothing more.
+      if (!won || claimOnly) continue;
       final body = notificationBody(event.content);
       // A message with no text (only markup) has nothing to show, but it is
       // recorded so it is not looked at again.
