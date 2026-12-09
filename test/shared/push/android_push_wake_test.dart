@@ -75,6 +75,7 @@ void main() {
       final payload = await handler.wake();
 
       expect(payload['incomplete'], isFalse);
+      expect(payload['failedCommunityIds'], isEmpty);
       final senderKey = '${relay.communityId}:${friend.pubkey}';
       expect(payload['avatars'], {senderKey: avatar});
       expect(payload['notifications'], [
@@ -121,9 +122,37 @@ void main() {
 
       expect(payload['notifications'], isEmpty);
       expect(payload['incomplete'], isTrue);
+      expect(payload['failedCommunityIds'], [relay.communityId]);
       expect(payload['unreported'], isFalse);
       // Only a busy relay keeps the generic beside named notifications.
       expect(payload['relayBusy'], isFalse);
+
+      // A wake that read another community still names the one it could not,
+      // so the handler keeps a generic notification that waits on it.
+      final reachable = fixture.addCommunity();
+      reachable.message(
+        reachable.dmChannel(),
+        reachable.person('Friend'),
+        'hello',
+      );
+      final partial = await handler.wake();
+      expect(
+        [for (final n in partial['notifications']! as List) (n as Map)['body']],
+        ['hello'],
+      );
+      expect(partial['incomplete'], isTrue);
+      expect(partial['failedCommunityIds'], [relay.communityId]);
+
+      // A wake that failed before it looked anywhere can't name what it
+      // missed: incomplete, with no community named.
+      final interrupted = await PushWakeChannelHandler(
+        PushWakeRunner(
+          (_) async =>
+              const PushWakeResult(notifications: [], interrupted: true),
+        ),
+      ).wake();
+      expect(interrupted['incomplete'], isTrue);
+      expect(interrupted['failedCommunityIds'], isEmpty);
 
       // A message the wake lost track of is reported too, so the handler
       // shows its generic notification beside any named ones.

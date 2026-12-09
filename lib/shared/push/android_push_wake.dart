@@ -52,6 +52,10 @@ const joinedWake = <String, Object?>{'joined': true};
 /// community, and each sender's avatar is sent once, in `avatars` under that
 /// key, so the handler keeps same-named senders apart and decodes an avatar
 /// once.
+///
+/// `failedCommunityIds` names the communities the wake could not read, which
+/// the handler's generic notification then waits on. It is empty beside a
+/// true `incomplete` when the wake can't say which communities it missed.
 Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
   final avatars = <String, Uint8List>{};
   String? senderKey(PushWakeNotification notification) {
@@ -81,6 +85,7 @@ Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
     'notifications': notifications,
     if (avatars.isNotEmpty) 'avatars': avatars,
     'incomplete': result.incomplete,
+    'failedCommunityIds': result.failedCommunityIds,
     'unreported': result.unreported,
     'relayBusy': result.relayBusy,
   };

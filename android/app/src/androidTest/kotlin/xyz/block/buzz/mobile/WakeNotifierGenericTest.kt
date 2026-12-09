@@ -14,19 +14,23 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * The generic notification against the real notification manager: a card
- * kept for a lost message survives later wakes, and one the user cleared
- * stays cleared.
+ * The generic notification against the real notification manager and the
+ * saved record of what it waits on: a card kept for a lost message survives
+ * later wakes, one the user cleared stays cleared, and one waiting on a
+ * community stays until a wake reads that community.
  */
 @RunWith(AndroidJUnit4::class)
 class WakeNotifierGenericTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val manager = NotificationManagerCompat.from(context)
-    private val notifier = WakeNotifier(context)
+    private var clock = 1_000L
+    private val pending = PendingGenericStore(context) { clock }
+    private val notifier = WakeNotifier(context, pending)
 
     @Before fun setUp() {
         if (Build.VERSION.SDK_INT >= 33) {
@@ -35,15 +39,69 @@ class WakeNotifierGenericTest {
         }
         notifier.createChannels()
         manager.cancelAll()
+        pending.clear()
     }
 
-    @After fun tearDown() = manager.cancelAll()
+    @After fun tearDown() {
+        manager.cancelAll()
+        pending.clear()
+    }
 
     @Test fun lostGenericJourney() {
         // A clean wake clears an unmarked generic, as before.
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
         notifier.cancelGeneric()
+        awaitGeneric(Generic.NONE)
+        assertNull(pending.read())
+
+        // A wake that could read neither of two communities leaves the card
+        // waiting on both.
+        notifier.postGeneric(failedCommunityIds = setOf(FIRST, SECOND))
+        val waiting = awaitGeneric(Generic.SHOWING)
+        assertEquals(PendingGeneric(1_000, setOf(FIRST, SECOND)), pending.read())
+
+        // A later wake reads the first and still can't read the second: the
+        // card stays, waiting on the second alone.
+        clock = 2_000
+        assertTrue(notifier.cancelGeneric(setOf(SECOND)))
+        drain()
+        assertEquals(Generic.SHOWING, generic())
+        assertEquals(PendingGeneric(1_000, setOf(SECOND)), pending.read())
+
+        // So does a wake that can't say which communities it missed.
+        assertTrue(notifier.cancelGeneric(null))
+        drain()
+        assertEquals(Generic.SHOWING, generic())
+
+        // A later wake's 2-second card re-posts it. A new store, as a new
+        // process has, still knows what it waits on and when it first showed.
+        paceUpdate()
+        notifier.postGeneric()
+        awaitRepost(waiting, Generic.SHOWING)
+        assertEquals(PendingGeneric(1_000, setOf(SECOND)), PendingGenericStore(context).read())
+
+        // That wake's result then names what it could not read.
+        notifier.genericWaitsOn(setOf(SECOND, THIRD))
+        assertEquals(PendingGeneric(1_000, setOf(SECOND, THIRD)), pending.read())
+
+        // A wake that reads both removes the card, though it fails to read a
+        // community the card was not waiting on.
+        assertFalse(notifier.cancelGeneric(setOf(FIRST)))
+        awaitGeneric(Generic.NONE)
+        assertNull(pending.read())
+
+        // The user clears a card that is waiting. The next one is a new
+        // card: it waits on nothing the cleared one did, from its own time.
+        notifier.postGeneric(failedCommunityIds = setOf(FIRST))
+        awaitGeneric(Generic.SHOWING)
+        clearGeneric()
+        awaitGeneric(Generic.NONE)
+        clock = 3_000
+        notifier.postGeneric()
+        awaitGeneric(Generic.SHOWING)
+        assertEquals(PendingGeneric(3_000, emptySet()), pending.read())
+        assertFalse(notifier.cancelGeneric(setOf(FIRST)))
         awaitGeneric(Generic.NONE)
 
         // The 2-second card is still up when the result reports a lost
@@ -53,9 +111,10 @@ class WakeNotifierGenericTest {
         paceUpdate()
         assertTrue(notifier.keepGeneric(shownThisWake = true, silent = true))
         awaitRepost(timerCard, Generic.LOST)
-        notifier.cancelGeneric()
+        assertFalse(notifier.cancelGeneric())
         drain()
         assertEquals(Generic.LOST, generic())
+        assertNull(pending.read())
 
         // A later wake's 2-second card re-posts it and keeps the mark.
         val kept = activeGeneric()!!
@@ -83,6 +142,12 @@ class WakeNotifierGenericTest {
     }
 
     private enum class Generic { NONE, SHOWING, LOST }
+
+    private companion object {
+        const val FIRST = "community-1"
+        const val SECOND = "community-2"
+        const val THIRD = "community-3"
+    }
 
     // As a swipe or tap does: the platform cancels the card, not the handler.
     private fun clearGeneric() = manager.cancel("generic", 2)
