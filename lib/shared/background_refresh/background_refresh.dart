@@ -75,8 +75,9 @@ class BackgroundRefresh {
   Completer<BackgroundRefreshOutcome>? _stop;
 
   /// Runs one refresh. [elapsed] is how long the task already ran before this
-  /// call, which counts against the soft deadline. The session hold ends
-  /// before this returns, whatever the outcome.
+  /// call, which counts against the soft deadline. The session is held only
+  /// once [prepare] finds something to refresh, and the hold ends before this
+  /// returns, whatever the outcome.
   Future<BackgroundRefreshOutcome> run({
     Duration elapsed = Duration.zero,
   }) async {
@@ -95,12 +96,15 @@ class BackgroundRefresh {
       budget,
       () => stopWith(BackgroundRefreshOutcome.deadline),
     );
-    final release = holdSession(budget);
+    void Function()? release;
     try {
-      return await Future.any([_work(budget, stop), stop.future]);
+      return await Future.any([
+        _work(budget, stop, (hold) => release = hold),
+        stop.future,
+      ]);
     } finally {
       deadline.cancel();
-      release();
+      release?.call();
       _stop = null;
     }
   }
@@ -120,11 +124,14 @@ class BackgroundRefresh {
   Future<BackgroundRefreshOutcome> _work(
     Duration budget,
     Completer<BackgroundRefreshOutcome> stop,
+    void Function(void Function() release) held,
   ) async {
     final startedAt = clock.stopwatch()..start();
     final signedIn = await prepare();
     if (stop.isCompleted) return stop.future;
     if (!signedIn) return BackgroundRefreshOutcome.signedOut;
+    // Only now, so a run with nothing to refresh builds no session.
+    held(holdSession(budget - startedAt.elapsed));
     // A run that returned has ended too, though nothing completed its stop.
     bool stopped() => stop.isCompleted || !identical(_stop, stop);
     final connected = await connect(budget - startedAt.elapsed);

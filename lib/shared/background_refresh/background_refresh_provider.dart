@@ -11,6 +11,7 @@ import '../../features/channels/channel_sort/channel_sort_provider.dart';
 import '../../features/channels/channel_stars/channel_stars_provider.dart';
 import '../../features/channels/channels_provider.dart';
 import '../auth/auth.dart';
+import '../channels/channel_list_snapshot.dart';
 import '../relay/relay.dart';
 import 'background_refresh.dart';
 
@@ -48,15 +49,16 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       if (ref.read(ageSignalProvider) == AgeSignalState.restricted) {
         return false;
       }
+      // A first list load is left for the app's first open: one that a grant
+      // ended unfinished would hold that open up. Checked without building the
+      // session or the list, so a run that skips connects and loads nothing.
+      if (!_hasList(ref)) return false;
       final session = ref.read(relaySessionProvider.notifier);
       // A launch in the background got no event saying so. Tell the session,
       // so it disconnects after the hold like it does after any background.
       if (!session.backgrounded && !ref.read(appForegroundProvider)) {
         session.onAppPaused();
       }
-      // A first list load is left for the app's first open: one that a grant
-      // ended unfinished would hold that open up.
-      if (!ref.read(channelsProvider.notifier).hasList) return false;
       ref.read(appLifecycleProvider);
       ref.read(activityProvider);
       ref.read(channelMutesProvider);
@@ -87,3 +89,15 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
     },
   );
 });
+
+/// Whether a channel list is loaded or saved for the current identity and
+/// relay. Reads the saved copy directly when the list was never built.
+bool _hasList(Ref ref) {
+  if (ref.exists(channelsProvider)) {
+    return ref.read(channelsProvider.notifier).hasList;
+  }
+  final pubkey = ref.read(myPubkeyProvider)?.toLowerCase();
+  if (pubkey == null) return false;
+  final storage = ref.read(channelListSnapshotStorageProvider);
+  return storage?.read(pubkey, ref.read(relayConfigProvider).baseUrl) != null;
+}

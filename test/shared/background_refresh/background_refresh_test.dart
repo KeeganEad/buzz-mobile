@@ -141,8 +141,8 @@ void main() {
     });
   });
 
-  test('a refresh with nothing to do, or no relay, reports failure and '
-      'releases the session', () {
+  test('a refresh with nothing to do, or no relay, reports failure, and '
+      'only a run with something to refresh holds the session', () {
     fakeAsync((async) {
       final outcomes = <BackgroundRefreshOutcome>[];
       for (final app in [
@@ -154,7 +154,8 @@ void main() {
         async.flushMicrotasks();
         if (app.signedIn && app.connects) app.finishRefresh();
         async.flushMicrotasks();
-        expect(app.releases, 1);
+        expect(app.holds, hasLength(app.signedIn ? 1 : 0));
+        expect(app.releases, app.signedIn ? 1 : 0);
         expect(app.refreshStarted, app.signedIn && app.connects);
       }
       expect(outcomes, [
@@ -173,15 +174,15 @@ void main() {
       final refresh = BackgroundRefresh(
         holdSession: (_) =>
             () => releases++,
-        prepare: () async => throw StateError('no auth'),
-        connect: (_) async => true,
+        prepare: () async => true,
+        connect: (_) async => throw StateError('no socket'),
         refresh: (_) async => true,
       );
       unawaited(_attach(refresh, []));
       async.flushMicrotasks();
       native.call('run', {'elapsedMs': 0});
       async.flushMicrotasks();
-      expect(native.errors['run']?.message, contains('no auth'));
+      expect(native.errors['run']?.message, contains('no socket'));
       expect(releases, 1);
     });
   });
@@ -224,8 +225,7 @@ void main() {
         async.flushMicrotasks();
         expect(stages, [
           'prepare',
-          if (stopIn == 'connect') 'connect',
-          'release',
+          if (stopIn == 'connect') ...['connect', 'release'],
         ], reason: 'stopped in $stopIn');
       }
     });

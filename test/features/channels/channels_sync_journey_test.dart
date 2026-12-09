@@ -1296,6 +1296,10 @@ void main() {
       unawaited(background.run().then((value) => outcome = value));
       async.elapse(const Duration(milliseconds: 50));
       expect(outcome, BackgroundRefreshOutcome.signedOut);
+      // The skip has no side effects: no socket and no list read.
+      async.elapse(const Duration(seconds: 2));
+      expect(relay.sockets, isEmpty);
+      expect(relay.queries, isEmpty);
 
       lifecycle(AppLifecycleState.hidden);
       lifecycle(AppLifecycleState.inactive);
