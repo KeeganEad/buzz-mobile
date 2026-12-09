@@ -281,6 +281,59 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     _unreadCatchUpRetry.cancel();
   }
 
+  /// A newer read settled after retiring a background read: schedules the
+  /// retry that read left to it, if the list is still not current.
+  void _settleOwedListRead() {
+    if (!_listReads.retryOwed) return;
+    _listReads.retryOwed = false;
+    if (_needsSnapshotRevalidation ||
+        _channelListChangesRead < _channelListChanges) {
+      _listReadRetry.schedule(_readListIfChanged);
+    }
+  }
+
+  /// Runs [read], a full read of the list, as the newest on this connection.
+  /// Settles the retry a background read it retired left to it.
+  Future<List<Channel>> _trackListRead(
+    Future<List<Channel>> Function() read,
+  ) async {
+    final done = _startListRead();
+    try {
+      final channels = await read();
+      done(true);
+      _settleOwedListRead();
+      return channels;
+    } on StaleChannelRefresh {
+      rethrow;
+    } catch (_) {
+      _settleOwedListRead();
+      rethrow;
+    } finally {
+      done(false);
+    }
+  }
+
+  /// Notes a list read starting now, the newest on this connection, and
+  /// returns the call that reports whether it installed the whole list.
+  void Function(bool installed) _startListRead() {
+    final generation = _buildGeneration;
+    final read = Completer<bool>();
+    _listReads.read = read.future;
+    _listReads.settled = false;
+    _listReads.connection = _connections;
+    return (installed) {
+      if (read.isCompleted) return;
+      if (identical(_listReads.read, read.future)) _listReads.settled = true;
+      read.complete(
+        installed &&
+            _lifecycleRef.mounted &&
+            generation == _buildGeneration &&
+            !_needsSnapshotRevalidation &&
+            _channelListChangesRead >= _channelListChanges,
+      );
+    };
+  }
+
   Future<void> _refreshInBackground({bool queueIfBusy = false}) async {
     if (_lifecycleRef.read(relaySessionProvider).status !=
         SessionStatus.connected) {
@@ -294,6 +347,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
       return;
     }
     final generation = _buildGeneration;
+    final listGeneration = _refreshCoordinator.generation;
     _backgroundRefreshConnection = connection;
     try {
       if (_needsSnapshotRevalidation) {
@@ -308,11 +362,18 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         _backgroundRefreshConnection = null;
         final queued = _backgroundRefreshQueued;
         _backgroundRefreshQueued = false;
+        _listReads.retryOwed = false;
         if (!_needsSnapshotRevalidation &&
             _channelListChangesRead >= _channelListChanges) {
           // This read covered everything, including any read queued behind
           // it, so the backoff starts over.
           _listReadRetry.cancel();
+        } else if (_refreshCoordinator.generation > listGeneration + 1) {
+          // A newer read, as opening the app starts, retired this one. A
+          // retry now could start a third read that retires that one, so the
+          // retry waits for the newer read to settle.
+          _listReads.retryOwed = true;
+          if (_listReads.settled) _settleOwedListRead();
         } else if (queued) {
           // The queued read still waits out the gap after the read before it.
           _readListIfChanged();
@@ -587,4 +648,102 @@ class _Backoff {
     _stableTimer = null;
     _attempts = 0;
   }
+}
+
+/// What background work, such as an iOS background refresh, reads of the
+/// channel list.
+extension ChannelsNotifierBackgroundWork on ChannelsNotifier {
+  /// Whether there is a list to refresh: one loaded or saved.
+  bool get hasList => _hasLoaded || _hasCachedSnapshot;
+
+  /// How many times the session has connected. Background work notes it
+  /// before connecting, for [readListForBackgroundWork].
+  int get connections => _connections;
+
+  /// Waits for the newest list read started on a connection made after
+  /// [connectionsBefore] connections, and returns whether it read the whole
+  /// list. Over a socket that stayed open since then, reads the list once
+  /// first, unless a read on it is still out: what that connection settled
+  /// may be out of date. A newer read, as opening the app starts, is
+  /// followed until one installs the list or [stopped] is true.
+  ///
+  /// Once this returns true, [waitForUnreadCatchUp] waits for the catch-up
+  /// that read started.
+  Future<bool> readListForBackgroundWork(
+    int connectionsBefore, {
+    required bool Function() stopped,
+  }) async {
+    final ref = _lifecycleRef;
+    if (stopped() ||
+        ref.read(relaySessionProvider).status != SessionStatus.connected) {
+      return false;
+    }
+    final readOut =
+        !_listReads.settled && _listReads.connection == _connections;
+    if (!readOut && _listReads.connection <= connectionsBefore) await refresh();
+    var read = _listReads.read;
+    while (true) {
+      final installed = await read;
+      if (installed ||
+          stopped() ||
+          !ref.mounted ||
+          identical(read, _listReads.read)) {
+        return installed;
+      }
+      read = _listReads.read;
+    }
+  }
+}
+
+/// The newest list read, which background work on its connection waits for.
+class _ListReads {
+  Future<bool> read = Future.value(false);
+  bool settled = true;
+  // The connection it started on.
+  int connection = 0;
+  // A background read a newer one retired leaves its retry to that read.
+  bool retryOwed = false;
+}
+
+/// Reads [filters] one by one after their batch failed, at most the request
+/// concurrency at a time. Returns null when one hit a relay deadline.
+Future<List<NostrEvent>?> _fetchChannelHistoryFallback(
+  RelaySessionNotifier session,
+  List<NostrFilter> filters,
+  Set<String>? failedChannelIds,
+  void Function()? ensureCurrent,
+) async {
+  final events = <NostrEvent>[];
+  var deadline = false;
+  for (
+    var start = 0;
+    start < filters.length;
+    start += _historyRequestConcurrency
+  ) {
+    // Stop sending once a filter hit the deadline; partial events are not
+    // a result.
+    if (deadline) return null;
+    ensureCurrent?.call();
+    final end = min(start + _historyRequestConcurrency, filters.length);
+    final results = await Future.wait(
+      filters.sublist(start, end).map((filter) async {
+        try {
+          return await session.fetchHistory(filter);
+        } catch (error) {
+          // A timed-out filter makes the batch unavailable, not empty.
+          if (isRelayDeadlineError(error)) {
+            deadline = true;
+          } else {
+            failedChannelIds?.addAll(filter.tags['#h'] ?? const []);
+          }
+          return const <NostrEvent>[];
+        }
+      }),
+    );
+    for (final result in results) {
+      events.addAll(result);
+    }
+  }
+  if (deadline) return null;
+  return events;
 }

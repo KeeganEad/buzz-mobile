@@ -24,6 +24,7 @@ const _third = '33333333-3333-4333-8333-333333333333';
 const _fourth = '55555555-5555-4555-8555-555555555555';
 const _dm = '44444444-4444-4444-8444-444444444444';
 const _fifth = '66666666-6666-4666-8666-666666666666';
+const _sixth = '77777777-7777-4777-8777-777777777777';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -1150,6 +1151,94 @@ void main() {
           latestReqs(),
           latestReqsBefore,
           reason: 'The retired read sent a fallback after its batch failed',
+        );
+
+        bool membershipRead(Map<String, dynamic> f) =>
+            f.containsKey('#p') &&
+            f['kinds'].contains(39002) &&
+            f['until'] == null;
+
+        // Opening Buzz while the refresh's reconnect read waits on its
+        // membership query starts the open's own read, which retires the
+        // refresh's. The retired read leaves its retry to the open's read, so
+        // an open's read that is slow to finish is not retired by a third.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        addChannel(_sixth, 'sixth');
+        var grantReadHeld = false;
+        final grantRead = relay.holdQuery(
+          match: (f) {
+            if (grantReadHeld || !membershipRead(f)) return false;
+            return grantReadHeld = true;
+          },
+        );
+        runRefresh();
+        connectWait();
+        expect(grantReadHeld, isTrue);
+        final readsBeforeSlowOpen = membershipReads();
+        var openBatchHeld = false;
+        final openBatch = relay.holdQuery(
+          match: (f) {
+            final latest =
+                f.containsKey('#h') &&
+                f['limit'] == 20 &&
+                f['since'] == null &&
+                f['until'] == null;
+            if (openBatchHeld || !latest) return false;
+            return openBatchHeld = true;
+          },
+        );
+        open();
+        settle();
+        expect(openBatchHeld, isTrue);
+        expect(membershipReads(), readsBeforeSlowOpen + 1);
+        grantRead.complete();
+        settle();
+        async.elapse(const Duration(seconds: 7));
+        openBatch.complete();
+        connectWait();
+        expect(
+          membershipReads(),
+          readsBeforeSlowOpen + 1,
+          reason: 'A third read retired the open\'s',
+        );
+        expect(names(), contains('sixth'));
+        connectWait();
+        expect(outcome, isNotNull);
+
+        // Quick Send reopens the socket in the background and, opening the
+        // DM, starts a full read of the list. A refresh on that socket
+        // follows that read rather than start a second one.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final session = container.read(relaySessionProvider.notifier);
+        session.onAppResumed();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        final readsBeforeQuickSend = membershipReads();
+        var quickSendReadHeld = false;
+        final quickSendRead = relay.holdQuery(
+          match: (f) {
+            if (quickSendReadHeld || !membershipRead(f)) return false;
+            return quickSendReadHeld = true;
+          },
+        );
+        unawaited(container.read(channelsProvider.notifier).refresh());
+        settle();
+        expect(quickSendReadHeld, isTrue);
+        session.onAppPaused();
+        runRefresh();
+        settle();
+        expect(membershipReads(), readsBeforeQuickSend + 1);
+        quickSendRead.complete();
+        connectWait();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(
+          membershipReads(),
+          readsBeforeQuickSend + 1,
+          reason: 'The refresh started a second full read',
         );
 
         // An age-restricted device never connects, so there is nothing to
