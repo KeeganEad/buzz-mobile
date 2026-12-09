@@ -1,6 +1,7 @@
 package xyz.block.buzz.mobile
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -103,12 +104,50 @@ internal data class WakeNotification(
 }
 
 /**
+ * Android's word that the user dismissed the generic notification, by
+ * swiping it away or clearing all notifications. It is the notification's
+ * delete intent, which is not sent when the user taps the notification or
+ * the app removes it. The record keeps the dismissal, so a later wake does
+ * not notify for the messages the notification stood for (see
+ * [WakeNotifier.dismissedWakeArguments]).
+ */
+class GenericDismissedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val postedAtMillis = intent.getLongExtra(FIRST_POSTED_AT_EXTRA, NO_TIME)
+        if (postedAtMillis != NO_TIME) PendingGenericStore(context).markDismissed(postedAtMillis)
+    }
+
+    internal companion object {
+        private const val FIRST_POSTED_AT_EXTRA = "firstPostedAtMillis"
+        private const val NO_TIME = -1L
+
+        /**
+         * The delete intent of the generic notification first posted at
+         * [firstPostedAtMillis]. It names the time, so a dismissal that is
+         * delivered after a newer notification was posted is not taken for
+         * a dismissal of that one. A re-post of one still showing has the
+         * same time, and so the same intent.
+         */
+        fun deleteIntent(context: Context, firstPostedAtMillis: Long): PendingIntent =
+            PendingIntent.getBroadcast(
+                context,
+                0,
+                Intent(context, GenericDismissedReceiver::class.java)
+                    .putExtra(FIRST_POSTED_AT_EXTRA, firstPostedAtMillis),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+    }
+}
+
+/**
  * Posts what a push wake found: one `MessagingStyle` notification per
  * conversation, and the generic one for a wake that found nothing in time.
  * What the generic one waits on is kept in [pending], since it has to
  * outlive the notification. Messages it alerted for are then posted without
- * a second alert (see [postConversations]), and the open app takes over
- * from it one community at a time (see [seenInForeground]).
+ * a second alert (see [postConversations]), the open app takes over from it
+ * one community at a time (see [seenInForeground]), and one the user
+ * dismissed keeps later wakes from notifying for the messages it stood for
+ * (see [dismissedWakeArguments]).
  */
 internal class WakeNotifier(
     private val context: Context,
@@ -302,7 +341,11 @@ internal class WakeNotifier(
      * [failedCommunityIds] are the communities the wake could not read, which
      * the notification waits on from now, or null when the wake can't say
      * which it missed. One posted while none is showing is a new
-     * notification, with a new record.
+     * notification, with a new record, which keeps only what the user
+     * dismissed (see [PendingGeneric.afterNewPost]).
+     *
+     * Its delete intent tells [GenericDismissedReceiver] when the user
+     * dismisses it.
      */
     fun postGeneric(
         silent: Boolean = false,
@@ -317,7 +360,7 @@ internal class WakeNotifier(
                 ?: throw IllegalStateException("No launch intent"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, OTHER_CHANNEL)
+        val builder = NotificationCompat.Builder(context, OTHER_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_buzz)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(context.getString(R.string.notification_new_activity))
@@ -326,15 +369,22 @@ internal class WakeNotifier(
             .setContentIntent(tap)
             .setSilent(silent)
             .addExtras(Bundle().apply { putBoolean(LOST_EXTRA, lost || isLost(showing)) })
-            .build()
         AgeRestriction.unlessRestricted {
-            manager.notify(GENERIC_TAG, GENERIC_ID, notification)
-            // What an earlier notification waited on went with it, whether
-            // the user cleared it or opened the app from it.
-            if (showing == null) pending.clear()
-            pending.recordFailure(failedCommunityIds)
+            // Recorded first: the delete intent names the record's first
+            // post time.
+            val record = pending.recordFailure(failedCommunityIds, newNotification = showing == null)
+            builder.setDeleteIntent(GenericDismissedReceiver.deleteIntent(context, record.firstPostedAtMillis))
+            manager.notify(GENERIC_TAG, GENERIC_ID, builder.build())
         }
     }
+
+    /**
+     * What a wake tells Dart about a generic notification the user
+     * dismissed: Dart records the messages it stood for as shown and returns
+     * none of them, so they are not posted (see
+     * [PendingGeneric.wakeArguments]). Empty when the user dismissed none.
+     */
+    fun dismissedWakeArguments(): Map<String, Any> = pending.read()?.wakeArguments().orEmpty()
 
     /**
      * Names the communities the generic notification waits on, for a wake

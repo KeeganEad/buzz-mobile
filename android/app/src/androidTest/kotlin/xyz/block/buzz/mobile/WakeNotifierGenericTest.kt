@@ -23,8 +23,9 @@ import kotlin.test.fail
  * saved record of what it waits on: a card kept for a lost message survives
  * later wakes, one the user cleared stays cleared, one waiting on a
  * community stays until a wake reads that community or the app has been open
- * and connected to it, and the messages it alerted for are posted without a
- * second alert.
+ * and connected to it, the messages it alerted for are posted without a
+ * second alert, and one the user dismissed tells later wakes which messages
+ * it stood for.
  */
 @RunWith(AndroidJUnit4::class)
 class WakeNotifierGenericTest {
@@ -93,8 +94,9 @@ class WakeNotifierGenericTest {
         awaitGeneric(Generic.NONE)
         assertNull(pending.read())
 
-        // The user clears a card that is waiting. The next one is a new
-        // card: it waits on nothing the cleared one did, from its own time.
+        // The user opens the app from a card that is waiting, which removes
+        // it, and the app does not connect. The next one is a new card: it
+        // waits on nothing the earlier one did, from its own time.
         notifier.postGeneric(failedCommunityIds = setOf(FIRST))
         awaitGeneric(Generic.SHOWING)
         clearGeneric()
@@ -210,6 +212,43 @@ class WakeNotifierGenericTest {
         assertFalse(notifier.seenInForeground(FIRST))
         awaitGeneric(Generic.NONE)
         assertNull(pending.read())
+
+        // The user dismisses a card that is waiting. Nothing shows, and the
+        // record stays to tell the next wake which messages the card stood
+        // for: those created by its first post, in the communities it
+        // waited on.
+        clock = 5_000
+        notifier.postGeneric(failedCommunityIds = setOf(FIRST, SECOND))
+        awaitGeneric(Generic.SHOWING)
+        assertEquals(emptyMap(), notifier.dismissedWakeArguments())
+        dismissGeneric()
+        assertEquals(PendingGeneric(5_000, setOf(FIRST, SECOND), dismissedThroughMillis = 5_000), pending.read())
+        assertEquals(dismissedThrough(5_000, FIRST, SECOND), notifier.dismissedWakeArguments())
+
+        // A wake that reads the first community and not the second posts no
+        // card, and the record goes on waiting on the second.
+        assertTrue(notifier.cancelGeneric(setOf(SECOND)))
+        drain()
+        assertEquals(Generic.NONE, generic())
+        assertEquals(dismissedThrough(5_000, SECOND), notifier.dismissedWakeArguments())
+
+        // A later wake's 2-second card is a new card, from its own time. It
+        // still waits on the second community, and the wake after it is
+        // still told what the user dismissed.
+        clock = 6_000
+        notifier.postGeneric()
+        awaitGeneric(Generic.SHOWING)
+        assertEquals(PendingGeneric(6_000, setOf(SECOND), dismissedThroughMillis = 5_000), pending.read())
+
+        // The user dismisses that one as well, which moves the time on.
+        dismissGeneric()
+        assertEquals(dismissedThrough(6_000, SECOND), notifier.dismissedWakeArguments())
+
+        // A wake that reads the second community leaves nothing to tell the
+        // wake after it.
+        assertFalse(notifier.cancelGeneric())
+        assertNull(pending.read())
+        assertEquals(emptyMap(), notifier.dismissedWakeArguments())
     }
 
     private enum class Generic { NONE, SHOWING, LOST }
@@ -254,8 +293,23 @@ class WakeNotifierGenericTest {
             NotificationCompat.GROUP_ALERT_SUMMARY
     }
 
-    // As a swipe or tap does: the platform cancels the card, not the handler.
+    // As a tap does: the platform removes the card and tells the app nothing.
     private fun clearGeneric() = manager.cancel("generic", 2)
+
+    // As a swipe or Clear all does: the platform sends the card's delete
+    // intent, which tells the app, and removes the card. Only the platform
+    // can dismiss a card as the user, so the test sends the intent itself.
+    private fun dismissGeneric() {
+        val before = pending.read()
+        activeGeneric()!!.notification.deleteIntent.send()
+        await("the dismissal to be recorded") { pending.read() != before }
+        manager.cancel("generic", 2)
+        awaitGeneric(Generic.NONE)
+    }
+
+    /** What a wake tells Dart once the user dismissed a card first posted at [millis]. */
+    private fun dismissedThrough(millis: Long, vararg communities: String): Map<String, Any> =
+        mapOf("dismissedThroughMillis" to millis, "dismissedCommunityIds" to communities.toList())
 
     // The notification service applies posts and cancels asynchronously, so
     // each step waits, within a bound, for the state it expects.

@@ -22,8 +22,13 @@ class PushWakeRunner {
 
   /// Runs one pass within [PushWakeTimeouts.total], which also says when the
   /// generic notification shows and how much of the pass to leave for a
-  /// rerun.
-  final Future<PushWakeResult> Function(PushWakeTimeouts timeouts) _resolve;
+  /// rerun. `dismissed` is what the user dismissed with an earlier generic
+  /// notification, which the pass must not notify for.
+  final Future<PushWakeResult> Function(
+    PushWakeTimeouts timeouts,
+    PushWakeDismissal? dismissed,
+  )
+  _resolve;
 
   /// The longest a run may take, over all its passes.
   final Duration budget;
@@ -40,8 +45,14 @@ class PushWakeRunner {
   /// ready). A new run takes the shorter of it and [budget]; a joined call
   /// changes nothing, since the run in progress already ends inside it.
   /// [untilGeneric] is how long the caller waits before its generic
-  /// notification, which a pass's avatar read never runs past.
-  Future<PushWakeResult> wake({Duration? remaining, Duration? untilGeneric}) {
+  /// notification, which a pass's avatar read never runs past. [dismissed]
+  /// is what the user had dismissed when the run started; every pass of the
+  /// run uses it, and a joined call's is not looked at.
+  Future<PushWakeResult> wake({
+    Duration? remaining,
+    Duration? untilGeneric,
+    PushWakeDismissal? dismissed,
+  }) {
     final running = _running;
     if (running != null) {
       _rerun = true;
@@ -53,10 +64,15 @@ class PushWakeRunner {
     return _running = _loop(
       runBudget,
       untilGeneric,
+      dismissed,
     ).whenComplete(() => _running = null);
   }
 
-  Future<PushWakeResult> _loop(Duration budget, Duration? untilGeneric) async {
+  Future<PushWakeResult> _loop(
+    Duration budget,
+    Duration? untilGeneric,
+    PushWakeDismissal? dismissed,
+  ) async {
     final elapsed = Stopwatch()..start();
     final notifications = <PushWakeNotification>[];
     final failed = <String>{};
@@ -79,6 +95,7 @@ class PushWakeRunner {
             // Only a pass a rerun could follow keeps time for one.
             reserve: total > minimumPass ? minimumPass : Duration.zero,
           ),
+          dismissed,
         );
       } on Object {
         // A rerun that fails must not discard what earlier passes claimed,

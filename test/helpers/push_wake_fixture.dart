@@ -66,13 +66,15 @@ class PushWakeFixture {
   ShownMessageStore openStore({DateTime? at}) =>
       DirectoryShownMessageStore(directory, now: () => at ?? pushWakeClock);
 
-  /// A wake at [at], [pushWakeClock] by default.
+  /// A wake at [at], [pushWakeClock] by default, after the user [dismissed]
+  /// a generic notification, when they did.
   Future<PushWakeResult> wake({
     DateTime? at,
     ShownMessageStore? store,
     PushWakeTimeouts timeouts = const PushWakeTimeouts(),
     Future<List<Community>> Function()? loadCommunities,
     Future<String?> Function(Community community)? relayMetadataKey,
+    PushWakeDismissal? dismissed,
   }) => resolvePushWake(
     store: store ?? openStore(at: at),
     loadCommunities:
@@ -88,6 +90,7 @@ class PushWakeFixture {
     httpClient: client,
     timeouts: timeouts,
     now: () => at ?? pushWakeClock,
+    dismissed: dismissed,
   );
 
   /// The open app, on screen and connected to [relay], recording its unshown

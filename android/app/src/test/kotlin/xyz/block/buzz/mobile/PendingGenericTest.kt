@@ -5,8 +5,8 @@ import kotlin.test.assertEquals
 
 /**
  * What the generic notification waits on after each kind of wake and once
- * the app has been open and connected to a community, and which messages it
- * has already alerted for.
+ * the app has been open and connected to a community, which messages it has
+ * already alerted for, and what a wake is told once the user dismisses it.
  */
 class PendingGenericTest {
     private val waiting = PendingGeneric(firstPostedAtMillis = 1_000, failedCommunityIds = setOf("a", "b"))
@@ -37,13 +37,117 @@ class PendingGenericTest {
             Failure("a wake that can't say what it missed changes nothing", waiting, null, waiting),
             Failure(
                 "a dismissed notification stays dismissed",
-                waiting.copy(dismissed = true),
+                waiting.copy(dismissedThroughMillis = 1_000),
                 setOf("a"),
-                PendingGeneric(1_000, setOf("a"), dismissed = true),
+                PendingGeneric(1_000, setOf("a"), dismissedThroughMillis = 1_000),
             ),
         )
         for (row in rows) {
             assertEquals(row.expected, PendingGeneric.afterFailure(row.current, row.failed, NOW), row.why)
+        }
+    }
+
+    private class Dismissal(
+        val why: String,
+        val current: PendingGeneric,
+        val postedAtMillis: Long,
+        val expectedThrough: Long,
+        val expectedCommunities: List<String>,
+    )
+
+    @Test
+    fun aDismissedNotificationTellsAWakeWhichMessagesItStoodFor() {
+        assertEquals(emptyMap(), waiting.wakeArguments(), "nothing was dismissed")
+        val rows = listOf(
+            Dismissal(
+                "the notification on record, with its communities in order",
+                waiting.copy(failedCommunityIds = setOf("b", "a")),
+                1_000,
+                1_000,
+                listOf("a", "b"),
+            ),
+            Dismissal(
+                "one that could not say what it waited on names no community",
+                waiting.copy(failedCommunityIds = emptySet()),
+                1_000,
+                1_000,
+                emptyList(),
+            ),
+            Dismissal(
+                "an earlier one, heard of after the one on record was posted",
+                waiting.copy(firstPostedAtMillis = 3_000),
+                1_000,
+                1_000,
+                listOf("a", "b"),
+            ),
+            Dismissal(
+                "a later one moves the time on",
+                PendingGeneric(3_000, setOf("b"), dismissedThroughMillis = 1_000),
+                3_000,
+                3_000,
+                listOf("b"),
+            ),
+            Dismissal(
+                "an earlier one does not move it back",
+                PendingGeneric(3_000, setOf("b"), dismissedThroughMillis = 3_000),
+                1_000,
+                3_000,
+                listOf("b"),
+            ),
+        )
+        for (row in rows) {
+            val dismissed = row.current.afterDismissal(row.postedAtMillis)
+            assertEquals(row.current.copy(dismissedThroughMillis = row.expectedThrough), dismissed, row.why)
+            assertEquals(
+                mapOf(
+                    "dismissedThroughMillis" to row.expectedThrough,
+                    "dismissedCommunityIds" to row.expectedCommunities,
+                ),
+                dismissed.wakeArguments(),
+                row.why,
+            )
+        }
+    }
+
+    private class NewPost(
+        val why: String,
+        val previous: PendingGeneric?,
+        val failed: Set<String>?,
+        val expected: PendingGeneric,
+    )
+
+    @Test
+    fun aNotificationPostedWhileNoneIsShowingKeepsOnlyWhatTheUserDismissed() {
+        val dismissed = waiting.copy(dismissedThroughMillis = 1_000)
+        val rows = listOf(
+            NewPost("the first one", null, setOf("a"), PendingGeneric(NOW, setOf("a"))),
+            NewPost(
+                "after one the user opened the app from, nothing it waited on is kept",
+                waiting,
+                null,
+                PendingGeneric(NOW, emptySet()),
+            ),
+            NewPost(
+                "after one the user dismissed, by a wake that names what it missed",
+                dismissed,
+                setOf("b", "c"),
+                PendingGeneric(NOW, setOf("b", "c"), dismissedThroughMillis = 1_000),
+            ),
+            NewPost(
+                "after one the user dismissed, by a wake that can't say what it missed",
+                dismissed,
+                null,
+                PendingGeneric(NOW, setOf("a", "b"), dismissedThroughMillis = 1_000),
+            ),
+            NewPost(
+                "after one the user dismissed, by a wake that read every community, and so what was dismissed",
+                dismissed,
+                emptySet(),
+                PendingGeneric(NOW, emptySet()),
+            ),
+        )
+        for (row in rows) {
+            assertEquals(row.expected, PendingGeneric.afterNewPost(row.previous, row.failed, NOW), row.why)
         }
     }
 

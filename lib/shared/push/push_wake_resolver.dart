@@ -186,6 +186,32 @@ class PushWakeResult {
   bool get incomplete => interrupted || failedCommunityIds.isNotEmpty;
 }
 
+/// The messages the user dismissed along with the generic notification.
+///
+/// The native handler's generic notification stands for the messages a wake
+/// could not read. Once the user dismisses it, the wake that reads them
+/// records them as shown and notifies for none: see [resolvePushWake].
+class PushWakeDismissal {
+  const PushWakeDismissal({
+    required this.through,
+    this.communityIds = const {},
+  });
+
+  /// When the dismissed notification was first posted, by this phone's
+  /// clock. It stood for messages created up to then.
+  final DateTime through;
+
+  /// The communities the notification was waiting on. Empty when it could
+  /// not say which, and it then stood for every community's messages.
+  final Set<String> communityIds;
+
+  /// Whether the notification stood for a message of [communityId] created
+  /// at [createdAt], which is the sender's time.
+  bool covers(String communityId, DateTime createdAt) =>
+      !createdAt.isAfter(through) &&
+      (communityIds.isEmpty || communityIds.contains(communityId));
+}
+
 /// Sorts newest first and applies [pushWakeMaxPerConversation] and
 /// [pushWakeMaxNotifications].
 List<PushWakeNotification> capPushWakeNotifications(
@@ -279,6 +305,11 @@ const pushWakeAnswerMargin = Duration(milliseconds: 100);
 /// With [claimOnly] it claims the same messages and returns none of them, so
 /// it looks up no names or avatars: see [claimUnshownPushMessages].
 ///
+/// With [dismissed] it claims the messages the dismissed generic
+/// notification stood for (see [PushWakeDismissal.covers]) and does not
+/// return them, so the user is not notified for what they dismissed. The
+/// rest are returned as usual.
+///
 /// It runs headless, with no UI and no Riverpod state, so it is safe to run
 /// in a background engine. Callers run it one at a time per process; see
 /// `PushWakeRunner`.
@@ -292,6 +323,7 @@ Future<PushWakeResult> resolvePushWake({
   PushWakeTimeouts timeouts = const PushWakeTimeouts(),
   DateTime Function()? now,
   bool claimOnly = false,
+  PushWakeDismissal? dismissed,
 }) async {
   final clock = now ?? DateTime.now;
   // The budget starts here, so reading the community list spends it too.
@@ -328,6 +360,7 @@ Future<PushWakeResult> resolvePushWake({
           timeouts: timeouts,
           clock: clock,
           claimOnly: claimOnly,
+          dismissed: dismissed,
         ).catchError((Object error) {
           run.failed.add(community.id);
           if (error is RelayException && error.statusCode == 503) {
@@ -347,11 +380,15 @@ Future<PushWakeResult> resolvePushWake({
     // that finishes after this point is not returned, so it is unreported.
     // A message with nothing to show would not be returned anyway. Its body
     // is formatted only here, so claims that answer in time never pay for it.
-    // A run that returns nothing by design has nothing to lose track of.
+    // A run that returns nothing by design has nothing to lose track of,
+    // and neither has a message the user dismissed.
     final unreported =
         !claimOnly &&
-        run.claiming.values.any(
-          (event) => notificationBody(event.content).isNotEmpty,
+        run.claiming.entries.any(
+          (claim) =>
+              !(dismissed?.covers(claim.key, _createdAt(claim.value)) ??
+                  false) &&
+              notificationBody(claim.value.content).isNotEmpty,
         );
     for (final community in eligible) {
       if (!run.done.contains(community.id)) run.failed.add(community.id);
@@ -484,6 +521,7 @@ Future<void> _resolveCommunity(
   required PushWakeTimeouts timeouts,
   required DateTime Function() clock,
   required bool claimOnly,
+  required PushWakeDismissal? dismissed,
 }) async {
   final nsec = community.nsec!;
   final mine = (community.pubkey ?? pubkeyFromNsec(nsec))?.toLowerCase();
@@ -705,10 +743,7 @@ Future<void> _resolveCommunity(
         complete = false;
         break;
       }
-      final createdAt = DateTime.fromMillisecondsSinceEpoch(
-        event.createdAt * 1000,
-        isUtc: true,
-      );
+      final createdAt = _createdAt(event);
       // A claim that fails (storage full, say) ends this community's run.
       // The messages claimed before it are returned, since they are already
       // recorded as shown, and the community is reported as incomplete.
@@ -727,6 +762,9 @@ Future<void> _resolveCommunity(
       // A claim-only run returns nothing, so with no notification to name
       // the steps below ask the relay for nothing more.
       if (!won || claimOnly) continue;
+      // A message the user dismissed with the generic notification is
+      // recorded like any other, and not returned.
+      if (dismissed?.covers(community.id, createdAt) ?? false) continue;
       final body = notificationBody(event.content);
       // A message with no text (only markup) has nothing to show, but it is
       // recorded so it is not looked at again.
@@ -865,6 +903,9 @@ Future<void> _resolveCommunity(
   run.claims.add(work.then((_) {}, onError: (Object _) {}));
   await work;
 }
+
+DateTime _createdAt(NostrEvent event) =>
+    DateTime.fromMillisecondsSinceEpoch(event.createdAt * 1000, isUtc: true);
 
 bool _hasValidIdAndSignature(NostrEvent event) {
   try {

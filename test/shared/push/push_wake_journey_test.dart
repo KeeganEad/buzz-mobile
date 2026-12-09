@@ -627,7 +627,7 @@ void main() {
         // the rerun's time, so a wake that joins it still gets its pass.
         const minimumPass = Duration(seconds: 1);
         final started = Completer<void>();
-        final runner = PushWakeRunner((timeouts) {
+        final runner = PushWakeRunner((timeouts, _) {
           if (!started.isCompleted) started.complete();
           return fixture.wake(timeouts: timeouts);
         }, minimumPass: minimumPass);
@@ -932,6 +932,82 @@ void main() {
           .map((n) => n.eventId),
       unorderedEquals(expected),
     );
+  });
+
+  test('messages the user dismissed with the generic notification are '
+      'recorded as shown and never notify', () async {
+    final relay = fixture.addCommunity();
+    final other = fixture.addCommunity();
+    final dm = relay.dmChannel();
+    final friend = relay.person('Friend');
+    final otherDm = other.dmChannel();
+    final otherFriend = other.person('Friend');
+
+    // The wake for two messages can't read their relay, so its caller posts
+    // the generic notification, waiting on that community, and the user
+    // dismisses it.
+    final posted = pushWakeClock.subtract(const Duration(minutes: 4));
+    relay.message(dm, friend, 'before the generic notification');
+    relay.message(dm, friend, 'as it was posted', at: posted);
+    relay.unreachable = true;
+    final failed = await fixture.wake(at: posted);
+    expect(failed.notifications, isEmpty);
+    expect(failed.failedCommunityIds, [relay.communityId]);
+    final dismissed = PushWakeDismissal(
+      through: posted,
+      communityIds: {relay.communityId},
+    );
+
+    // A later wake reads the relay. It notifies for a message sent after
+    // the notification was posted, and for one as old in a community the
+    // notification was not waiting on, but for neither of the two the
+    // notification stood for.
+    relay.unreachable = false;
+    final after = relay.message(
+      dm,
+      friend,
+      'after it was posted',
+      at: posted.add(const Duration(seconds: 1)),
+    );
+    final elsewhere = other.message(
+      otherDm,
+      otherFriend,
+      'in a community it was not waiting on',
+      at: posted.subtract(const Duration(seconds: 1)),
+    );
+    final next = await fixture.wake(dismissed: dismissed);
+    expect(next.notifications.map((n) => n.eventId).toSet(), {
+      after.id,
+      elsewhere.id,
+    });
+    expect(next.incomplete, isFalse);
+    expect(next.unreported, isFalse);
+
+    // The two are recorded as shown: a wake that is told of no dismissal
+    // does not bring them back.
+    expect((await fixture.wake()).notifications, isEmpty);
+
+    // A notification that could not say which communities it waited on
+    // stood for every community's messages.
+    final again = pushWakeClock.subtract(const Duration(minutes: 2));
+    relay.message(dm, friend, 'missed again', at: again);
+    other.message(
+      otherDm,
+      otherFriend,
+      'missed elsewhere',
+      at: again.subtract(const Duration(seconds: 1)),
+    );
+    final since = other.message(
+      otherDm,
+      otherFriend,
+      'since it was posted',
+      at: again.add(const Duration(seconds: 1)),
+    );
+    final everywhere = await fixture.wake(
+      dismissed: PushWakeDismissal(through: again),
+    );
+    expect(everywhere.notifications.map((n) => n.eventId), [since.id]);
+    expect((await fixture.wake()).notifications, isEmpty);
   });
 
   test('every community notifies, each from its own relay', () async {
@@ -1303,7 +1379,7 @@ void main() {
 
       // The runner passes that on, so the caller still falls back.
       final run = await PushWakeRunner(
-        (timeouts) => fixture.wake(
+        (timeouts, _) => fixture.wake(
           timeouts: timeouts,
           loadCommunities: () => Completer<List<Community>>().future,
         ),
@@ -1432,6 +1508,27 @@ void main() {
       expect(blankStall.failedCommunityIds, [blank.communityId]);
       expect(blankStall.unreported, isFalse);
 
+      // Nor would one for a message the user dismissed with the generic
+      // notification.
+      final swiped = fixture.addCommunity();
+      swiped.message(swiped.dmChannel(), swiped.person('Friend'), 'dismissed');
+      final swipedStall = await fixture
+          .wake(
+            store: StalledShownMessageStore(
+              fixture.openStore(),
+              swiped.communityId,
+              succeed: 0,
+            ),
+            timeouts: tight,
+            dismissed: PushWakeDismissal(
+              through: pushWakeClock,
+              communityIds: {swiped.communityId},
+            ),
+          )
+          .timeout(const Duration(seconds: 3));
+      expect(swipedStall.failedCommunityIds, [swiped.communityId]);
+      expect(swipedStall.unreported, isFalse);
+
       // Once the budget is spent, nothing more is sent to a relay.
       final gate = Completer<void>();
       int queried() => fixture.relays.fold(0, (n, r) => n + r.queries.length);
@@ -1517,7 +1614,7 @@ void main() {
       final before = relay.message(dm, friend, 'before the fetch');
       final release = relay.hold = Completer<void>();
       var passes = 0;
-      final runner = PushWakeRunner((timeouts) {
+      final runner = PushWakeRunner((timeouts, _) {
         passes++;
         return fixture.wake(timeouts: timeouts);
       });
@@ -1547,7 +1644,7 @@ void main() {
       // what it found, and is incomplete, since the later wake's message was
       // never looked for and the caller must fall back for it.
       final short = PushWakeRunner(
-        (timeouts) {
+        (timeouts, _) {
           passes++;
           return fixture.wake(timeouts: timeouts);
         },
@@ -1573,7 +1670,7 @@ void main() {
       // reports the run incomplete, so an empty first pass still ends in the
       // generic notification.
       var failingPasses = 0;
-      final failing = PushWakeRunner((timeouts) {
+      final failing = PushWakeRunner((timeouts, _) {
         if (++failingPasses > 1) throw StateError('storage unreadable');
         return fixture.wake(timeouts: timeouts);
       });
@@ -1609,7 +1706,7 @@ void main() {
       // A message lost by one pass stays lost, so a clean rerun still
       // reports it.
       var lostPasses = 0;
-      final losing = PushWakeRunner((timeouts) async {
+      final losing = PushWakeRunner((timeouts, _) async {
         final result = await fixture.wake(timeouts: timeouts);
         return ++lostPasses > 1
             ? result

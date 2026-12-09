@@ -69,6 +69,11 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+        <!-- Told when the user dismisses the generic push notification, so
+             a later wake does not notify for the messages it stood for. -->
+        <receiver
+            android:name=".GenericDismissedReceiver"
+            android:exported="false" />
         <!-- Diagnostic reporting (docs/mobile-diagnostic-reporting.md). The
              Sentry SDK starts from Dart, and only when the build has a
              destination, so its startup provider never runs. -->

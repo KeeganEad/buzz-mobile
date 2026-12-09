@@ -40,6 +40,25 @@ Duration? wakeUntilGeneric(Object? arguments) {
   return millis is int ? Duration(milliseconds: millis < 0 ? 0 : millis) : null;
 }
 
+/// What the user dismissed with the handler's generic notification, as the
+/// handler sends it: `dismissedThroughMillis` is when that notification was
+/// first posted, and `dismissedCommunityIds` the communities it was waiting
+/// on, empty when it could not say which. Null when the user dismissed
+/// none, and for arguments that are not that shape, so a wake never
+/// withholds a notification on a guess.
+PushWakeDismissal? wakeDismissal(Object? arguments) {
+  if (arguments is! Map) return null;
+  final millis = arguments['dismissedThroughMillis'];
+  final ids = arguments['dismissedCommunityIds'];
+  if (millis is! int || ids is! List || ids.any((id) => id is! String)) {
+    return null;
+  }
+  return PushWakeDismissal(
+    through: DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true),
+    communityIds: ids.cast<String>().toSet(),
+  );
+}
+
 /// What a wake sends the native handler.
 ///
 /// The handler may ask for another wake while one runs. [PushWakeRunner] folds
@@ -99,12 +118,17 @@ class PushWakeChannelHandler {
   Future<PushWakeResult>? _latest;
 
   /// Runs a wake, or joins the one in progress, within [remaining] when the
-  /// handler sends it.
+  /// handler sends it. A new run notifies for nothing [dismissed] covers.
   Future<Map<String, Object?>> wake({
     Duration? remaining,
     Duration? untilGeneric,
+    PushWakeDismissal? dismissed,
   }) {
-    final run = _runner.wake(remaining: remaining, untilGeneric: untilGeneric);
+    final run = _runner.wake(
+      remaining: remaining,
+      untilGeneric: untilGeneric,
+      dismissed: dismissed,
+    );
     // The runner hands every caller of one run the same future.
     if (identical(run, _latest)) return run.then((_) => joinedWake);
     _latest = run;
@@ -127,12 +151,13 @@ Future<void> runAndroidPushWake() async {
   final relayHeaders = _headlessRelayHeaders();
   final handler = PushWakeChannelHandler(
     PushWakeRunner(
-      (timeouts) => resolvePushWake(
+      (timeouts, dismissed) => resolvePushWake(
         store: store,
         relayHeaders: relayHeaders,
         relayMetadataKey: _enrolledRelayMetadataKey(),
         avatars: _savedAvatars(),
         timeouts: timeouts,
+        dismissed: dismissed,
       ),
     ),
   );
@@ -141,6 +166,7 @@ Future<void> runAndroidPushWake() async {
       wakeMethod => handler.wake(
         remaining: wakeRemaining(call.arguments),
         untilGeneric: wakeUntilGeneric(call.arguments),
+        dismissed: wakeDismissal(call.arguments),
       ),
       _ => throw MissingPluginException('Unknown ${call.method}'),
     },

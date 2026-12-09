@@ -39,7 +39,7 @@ void main() {
       relay.message(room, other, 'two', mention: relay.me);
 
       final payload = await PushWakeChannelHandler(
-        PushWakeRunner((_) => fixture.wake()),
+        PushWakeRunner((_, _) => fixture.wake()),
       ).wake();
 
       final keys = {
@@ -69,7 +69,7 @@ void main() {
       final mention = relay.message(room, friend, 'look', mention: relay.me);
       final direct = relay.message(dm, friend, 'hello');
       final handler = PushWakeChannelHandler(
-        PushWakeRunner((_) => fixture.wake()),
+        PushWakeRunner((_, _) => fixture.wake()),
       );
 
       final payload = await handler.wake();
@@ -115,7 +115,7 @@ void main() {
       final relay = fixture.addCommunity();
       relay.unreachable = true;
       final handler = PushWakeChannelHandler(
-        PushWakeRunner((_) => fixture.wake()),
+        PushWakeRunner((_, _) => fixture.wake()),
       );
 
       final payload = await handler.wake();
@@ -147,7 +147,7 @@ void main() {
       // missed: incomplete, with no community named.
       final interrupted = await PushWakeChannelHandler(
         PushWakeRunner(
-          (_) async =>
+          (_, _) async =>
               const PushWakeResult(notifications: [], interrupted: true),
         ),
       ).wake();
@@ -158,7 +158,7 @@ void main() {
       // shows its generic notification beside any named ones.
       final lost = await PushWakeChannelHandler(
         PushWakeRunner(
-          (_) async =>
+          (_, _) async =>
               const PushWakeResult(notifications: [], unreported: true),
         ),
       ).wake();
@@ -196,7 +196,7 @@ void main() {
         final hold = Completer<void>();
         relay.hold = hold;
         final handler = PushWakeChannelHandler(
-          PushWakeRunner((_) => fixture.wake()),
+          PushWakeRunner((_, _) => fixture.wake()),
         );
 
         final first = handler.wake();
@@ -214,7 +214,7 @@ void main() {
       final dm = relay.dmChannel();
       final friend = relay.person('Friend');
       final handler = PushWakeChannelHandler(
-        PushWakeRunner((_) => fixture.wake()),
+        PushWakeRunner((_, _) => fixture.wake()),
       );
       relay.message(dm, friend, 'one');
       expect((await handler.wake())['notifications'] as List, hasLength(1));
@@ -232,7 +232,7 @@ void main() {
       fixture.addCommunity();
       final budgets = <Duration>[];
       final handler = PushWakeChannelHandler(
-        PushWakeRunner((timeouts) {
+        PushWakeRunner((timeouts, _) {
           budgets.add(timeouts.total);
           return fixture.wake(timeouts: timeouts);
         }),
@@ -262,7 +262,7 @@ void main() {
     fixture.addCommunity();
     final generics = <Duration?>[];
     final handler = PushWakeChannelHandler(
-      PushWakeRunner((timeouts) {
+      PushWakeRunner((timeouts, _) {
         generics.add(timeouts.untilGeneric);
         return fixture.wake(timeouts: timeouts);
       }),
@@ -292,7 +292,7 @@ void main() {
       final busy = Completer<PushWakeResult>();
       final passes = [busy.future, Future.value(rerun)];
       var pass = 0;
-      final runner = PushWakeRunner((_) => passes[pass++]);
+      final runner = PushWakeRunner((_, _) => passes[pass++]);
       final run = runner.wake();
       // A wake that arrives during the first pass coalesces into a rerun.
       unawaited(runner.wake());
@@ -327,6 +327,70 @@ void main() {
       await busyAfterRerun(const PushWakeResult(notifications: [])),
       isFalse,
     );
+  });
+
+  test('a run knows what the user dismissed with the generic '
+      'notification', () async {
+    fixture.addCommunity();
+    final seen = <PushWakeDismissal?>[];
+    final handler = PushWakeChannelHandler(
+      PushWakeRunner((timeouts, dismissed) {
+        seen.add(dismissed);
+        return fixture.wake(timeouts: timeouts, dismissed: dismissed);
+      }),
+    );
+    final through = pushWakeClock.subtract(const Duration(minutes: 4));
+    final millis = through.millisecondsSinceEpoch;
+    // The communities the handler names, or null when the arguments name no
+    // dismissal. Arguments that are not what the handler sends name none, so
+    // no notification is withheld on a guess.
+    for (final (arguments, communities) in <(Object?, Set<String>?)>[
+      (
+        {
+          'dismissedThroughMillis': millis,
+          'dismissedCommunityIds': ['community-1', 'community-0'],
+        },
+        {'community-0', 'community-1'},
+      ),
+      // One that could not say which communities it waited on.
+      (
+        {'dismissedThroughMillis': millis, 'dismissedCommunityIds': <String>[]},
+        <String>{},
+      ),
+      ({'remainingMillis': 4000}, null),
+      (null, null),
+      ({'dismissedThroughMillis': millis}, null),
+      (
+        {
+          'dismissedThroughMillis': '$millis',
+          'dismissedCommunityIds': <String>[],
+        },
+        null,
+      ),
+      (
+        {
+          'dismissedThroughMillis': millis,
+          'dismissedCommunityIds': ['community-0', 7],
+        },
+        null,
+      ),
+      (
+        {
+          'dismissedCommunityIds': ['community-0'],
+        },
+        null,
+      ),
+    ]) {
+      seen.clear();
+      await handler.wake(dismissed: wakeDismissal(arguments));
+      final sent = seen.single;
+      if (communities == null) {
+        expect(sent, isNull, reason: '$arguments');
+      } else {
+        expect(sent!.through, through, reason: '$arguments');
+        expect(sent.communityIds, communities, reason: '$arguments');
+      }
+    }
   });
 
   test('a wake sends the relay the headers the community needs', () async {

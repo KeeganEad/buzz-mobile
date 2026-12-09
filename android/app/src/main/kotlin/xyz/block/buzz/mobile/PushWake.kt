@@ -31,9 +31,11 @@ import java.util.concurrent.TimeUnit
  * when the result reports a message it lost track of, and while a community
  * it is waiting on still can't be read (see [PendingGenericStore]). A later
  * wake that reads the messages it was posted for posts them silently, since
- * it alerted for them (see [WakeNotifier.postConversations]). A watchdog
- * ends the work at [WATCHDOG_MS] whatever Dart does, inside the time FCM gives
- * a handler, and leaves the generic notification when no result came.
+ * it alerted for them (see [WakeNotifier.postConversations]), or not at all
+ * once the user has dismissed it (see [WakeNotifier.dismissedWakeArguments]).
+ * A watchdog ends the work at [WATCHDOG_MS] whatever Dart does, inside the
+ * time FCM gives a handler, and leaves the generic notification when no
+ * result came.
  *
  * One run exists per process. A wake that arrives while it runs is passed to
  * the Dart code, which folds it into the run in progress.
@@ -175,6 +177,9 @@ internal object PushWake {
             if (!answered && !genericShown) {
                 arguments["genericMillis"] = (genericAt - SystemClock.uptimeMillis()).coerceAtLeast(0)
             }
+            // Dart records the messages a dismissed generic notification
+            // stood for, and leaves them out of its answer.
+            arguments.putAll(notifier.dismissedWakeArguments())
             channel!!.invokeMethod(
                 "wake",
                 arguments,
