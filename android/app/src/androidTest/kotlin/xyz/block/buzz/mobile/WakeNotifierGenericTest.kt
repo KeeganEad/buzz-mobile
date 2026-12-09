@@ -21,8 +21,9 @@ import kotlin.test.fail
 /**
  * The generic notification against the real notification manager and the
  * saved record of what it waits on: a card kept for a lost message survives
- * later wakes, one the user cleared stays cleared, and one waiting on a
- * community stays until a wake reads that community.
+ * later wakes, one the user cleared stays cleared, one waiting on a
+ * community stays until a wake reads that community, and the messages it
+ * alerted for are posted without a second alert.
  */
 @RunWith(AndroidJUnit4::class)
 class WakeNotifierGenericTest {
@@ -104,6 +105,39 @@ class WakeNotifierGenericTest {
         assertFalse(notifier.cancelGeneric(setOf(FIRST)))
         awaitGeneric(Generic.NONE)
 
+        // A card alerts for the messages its wake could not read. The wake
+        // that reads them posts a conversation silently when every message
+        // is from before the card was first posted, and with an alert when
+        // one is from after. The times are real ones: the platform ignores a
+        // notification with an old time.
+        val firstPost = System.currentTimeMillis()
+        clock = firstPost
+        notifier.postGeneric(failedCommunityIds = setOf(FIRST))
+        awaitGeneric(Generic.SHOWING)
+        assertTrue(
+            post(
+                message("a", MISSED, firstPost - 2_000),
+                message("b", MISSED, firstPost),
+                message("c", MIXED, firstPost - 1_000),
+                message("d", MIXED, firstPost + 1),
+            ),
+        )
+        assertTrue(postedSilently(MISSED, messages = 2))
+        assertFalse(postedSilently(MIXED, messages = 2))
+
+        // Only the messages a post adds count: an earlier one, added to a
+        // conversation that shows a later one, is posted silently.
+        paceUpdate()
+        assertFalse(post(message("e", MIXED, firstPost - 3_000)))
+        assertTrue(postedSilently(MIXED, messages = 3))
+
+        // Once a wake has read the community the card is gone, and a message
+        // as old alerts.
+        assertFalse(notifier.cancelGeneric())
+        awaitGeneric(Generic.NONE)
+        assertTrue(post(message("f", UNRELATED, firstPost - 2_000)))
+        assertFalse(postedSilently(UNRELATED, messages = 1))
+
         // The 2-second card is still up when the result reports a lost
         // message: it is kept, and later clean wakes leave it.
         notifier.postGeneric()
@@ -147,6 +181,40 @@ class WakeNotifierGenericTest {
         const val FIRST = "community-1"
         const val SECOND = "community-2"
         const val THIRD = "community-3"
+        const val MISSED = "missed"
+        const val MIXED = "mixed"
+        const val UNRELATED = "unrelated"
+    }
+
+    private fun message(id: String, conversation: String, createdAtMillis: Long) = WakeNotification(
+        eventId = id.padEnd(64, '0'),
+        createdAtMillis = createdAtMillis,
+        title = "Sender",
+        body = "hello $id",
+        conversationId = "$FIRST:$conversation",
+        conversationTitle = null,
+        category = WakeCategory.DIRECT_MESSAGE,
+        target = mapOf("communityId" to FIRST, "channelId" to conversation, "eventId" to id.padEnd(64, '0')),
+    )
+
+    /** Posts a wake's [messages] as a wake does, and returns whether any conversation alerted. */
+    private fun post(vararg messages: WakeNotification): Boolean =
+        notifier.postConversations(messages.toList(), emptyMap(), silent = false)
+
+    /**
+     * Whether the conversation's notification was posted so as not to alert,
+     * once it shows that many [messages]: the count tells a new post from the
+     * one it replaced.
+     */
+    private fun postedSilently(conversation: String, messages: Int): Boolean {
+        fun posted() = manager.activeNotifications.firstOrNull { it.tag == "conversation:$FIRST:$conversation" }
+        fun shown(): Int? = posted()?.let {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it.notification)?.messages?.size
+        }
+        await("$conversation to show $messages messages") { shown() == messages }
+        // Only a group's summary alerts, and conversations have none.
+        return NotificationCompat.getGroupAlertBehavior(posted()!!.notification) ==
+            NotificationCompat.GROUP_ALERT_SUMMARY
     }
 
     // As a swipe or tap does: the platform cancels the card, not the handler.

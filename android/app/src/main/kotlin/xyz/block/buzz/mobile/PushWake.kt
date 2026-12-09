@@ -29,7 +29,9 @@ import java.util.concurrent.TimeUnit
  * generic notification in the "Other" channel, which the result then replaces
  * silently, or removes when it finds nothing. It stays, beside any named ones,
  * when the result reports a message it lost track of, and while a community
- * it is waiting on still can't be read (see [PendingGenericStore]). A watchdog
+ * it is waiting on still can't be read (see [PendingGenericStore]). A later
+ * wake that reads the messages it was posted for posts them silently, since
+ * it alerted for them (see [WakeNotifier.postConversations]). A watchdog
  * ends the work at [WATCHDOG_MS] whatever Dart does, inside the time FCM gives
  * a handler, and leaves the generic notification when no result came.
  *
@@ -210,11 +212,14 @@ internal object PushWake {
             val notifications = (map["notifications"] as List<*>).map { WakeNotification.fromDart(it) }
             val failed = failedCommunities(map)
             answered = true
+            // Whether a conversation alerted. None does when each only shows
+            // messages an earlier generic notification alerted for.
+            var alerted = false
             if (notifications.isNotEmpty()) {
                 val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
                     if (key is String && png is ByteArray) key to png else null
                 }.toMap()
-                notifier.postConversations(notifications, avatars, silent = genericShown)
+                alerted = notifier.postConversations(notifications, avatars, silent = genericShown)
                 log("posted count=${notifications.size}")
             }
             when {
@@ -222,7 +227,7 @@ internal object PushWake {
                 // later wake finds it, so the generic notification stands in
                 // for it, beside any named ones, until the user clears it.
                 map["unreported"] == true -> {
-                    val silent = genericShown || notifications.isNotEmpty()
+                    val silent = genericShown || alerted
                     if (notifier.keepGeneric(genericShown, silent, failed)) genericShown = true
                 }
                 notifications.isEmpty() && map["incomplete"] == true -> showGeneric(failed)

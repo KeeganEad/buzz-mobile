@@ -26,6 +26,17 @@ internal data class PendingGeneric(
     fun stillFailing(failed: Set<String>?): Set<String> =
         if (failed == null) failedCommunityIds else failedCommunityIds intersect failed
 
+    /**
+     * Whether the notification already alerted for the messages a post adds
+     * to a conversation, created at [createdAtMillis]: every one was created
+     * at or before its first post, so the wake that posted it, or an earlier
+     * one, is what failed to read them. False when the post adds none.
+     *
+     * The times are the senders', compared with this phone's clock.
+     */
+    fun alertedFor(createdAtMillis: List<Long>): Boolean =
+        createdAtMillis.isNotEmpty() && createdAtMillis.all { it <= firstPostedAtMillis }
+
     companion object {
         /**
          * The record after a wake that left the notification standing, having

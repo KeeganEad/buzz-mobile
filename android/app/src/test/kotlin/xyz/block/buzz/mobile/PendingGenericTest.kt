@@ -3,7 +3,10 @@ package xyz.block.buzz.mobile
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** What the generic notification waits on after each kind of wake. */
+/**
+ * What the generic notification waits on after each kind of wake, and which
+ * messages it has already alerted for.
+ */
 class PendingGenericTest {
     private val waiting = PendingGeneric(firstPostedAtMillis = 1_000, failedCommunityIds = setOf("a", "b"))
 
@@ -56,6 +59,22 @@ class PendingGenericTest {
         )
         for (row in rows) {
             assertEquals(row.expected, waiting.stillFailing(row.failed), row.why)
+        }
+    }
+
+    private class Post(val why: String, val createdAtMillis: List<Long>, val expected: Boolean)
+
+    @Test
+    fun theNotificationAlertedForMessagesCreatedByItsFirstPost() {
+        val rows = listOf(
+            Post("every message was created before it was posted", listOf(400, 999), true),
+            Post("a message was created as it was posted", listOf(1_000), true),
+            Post("one of the messages was created since", listOf(999, 1_001), false),
+            Post("every message was created since", listOf(1_001, 2_000), false),
+            Post("the post adds no message", emptyList(), false),
+        )
+        for (row in rows) {
+            assertEquals(row.expected, waiting.alertedFor(row.createdAtMillis), row.why)
         }
     }
 

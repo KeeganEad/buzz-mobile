@@ -106,7 +106,8 @@ internal data class WakeNotification(
  * Posts what a push wake found: one `MessagingStyle` notification per
  * conversation, and the generic one for a wake that found nothing in time.
  * What the generic one waits on is kept in [pending], since it has to
- * outlive the notification.
+ * outlive the notification. Messages it alerted for are then posted without
+ * a second alert (see [postConversations]).
  */
 internal class WakeNotifier(
     private val context: Context,
@@ -173,18 +174,30 @@ internal class WakeNotifier(
      * already shows, with the senders' [avatars] (PNGs by sender key). [silent]
      * keeps them from alerting, for a result that replaces the generic
      * notification, which already did.
+     *
+     * A conversation is also kept from alerting when a generic notification
+     * is on record and every message this post adds to it was created by the
+     * time that one was first posted (see [PendingGeneric.alertedFor]): an
+     * earlier wake could not read them and alerted with it instead. One that
+     * adds a message created since alerts, unless [silent].
+     *
+     * Returns whether any conversation was posted to alert.
      */
     fun postConversations(
         notifications: List<WakeNotification>,
         avatars: Map<String, ByteArray>,
         silent: Boolean,
-    ) {
+    ): Boolean {
         // Each sender's avatar is decoded once per post, however many messages
         // they sent.
         val icons = mutableMapOf<String, IconCompat?>()
         fun icon(key: String): IconCompat? = icons.getOrPut(key) {
             avatars[key]?.let { png -> decodeAvatar(png)?.let { IconCompat.createWithBitmap(it) } }
         }
+        // Read before the caller removes the generic notification and its
+        // record, which it does once these are posted.
+        val generic = pending.read()
+        var alerted = false
         for ((conversationId, messages) in notifications.groupBy { it.conversationId }) {
             val oldestFirst = messages.sortedWith(compareBy({ it.createdAtMillis }, { it.eventId }))
             val newest = oldestFirst.last()
@@ -205,6 +218,8 @@ internal class WakeNotifier(
                     .also { it.extras.putString(EVENT_ID_EXTRA, message.eventId) }
             }
             for (message in withRunIcons(retained + added, ::icon)) style.addMessage(message)
+            val quiet = silent || generic?.alertedFor(added.map { it.timestamp }) == true
+            if (!quiet) alerted = true
             val tap = PendingIntent.getActivity(
                 context,
                 0,
@@ -222,11 +237,12 @@ internal class WakeNotifier(
                 // Only a group's summary alerts, and conversations here have
                 // none, so this keeps the notification from alerting.
                 .setGroupAlertBehavior(
-                    if (silent) NotificationCompat.GROUP_ALERT_SUMMARY else NotificationCompat.GROUP_ALERT_ALL,
+                    if (quiet) NotificationCompat.GROUP_ALERT_SUMMARY else NotificationCompat.GROUP_ALERT_ALL,
                 )
                 .build()
             AgeRestriction.unlessRestricted { manager.notify(tag, CONVERSATION_ID, notification) }
         }
+        return alerted
     }
 
     /**
