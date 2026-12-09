@@ -181,6 +181,9 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
         notificationSessionID: "test-session")
     }
     let snapshot = try JSONEncoder().encode(PushLeaseSnapshot(communities: communities))
+    let suite = "generic-repair-\(UUID().uuidString)"
+    let groupDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    addTeardownBlock { groupDefaults.removePersistentDomain(forName: suite) }
     var clock = Int(Date().timeIntervalSince1970)
     let environment = BuzzNotificationEnvironment(
       loadSnapshotData: { snapshot },
@@ -189,6 +192,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       cacheRoot: root.appendingPathComponent("cache", isDirectory: true),
       containerURL: { container },
       selectedCommunityID: { nil },
+      foregroundSeenDefaults: groupDefaults,
       now: { Date(timeIntervalSince1970: TimeInterval(clock)) })
     let center = NotificationCenterFake()
     let relays = RelaysFake()
@@ -254,6 +258,16 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       }
       center.deliver(identifier, body: resolution.body)
       return resolution.body
+    }
+    /// The person opens the app a little later, and it connects to a community's
+    /// relay.
+    func openApp(connectedTo communityID: String) {
+      clock += 10
+      let handedOver = expectation(description: "generic notifications handed over")
+      environment.makeForegroundHandoff(center: center).communitySeen(communityID) { _ in
+        handedOver.fulfill()
+      }
+      wait(for: [handedOver], timeout: 10)
     }
 
     // A's relay can't be reached while two messages arrive there. Each push is left
@@ -409,45 +423,104 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(push(), "Later")
     XCTAssertEqual(center.addAttempts, total)
     XCTAssertFalse(center.messages.contains("Dismissed"))
+
+    // The person opens the app. A generic notification stays until the app has
+    // connected to the community it waits on. Then the app shows what is unread
+    // there and the notification goes, with nothing added in its place.
+    relays.setUnreachable(["a.example"])
+    _ = try send("Read in the app")
+    XCTAssertNil(push())
+    let waitingOnA = center.generics
+    XCTAssertEqual(waitingOnA.count, 1)
+    openApp(connectedTo: "community-b")
+    XCTAssertEqual(center.generics, waitingOnA)
+    openApp(connectedTo: "community-a")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total)
+
+    // The app is closed, and A's relay is still out of reach for the next message.
+    // Once it is back, that message replaces its generic notification. The older
+    // ones in A that the app has shown are never added, though they are unshown as
+    // far as notifications go and the oldest of them would otherwise be picked.
+    _ = try send("After the visit")
+    XCTAssertNil(push())
+    relays.setUnreachable([])
+    _ = try send("Back again")
+    XCTAssertEqual(push(), "Back again")
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "After the visit")
+    XCTAssertEqual(center.addAttempts, total + 1)
+    XCTAssertEqual(center.generics, [])
+
+    // Neither relay can be reached, so the next generic notification waits on both.
+    // Opening the app with only A connected leaves it. A push that reaches B alone
+    // then removes it: the app has had A's messages and B has nothing else for it.
+    relays.setUnreachable(["a.example", "b.example"])
+    _ = try send("During the outage")
+    XCTAssertNil(push())
+    let waitingOnBoth = center.generics
+    XCTAssertEqual(
+      waitingOnBoth.first.flatMap(center.marker)?.waitingOn, ["community-a", "community-b"])
+    openApp(connectedTo: "community-a")
+    XCTAssertEqual(center.generics, waitingOnBoth)
+    relays.setUnreachable(["a.example"])
+    _ = try send("From B", to: "b.example")
+    XCTAssertEqual(push(), "From B")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 1)
   }
 
   func testAGenericNotificationIsKeptUntilEverythingItWaitsOnHasAnswered() {
     typealias Reason = BuzzGenericNotificationMarker.Reason
     enum Fate { case replaced, alreadyReplaced, settled, kept }
+    // `claim` is what the cache says when it is asked about the notification, and
+    // `openInApp` when the app was last open and connected to a community, in
+    // seconds after the notification arrived.
     let rows:
       [(
         name: String, reason: Reason, waitingOn: [String], configured: Set<String>,
-        answered: Set<String>, claim: Fate, expected: Fate
+        answered: Set<String>, openInApp: [String: Int], claim: Fate, expected: Fate
       )] = [
-        ("its relay answered with nothing", .relayFailed, ["a"], ["a", "b"], ["a", "b"], .settled, .settled),
-        ("its relay failed again", .relayFailed, ["a"], ["a", "b"], ["b"], .settled, .kept),
-        ("its community was removed", .relayFailed, ["a"], ["b"], ["b"], .settled, .settled),
-        ("no relay was reached", .relayFailed, ["a"], ["b"], [], .settled, .kept),
-        ("its outcome was never known and one relay failed", .expired, [], ["a", "b"], ["a"], .settled, .kept),
-        ("its outcome was never known and all answered", .expired, [], ["a", "b"], ["a", "b"], .settled, .settled),
-        ("nothing was queried and one community still can't be", .notQueried, [], ["a", "b"], ["a"], .settled, .kept),
-        ("it waited on nothing", .nothingNew, [], ["a"], ["a"], .settled, .settled),
-        ("it waited on nothing and no relay was reached", .nothingNew, [], ["a"], [], .settled, .kept),
-        ("the cache could not decide", .relayFailed, ["a"], ["a"], ["a"], .kept, .kept),
-        ("it has a message", .relayFailed, ["a"], ["a"], ["a"], .replaced, .replaced),
-        ("its message is already showing", .relayFailed, ["a"], ["a"], ["a"], .alreadyReplaced, .alreadyReplaced),
+        ("its relay answered with nothing", .relayFailed, ["a"], ["a", "b"], ["a", "b"], [:], .settled, .settled),
+        ("its relay failed again", .relayFailed, ["a"], ["a", "b"], ["b"], [:], .settled, .kept),
+        ("its community was removed", .relayFailed, ["a"], ["b"], ["b"], [:], .settled, .settled),
+        ("no relay was reached", .relayFailed, ["a"], ["b"], [], [:], .settled, .kept),
+        ("its outcome was never known and one relay failed", .expired, [], ["a", "b"], ["a"], [:], .settled, .kept),
+        ("its outcome was never known and all answered", .expired, [], ["a", "b"], ["a", "b"], [:], .settled, .settled),
+        ("nothing was queried and one community still can't be", .notQueried, [], ["a", "b"], ["a"], [:], .settled, .kept),
+        ("it waited on nothing", .nothingNew, [], ["a"], ["a"], [:], .settled, .settled),
+        ("it waited on nothing and no relay was reached", .nothingNew, [], ["a"], [], [:], .settled, .kept),
+        ("the cache could not decide", .relayFailed, ["a"], ["a"], ["a"], [:], .kept, .kept),
+        ("it has a message", .relayFailed, ["a"], ["a"], ["a"], [:], .replaced, .replaced),
+        ("its message is already showing", .relayFailed, ["a"], ["a"], ["a"], [:], .alreadyReplaced, .alreadyReplaced),
+        ("its relay failed again, but the app has been open there since", .relayFailed, ["a"], ["a", "b"], ["b"], ["a": 0], .settled, .settled),
+        ("its relay failed again, and the app was last open there before", .relayFailed, ["a"], ["a", "b"], ["b"], ["a": -1], .settled, .kept),
+        ("the app has been open there since, but no relay was reached", .relayFailed, ["a"], ["a"], [], ["a": 5], .settled, .kept),
+        ("its outcome was never known; one relay answered and the app was open in the other", .expired, [], ["a", "b"], ["a"], ["b": 5], .settled, .settled),
+        ("a message is on offer, but the app has been open there since", .relayFailed, ["a"], ["a"], ["a"], ["a": 5], .replaced, .settled),
+        ("a message is on offer, and the app was last open there before", .relayFailed, ["a"], ["a"], ["a"], ["a": -1], .replaced, .replaced),
       ]
     for row in rows {
+      let arrived = 1_700_000_000
       let placeholder = BuzzNotificationRepairPlaceholder(
         identifier: "p",
         marker: BuzzGenericNotificationMarker(
-          reason: row.reason, receivedAt: Date(timeIntervalSince1970: 1_700_000_000),
+          reason: row.reason, receivedAt: Date(timeIntervalSince1970: TimeInterval(arrived)),
           waitingOn: row.waitingOn))
-      let paired = [.replaced, .alreadyReplaced].contains(row.claim)
+      let seen = BuzzForegroundSeen(seenAt: row.openInApp.mapValues { arrived + $0 })
+      // The cache is asked only about what a pass may find a message for.
+      let asked = !BuzzGenericRepairPlan.claimable(
+        [placeholder], answered: row.answered, configured: row.configured, seen: seen
+      ).isEmpty
+      let paired = asked && [.replaced, .alreadyReplaced].contains(row.claim)
       let plan = BuzzGenericRepairPlan(
         placeholders: [placeholder],
         claim: BuzzNotificationRepairClaim(
           pairings: paired
             ? [BuzzNotificationRepairPairing(placeholderIdentifier: "p", candidate: 0)] : [],
-          undecided: row.claim == .kept ? ["p"] : []),
+          undecided: asked && row.claim == .kept ? ["p"] : []),
         candidateEventIDs: ["event"],
         delivered: row.claim == .alreadyReplaced ? ["p", "buzz.message.event"] : ["p"],
-        configured: row.configured, answered: row.answered)
+        configured: row.configured, answered: row.answered, seen: seen)
       let fate: Fate =
         plan.settled == ["p"]
         ? .settled

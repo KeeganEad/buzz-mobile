@@ -107,11 +107,15 @@ struct BuzzGenericRepairPlan: Equatable {
   }
 
   /// The placeholders a pass may find a message for: those waiting on a community
-  /// that answered this time.
+  /// that answered this time, unless the app has taken over from them since.
   static func claimable(
-    _ placeholders: [BuzzNotificationRepairPlaceholder], answered: Set<String>
+    _ placeholders: [BuzzNotificationRepairPlaceholder], answered: Set<String>,
+    configured: Set<String>, seen: BuzzForegroundSeen
   ) -> [BuzzNotificationRepairPlaceholder] {
-    placeholders.filter { placeholder in answered.contains(where: placeholder.marker.isWaiting(on:)) }
+    placeholders.filter { placeholder in
+      answered.contains(where: placeholder.marker.isWaiting(on:))
+        && !seen.covers(placeholder.marker, configured: configured)
+    }
   }
 
   /// Decides each of `placeholders` from what the pass learned.
@@ -119,18 +123,20 @@ struct BuzzGenericRepairPlan: Equatable {
   /// - `claim` is the cache's answer for the claimable ones.
   /// - `configured` are the communities in the account snapshot, and `answered`
   ///   those whose relay replied to this pass.
+  /// - `seen` says when the app was last open and connected to each community.
   ///
   /// A placeholder is settled once every configured community it waits on has
-  /// answered and none offered it a message. A community that has been removed is no
-  /// longer waited on. A pass that reached no relay learned nothing and changes
-  /// nothing.
+  /// answered, or has been open in the app since the placeholder arrived, and none
+  /// offered it a message. A community that has been removed is no longer waited on.
+  /// A pass that reached no relay learned nothing and changes nothing.
   init(
     placeholders: [BuzzNotificationRepairPlaceholder],
     claim: BuzzNotificationRepairClaim,
     candidateEventIDs: [String],
     delivered: Set<String>,
     configured: Set<String>,
-    answered: Set<String>
+    answered: Set<String>,
+    seen: BuzzForegroundSeen
   ) {
     guard !answered.isEmpty else { return }
     let paired = Dictionary(
@@ -145,7 +151,9 @@ struct BuzzGenericRepairPlan: Equatable {
             placeholderIdentifier: placeholder.identifier, candidate: candidate,
             identifier: identifier, isDelivered: delivered.contains(identifier)))
       } else if !claim.undecided.contains(placeholder.identifier),
-        configured.filter(placeholder.marker.isWaiting(on:)).allSatisfy(answered.contains)
+        configured.filter(placeholder.marker.isWaiting(on:)).allSatisfy({
+          answered.contains($0) || seen.hasSeen($0, since: placeholder.marker.receivedAt)
+        })
       {
         settled.append(placeholder.identifier)
       }
@@ -186,6 +194,7 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   private let cache: BuzzNotificationCache?
   private let center: BuzzGenericRepairCenter?
   private let deliverIfAllowed: (() -> Void) -> Bool
+  private let foregroundSeen: () -> BuzzForegroundSeen
   private let budget: TimeInterval
   private let schedule: Schedule
   private let queue = DispatchQueue(label: "buzz.notification.repair")
@@ -200,12 +209,16 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   ///   - center: Where replacements go. Without one nothing is repaired.
   ///   - deliverIfAllowed: The age-restriction gate every add passes through. It
   ///     runs its closure synchronously and returns true, or returns false.
+  ///   - foregroundSeen: When the app was last open and connected to each
+  ///     community. A message that was there to read then is not added, and a
+  ///     generic notification the app has taken over from is removed.
   ///   - budget: How long repairing may take once the push's own content is ready.
   public init(
     resolver: BuzzPushNotificationResolver,
     cache: BuzzNotificationCache?,
     center: BuzzGenericRepairCenter?,
     deliverIfAllowed: @escaping (() -> Void) -> Bool,
+    foregroundSeen: @escaping () -> BuzzForegroundSeen = { .never },
     budget: TimeInterval = BuzzGenericNotificationRepair.defaultBudget,
     schedule: @escaping Schedule = BuzzGenericNotificationRepair.wallClock
   ) {
@@ -213,6 +226,7 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
     self.cache = cache
     self.center = center
     self.deliverIfAllowed = deliverIfAllowed
+    self.foregroundSeen = foregroundSeen
     self.budget = budget
     self.schedule = schedule
   }
@@ -302,8 +316,15 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
     }
     schedule(budget) { [self] in queue.async { [self] in finish() } }
     let answered = Set(fetched.eligibleCommunityIDs).subtracting(fetched.failedCommunityIDs)
-    let claimable = BuzzGenericRepairPlan.claimable(placeholders, answered: answered)
-    let candidates = fetched.newestFirst.compactMap { candidate in
+    let configured = Set(fetched.configuredCommunityIDs)
+    let seen = foregroundSeen()
+    let claimable = BuzzGenericRepairPlan.claimable(
+      placeholders, answered: answered, configured: configured, seen: seen)
+    // A message that was there to read when the app was last open and connected is
+    // left to the app: it is not what a generic notification still stands for.
+    let candidates = fetched.newestFirst.filter {
+      !seen.hasSeen(messageCreatedAt: $0.event.createdAt, in: $0.community.id)
+    }.compactMap { candidate in
       BuzzNotificationCacheScope(community: candidate.community).map {
         (candidate: candidate, scope: $0)
       }
@@ -333,7 +354,7 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
       placeholders: placeholders, claim: claim,
       candidateEventIDs: candidates.map(\.candidate.event.id),
       delivered: Set(delivered.map(\.identifier)),
-      configured: Set(fetched.configuredCommunityIDs), answered: answered)
+      configured: configured, answered: answered, seen: seen)
     remove(
       plan.settled + plan.replacements.filter(\.isDelivered).map(\.placeholderIdentifier))
     // The oldest are repaired first whichever way round they are then added.

@@ -1,10 +1,11 @@
 import Foundation
 import Security
 
-/// The stored state a notification is resolved from: the account snapshot in the app
-/// group, the signing keys and organization sessions in the shared keychain group, and
-/// the notification cache. The service extension builds one from its two identifiers;
-/// the app can build the same one from the same two.
+/// The stored state a notification is resolved from: the account snapshot and the
+/// foreground-seen record in the app group, the signing keys and organization sessions
+/// in the shared keychain group, and the notification cache. The service extension
+/// builds one from its two identifiers; the app can build the same one from the same
+/// two.
 public final class BuzzNotificationEnvironment: @unchecked Sendable {
   /// `Info.plist` keys the app and its extensions carry the two identifiers under.
   public static let appGroupInfoKey = "BuzzAppGroupIdentifier"
@@ -17,6 +18,8 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
   /// Nil when the process has nowhere to keep one.
   public let notificationCache: BuzzNotificationCache?
   public let avatarLoader: BuzzNotificationAvatarLoader?
+  /// When the app was last open and connected to each community. The app writes it.
+  public let foregroundSeen: BuzzForegroundSeenStore
   private let loadSnapshot: () -> Data?
   private let loadPrivateKey: (String) -> String?
   private let loadContainerURL: () -> URL?
@@ -39,6 +42,7 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
       }
     }
+    let groupDefaults = appGroupIdentifier.flatMap(UserDefaults.init(suiteName:))
     self.init(
       loadSnapshotData: {
         Self.loadData(
@@ -63,9 +67,8 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
         }),
       cacheRoot: cacheRoot,
       containerURL: containerURL,
-      selectedCommunityID: {
-        BuzzSelectedCommunity.id(in: appGroupIdentifier.flatMap(UserDefaults.init(suiteName:)))
-      })
+      selectedCommunityID: { BuzzSelectedCommunity.id(in: groupDefaults) },
+      foregroundSeenDefaults: groupDefaults)
   }
 
   /// The environment over explicit storage. Tests supply in-memory storage through it.
@@ -76,6 +79,7 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
     cacheRoot: URL?,
     containerURL: @escaping () -> URL?,
     selectedCommunityID: @escaping () -> String?,
+    foregroundSeenDefaults: UserDefaults? = nil,
     now: @escaping () -> Date = Date.init
   ) {
     loadSnapshot = loadSnapshotData
@@ -84,6 +88,7 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
     loadContainerURL = containerURL
     loadSelectedCommunityID = selectedCommunityID
     self.now = now
+    foregroundSeen = BuzzForegroundSeenStore(defaults: foregroundSeenDefaults, now: now)
     let isCurrent: (BuzzNotificationCacheScope) -> Bool = { scope in
       Self.isCurrent(
         scope, communities: Self.communities(in: loadSnapshotData()),
@@ -139,8 +144,9 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
   }
 
   /// A repair pass over `resolver`, pairing through this environment's cache and
-  /// posting to `center` only while no age restriction is in force. Without a center
-  /// the pass resolves a push and repairs nothing.
+  /// posting to `center` only while no age restriction is in force. It leaves to the
+  /// app what the foreground-seen record says the app has shown. Without a center the
+  /// pass resolves a push and repairs nothing.
   public func makeRepair(
     resolver: BuzzPushNotificationResolver, center: BuzzGenericRepairCenter?,
     budget: TimeInterval = BuzzGenericNotificationRepair.defaultBudget,
@@ -153,7 +159,16 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
         BuzzAgeRestrictionSession.handoffIfAllowed(
           containerURL: loadContainerURL(), deliver: deliver)
       },
+      foregroundSeen: foregroundSeen.load,
       budget: budget, schedule: schedule)
+  }
+
+  /// The app's hand-off for a community it is open and connected to: it records the
+  /// moment and removes from `center` the generic notifications that waited on it.
+  public func makeForegroundHandoff(center: BuzzGenericRepairCenter) -> BuzzForegroundHandoff {
+    BuzzForegroundHandoff(
+      store: foregroundSeen, center: center,
+      configuredCommunityIDs: { [self] in communities().map(\.id) })
   }
 
   private static func isCurrent(
