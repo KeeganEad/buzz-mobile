@@ -230,6 +230,41 @@ void _unreadReadinessCases() {
     await _settle();
     expect(latestBatches(), batches);
   });
+  test('a retired read sends no further DM profile batch', () async {
+    // Enough DM participants that their profiles take two batches.
+    final participants = [
+      for (var i = 0; i < 1001; i++) i.toRadixString(16).padLeft(64, '0'),
+    ];
+    final session = _FakeRelaySession(
+      memberships: [_membership(_channelD, 'me')],
+      metadata: [
+        _meta(
+          id: _channelD,
+          name: 'DM',
+          channelType: 'dm',
+          participants: participants,
+        ),
+      ],
+    );
+    final container = _buildContainer(session: session);
+    addTearDown(container.dispose);
+    await container.read(channelsProvider.future);
+    final notifier = container.read(channelsProvider.notifier);
+    await notifier.waitForUnreadCatchUp();
+    int profileBatches() =>
+        session.historyFilters.where((f) => f.kinds.contains(0)).length;
+    expect(profileBatches(), 2);
+
+    final firstBatch = session.profileBatchGate = Completer<void>();
+    final retired = notifier.refresh();
+    await _waitUntil(() => session.profileBatchGate == null);
+    await notifier.refresh();
+    final batches = profileBatches();
+    firstBatch.complete();
+    await retired;
+    await _settle();
+    expect(profileBatches(), batches);
+  });
   test(
     'retired unread completion cannot overwrite destination settlement',
     () async {

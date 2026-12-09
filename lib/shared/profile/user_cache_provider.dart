@@ -215,10 +215,12 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   ///
   /// Unlike [preload], failures propagate to callers whose result requires
   /// profile hydration. Set [refreshCached] for a full revalidation; otherwise
-  /// cached profiles remain reusable within this scope.
+  /// cached profiles remain reusable within this scope. [ensureCurrent] runs
+  /// before each batch and throws to stop a read its caller has given up on.
   Future<Map<String, UserProfile>> resolve(
     List<String> pubkeys, {
     bool refreshCached = false,
+    void Function()? ensureCurrent,
   }) async {
     final requested = pubkeys.map((pubkey) => pubkey.toLowerCase()).toSet();
     _trackVerified(requested);
@@ -228,6 +230,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     final generation = _generation;
     final session = ref.read(relaySessionProvider.notifier);
     for (final batch in _profileQueryBatches(toFetch)) {
+      ensureCurrent?.call();
       if (!_isCurrent(generation)) {
         throw StateError('Profile request belongs to a retired cache');
       }

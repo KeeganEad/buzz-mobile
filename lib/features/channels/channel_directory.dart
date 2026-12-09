@@ -256,7 +256,11 @@ Future<Map<String, String>> _resolveDmDisplayNames(
     fence,
     ref
         .read(userCacheProvider.notifier)
-        .resolve(dmParticipants.toList(), refreshCached: refreshCached),
+        .resolve(
+          dmParticipants.toList(),
+          refreshCached: refreshCached,
+          ensureCurrent: fence.ensureCurrent,
+        ),
   );
   final displayNames = <String, String>{};
   for (final profile in profiles.values) {

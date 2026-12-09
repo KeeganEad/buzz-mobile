@@ -5118,6 +5118,8 @@ class _FakeRelaySession extends RelaySessionNotifier {
   // Holds the next latest-message batch, which a list refresh awaits after it
   // has merged the directory.
   Completer<void>? latestBatchGate;
+  // Holds the next batch of profile reads.
+  Completer<void>? profileBatchGate;
   final List<List<NostrFilter>> queryBatches = [];
   Object? messageBatchError;
   // Fails batches made only of the catch-up's activity gap reads.
@@ -5345,6 +5347,11 @@ class _FakeRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     historyFilters.add(filter);
+    if (filter.kinds.contains(0)) {
+      final gate = profileBatchGate;
+      profileBatchGate = null;
+      await gate?.future;
+    }
     if ((filter.tags['#h']?.length ?? 0) > kMaxExplicitChannelValues) {
       throw Exception('restricted: too many explicit channels');
     }
