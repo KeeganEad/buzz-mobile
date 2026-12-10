@@ -7,8 +7,8 @@ import kotlin.test.assertEquals
  * What the generic notification waits on after each kind of wake and once
  * the app has been open and connected to a community, which messages it has
  * already alerted for, when it alerts for a wake that would otherwise be
- * silent, what a wake is told once the user dismisses it, and when the app
- * stops catching up for a dismissal that covers every community.
+ * silent, what a wake is told once the user dismisses it, and what the
+ * open app takes over when a dismissal covers every community.
  */
 class PendingGenericTest {
     private val waiting = PendingGeneric(firstPostedAtMillis = 1_000, failedCommunityIds = setOf("a", "b"))
@@ -17,6 +17,10 @@ class PendingGenericTest {
     // once the user has dismissed it, which covers every community.
     private val unnamed = waiting.copy(failedCommunityIds = emptySet())
     private val dismissedEverywhere = unnamed.copy(dismissedThroughMillis = 1_000)
+
+    // A notification posted since that dismissal, which can't say what it
+    // waits on either, so the dismissal still covers every community.
+    private val postedSince = dismissedEverywhere.copy(firstPostedAtMillis = 3_000)
 
     private class Failure(
         val why: String,
@@ -225,6 +229,13 @@ class PendingGenericTest {
                 dismissedEverywhere,
                 "a",
                 dismissedEverywhere,
+                false,
+            ),
+            Seen(
+                "and so is one with a notification posted since, which is now handed over",
+                postedSince,
+                "a",
+                dismissedEverywhere,
                 true,
             ),
             Seen(
@@ -237,10 +248,10 @@ class PendingGenericTest {
         )
         for (row in rows) {
             assertEquals(row.expected, row.current.afterSeenInForeground(row.communityId), row.why)
-            // Asked before the limit, with no notification showing.
+            // Asked beforehand, with no notification showing.
             assertEquals(
                 row.handsOver,
-                PendingGeneric.handsOverIn(row.current, row.communityId, showing = false, nowMillis = NOW),
+                PendingGeneric.handsOverIn(row.current, row.communityId, showing = false),
                 row.why,
             )
         }
@@ -250,72 +261,64 @@ class PendingGenericTest {
         val why: String,
         val record: PendingGeneric?,
         val showing: Boolean,
-        val ageMillis: Long,
         val expected: Boolean,
     )
 
     @Test
-    fun theAppStopsCatchingUpForAnOldDismissalThatCoversEveryCommunityAndWakesAreStillToldOfIt() {
-        val limit = PendingGeneric.DISMISSAL_CATCH_UP_MILLIS
-        assertEquals(75 * 60 * 1000L, limit, "the wake's hour and the 15 minutes a message's time may be off")
-        // A notification posted since the dismissal, which can't say what
-        // it waits on either, so the dismissal still covers every community.
-        val postedSince = PendingGeneric(3_000, emptySet(), dismissedThroughMillis = 1_000)
+    fun theAppTakesOverOnceFromANotificationPostedSinceADismissalThatCoversEveryCommunity() {
         val rows = listOf(
+            HandOver("the dismissed notification leaves nothing to take over", dismissedEverywhere, false, false),
+            HandOver("the record answers, whatever is showing", dismissedEverywhere, true, false),
+            HandOver("a notification posted since is taken over", postedSince, true, true),
+            HandOver("also once a tap has removed it", postedSince, false, true),
+            HandOver("once only: the app's report ends it", postedSince.afterSeenInForeground("b"), false, false),
+            HandOver("the user dismissing it ends it too", postedSince.afterDismissal(3_000), false, false),
             HandOver(
-                "up to the limit the app catches up, with nothing showing",
-                dismissedEverywhere,
+                "and so does a dismissal of it that arrives after the app's report",
+                postedSince.afterSeenInForeground("b")?.afterDismissal(3_000),
                 false,
-                limit,
-                true,
-            ),
-            HandOver("after it the app has nothing to take over", dismissedEverywhere, false, limit + 1, false),
-            HandOver(
-                "unless a notification is showing, which the app's report removes",
-                postedSince,
-                true,
-                limit + 1,
-                true,
-            ),
-            HandOver(
-                "once that one is gone the limit holds, counted from the dismissed one and not from the newer",
-                postedSince,
-                false,
-                limit + 1,
                 false,
             ),
-            HandOver("a clock set back reads as within the limit", dismissedEverywhere, false, -limit - 1, true),
             HandOver(
-                "a dismissal that names its communities has no limit",
+                "a notification posted on a clock set back since the dismissal is taken over",
+                PendingGeneric.afterNewPost(dismissedEverywhere, null, 500),
+                false,
+                true,
+            ),
+            HandOver(
+                "a dismissal that names its communities is taken over in each",
                 waiting.copy(dismissedThroughMillis = 1_000),
                 false,
-                limit + 1,
                 true,
             ),
-            HandOver("nor has a notification the user did not dismiss", unnamed, false, limit + 1, true),
-            HandOver(
-                "with no record, a notification kept for a lost message is taken over",
-                null,
-                true,
-                limit + 1,
-                true,
-            ),
-            HandOver("with no record and nothing showing there is nothing to take over", null, false, 0, false),
+            HandOver("so is a notification the user did not dismiss", unnamed, false, true),
+            HandOver("with no record, a notification kept for a lost message is taken over", null, true, true),
+            HandOver("with no record and nothing showing there is nothing to take over", null, false, false),
         )
         for (row in rows) {
-            // The age is counted from the first post of the notification
-            // the user dismissed.
-            assertEquals(
-                row.expected,
-                PendingGeneric.handsOverIn(row.record, "a", row.showing, nowMillis = 1_000 + row.ageMillis),
-                row.why,
-            )
+            assertEquals(row.expected, PendingGeneric.handsOverIn(row.record, "a", row.showing), row.why)
         }
 
-        // Only that answer changes with age. The record has no other use
-        // of the clock: a notification posted long after the limit keeps
-        // the dismissal, and a wake is told of it as before.
-        val late = 1_000 + 10 * limit
+        // What ends the app's part leaves the dismissal as it was, or moves
+        // it on, and a wake is told of it.
+        assertEquals(dismissedEverywhere, postedSince.afterSeenInForeground("b"))
+        assertEquals(
+            PendingGeneric(3_000, emptySet(), dismissedThroughMillis = 3_000),
+            postedSince.afterDismissal(3_000),
+        )
+        assertEquals(
+            PendingGeneric(1_000, emptySet(), dismissedThroughMillis = 3_000),
+            postedSince.afterSeenInForeground("b")?.afterDismissal(3_000),
+        )
+
+        // A notification posted on a clock set back is given the first time
+        // after the dismissal. One posted years later keeps the dismissal
+        // like any other, and a wake is still told of it.
+        assertEquals(
+            PendingGeneric(1_001, emptySet(), dismissedThroughMillis = 1_000),
+            PendingGeneric.afterNewPost(dismissedEverywhere, null, 500),
+        )
+        val late = 1_000 + 3 * 365 * 24 * 60 * 60 * 1000L
         val postedLate = PendingGeneric.afterNewPost(dismissedEverywhere, null, late)
         assertEquals(PendingGeneric(late, emptySet(), dismissedThroughMillis = 1_000), postedLate)
         assertEquals(

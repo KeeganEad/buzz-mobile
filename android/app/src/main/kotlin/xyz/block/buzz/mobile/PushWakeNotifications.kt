@@ -423,10 +423,12 @@ internal class WakeNotifier(
      *
      * A dismissal that covers every community is not ended by
      * [seenInForeground], so the app would be told yes on every connection
-     * until a wake ended it. Once the dismissed notification is old enough
-     * the answer is yes only while a generic notification is showing,
-     * which [seenInForeground] removes. The dismissal is kept, and wakes go
-     * on being told of it (see [PendingGeneric.handsOverIn]).
+     * until a wake ended it. The answer for one is yes only when a generic
+     * notification has been posted since, which the record says and
+     * [seenInForeground] settles, so the app takes over from that
+     * notification once, though a tap has already removed it. The
+     * dismissal is kept, and wakes go on being told of it (see
+     * [PendingGeneric.handsOverIn]).
      */
     fun handsOverIn(communityId: String): Boolean =
         pending.handsOverIn(communityId, showing = activeGeneric() != null)
@@ -441,7 +443,9 @@ internal class WakeNotifier(
      *
      * The record goes with the notification, except for a dismissal that
      * covers every community: this is one community, so the dismissal still
-     * holds for the others (see [PendingGeneric.afterSeenInForeground]).
+     * holds for the others. The record then says that the notification
+     * posted since that dismissal has been handed over (see
+     * [PendingGeneric.afterSeenInForeground]).
      */
     fun seenInForeground(communityId: String): Boolean {
         val record = pending.recordSeenInForeground(communityId)

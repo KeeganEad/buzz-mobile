@@ -29,8 +29,8 @@ import kotlin.test.fail
  * second alert, a wake that posts only those and still can't read a
  * community posts it again to alert, and one the user dismissed tells later
  * wakes which messages it stood for, in every community when it could not
- * say which and however old it is, while the app stops catching up for
- * that dismissal once it is old.
+ * say which and however old it is, while the app takes over only from a
+ * card posted since that dismissal, once, even when a tap has removed it.
  */
 @RunWith(AndroidJUnit4::class)
 class WakeNotifierGenericTest {
@@ -295,10 +295,13 @@ class WakeNotifierGenericTest {
         dismissGeneric()
         assertEquals(dismissedThrough(7_000), notifier.dismissedWakeArguments())
 
-        // The app is opened and connects to one community. That is not every
-        // community, so the next wake is still told of the dismissal. So is
-        // the wake after one that can't say which communities it missed.
-        assertTrue(notifier.handsOverIn(FIRST))
+        // The app is opened and connects to one community. It has nothing
+        // to take over: no card is showing, and a wake withholds what was
+        // dismissed. A report made all the same, as by an app that asked
+        // before the dismissal, is for one community and not every one, so
+        // the next wake is still told of the dismissal. So is the wake
+        // after one that can't say which communities it missed.
+        assertFalse(notifier.handsOverIn(FIRST))
         assertFalse(notifier.seenInForeground(FIRST))
         assertEquals(dismissedThrough(7_000), notifier.dismissedWakeArguments())
         assertTrue(notifier.cancelGeneric(null))
@@ -320,50 +323,63 @@ class WakeNotifierGenericTest {
 
         // A dismissal that covers every community waits for a wake however
         // long that takes, and with notifications turned off none is
-        // handled. The app does not catch up for it for ever: once the
-        // dismissed card is old enough the app has nothing to take over.
-        // The record is kept, and a wake is still told of the dismissal.
+        // handled. The app has nothing to take over for it meanwhile, at
+        // once or long after, so it does not read the relay on each
+        // connection. The record is kept, and a wake is still told of the
+        // dismissal.
         clock = 8_000
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
-        dismissGeneric()
-        val old = 8_000 + PendingGeneric.DISMISSAL_CATCH_UP_MILLIS + 1
-        clock = old - 1
         assertTrue(notifier.handsOverIn(FIRST))
-        clock = old
+        dismissGeneric()
+        assertFalse(notifier.handsOverIn(FIRST))
+        val later = 8_000 + 90 * 24 * 60 * 60 * 1000L
+        clock = later
         assertFalse(notifier.handsOverIn(FIRST))
         assertEquals(PendingGeneric(8_000, emptySet(), dismissedThroughMillis = 8_000), pending.read())
         assertEquals(dismissedThrough(8_000), notifier.dismissedWakeArguments())
 
         // A card posted after that, by a wake that can't say what it
-        // missed, names no community either. The app takes over from it
-        // once: its report removes the card and leaves the dismissal, and
-        // then there is nothing to take over again.
+        // missed, names no community either. The user opens the app by
+        // tapping it, which removes it before the app can ask. The app
+        // still takes over from it, once, and the dismissal stays.
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
-        assertEquals(PendingGeneric(old, emptySet(), dismissedThroughMillis = 8_000), pending.read())
+        assertEquals(PendingGeneric(later, emptySet(), dismissedThroughMillis = 8_000), pending.read())
+        clearGeneric()
+        awaitGeneric(Generic.NONE)
+        assertTrue(notifier.handsOverIn(FIRST))
+        assertFalse(notifier.seenInForeground(FIRST))
+        assertFalse(notifier.handsOverIn(FIRST))
+        assertEquals(PendingGeneric(8_000, emptySet(), dismissedThroughMillis = 8_000), pending.read())
+        assertEquals(dismissedThrough(8_000), notifier.dismissedWakeArguments())
+
+        // The next such card is still showing when the app is opened some
+        // other way. The app's report removes it, and again there is
+        // nothing to take over a second time.
+        clock = later + 1_000
+        notifier.postGeneric()
+        awaitGeneric(Generic.SHOWING)
         assertTrue(notifier.handsOverIn(FIRST))
         assertFalse(notifier.seenInForeground(FIRST))
         awaitGeneric(Generic.NONE)
         assertFalse(notifier.handsOverIn(FIRST))
         assertEquals(dismissedThrough(8_000), notifier.dismissedWakeArguments())
 
-        // A wake that reads every community forgets it.
-        assertFalse(notifier.cancelGeneric())
-        assertNull(pending.read())
-
-        // A card the user dismisses only once it is that old is still
-        // dismissed: the app does not catch up for it, and the next wake is
-        // told, so the messages it stood for are not posted.
-        val posted = old + 1_000
+        // One the user dismisses, long after it was posted, is not taken
+        // over. The dismissal moves on to it, so the next wake is told, and
+        // the messages it stood for are not posted.
+        val posted = later + 2_000
         clock = posted
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
-        clock = posted + PendingGeneric.DISMISSAL_CATCH_UP_MILLIS + 1
+        clock = posted + 90 * 24 * 60 * 60 * 1000L
         assertTrue(notifier.handsOverIn(FIRST))
         dismissGeneric()
         assertFalse(notifier.handsOverIn(FIRST))
         assertEquals(dismissedThrough(posted), notifier.dismissedWakeArguments())
+
+        // A wake that reads every community forgets it.
         assertFalse(notifier.cancelGeneric())
         assertNull(pending.read())
     }
