@@ -47,6 +47,9 @@ const pushWakeMaxMessagePages = 5;
 /// How long the relay keeps a wake deliverable after its message was sent
 /// (`EVENT_USEFUL_SECS` in the relay's push runtime). No wake is caused by an
 /// older message.
+///
+/// Android's `PendingGeneric.DISMISSAL_LIFETIME_MILLIS` is this plus
+/// `shownMessageReorderWindow`, and changes with them.
 const pushWakeDeliveryWindow = Duration(hours: 1);
 
 /// How a notification is categorized, which is the Android channel the user

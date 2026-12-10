@@ -7,7 +7,8 @@ import kotlin.test.assertEquals
  * What the generic notification waits on after each kind of wake and once
  * the app has been open and connected to a community, which messages it has
  * already alerted for, when it alerts for a wake that would otherwise be
- * silent, and what a wake is told once the user dismisses it.
+ * silent, what a wake is told once the user dismisses it, and when a
+ * dismissal that covers every community is too old to keep.
  */
 class PendingGenericTest {
     private val waiting = PendingGeneric(firstPostedAtMillis = 1_000, failedCommunityIds = setOf("a", "b"))
@@ -237,6 +238,51 @@ class PendingGenericTest {
         for (row in rows) {
             assertEquals(row.expected, row.current.afterSeenInForeground(row.communityId), row.why)
             assertEquals(row.handsOver, row.current.handsOverIn(row.communityId), row.why)
+        }
+    }
+
+    private class Age(
+        val why: String,
+        val current: PendingGeneric,
+        val ageMillis: Long,
+        val expected: PendingGeneric?,
+    )
+
+    @Test
+    fun aDismissalThatCoversEveryCommunityIsForgottenWithAge() {
+        val limit = PendingGeneric.DISMISSAL_LIFETIME_MILLIS
+        assertEquals(75 * 60 * 1000L, limit, "the wake's hour and the 15 minutes a message's time may be off")
+        // A notification posted since the dismissal, which can't say what
+        // it waits on either, so the dismissal still covers every community.
+        val postedSince = PendingGeneric(3_000, emptySet(), dismissedThroughMillis = 1_000)
+        val rows = listOf(
+            Age("it is kept up to the limit", dismissedEverywhere, limit, dismissedEverywhere),
+            Age(
+                "and forgotten after it, with the record of the notification it was for",
+                dismissedEverywhere,
+                limit + 1,
+                null,
+            ),
+            Age("a clock set back forgets nothing", dismissedEverywhere, -limit - 1, dismissedEverywhere),
+            Age("a notification posted since is kept up to the limit too", postedSince, limit, postedSince),
+            Age(
+                "and keeps its record after it, without the dismissal",
+                postedSince,
+                limit + 1,
+                PendingGeneric(3_000, emptySet()),
+            ),
+            Age(
+                "a dismissal that names its communities has no limit",
+                waiting.copy(dismissedThroughMillis = 1_000),
+                limit + 1,
+                waiting.copy(dismissedThroughMillis = 1_000),
+            ),
+            Age("nor has a notification the user did not dismiss", unnamed, limit + 1, unnamed),
+        )
+        for (row in rows) {
+            // The age is counted from the first post of the notification
+            // the user dismissed.
+            assertEquals(row.expected, row.current.unexpired(nowMillis = 1_000 + row.ageMillis), row.why)
         }
     }
 

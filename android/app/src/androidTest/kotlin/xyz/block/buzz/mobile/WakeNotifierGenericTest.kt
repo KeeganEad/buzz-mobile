@@ -1,6 +1,7 @@
 package xyz.block.buzz.mobile
 
 import android.Manifest
+import android.app.Notification
 import android.os.Build
 import android.os.SystemClock
 import android.service.notification.StatusBarNotification
@@ -14,6 +15,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -27,7 +29,7 @@ import kotlin.test.fail
  * second alert, a wake that posts only those and still can't read a
  * community posts it again to alert, and one the user dismissed tells later
  * wakes which messages it stood for, in every community when it could not
- * say which.
+ * say which, until that dismissal ends with age.
  */
 @RunWith(AndroidJUnit4::class)
 class WakeNotifierGenericTest {
@@ -175,11 +177,17 @@ class WakeNotifierGenericTest {
         )
         paceUpdate()
         notifier.postGeneric(failedCommunityIds = setOf(SECOND))
-        awaitRepost(alertedCard, Generic.SHOWING)
+        // The first post alerted too, so the card that was showing would
+        // pass these checks. They are made on the re-post itself: without
+        // one the wait fails, and one that is silent, or that alerts only
+        // the first time, fails a check.
+        val again = awaitRepost(alertedCard, Generic.SHOWING)
+        assertNotEquals(alertedCard!!.postTime, again.postTime)
         assertEquals(
             NotificationCompat.GROUP_ALERT_ALL,
-            NotificationCompat.getGroupAlertBehavior(activeGeneric()!!.notification),
+            NotificationCompat.getGroupAlertBehavior(again.notification),
         )
+        assertEquals(0, again.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE)
         assertEquals(PendingGeneric(firstPost, setOf(SECOND)), pending.read())
 
         // Once a wake has read the community the card is gone, and a message
@@ -251,8 +259,10 @@ class WakeNotifierGenericTest {
         assertEquals(PendingGeneric(5_000, setOf(FIRST, SECOND), dismissedThroughMillis = 5_000), pending.read())
         assertEquals(dismissedThrough(5_000, FIRST, SECOND), notifier.dismissedWakeArguments())
 
-        // A wake that reads the first community and not the second posts no
-        // card, and the record goes on waiting on the second.
+        // A wake that alerts for a message in the first community and can't
+        // read the second leaves the record waiting on the second. It posts
+        // no card, having alerted. One that alerted for nothing would post
+        // the card again, as above.
         assertTrue(notifier.cancelGeneric(setOf(SECOND)))
         drain()
         assertEquals(Generic.NONE, generic())
@@ -293,8 +303,9 @@ class WakeNotifierGenericTest {
         assertTrue(notifier.cancelGeneric(null))
         assertEquals(dismissedThrough(7_000), notifier.dismissedWakeArguments())
 
-        // A wake that reads the first community and not the second leaves
-        // the dismissal covering the second, and posts no card.
+        // A wake that alerts for a message in the first community and can't
+        // read the second leaves the dismissal covering the second. Having
+        // alerted, it posts no card.
         assertTrue(notifier.cancelGeneric(setOf(SECOND)))
         drain()
         assertEquals(Generic.NONE, generic())
@@ -305,6 +316,23 @@ class WakeNotifierGenericTest {
         assertFalse(notifier.cancelGeneric())
         assertNull(pending.read())
         assertFalse(notifier.handsOverIn(SECOND))
+
+        // A dismissal that covers every community does not wait for a wake
+        // for ever: with notifications turned off none is handled. It is
+        // kept while a wake still reads that far back in a community it
+        // has shown nothing from. After that the app has nothing to take
+        // over and a wake is told of no dismissal.
+        clock = 8_000
+        notifier.postGeneric()
+        awaitGeneric(Generic.SHOWING)
+        dismissGeneric()
+        clock = 8_000 + PendingGeneric.DISMISSAL_LIFETIME_MILLIS
+        assertTrue(notifier.handsOverIn(FIRST))
+        assertEquals(dismissedThrough(8_000), notifier.dismissedWakeArguments())
+        clock += 1
+        assertFalse(notifier.handsOverIn(FIRST))
+        assertEquals(emptyMap(), notifier.dismissedWakeArguments())
+        assertNull(pending.read())
     }
 
     private enum class Generic { NONE, SHOWING, LOST }
@@ -374,13 +402,16 @@ class WakeNotifierGenericTest {
         return activeGeneric()
     }
 
-    // Waits for a new post of the card, so the state read is the re-post's
-    // and not the record it replaced.
-    private fun awaitRepost(previous: StatusBarNotification?, expected: Generic) {
+    // Waits for a new post of the card and returns it, so the state read is
+    // the re-post's and not the record it replaced.
+    private fun awaitRepost(previous: StatusBarNotification?, expected: Generic): StatusBarNotification {
+        var reposted: StatusBarNotification? = null
         await("a re-post of the generic") {
-            activeGeneric()?.let { it.postTime != previous?.postTime } == true
+            reposted = activeGeneric()?.takeIf { it.postTime != previous?.postTime }
+            reposted != null
         }
         assertEquals(expected, generic())
+        return reposted!!
     }
 
     // Android silently drops an update to a showing card while the app
