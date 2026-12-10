@@ -1,6 +1,35 @@
 import Foundation
 import Security
 
+/// What reading a community's signing key found. A missing key and one that can't be
+/// read yet both leave the community unasked, but only the second is expected to pass
+/// without the app doing anything.
+public enum BuzzSigningKeyRead: Equatable, Sendable {
+  case key(String)
+  /// No usable key is stored. The community can't be asked until the app stores one.
+  case missing
+  /// The key could not be read for now, as while the keychain is locked between a
+  /// restart and the first unlock.
+  case unavailable
+
+  var key: String? {
+    if case .key(let key) = self { return key }
+    return nil
+  }
+
+  /// The read for what `SecItemCopyMatching` answered. Only an answer that says the
+  /// item is not there counts as missing; any other failure may pass.
+  static func keychain(status: OSStatus, data: Data?) -> BuzzSigningKeyRead {
+    switch status {
+    case errSecSuccess:
+      return data.flatMap { String(data: $0, encoding: .utf8) }.map(BuzzSigningKeyRead.key)
+        ?? .missing
+    case errSecItemNotFound: return .missing
+    default: return .unavailable
+    }
+  }
+}
+
 /// The stored state a notification is resolved from: the account snapshot and the
 /// foreground-seen record in the app group, the signing keys and organization sessions
 /// in the shared keychain group, and the notification cache. The service extension
@@ -21,6 +50,7 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
   /// When the app was last open and connected to each community. The app writes it.
   public let foregroundSeen: BuzzForegroundSeenStore
   private let loadSnapshot: () -> Data?
+  private let readPrivateKey: (String) -> BuzzSigningKeyRead
   private let loadPrivateKey: (String) -> String?
   private let loadContainerURL: () -> URL?
   private let loadSelectedCommunityID: () -> String?
@@ -49,10 +79,10 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
           fileName: BuzzPushPresentationCacheStore.fileName, containerURL: containerURL(),
           maximumBytes: BuzzPushPresentationCacheStore.maximumSnapshotBytes)
       },
-      loadPrivateKey: { communityID in
-        Self.loadKeychainData(
-          service: Self.signingKeyService, account: communityID, accessGroup: keychainAccessGroup
-        ).flatMap { String(data: $0, encoding: .utf8) }
+      readPrivateKey: { communityID in
+        let item = Self.copyKeychainItem(
+          service: Self.signingKeyService, account: communityID, accessGroup: keychainAccessGroup)
+        return .keychain(status: item.status, data: item.data)
       },
       assertionIssuer: BuzzRelayAssertionIssuer(
         session: URLSession(configuration: .ephemeral),
@@ -74,7 +104,7 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
   /// The environment over explicit storage. Tests supply in-memory storage through it.
   init(
     loadSnapshotData: @escaping () -> Data?,
-    loadPrivateKey: @escaping (String) -> String?,
+    readPrivateKey: @escaping (String) -> BuzzSigningKeyRead,
     assertionIssuer: BuzzRelayAssertionIssuer?,
     cacheRoot: URL?,
     containerURL: @escaping () -> URL?,
@@ -83,6 +113,8 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
     now: @escaping () -> Date = Date.init
   ) {
     loadSnapshot = loadSnapshotData
+    self.readPrivateKey = readPrivateKey
+    let loadPrivateKey: (String) -> String? = { readPrivateKey($0).key }
     self.loadPrivateKey = loadPrivateKey
     self.assertionIssuer = assertionIssuer
     loadContainerURL = containerURL
@@ -136,7 +168,7 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
     BuzzPushNotificationResolver(
       session: session,
       loadCommunitiesData: loadSnapshot,
-      loadPrivateKey: loadPrivateKey,
+      readPrivateKey: readPrivateKey,
       notificationCache: notificationCache,
       avatarLoader: avatarLoader,
       assertionIssuer: assertionIssuer,
@@ -198,6 +230,14 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
   private static func loadKeychainData(
     service: String, account: String, accessGroup: String?
   ) -> Data? {
+    copyKeychainItem(service: service, account: account, accessGroup: accessGroup).data
+  }
+
+  /// One keychain item's data, with the status the keychain answered. Data is
+  /// returned only with `errSecSuccess`.
+  private static func copyKeychainItem(
+    service: String, account: String, accessGroup: String?
+  ) -> (status: OSStatus, data: Data?) {
     var query: [String: Any] = [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: service,
@@ -209,8 +249,8 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
       query[kSecAttrAccessGroup as String] = accessGroup
     }
     var item: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-    return item as? Data
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    return (status, status == errSecSuccess ? item as? Data : nil)
   }
 
   private static func loadData(fileName: String, containerURL: URL?, maximumBytes: Int) -> Data? {

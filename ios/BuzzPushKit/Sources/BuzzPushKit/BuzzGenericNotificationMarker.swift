@@ -26,7 +26,8 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
   /// When the push reached the extension, in whole seconds.
   public let receivedAt: Date
   /// The communities that gave no usable answer. Empty unless the reason is
-  /// `relayFailed`; use `isWaiting(on:)` to ask what the notification waits for.
+  /// `relayFailed`; use `mayStandFor(messageIn:)` and `isWaiting(on:)` to ask what the
+  /// notification may be replaced from and what it waits for.
   public let waitingOn: [String]
 
   init(reason: Reason, receivedAt: Date, waitingOn: [String] = []) {
@@ -56,14 +57,23 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
     }
   }
 
-  /// Whether the message behind this notification may still be unseen in `communityID`.
-  /// When the extension never learned which communities failed, that is every community.
-  public func isWaiting(on communityID: String) -> Bool {
+  /// Whether a message in `communityID` may be the one this notification was sent
+  /// for, so a repair may replace the notification with it. When the extension never
+  /// learned which communities failed, that is every community. It is every community
+  /// too when all of them answered with nothing new: a relay that had not caught up
+  /// yet answers without the message, and offers it to a later pass.
+  public func mayStandFor(messageIn communityID: String) -> Bool {
     switch reason {
-    case .expired, .notQueried: return true
+    case .expired, .notQueried, .nothingNew: return true
     case .relayFailed: return waitingOn.contains(communityID)
-    case .nothingNew: return false
     }
+  }
+
+  /// Whether the notification must stay until `communityID` has answered. One
+  /// delivered after every community answered waits on none: the first pass that
+  /// reaches a relay either finds it a message or removes it.
+  public func isWaiting(on communityID: String) -> Bool {
+    reason != .nothingNew && mayStandFor(messageIn: communityID)
   }
 
   /// Property-list values only, as notification `userInfo` requires.

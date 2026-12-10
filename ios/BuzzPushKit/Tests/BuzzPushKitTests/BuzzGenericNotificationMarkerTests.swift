@@ -16,24 +16,35 @@ private func delivered(_ userInfo: [AnyHashable: Any]) throws -> [AnyHashable: A
 }
 
 @Test func `Marker survives delivery for every reason and says what it waits on`() throws {
-  // (marker, waits on community-a, waits on community-b)
-  let cases: [(BuzzGenericNotificationMarker, Bool, Bool)] = [
-    (.expired(receivedAt: receivedAt), true, true),
-    (BuzzGenericNotificationMarker(reason: .notQueried, receivedAt: receivedAt), true, true),
+  // (marker, waits on community-a, waits on community-b, may stand for a message in
+  // community-a, may stand for one in community-b)
+  let cases: [(BuzzGenericNotificationMarker, Bool, Bool, Bool, Bool)] = [
+    (.expired(receivedAt: receivedAt), true, true, true, true),
+    (
+      BuzzGenericNotificationMarker(reason: .notQueried, receivedAt: receivedAt),
+      true, true, true, true
+    ),
     (
       BuzzGenericNotificationMarker(
         reason: .relayFailed, receivedAt: receivedAt, waitingOn: ["community-a"]),
-      true, false
+      true, false, true, false
     ),
-    (BuzzGenericNotificationMarker(reason: .nothingNew, receivedAt: receivedAt), false, false),
+    // Every community answered, so it waits on none, but one that was behind may
+    // still turn up its message.
+    (
+      BuzzGenericNotificationMarker(reason: .nothingNew, receivedAt: receivedAt),
+      false, false, true, true
+    ),
   ]
   #expect(Set(cases.map(\.0.reason)) == Set(BuzzGenericNotificationMarker.Reason.allCases))
-  for (marker, waitsOnA, waitsOnB) in cases {
+  for (marker, waitsOnA, waitsOnB, mayBeInA, mayBeInB) in cases {
     let userInfo = try delivered(BuzzGenericNotificationMarker.setting(marker, in: apsOnly))
     let decoded = BuzzGenericNotificationMarker.decodeIfPresent(from: userInfo)
     #expect(decoded == marker, "\(marker.reason)")
     #expect(decoded?.isWaiting(on: "community-a") == waitsOnA, "\(marker.reason)")
     #expect(decoded?.isWaiting(on: "community-b") == waitsOnB, "\(marker.reason)")
+    #expect(decoded?.mayStandFor(messageIn: "community-a") == mayBeInA, "\(marker.reason)")
+    #expect(decoded?.mayStandFor(messageIn: "community-b") == mayBeInB, "\(marker.reason)")
     #expect(userInfo["aps"] != nil)
   }
 

@@ -106,14 +106,15 @@ struct BuzzGenericRepairPlan: Equatable {
     }
   }
 
-  /// The placeholders a pass may find a message for: those waiting on a community
-  /// that answered this time, unless the app has taken over from them since.
+  /// The placeholders a pass may find a message for: those that may stand for a
+  /// message in a community that answered this time, unless the app has taken over
+  /// from them since. `configured` are the communities in the account snapshot.
   static func claimable(
     _ placeholders: [BuzzNotificationRepairPlaceholder], answered: Set<String>,
     configured: Set<String>, seen: BuzzForegroundSeen
   ) -> [BuzzNotificationRepairPlaceholder] {
     placeholders.filter { placeholder in
-      answered.contains(where: placeholder.marker.isWaiting(on:))
+      answered.contains(where: placeholder.marker.mayStandFor(messageIn:))
         && !seen.covers(placeholder.marker, configured: configured)
     }
   }
@@ -121,21 +122,24 @@ struct BuzzGenericRepairPlan: Equatable {
   /// Decides each of `placeholders` from what the pass learned.
   ///
   /// - `claim` is the cache's answer for the claimable ones.
-  /// - `configured` are the communities in the account snapshot, and `answered`
-  ///   those whose relay replied to this pass.
+  /// - `answered` are the communities whose relay replied to this pass.
+  /// - `unanswered` are those that did not and still may: a relay that failed, and a
+  ///   community whose key could not be read for now.
   /// - `seen` says when the app was last open and connected to each community.
   ///
-  /// A placeholder is settled once every configured community it waits on has
-  /// answered, or has been open in the app since the placeholder arrived, and none
-  /// offered it a message. A community that has been removed is no longer waited on.
-  /// A pass that reached no relay learned nothing and changes nothing.
+  /// A placeholder is settled once no unanswered community it waits on is left,
+  /// other than those open in the app since the placeholder arrived, and none
+  /// offered it a message. A community in neither set is not waited on: it has been
+  /// removed, or has no account, stored key or policy, so no pass can ask it until
+  /// the app sets it up again. A pass that reached no relay learned nothing and
+  /// changes nothing.
   init(
     placeholders: [BuzzNotificationRepairPlaceholder],
     claim: BuzzNotificationRepairClaim,
     candidateEventIDs: [String],
     delivered: Set<String>,
-    configured: Set<String>,
     answered: Set<String>,
+    unanswered: Set<String>,
     seen: BuzzForegroundSeen
   ) {
     guard !answered.isEmpty else { return }
@@ -151,8 +155,8 @@ struct BuzzGenericRepairPlan: Equatable {
             placeholderIdentifier: placeholder.identifier, candidate: candidate,
             identifier: identifier, isDelivered: delivered.contains(identifier)))
       } else if !claim.undecided.contains(placeholder.identifier),
-        configured.filter(placeholder.marker.isWaiting(on:)).allSatisfy({
-          answered.contains($0) || seen.hasSeen($0, since: placeholder.marker.receivedAt)
+        unanswered.filter(placeholder.marker.isWaiting(on:)).allSatisfy({
+          seen.hasSeen($0, since: placeholder.marker.receivedAt)
         })
       {
         settled.append(placeholder.identifier)
@@ -317,6 +321,9 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
     schedule(budget) { [self] in queue.async { [self] in finish() } }
     let answered = Set(fetched.eligibleCommunityIDs).subtracting(fetched.failedCommunityIDs)
     let configured = Set(fetched.configuredCommunityIDs)
+    // The rest of the snapshot has no account, stored key or policy. No pass can ask
+    // those, so nothing waits on them.
+    let unanswered = Set(fetched.failedCommunityIDs).union(fetched.deferredCommunityIDs)
     let seen = foregroundSeen()
     let claimable = BuzzGenericRepairPlan.claimable(
       placeholders, answered: answered, configured: configured, seen: seen)
@@ -354,7 +361,7 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
       placeholders: placeholders, claim: claim,
       candidateEventIDs: candidates.map(\.candidate.event.id),
       delivered: Set(delivered.map(\.identifier)),
-      configured: configured, answered: answered, seen: seen)
+      answered: answered, unanswered: unanswered, seen: seen)
     remove(
       plan.settled + plan.replacements.filter(\.isDelivered).map(\.placeholderIdentifier))
     // The oldest are repaired first whichever way round they are then added.

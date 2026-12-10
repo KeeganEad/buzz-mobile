@@ -419,7 +419,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// order. A push carries no event reference, so a generic notification can't be
   /// matched to its own message; a message qualifies when it:
   ///
-  /// - comes from a community the placeholder waits on,
+  /// - comes from a community the placeholder may stand for a message in,
   /// - was created within ``repairWindow(receivedAt:)`` of the placeholder,
   /// - has not been shown or paired with another placeholder, and
   /// - is newer than anything retention has dropped, so it is known not to have been.
@@ -504,14 +504,14 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           let match = oldestFirst.first(where: { candidate in
             let event = candidate.element.event
             guard window.contains(event.createdAt), !taken.contains(event.id),
-              placeholder.marker.isWaiting(on: candidate.element.scope.communityID),
+              placeholder.marker.mayStandFor(messageIn: candidate.element.scope.communityID),
               let ledger = ledger(candidate.element.scope)
             else { return false }
             return event.createdAt > ledger.forgottenThrough ?? .min
               && !ledger.presented.contains { $0.id == event.id }
           })
         else {
-          if unreadable.contains(where: placeholder.marker.isWaiting(on:)) {
+          if unreadable.contains(where: placeholder.marker.mayStandFor(messageIn:)) {
             undecided.insert(placeholder.identifier)
           }
           continue

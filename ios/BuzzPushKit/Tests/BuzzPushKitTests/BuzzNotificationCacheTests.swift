@@ -351,7 +351,7 @@ struct BuzzNotificationCacheTests {
       ("created a minute after", 60, .relayFailed, ["community"], true),
       ("created a second later still", 61, .relayFailed, ["community"], false),
       ("another relay failed", -10, .relayFailed, ["elsewhere"], false),
-      ("every relay answered", -10, .nothingNew, [], false),
+      ("every relay answered, so one may have been behind", -10, .nothingNew, [], true),
       ("the outcome was never known", -10, .expired, [], true),
       ("no relay was queried", -10, .notQueried, [], true),
     ]
@@ -470,6 +470,11 @@ struct BuzzNotificationCacheTests {
     let q = placeholder("q", at: Self.start + 60)
     let later = message("later", at: Self.start + 30)
     #expect(try repairs(cache, [q], [(later, scope)]) == ["q?"])
+    // That holds for a placeholder that waits on no community too: the store may
+    // say the message a relay was late with has been shown.
+    try Data("{broken".utf8).write(to: file)
+    let behind = placeholder("behind", at: Self.start + 60, reason: .nothingNew, waitingOn: [])
+    #expect(try repairs(cache, [behind], [(later, scope)]) == ["behind?"])
     try saved.write(to: file)
 
     // A pairing that can't be recorded isn't made.

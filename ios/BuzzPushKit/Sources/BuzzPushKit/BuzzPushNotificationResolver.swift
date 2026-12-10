@@ -96,6 +96,10 @@ struct BuzzPushCandidates {
   let configuredCommunityIDs: [String]
   /// Queried communities that gave no usable answer.
   let failedCommunityIDs: [String]
+  /// Communities that were not queried only because their key could not be read for
+  /// now. They have an account and a policy, so they are asked once it can be. A
+  /// community without an account, a stored key or a policy is in neither list.
+  let deferredCommunityIDs: [String]
   let newestFirst: [BuzzPushCandidate]
 
   var eligibleCommunityIDs: [String] { communities.map(\.id) }
@@ -127,7 +131,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private var isCancelled = false
   private var retrySessions: [URLSession] = []
   private let loadCommunitiesData: () -> Data?
-  private let loadPrivateKey: (String) -> String?
+  private let readPrivateKey: (String) -> BuzzSigningKeyRead
   private let assertionLock = NSLock()
   private var resolvedAssertion: BuzzRelayAssertion?
   private let now: () -> Date
@@ -136,10 +140,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private let assertionIssuer: BuzzRelayAssertionIssuer?
 
   /// Creates a resolver around the notification extension's App Group and Keychain I/O.
+  /// `readPrivateKey` says why a community has no key to use, so a repair can tell a
+  /// community that will never answer from one that can't be asked yet.
   public init(
     session: URLSession,
     loadCommunitiesData: @escaping () -> Data?,
-    loadPrivateKey: @escaping (String) -> String?,
+    readPrivateKey: @escaping (String) -> BuzzSigningKeyRead,
     notificationCache: BuzzNotificationCache? = nil,
     avatarLoader: BuzzNotificationAvatarLoader? = nil,
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
@@ -152,8 +158,27 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     self.assertionIssuer = assertionIssuer
     self.session = session
     self.loadCommunitiesData = loadCommunitiesData
-    self.loadPrivateKey = loadPrivateKey
+    self.readPrivateKey = readPrivateKey
     self.now = now
+  }
+
+  /// A resolver over a key store that can only say whether a key is there. A key it
+  /// does not return is taken to be missing.
+  public convenience init(
+    session: URLSession,
+    loadCommunitiesData: @escaping () -> Data?,
+    loadPrivateKey: @escaping (String) -> String?,
+    notificationCache: BuzzNotificationCache? = nil,
+    avatarLoader: BuzzNotificationAvatarLoader? = nil,
+    assertionIssuer: BuzzRelayAssertionIssuer? = nil,
+    now: @escaping () -> Date = Date.init,
+    makeRetrySession: (() -> URLSession)? = nil
+  ) {
+    self.init(
+      session: session, loadCommunitiesData: loadCommunitiesData,
+      readPrivateKey: { loadPrivateKey($0).map(BuzzSigningKeyRead.key) ?? .missing },
+      notificationCache: notificationCache, avatarLoader: avatarLoader,
+      assertionIssuer: assertionIssuer, now: now, makeRetrySession: makeRetrySession)
   }
 
   public func resolve(completion: @escaping (BuzzPushResolution?) -> Void) {
@@ -172,24 +197,32 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   static let repairQueryLimit = 50
 
   /// Asks every community with an account, key and policy for its newest messages,
-  /// without claiming any. A community that one of `placeholders` waits on is also
-  /// asked for the messages created around the time those notifications arrived,
-  /// which its newest few may no longer include.
+  /// without claiming any. A community that one of `placeholders` may stand for a
+  /// message in is also asked for the messages created around the time those
+  /// notifications arrived, which its newest few may no longer include.
   func fetchCandidates(
     covering placeholders: [BuzzNotificationRepairPlaceholder] = [],
     completion: @escaping (BuzzPushCandidates) -> Void
   ) {
     let configured = loadCommunities()
-    let communities = configured.filter {
-      $0.pubkey?.isEmpty == false
-        && accountPrivateKey(for: $0) != nil
-        && !$0.policies.isEmpty
+    var communities: [PushLeaseCommunity] = []
+    var deferred: [String] = []
+    // Each key is read once here, so a community is never both asked and deferred.
+    for community in configured
+    where community.pubkey?.isEmpty == false && !community.policies.isEmpty {
+      guard let scope = BuzzNotificationCacheScope(community: community) else { continue }
+      switch readPrivateKey(community.id) {
+      case .key(let key):
+        if scope.matchesAccountKey(key) { communities.append(community) }
+      case .unavailable: deferred.append(community.id)
+      case .missing: break
+      }
     }
     guard !communities.isEmpty else {
       completion(
         BuzzPushCandidates(
           communities: [], configuredCommunityIDs: configured.map(\.id), failedCommunityIDs: [],
-          newestFirst: []))
+          deferredCommunityIDs: deferred, newestFirst: []))
       return
     }
     let group = DispatchGroup()
@@ -218,6 +251,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         BuzzPushCandidates(
           communities: communities, configuredCommunityIDs: configured.map(\.id),
           failedCommunityIDs: communities.map(\.id).filter(failedIDs.contains),
+          deferredCommunityIDs: deferred,
           newestFirst: candidates.sorted {
             $0.event.createdAt == $1.event.createdAt
               ? $0.event.id < $1.event.id : $0.event.createdAt > $1.event.createdAt
@@ -225,12 +259,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
   }
 
-  /// The `created_at` range that covers every one of `placeholders` waiting on
-  /// `communityID`, or nil when none is.
+  /// The `created_at` range that covers every one of `placeholders` that may stand
+  /// for a message in `communityID`, or nil when none may.
   static func repairQueryWindow(
     for communityID: String, placeholders: [BuzzNotificationRepairPlaceholder]
   ) -> ClosedRange<Int>? {
-    let windows = placeholders.filter { $0.marker.isWaiting(on: communityID) }
+    let windows = placeholders.filter { $0.marker.mayStandFor(messageIn: communityID) }
       .compactMap { BuzzNotificationCache.repairWindow(receivedAt: $0.marker.receivedAt) }
     guard let lower = windows.map(\.lowerBound).min(), let upper = windows.map(\.upperBound).max()
     else { return nil }
@@ -311,7 +345,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   // use matchingPrivateKey to check that the account and session are still current.
   private func accountPrivateKey(for community: PushLeaseCommunity) -> String? {
     guard let scope = BuzzNotificationCacheScope(community: community),
-      let key = loadPrivateKey(community.id), scope.matchesAccountKey(key)
+      let key = readPrivateKey(community.id).key, scope.matchesAccountKey(key)
     else { return nil }
     return key
   }
