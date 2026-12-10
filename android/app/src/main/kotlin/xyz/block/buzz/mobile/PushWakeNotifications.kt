@@ -420,9 +420,16 @@ internal class WakeNotifier(
      * can't say which it waits on, or a generic notification is showing
      * with no record, kept for a lost message. Otherwise
      * [seenInForeground] would change nothing.
+     *
+     * A dismissal that covers every community is not ended by
+     * [seenInForeground], so the app would be told yes on every connection
+     * until a wake ended it. Once the dismissed notification is old enough
+     * the answer is yes only while a generic notification is showing,
+     * which [seenInForeground] removes. The dismissal is kept, and wakes go
+     * on being told of it (see [PendingGeneric.handsOverIn]).
      */
     fun handsOverIn(communityId: String): Boolean =
-        pending.read()?.handsOverIn(communityId) ?: (activeGeneric() != null)
+        pending.handsOverIn(communityId, showing = activeGeneric() != null)
 
     /**
      * The app is on screen and connected to [communityId], and has recorded

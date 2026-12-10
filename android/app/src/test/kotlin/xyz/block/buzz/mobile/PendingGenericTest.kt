@@ -7,8 +7,8 @@ import kotlin.test.assertEquals
  * What the generic notification waits on after each kind of wake and once
  * the app has been open and connected to a community, which messages it has
  * already alerted for, when it alerts for a wake that would otherwise be
- * silent, what a wake is told once the user dismisses it, and when a
- * dismissal that covers every community is too old to keep.
+ * silent, what a wake is told once the user dismisses it, and when the app
+ * stops catching up for a dismissal that covers every community.
  */
 class PendingGenericTest {
     private val waiting = PendingGeneric(firstPostedAtMillis = 1_000, failedCommunityIds = setOf("a", "b"))
@@ -237,53 +237,91 @@ class PendingGenericTest {
         )
         for (row in rows) {
             assertEquals(row.expected, row.current.afterSeenInForeground(row.communityId), row.why)
-            assertEquals(row.handsOver, row.current.handsOverIn(row.communityId), row.why)
+            // Asked before the limit, with no notification showing.
+            assertEquals(
+                row.handsOver,
+                PendingGeneric.handsOverIn(row.current, row.communityId, showing = false, nowMillis = NOW),
+                row.why,
+            )
         }
     }
 
-    private class Age(
+    private class HandOver(
         val why: String,
-        val current: PendingGeneric,
+        val record: PendingGeneric?,
+        val showing: Boolean,
         val ageMillis: Long,
-        val expected: PendingGeneric?,
+        val expected: Boolean,
     )
 
     @Test
-    fun aDismissalThatCoversEveryCommunityIsForgottenWithAge() {
-        val limit = PendingGeneric.DISMISSAL_LIFETIME_MILLIS
+    fun theAppStopsCatchingUpForAnOldDismissalThatCoversEveryCommunityAndWakesAreStillToldOfIt() {
+        val limit = PendingGeneric.DISMISSAL_CATCH_UP_MILLIS
         assertEquals(75 * 60 * 1000L, limit, "the wake's hour and the 15 minutes a message's time may be off")
         // A notification posted since the dismissal, which can't say what
         // it waits on either, so the dismissal still covers every community.
         val postedSince = PendingGeneric(3_000, emptySet(), dismissedThroughMillis = 1_000)
         val rows = listOf(
-            Age("it is kept up to the limit", dismissedEverywhere, limit, dismissedEverywhere),
-            Age(
-                "and forgotten after it, with the record of the notification it was for",
+            HandOver(
+                "up to the limit the app catches up, with nothing showing",
                 dismissedEverywhere,
-                limit + 1,
-                null,
+                false,
+                limit,
+                true,
             ),
-            Age("a clock set back forgets nothing", dismissedEverywhere, -limit - 1, dismissedEverywhere),
-            Age("a notification posted since is kept up to the limit too", postedSince, limit, postedSince),
-            Age(
-                "and keeps its record after it, without the dismissal",
+            HandOver("after it the app has nothing to take over", dismissedEverywhere, false, limit + 1, false),
+            HandOver(
+                "unless a notification is showing, which the app's report removes",
                 postedSince,
+                true,
                 limit + 1,
-                PendingGeneric(3_000, emptySet()),
+                true,
             ),
-            Age(
+            HandOver(
+                "once that one is gone the limit holds, counted from the dismissed one and not from the newer",
+                postedSince,
+                false,
+                limit + 1,
+                false,
+            ),
+            HandOver("a clock set back reads as within the limit", dismissedEverywhere, false, -limit - 1, true),
+            HandOver(
                 "a dismissal that names its communities has no limit",
                 waiting.copy(dismissedThroughMillis = 1_000),
+                false,
                 limit + 1,
-                waiting.copy(dismissedThroughMillis = 1_000),
+                true,
             ),
-            Age("nor has a notification the user did not dismiss", unnamed, limit + 1, unnamed),
+            HandOver("nor has a notification the user did not dismiss", unnamed, false, limit + 1, true),
+            HandOver(
+                "with no record, a notification kept for a lost message is taken over",
+                null,
+                true,
+                limit + 1,
+                true,
+            ),
+            HandOver("with no record and nothing showing there is nothing to take over", null, false, 0, false),
         )
         for (row in rows) {
             // The age is counted from the first post of the notification
             // the user dismissed.
-            assertEquals(row.expected, row.current.unexpired(nowMillis = 1_000 + row.ageMillis), row.why)
+            assertEquals(
+                row.expected,
+                PendingGeneric.handsOverIn(row.record, "a", row.showing, nowMillis = 1_000 + row.ageMillis),
+                row.why,
+            )
         }
+
+        // Only that answer changes with age. The record has no other use
+        // of the clock: a notification posted long after the limit keeps
+        // the dismissal, and a wake is told of it as before.
+        val late = 1_000 + 10 * limit
+        val postedLate = PendingGeneric.afterNewPost(dismissedEverywhere, null, late)
+        assertEquals(PendingGeneric(late, emptySet(), dismissedThroughMillis = 1_000), postedLate)
+        assertEquals(
+            mapOf("dismissedThroughMillis" to 1_000L, "dismissedCommunityIds" to emptyList<String>()),
+            postedLate.wakeArguments(),
+        )
     }
 
     private class Result(
