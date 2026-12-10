@@ -131,8 +131,14 @@ struct BuzzGenericRepairPlan: Equatable {
   /// other than those open in the app since the placeholder arrived, and none
   /// offered it a message. A community in neither set is not waited on: it has been
   /// removed, or has no account, stored key or policy, so no pass can ask it until
-  /// the app sets it up again. A pass that reached no relay learned nothing and
-  /// changes nothing.
+  /// the app sets it up again.
+  ///
+  /// A placeholder an earlier pass paired with a message also waits on that
+  /// message's community, whatever its marker waits on, until the community answers
+  /// or the app has been open there since the message was sent: the pairing is why no
+  /// push will show the message, so removing the placeholder first would lose it.
+  ///
+  /// A pass that reached no relay learned nothing and changes nothing.
   init(
     placeholders: [BuzzNotificationRepairPlaceholder],
     claim: BuzzNotificationRepairClaim,
@@ -146,6 +152,11 @@ struct BuzzGenericRepairPlan: Equatable {
     let paired = Dictionary(
       claim.pairings.map { ($0.placeholderIdentifier, $0.candidate) },
       uniquingKeysWith: { first, _ in first })
+    let awaitingItsMessage = Set(
+      claim.unoffered.filter {
+        unanswered.contains($0.communityID)
+          && !seen.hasSeen(messageCreatedAt: $0.createdAt, in: $0.communityID)
+      }.map(\.placeholderIdentifier))
     for placeholder in placeholders {
       if let candidate = paired[placeholder.identifier] {
         let identifier = BuzzGenericRepairPlatform.replacementIdentifier(
@@ -155,6 +166,7 @@ struct BuzzGenericRepairPlan: Equatable {
             placeholderIdentifier: placeholder.identifier, candidate: candidate,
             identifier: identifier, isDelivered: delivered.contains(identifier)))
       } else if !claim.undecided.contains(placeholder.identifier),
+        !awaitingItsMessage.contains(placeholder.identifier),
         unanswered.filter(placeholder.marker.isWaiting(on:)).allSatisfy({
           seen.hasSeen($0, since: placeholder.marker.receivedAt)
         })
@@ -272,7 +284,8 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   }
 
   /// Stops the pass: nothing more is added or removed and `completion` is not
-  /// called. A pairing already recorded is finished by the next pass.
+  /// called. A pairing already recorded is finished by the next pass its message is
+  /// offered to.
   public func cancel() {
     stopLock.lock()
     stopped = true
@@ -351,6 +364,9 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
           for: claimable,
           from: candidates.map { (event: $0.candidate.event, scope: $0.scope) },
           scopes: fetched.communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+          // A community whose key can't be read can't have its store read either,
+          // so what it has paired is unknown.
+          unavailable: Set(fetched.deferredCommunityIDs),
           limit: Self.maximumReplacements + showable.filter { !$0 }.count)
       } catch {
         // The generic notifications stay; the next pass tries again.

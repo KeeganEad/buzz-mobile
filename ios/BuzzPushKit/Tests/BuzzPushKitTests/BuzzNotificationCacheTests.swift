@@ -328,16 +328,20 @@ struct BuzzNotificationCacheTests {
   }
 
   /// Claims repairs and names each pairing "placeholder>message", in the order returned,
-  /// then each placeholder the claim left undecided as "placeholder?".
+  /// then each placeholder the claim left undecided as "placeholder?", then each one
+  /// whose message was not offered as "placeholder!community".
   private func repairs(
     _ cache: BuzzNotificationCache, _ placeholders: [BuzzNotificationRepairPlaceholder],
-    _ candidates: [Candidate], limit: Int = .max
+    _ candidates: [Candidate], scopes: [BuzzNotificationCacheScope] = [],
+    unavailable: Set<String> = [], limit: Int = .max
   ) throws -> [String] {
     let claim = try cache.claimRepairs(
-      for: placeholders, from: candidates, scopes: candidates.map(\.scope), limit: limit)
+      for: placeholders, from: candidates, scopes: scopes + candidates.map(\.scope),
+      unavailable: unavailable, limit: limit)
     return claim.pairings.map {
       "\($0.placeholderIdentifier)>\(candidates[$0.candidate].event.id)"
     } + claim.undecided.sorted().map { "\($0)?" }
+      + claim.unoffered.map { "\($0.placeholderIdentifier)!\($0.communityID)" }
   }
 
   @Test("A repair takes a message from the placeholder's time window and its failed relays")
@@ -411,8 +415,11 @@ struct BuzzNotificationCacheTests {
     #expect(
       try repairs(cache(), [p1, p2], candidates(latest, second, first, unnoticed, shown))
         == ["p1>first", "p2>second"])
-    // A placeholder whose message is gone is not given another one.
-    #expect(try repairs(cache(), [p2], candidates(latest, first, unnoticed, shown)) == [])
+    // A placeholder whose message is not offered is not given another one. The claim
+    // says which community its message is in, also when that community offers nothing.
+    #expect(
+      try repairs(cache(), [p2], candidates(latest, first, unnoticed, shown)) == ["p2!community"])
+    #expect(try repairs(cache(), [p2, p1], [], scopes: [scope]) == ["p1!community", "p2!community"])
     // Later placeholders get what is left, one message each. A limit counts the
     // pairings returned and leaves the placeholders after them undecided.
     let p3 = placeholder("p3", at: Self.start + 45 * minute)
@@ -475,7 +482,21 @@ struct BuzzNotificationCacheTests {
     try Data("{broken".utf8).write(to: file)
     let behind = placeholder("behind", at: Self.start + 60, reason: .nothingNew, waitingOn: [])
     #expect(try repairs(cache, [behind], [(later, scope)]) == ["behind?"])
+    // Nor is it given another community's message meanwhile: the store may hold its
+    // pairing, and it would then have two. A placeholder that waits on the other
+    // community alone can't be paired in the store, and is given the message.
+    try Data("{broken".utf8).write(to: file)
+    let nearby = message("nearby", at: Self.start + 40)
+    let elsewhere = placeholder("elsewhere", at: Self.start + 60, waitingOn: ["elsewhere"])
+    #expect(
+      try repairs(cache, [behind, elsewhere], [(nearby, other)], scopes: [scope])
+        == ["elsewhere>nearby", "behind?"])
     try saved.write(to: file)
+    // The same goes for a community whose store can't be read because its key can't.
+    let further = message("further", at: Self.start + 45)
+    #expect(
+      try repairs(cache, [behind], [(further, other)], unavailable: ["community"]) == ["behind?"])
+    #expect(try repairs(cache, [behind], [(further, other)]) == ["behind>further"])
 
     // A pairing that can't be recorded isn't made.
     try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.path)

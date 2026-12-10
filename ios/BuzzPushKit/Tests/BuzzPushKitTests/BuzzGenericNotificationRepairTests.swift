@@ -355,44 +355,78 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       relays.hostsAskedForAWindow, ["a.example", "b.example"],
       "either relay may have been the one behind, so both are asked for that time")
 
+    // B's relay is behind again for another message, whose push is left generic and
+    // waits on no community. By the next push B has caught up, and that pass pairs
+    // the notification with the late message but runs out of time before adding it.
+    relays.setBehind(["b.example"])
+    _ = try send("Late again", to: "b.example")
+    XCTAssertNil(push())
+    XCTAssertEqual(center.marker("push-7")?.reason, .nothingNew)
+    relays.setBehind([])
+    budgetRunsOutAtOnce = true
+    _ = try send("Cut short")
+    XCTAssertEqual(push(), "Cut short")
+    budgetRunsOutAtOnce = false
+    XCTAssertEqual(center.generics, ["push-7"])
+    XCTAssertEqual(center.addAttempts, 3)
+    // B's relay then fails. The notification waits on no community, but the message
+    // it is paired with is B's and no push will show that message, so it stays.
+    relays.setUnreachable(["b.example"])
+    _ = try send("With B away")
+    XCTAssertEqual(push(), "With B away")
+    XCTAssertEqual(center.generics, ["push-7"], "its message is still to come from B")
+    // It stays too while B's key can't be read, and with it what B has paired.
+    relays.setUnreachable([])
+    keyReads["community-b"] = .unavailable
+    _ = try send("With B locked")
+    XCTAssertEqual(push(), "With B locked")
+    XCTAssertEqual(center.generics, ["push-7"], "it may be paired where nothing can be read")
+    // Once B answers, the pass that was cut short is finished.
+    keyReads["community-b"] = nil
+    _ = try send("B is back")
+    XCTAssertEqual(push(), "B is back")
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Late again")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, 4)
+
     // B's relay goes away for a message, and the new generic notification waits on B
     // alone.
     relays.setUnreachable(["b.example"])
     let inB = try send("In B", to: "b.example")
     XCTAssertNil(push())
-    XCTAssertEqual(center.generics, ["push-7"])
-    XCTAssertEqual(center.marker("push-7")?.waitingOn, ["community-b"])
+    XCTAssertEqual(center.generics, ["push-12"])
+    XCTAssertEqual(center.marker("push-12")?.waitingOn, ["community-b"])
     // A push for A leaves it alone while B still can't be reached.
     _ = try send("While B is down")
     XCTAssertEqual(push(), "While B is down")
-    XCTAssertEqual(center.generics, ["push-7"])
+    XCTAssertEqual(center.generics, ["push-12"])
     // B answers, but the message has been deleted: the notification has nothing left
     // to stand for and goes.
     relays.setUnreachable([])
     relays.delete(inB, from: "b.example")
     XCTAssertNil(push())
-    XCTAssertEqual(center.generics, ["push-9"])
-    XCTAssertEqual(center.addAttempts, 3)
+    XCTAssertEqual(center.generics, ["push-14"])
+    XCTAssertEqual(center.addAttempts, 4)
 
     // A generic notification stays until its replacement is in Notification Center.
     relays.setUnreachable(["a.example"])
     _ = try send("Slow to post")
     XCTAssertNil(push())
-    XCTAssertEqual(center.generics, ["push-10"], "the one waiting on nothing is cleared again")
+    XCTAssertEqual(center.generics, ["push-15"], "the one waiting on nothing is cleared again")
     relays.setUnreachable([])
     // The pass runs out of time before it adds anything.
     budgetRunsOutAtOnce = true
     _ = try send("Out of time")
     XCTAssertEqual(push(), "Out of time")
-    XCTAssertEqual(center.addAttempts, 3)
-    XCTAssertEqual(center.generics, ["push-10"])
+    XCTAssertEqual(center.addAttempts, 4)
+    XCTAssertEqual(center.generics, ["push-15"])
     budgetRunsOutAtOnce = false
     // iOS refuses the add, with and without communication styling.
     center.refusesAdds = true
     _ = try send("Refused")
     XCTAssertEqual(push(), "Refused")
-    XCTAssertEqual(center.addAttempts, 5, "tried once with each styling")
-    XCTAssertEqual(center.generics, ["push-10"], "a failed add removes nothing")
+    XCTAssertEqual(center.addAttempts, 6, "tried once with each styling")
+    XCTAssertEqual(center.generics, ["push-15"], "a failed add removes nothing")
     // iOS refuses communication styling only, so the message is added without it.
     center.refusesAdds = false
     center.refusesStyledAdds = true
@@ -536,7 +570,12 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
 
   func testAGenericNotificationIsKeptUntilEverythingItWaitsOnHasAnswered() {
     typealias Reason = BuzzGenericNotificationMarker.Reason
-    enum Fate { case replaced, alreadyReplaced, settled, kept }
+    enum Fate: Equatable {
+      case replaced, alreadyReplaced, settled, kept
+      /// An earlier pass paired it with a message in a community, sent so many
+      /// seconds after the notification arrived, that is not on offer now.
+      case pairedEarlier(in: String, sent: Int)
+    }
     // `unaskable` are communities in the snapshot with no account, stored key or
     // policy; the rest that did not answer still may. `claim` is what the cache says
     // when it is asked about the notification, and `openInApp` when the app was last
@@ -566,6 +605,12 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
         ("every relay had answered, and a message has turned up while another relay is down", .nothingNew, [], ["a", "b"], ["a"], [], [:], .replaced, .replaced),
         ("every relay had answered, and the cache could not decide", .nothingNew, [], ["a"], ["a"], [], [:], .kept, .kept),
         ("every relay had answered; a message has turned up, but the app has been open since", .nothingNew, [], ["a"], ["a"], [], ["a": 5], .replaced, .settled),
+        ("every relay had answered; it was paired with a message whose relay is now down", .nothingNew, [], ["a", "b"], ["a"], [], [:], .pairedEarlier(in: "b", sent: -5), .kept),
+        ("every relay had answered; it was paired with a message that is gone", .nothingNew, [], ["a", "b"], ["a", "b"], [], [:], .pairedEarlier(in: "b", sent: -5), .settled),
+        ("every relay had answered; it was paired with a message whose community has lost its key or policies", .nothingNew, [], ["a", "b"], ["a"], ["b"], [:], .pairedEarlier(in: "b", sent: -5), .settled),
+        ("every relay had answered; its message's relay is down, but the app was open there after the message", .nothingNew, [], ["a", "b"], ["a"], [], ["b": -5], .pairedEarlier(in: "b", sent: -5), .settled),
+        ("every relay had answered; its message's relay is down, and the app was last open there before the message", .nothingNew, [], ["a", "b"], ["a"], [], ["b": -6], .pairedEarlier(in: "b", sent: -5), .kept),
+        ("one relay answered and the app has been open in the other, but before the message it is paired with there", .relayFailed, ["a", "b"], ["a", "b"], ["a"], [], ["b": 2], .pairedEarlier(in: "b", sent: 5), .kept),
         ("the cache could not decide", .relayFailed, ["a"], ["a"], ["a"], [], [:], .kept, .kept),
         ("it has a message", .relayFailed, ["a"], ["a"], ["a"], [], [:], .replaced, .replaced),
         ("its message is already showing", .relayFailed, ["a"], ["a"], ["a"], [], [:], .alreadyReplaced, .alreadyReplaced),
@@ -589,12 +634,19 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
         [placeholder], answered: row.answered, configured: row.configured, seen: seen
       ).isEmpty
       let paired = asked && [.replaced, .alreadyReplaced].contains(row.claim)
+      var unoffered: [BuzzNotificationUnofferedRepair] = []
+      if asked, case .pairedEarlier(let community, let sent) = row.claim {
+        unoffered = [
+          BuzzNotificationUnofferedRepair(
+            placeholderIdentifier: "p", communityID: community, createdAt: arrived + sent)
+        ]
+      }
       let plan = BuzzGenericRepairPlan(
         placeholders: [placeholder],
         claim: BuzzNotificationRepairClaim(
           pairings: paired
             ? [BuzzNotificationRepairPairing(placeholderIdentifier: "p", candidate: 0)] : [],
-          undecided: asked && row.claim == .kept ? ["p"] : []),
+          undecided: asked && row.claim == .kept ? ["p"] : [], unoffered: unoffered),
         candidateEventIDs: ["event"],
         delivered: row.claim == .alreadyReplaced ? ["p", "buzz.message.event"] : ["p"],
         answered: row.answered,
