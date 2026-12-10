@@ -30,13 +30,15 @@ When the app is in the foreground and its relay session for the active community
 
 On iOS the app records the time for that community in the app group and removes each marked generic notification once, since it arrived, the app has been open and connected to every community in the account snapshot that it waits on. One that waits on nothing goes once any community has been. The app adds no notification: what is unread shows in the app. The extension reads the same record, so it does not replace a generic notification with a message created at or before the app's last visit to its community, and it removes one the app has taken over from.
 
+A report covers only the generic notifications delivered before it. One delivered on iOS while the app is already open and connected stays until the next connection or return to the foreground. Until then a later push can still replace it. On Android a wake does nothing while the app is on screen, so this happens only when a wake that began beforehand posts its generic notification after the app has asked.
+
 On Android the app first asks the platform, with `genericNotificationPending` on the same channel, whether the generic notification or the record it left behind is waiting on that community. Usually none is, and the app then reads nothing and reports nothing. Otherwise it catches up: it runs the wake's resolver for that community alone, recording as shown every message a wake would notify for and notifying for none. Only when that read the community to the end does it report. Android then stops the generic notification waiting on that community and removes it once it waits on no other, including one kept for a message a wake lost track of. The catch-up serves the hand-off only; it does not make up for a wake that was never delivered.
 
 ## Android: a later wake
 
 A wake already posts every unshown message it finds ([ADR 0006](0006-android-notifications-run-app-dart-code.md)), so a later wake already showed what a failed one missed. Three things change, all resting on a record of the generic notification saved in the app's preferences: when it was first posted, which communities the wake could not read, and the first post time of the newest one the person dismissed.
 
-- **It stays while a community it waits on still can't be read.** A wake that posts messages from another community no longer removes it.
+- **It stays while a community it waits on still can't be read.** A wake that posts messages from another community no longer removes it. A wake's own notification, posted at 2 seconds, adds nothing to what is waited on, so that wake's messages still replace it when the community that failed is one nothing was waiting on before.
 - **Messages it alerted for are posted silently.** While it is on record, a conversation whose new messages were all created at or before its first post time is posted without alerting. One that adds a later message alerts, so the push that triggered the wake still alerts for its own message. When that message is in a community the wake could not read, so that nothing it posted alerts, the wake posts the generic notification again, with an alert, and it waits on the communities that wake could not read. A wake that could not read every community therefore always alerts for something.
 - **Dismissing it cancels its messages.** Its delete intent records the dismissal. Each later wake then records as shown, and does not post, the messages created at or before its first post time in the communities it waited on, or in every community when it could not say which. The record outlives the notification until a wake reads those communities or the app has been open and connected to them. When it could not say which, the record lasts until a wake has read every community: a wake that reads only some leaves it covering the ones it could not read, and opening the app in one community does not end it.
 
@@ -52,7 +54,12 @@ The iOS repair on a later push relies on notification service extension behaviou
 - **A local notification added by the extension can carry Communication Notification styling**, though only the app has that entitlement. An add that fails is tried once more with ordinary styling.
 - **A replacement shows the time it was added, and notifications keep the order they were added in.** Replacements are added oldest first, before the push is handed back.
 
-`BuzzGenericRepairPlatform` holds one constant for each of these except the identifier, so a device test changes one line. If an extension can't list or add, setting `serviceExtensionRepairs` to false returns it to resolving each push as it did before, and iOS generic notifications are then repaired only by opening the app. The foreground hand-off runs in the app, which already lists and removes delivered notifications, and depends on none of this.
+The same test should measure two delays the pass adds to a push's own notification. Both are bounded:
+
+- **Every push waits for the delivered list before it asks any relay**, whether or not a generic notification is showing. The wait is however long the list takes, and 1 second when it never comes back.
+- **While a marked generic notification is showing, the push's own notification is held until the pass ends.** Its content is ready first, and is delivered when the repair finishes or 2 seconds later, whichever comes first.
+
+`BuzzGenericRepairPlatform` holds one constant for each of these except the identifier, so a device test changes one line. If an extension can't list or add, setting `serviceExtensionRepairs` to false returns it to resolving each push as it did before, with neither delay, and iOS generic notifications are then repaired only by opening the app. The foreground hand-off runs in the app, which already lists and removes delivered notifications, and depends on none of this.
 
 ## Considered options
 
@@ -72,11 +79,13 @@ Several rules compare a sender's timestamp with the device's clock: the app's la
 
 Some generic notifications are still not repaired:
 
-- On iOS, one whose message was claimed but not shown, because it had no text or the extension ran out of time while preparing it. That message is not offered again.
+- On iOS, one whose message was claimed but could not be shown, because it had no text or its account or organization session changed while it was prepared. It carries no marker, and that message is not offered again.
 - On iOS, any beyond five per push, which wait for the next push, and any the 2 seconds don't reach.
 - One for a community other than the active one, when the app is opened. It waits for a push or a switch to that community.
 - Any, while its relay is reachable again but no further push arrives and the app stays closed. A delayed retry in the background is left to a later change.
 
+When the iOS extension runs out of time after claiming a message, the notification it delivers still carries the marker for running out of time, so it is repaired like any other. The claimed message is not offered again: a later pass replaces the notification with a different message from its time range, or removes it once every community it waits on has answered.
+
 On iOS a generic notification that waits on no community is removed by the first pass that reaches any relay, so a message its relay was late with is lost if that relay is the one the pass could not reach. A community whose key the app is rewriting when a push arrives reads as having none, and is not waited on by that pass.
 
-On iOS a generic notification dismissed between the pass listing it and adding its replacement still gets the replacement. On Android a dismissal covers only messages up to the notification's first post, not those a re-post of it alerted for, and does not stop a wake that is already running.
+On iOS a generic notification dismissed between the pass listing it and adding its replacement still gets the replacement. A pass also reads the record of the app's visits once, before it pairs anything. When the app is opened and connects after that, its hand-off can remove a generic notification just before the pass adds the replacement, which then appears although the app has taken over. The gap is at most the pass's 2 seconds, and the replacement is silent. On Android a dismissal covers only messages up to the notification's first post, not those a re-post of it alerted for, and does not stop a wake that is already running.
