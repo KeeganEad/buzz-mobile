@@ -24,8 +24,10 @@ import kotlin.test.fail
  * later wakes, one the user cleared stays cleared, one waiting on a
  * community stays until a wake reads that community or the app has been open
  * and connected to it, the messages it alerted for are posted without a
- * second alert, and one the user dismissed tells later wakes which messages
- * it stood for.
+ * second alert, a wake that posts only those and still can't read a
+ * community posts it again to alert, and one the user dismissed tells later
+ * wakes which messages it stood for, in every community when it could not
+ * say which.
  */
 @RunWith(AndroidJUnit4::class)
 class WakeNotifierGenericTest {
@@ -57,6 +59,7 @@ class WakeNotifierGenericTest {
         notifier.cancelGeneric()
         awaitGeneric(Generic.NONE)
         assertNull(pending.read())
+        assertFalse(notifier.handsOverIn(FIRST))
 
         // A wake that could read neither of two communities leaves the card
         // waiting on both.
@@ -115,7 +118,11 @@ class WakeNotifierGenericTest {
         clock = 4_000
         notifier.postGeneric(failedCommunityIds = setOf(FIRST, SECOND))
         awaitGeneric(Generic.SHOWING)
+        // The app asks first whether it has anything to take over there.
+        assertTrue(notifier.handsOverIn(FIRST))
+        assertFalse(notifier.handsOverIn(THIRD))
         assertTrue(notifier.seenInForeground(FIRST))
+        assertFalse(notifier.handsOverIn(FIRST))
         assertTrue(notifier.seenInForeground(THIRD))
         drain()
         assertEquals(Generic.SHOWING, generic())
@@ -128,6 +135,7 @@ class WakeNotifierGenericTest {
         // open and connected to any community.
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
+        assertTrue(notifier.handsOverIn(FIRST))
         assertFalse(notifier.seenInForeground(FIRST))
         awaitGeneric(Generic.NONE)
         assertNull(pending.read())
@@ -140,7 +148,7 @@ class WakeNotifierGenericTest {
         val firstPost = System.currentTimeMillis()
         clock = firstPost
         notifier.postGeneric(failedCommunityIds = setOf(FIRST))
-        awaitGeneric(Generic.SHOWING)
+        val alertedCard = awaitGeneric(Generic.SHOWING)
         assertTrue(
             post(
                 message("a", MISSED, firstPost - 2_000),
@@ -157,6 +165,22 @@ class WakeNotifierGenericTest {
         paceUpdate()
         assertFalse(post(message("e", MIXED, firstPost - 3_000)))
         assertTrue(postedSilently(MIXED, messages = 3))
+
+        // That wake alerted for nothing and could not read the second
+        // community, where the message its push was sent for may be. So it
+        // posts the card again, to alert, waiting on the second community
+        // from its first post time.
+        assertTrue(
+            PendingGeneric.standsInForWake(incomplete = true, found = true, alerted = false, postedThisWake = false),
+        )
+        paceUpdate()
+        notifier.postGeneric(failedCommunityIds = setOf(SECOND))
+        awaitRepost(alertedCard, Generic.SHOWING)
+        assertEquals(
+            NotificationCompat.GROUP_ALERT_ALL,
+            NotificationCompat.getGroupAlertBehavior(activeGeneric()!!.notification),
+        )
+        assertEquals(PendingGeneric(firstPost, setOf(SECOND)), pending.read())
 
         // Once a wake has read the community the card is gone, and a message
         // as old alerts.
@@ -176,6 +200,8 @@ class WakeNotifierGenericTest {
         drain()
         assertEquals(Generic.LOST, generic())
         assertNull(pending.read())
+        // It has no record, and the open app still takes it over.
+        assertTrue(notifier.handsOverIn(FIRST))
 
         // A later wake's 2-second card re-posts it and keeps the mark.
         val kept = activeGeneric()!!
@@ -249,6 +275,36 @@ class WakeNotifierGenericTest {
         assertFalse(notifier.cancelGeneric())
         assertNull(pending.read())
         assertEquals(emptyMap(), notifier.dismissedWakeArguments())
+
+        // The user dismisses a card that could not say what it waited on,
+        // which covers every community.
+        clock = 7_000
+        notifier.postGeneric()
+        awaitGeneric(Generic.SHOWING)
+        dismissGeneric()
+        assertEquals(dismissedThrough(7_000), notifier.dismissedWakeArguments())
+
+        // The app is opened and connects to one community. That is not every
+        // community, so the next wake is still told of the dismissal. So is
+        // the wake after one that can't say which communities it missed.
+        assertTrue(notifier.handsOverIn(FIRST))
+        assertFalse(notifier.seenInForeground(FIRST))
+        assertEquals(dismissedThrough(7_000), notifier.dismissedWakeArguments())
+        assertTrue(notifier.cancelGeneric(null))
+        assertEquals(dismissedThrough(7_000), notifier.dismissedWakeArguments())
+
+        // A wake that reads the first community and not the second leaves
+        // the dismissal covering the second, and posts no card.
+        assertTrue(notifier.cancelGeneric(setOf(SECOND)))
+        drain()
+        assertEquals(Generic.NONE, generic())
+        assertEquals(dismissedThrough(7_000, SECOND), notifier.dismissedWakeArguments())
+        assertFalse(notifier.handsOverIn(FIRST))
+
+        // A wake that reads the second community forgets it.
+        assertFalse(notifier.cancelGeneric())
+        assertNull(pending.read())
+        assertFalse(notifier.handsOverIn(SECOND))
     }
 
     private enum class Generic { NONE, SHOWING, LOST }

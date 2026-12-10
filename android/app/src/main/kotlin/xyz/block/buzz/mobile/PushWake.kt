@@ -33,6 +33,9 @@ import java.util.concurrent.TimeUnit
  * wake that reads the messages it was posted for posts them silently, since
  * it alerted for them (see [WakeNotifier.postConversations]), or not at all
  * once the user has dismissed it (see [WakeNotifier.dismissedWakeArguments]).
+ * A wake that posts only such messages and could not read every community
+ * posts the generic notification again, to alert: its push may be for a
+ * message it could not read (see [PendingGeneric.standsInForWake]).
  * A watchdog ends the work at [WATCHDOG_MS] whatever Dart does, inside the
  * time FCM gives a handler, and leaves the generic notification when no
  * result came.
@@ -235,7 +238,15 @@ internal object PushWake {
                     val silent = genericShown || alerted
                     if (notifier.keepGeneric(genericShown, silent, failed)) genericShown = true
                 }
-                notifications.isEmpty() && map["incomplete"] == true -> showGeneric(failed)
+                // Nothing the wake found alerted and it could not read every
+                // community, so the generic notification alerts for it,
+                // whether or not one is showing already.
+                PendingGeneric.standsInForWake(
+                    incomplete = map["incomplete"] == true,
+                    found = notifications.isNotEmpty(),
+                    alerted = alerted,
+                    postedThisWake = genericShown,
+                ) -> showGeneric(failed)
                 // A busy relay turned a community away, so it may have a
                 // message no named notification covers. The generic stays,
                 // silently, until a later wake reads that community.

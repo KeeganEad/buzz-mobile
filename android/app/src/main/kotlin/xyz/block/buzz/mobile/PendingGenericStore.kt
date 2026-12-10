@@ -9,7 +9,10 @@ import android.util.Log
  *
  * [failedCommunityIds] are the communities no wake has read since it was
  * posted. It is empty when the wake that posted it could not say which it
- * missed, and the notification then waits on nothing.
+ * missed. The notification then waits on nothing, so the first wake that
+ * reads any community removes it. Once the user has dismissed it, though,
+ * it stood for messages in every community, and the record stays until a
+ * wake has read them all (see [dismissedEverywhere]).
  */
 internal data class PendingGeneric(
     /** Wall-clock time of the first post. A re-post of one still showing keeps it. */
@@ -25,19 +28,59 @@ internal data class PendingGeneric(
     val dismissedThroughMillis: Long? = null,
 ) {
     /**
-     * The communities it still waits on after a wake that could not read
-     * [failed]. A null [failed] is a wake that can't say which communities it
-     * missed, so every one may still be failing.
+     * Whether the user dismissed a notification that could not say which
+     * communities it waited on. The dismissal covers every community, as
+     * [wakeArguments] tells each wake, so it is not forgotten until a wake
+     * has read every one.
+     *
+     * A notification kept for a lost message by a wake that read every
+     * community names none either, and its dismissal reads the same way.
+     * Nothing it covers is unread, so it withholds nothing.
      */
-    fun stillFailing(failed: Set<String>?): Set<String> =
-        if (failed == null) failedCommunityIds else failedCommunityIds intersect failed
+    val dismissedEverywhere: Boolean
+        get() = dismissedThroughMillis != null && failedCommunityIds.isEmpty()
 
     /**
-     * The communities it still waits on once the app has been on screen and
-     * connected to [communityId]. The app shows what is unread there and has
-     * recorded it as shown, so no wake has anything left to read for it.
+     * The record after a wake that could not read [failed], or null once it
+     * has nothing left to wait for. A null [failed] is a wake that can't say
+     * which communities it missed, so every one may still be failing.
+     *
+     * It goes on waiting on the communities it names that are among
+     * [failed]. A dismissal that covers every community waits on all of
+     * [failed] from now, since the rest answered.
      */
-    fun afterSeenInForeground(communityId: String): Set<String> = failedCommunityIds - communityId
+    fun afterWake(failed: Set<String>?): PendingGeneric? {
+        val waiting = when {
+            failed == null -> return takeIf { failedCommunityIds.isNotEmpty() || dismissedEverywhere }
+            dismissedEverywhere -> failed
+            else -> failedCommunityIds intersect failed
+        }
+        return if (waiting.isEmpty()) null else copy(failedCommunityIds = waiting)
+    }
+
+    /**
+     * The record once the app has been on screen and connected to
+     * [communityId], or null once it has nothing left to wait for. The app
+     * shows what is unread there and has recorded it as shown, so no wake
+     * has anything left to read for it.
+     *
+     * A dismissal that covers every community is kept as it is: the app has
+     * caught up with this community alone, and the record can't name the
+     * others.
+     */
+    fun afterSeenInForeground(communityId: String): PendingGeneric? {
+        if (dismissedEverywhere) return this
+        val waiting = failedCommunityIds - communityId
+        return if (waiting.isEmpty()) null else copy(failedCommunityIds = waiting)
+    }
+
+    /**
+     * Whether the app, on screen and connected to [communityId], has
+     * anything to take over: the record waits on that community, or can't
+     * say which it waits on.
+     */
+    fun handsOverIn(communityId: String): Boolean =
+        failedCommunityIds.isEmpty() || communityId in failedCommunityIds
 
     /**
      * Whether the notification already alerted for the messages a post adds
@@ -77,6 +120,27 @@ internal data class PendingGeneric(
     companion object {
         const val DISMISSED_THROUGH_ARGUMENT = "dismissedThroughMillis"
         const val DISMISSED_COMMUNITIES_ARGUMENT = "dismissedCommunityIds"
+
+        /**
+         * Whether the generic notification stands in for a wake's push once
+         * its result is in: the wake could not read every community
+         * ([incomplete]) and nothing it posted alerted, so the push may be
+         * for a message it could not read and would otherwise pass in
+         * silence. The wake then posts the notification, again when one is
+         * showing, and it alerts.
+         *
+         * Nothing alerts when the wake [found] no message, or only messages
+         * an earlier generic notification [alerted] for. When this wake
+         * posted the notification itself before its result
+         * ([postedThisWake]), that was the alert: it goes on standing in
+         * for a wake that found nothing, and gives way to messages.
+         */
+        fun standsInForWake(
+            incomplete: Boolean,
+            found: Boolean,
+            alerted: Boolean,
+            postedThisWake: Boolean,
+        ): Boolean = incomplete && !alerted && !(found && postedThisWake)
 
         /**
          * The record after a wake that left the notification standing, having
@@ -123,7 +187,8 @@ internal data class PendingGeneric(
  * and connected to them. It is not backed up: it describes a notification
  * on this phone.
  *
- * Every change goes through [recordFailure], [clear] or [markDismissed].
+ * Every change goes through [recordFailure], [recordWake],
+ * [recordSeenInForeground], [clear] or [markDismissed].
  */
 internal class PendingGenericStore(
     context: Context,
@@ -174,6 +239,30 @@ internal class PendingGenericStore(
             if (next != current) write(next)
             next
         }
+
+    /**
+     * Records a wake that could not read [failedCommunityIds], or null when
+     * it can't say which communities it missed (see
+     * [PendingGeneric.afterWake]). Returns the record that is left, or null
+     * when there is none.
+     */
+    fun recordWake(failedCommunityIds: Set<String>?): PendingGeneric? =
+        update { it.afterWake(failedCommunityIds) }
+
+    /**
+     * Records that the app has been on screen and connected to
+     * [communityId] (see [PendingGeneric.afterSeenInForeground]). Returns
+     * the record that is left, or null when there is none.
+     */
+    fun recordSeenInForeground(communityId: String): PendingGeneric? =
+        update { it.afterSeenInForeground(communityId) }
+
+    private fun update(change: (PendingGeneric) -> PendingGeneric?): PendingGeneric? = synchronized(lock) {
+        val current = read() ?: return null
+        val next = change(current)
+        if (next == null) clear() else if (next != current) write(next)
+        next
+    }
 
     /** Forgets the record: the notification has nothing left to wait for, or is gone. */
     fun clear() {

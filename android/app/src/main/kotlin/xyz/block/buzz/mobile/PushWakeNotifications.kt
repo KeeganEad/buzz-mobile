@@ -402,18 +402,27 @@ internal class WakeNotifier(
      * it waits on is still among them, so a wake that reads only some of its
      * communities does not remove it. Returns whether it still waits.
      *
+     * The record of one the user dismissed, which could not say what it
+     * waited on, stays too, waiting on the communities this wake could not
+     * read (see [PendingGeneric.afterWake]).
+     *
      * One that stands in for a lost message stays whatever the wake read.
      */
     fun cancelGeneric(failedCommunityIds: Set<String>? = emptySet()): Boolean {
-        val stillFailing = pending.read()?.stillFailing(failedCommunityIds).orEmpty()
-        if (stillFailing.isNotEmpty()) {
-            pending.recordFailure(stillFailing)
-            return true
-        }
-        pending.clear()
+        if (pending.recordWake(failedCommunityIds) != null) return true
         if (!isLost(activeGeneric())) manager.cancel(GENERIC_TAG, GENERIC_ID)
         return false
     }
+
+    /**
+     * Whether the app has anything to take over once it is on screen and
+     * connected to [communityId]: the record waits on that community or
+     * can't say which it waits on, or a generic notification is showing
+     * with no record, kept for a lost message. Otherwise
+     * [seenInForeground] would change nothing.
+     */
+    fun handsOverIn(communityId: String): Boolean =
+        pending.read()?.handsOverIn(communityId) ?: (activeGeneric() != null)
 
     /**
      * The app is on screen and connected to [communityId], and has recorded
@@ -422,14 +431,14 @@ internal class WakeNotifier(
      * other community, and with it one that waits on nothing or stands in
      * for a lost message: the app is showing what is unread. Returns whether
      * it still waits.
+     *
+     * The record goes with the notification, except for a dismissal that
+     * covers every community: this is one community, so the dismissal still
+     * holds for the others (see [PendingGeneric.afterSeenInForeground]).
      */
     fun seenInForeground(communityId: String): Boolean {
-        val stillWaiting = pending.read()?.afterSeenInForeground(communityId).orEmpty()
-        if (stillWaiting.isNotEmpty()) {
-            pending.recordFailure(stillWaiting)
-            return true
-        }
-        pending.clear()
+        val record = pending.recordSeenInForeground(communityId)
+        if (record != null && !record.dismissedEverywhere) return true
         manager.cancel(GENERIC_TAG, GENERIC_ID)
         return false
     }

@@ -52,8 +52,9 @@ void main() {
 
   /// The app with [active] as its community, connected to a fake relay, and
   /// every call it makes on the push channel. The channel answers a report
-  /// with [answer]'s result. The lifecycle states arrive one step at a time,
-  /// as the engine sends them.
+  /// with [answer]'s result, and the question Android is asked first, whether
+  /// a generic notification is waiting on the community, with [pending]'s.
+  /// The lifecycle states arrive one step at a time, as the engine sends them.
   ({
     FakeRelay relay,
     List<List<Object?>> calls,
@@ -69,12 +70,16 @@ void main() {
     FakeAsync async,
     Community Function(FakeRelay) active, {
     required Object? Function() answer,
+    FutureOr<Object?> Function()? pending,
     List<Override> overrides = const [],
   }) {
     final relay = FakeRelay(now: () => clock.now());
     final calls = <List<Object?>>[];
     messenger.setMockMethodCallHandler(_channel, (call) async {
       calls.add([call.method, call.arguments]);
+      if (call.method == 'genericNotificationPending') {
+        return await (pending ?? () => true)();
+      }
       return answer();
     });
     var community = active(relay);
@@ -152,6 +157,11 @@ void main() {
     {'communityId': community.id},
   ];
 
+  List<Object?> asked(Community community) => [
+    'genericNotificationPending',
+    {'communityId': community.id},
+  ];
+
   test('tells iOS each time the app is on screen and connected to a '
       'community, and never from the background', () {
     fakeAsync((async) {
@@ -174,7 +184,8 @@ void main() {
         reconnect: app.reconnect,
       );
 
-      // Launch: one report once the relay accepts the connection.
+      // Launch: one report once the relay accepts the connection. iOS is not
+      // asked first whether a notification is waiting.
       expect(app.calls, expected..add(seen(first)));
 
       // Pulling down Control Center and back is not a return to the app.
@@ -247,8 +258,9 @@ void main() {
     });
   });
 
-  test('on Android, records what the community holds as shown before it '
-      'tells Android, and tells it only once the relay was read', () {
+  test('on Android, reads the relay and tells Android only while a generic '
+      'notification waits on the community, and tells it only once the '
+      'relay was read', () {
     fakeAsync((async) {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       // The relay's HTTP side, which a wake and the app's catch-up read. The
@@ -263,11 +275,12 @@ void main() {
         text,
         at: DateTime.now().subtract(const Duration(minutes: 1)),
       );
-      // A wake could not read the relay for this one, and left "New
-      // activity" in its place.
       final missed = arrive('with the relay out of reach');
       final community = http.community;
       final shown = _MemoryShownStore();
+      // What Android answers when asked whether "New activity", or the record
+      // one left behind, is waiting on the community.
+      FutureOr<Object?> Function() pending = () => false;
       // What the wake's record held each time Android was told, and what
       // Android answers: true once it took the report, false when it finds
       // the app is not on screen.
@@ -280,6 +293,7 @@ void main() {
           shownWhenTold.add(shown.ids.toSet());
           return taken;
         },
+        pending: () => pending(),
         overrides: [
           shownMessageStoreOpenerProvider.overrideWithValue(() async => shown),
           hostedHttpClientFactoryProvider.overrideWithValue(
@@ -289,10 +303,31 @@ void main() {
       );
       final expected = <List<Object?>>[];
 
-      // Launch: once the relay accepts the connection the missed message is
+      // Launch with no generic notification waiting: Android is asked, and
+      // that is all. The relay is not read, nothing is recorded as shown and
+      // Android is told nothing. The same on a new connection and on a
+      // return to the app.
+      expect(app.calls, expected..add(asked(community)));
+      app.reconnect();
+      expect(app.calls, expected..add(asked(community)));
+      app.leaveApp();
+      app.returnToApp();
+      expect(app.calls, expected..add(asked(community)));
+      expect(http.queries, isEmpty);
+      expect(shown.ids, isEmpty);
+
+      // A wake could not read the relay for the missed message, and left
+      // "New activity" in its place. On the next connection the message is
       // recorded as shown, so no later wake notifies for it, and only then
       // is Android told.
-      expect(app.calls, expected..add(seen(community)));
+      pending = () => true;
+      app.reconnect();
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
       expect(shownWhenTold.last, {missed.id});
       // Names and avatars are for notifications, and it posts none.
       expect(http.queries, hasLength(1));
@@ -303,11 +338,16 @@ void main() {
       http.unreachable = true;
       app.reconnect();
       app.glanceAway();
-      expect(app.calls, expected);
+      expect(app.calls, expected..add(asked(community)));
       http.unreachable = false;
       final second = arrive('while the app could not read the relay');
       app.reconnect();
-      expect(app.calls, expected..add(seen(community)));
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
       expect(shownWhenTold.last, {missed.id, second.id});
 
       // The app is left while it is still reading: what it read is
@@ -321,32 +361,89 @@ void main() {
       http.hold = null;
       _settle(async);
       expect(shown.ids, contains(third.id));
-      expect(app.calls, expected);
-      final asked = http.queries.length;
+      expect(app.calls, expected..add(asked(community)));
+      var queried = http.queries.length;
       async.elapse(_pastBackgroundGrace);
-      expect(http.queries, hasLength(asked));
+      expect(http.queries, hasLength(queried));
 
       // Coming back reads again and tells Android.
       app.returnToApp();
       expect(app.status(), SessionStatus.connected);
-      expect(http.queries, hasLength(asked + 1));
-      expect(app.calls, expected..add(seen(community)));
+      expect(http.queries, hasLength(++queried));
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
 
-      // Android finds the app is not on screen: the catch-up and the report
-      // are repeated each time the app is resumed until Android takes it,
-      // and not again after that.
+      // The app is left before Android has said whether anything is
+      // waiting: the relay is not read and Android is not told.
+      final deciding = Completer<Object?>();
+      pending = () => deciding.future;
+      app.reconnect();
+      app.leaveApp();
+      deciding.complete(true);
+      pending = () => true;
+      _settle(async);
+      expect(app.calls, expected..add(asked(community)));
+      expect(http.queries, hasLength(queried));
+      app.returnToApp();
+      expect(http.queries, hasLength(++queried));
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
+
+      // Android finds the app is not on screen: the question, the catch-up
+      // and the report are repeated each time the app is resumed until
+      // Android takes it, and not again after that.
       taken = false;
       app.reconnect();
-      expect(app.calls, expected..add(seen(community)));
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
       final fourth = arrive('before Android took the report');
       app.glanceAway();
-      expect(app.calls, expected..add(seen(community)));
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
       expect(shownWhenTold.last, contains(fourth.id));
       taken = true;
       app.glanceAway();
-      expect(app.calls, expected..add(seen(community)));
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
       app.glanceAway();
       expect(app.calls, expected);
+
+      // A question Android fails to answer reads nothing and is not
+      // repeated; the next connection asks again.
+      queried = http.queries.length;
+      pending = () => throw PlatformException(code: 'unavailable');
+      app.reconnect();
+      app.glanceAway();
+      expect(app.calls, expected..add(asked(community)));
+      expect(http.queries, hasLength(queried));
+      pending = () => true;
+      app.reconnect();
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
 
       app.dispose();
     });

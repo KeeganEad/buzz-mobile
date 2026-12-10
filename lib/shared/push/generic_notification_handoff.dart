@@ -23,12 +23,19 @@ import 'push_wake_resolver.dart';
 /// [reportCommunitySeenInForeground]: once per connection, and once per return
 /// to the foreground with the connection still open.
 ///
-/// On Android it first records the community's unshown messages as shown,
-/// with [claimUnshownPushMessages], so the next wake does not notify for
-/// messages the app is already showing. It reports only once that read the
-/// community: until then the notification stays, and the next connection or
-/// return to the foreground tries again. iOS needs no such step, since it
-/// compares each message with the time of the report.
+/// On Android it first asks, with [genericNotificationPending], whether a
+/// notification or the record one left behind is waiting on the community.
+/// When none is, there is nothing to hand over and it stops there: most
+/// connections cost one call to the platform and no request to the relay.
+/// Otherwise it records the community's unshown messages as shown, with
+/// [claimUnshownPushMessages], so the next wake does not notify for messages
+/// the app is already showing. It reports only once that read the community:
+/// until then the notification stays, and the next connection or return to
+/// the foreground tries again. iOS needs neither step, since it compares each
+/// message with the time of the report.
+///
+/// The catch-up is part of the hand-off and nothing more. It does not make
+/// up for a wake that was never delivered, which leaves no notification.
 ///
 /// It reports the active community, the only one the app connects to. Nothing
 /// is reported in the background, although the connection outlives the
@@ -63,7 +70,8 @@ final genericNotificationHandoffProvider = Provider.autoDispose<void>((ref) {
   var current = true;
   ref.onDispose(() => current = false);
 
-  /// Whether the wake's record now holds everything unshown in the community.
+  /// Whether Android has something to hand over for the community and the
+  /// wake's record now holds everything unshown there.
   Future<bool> caughtUp() async {
     // Read before the first await, while this provider is still current.
     final community = ref.read(activeCommunityProvider).value;
@@ -72,11 +80,19 @@ final genericNotificationHandoffProvider = Provider.autoDispose<void>((ref) {
     // The app's own client for this relay, which signs in to an organization
     // relay as the session just did. The catch-up closes the one it is given.
     final newClient = ref.read(hostedHttpClientFactoryProvider);
-    return claimUnshownPushMessages(
+    if (!await genericNotificationPending(communityId)) return false;
+    // The app left the foreground, lost the connection or switched community
+    // while Android answered.
+    if (!current) return false;
+    final read = await claimUnshownPushMessages(
       community: community,
       store: await openStore(),
       httpClient: newClient(),
     );
+    if (!read) {
+      debugPrint('Generic notification hand-off could not read the relay');
+    }
+    return read;
   }
 
   // Whether the platform turned the last report down.
@@ -85,10 +101,7 @@ final genericNotificationHandoffProvider = Provider.autoDispose<void>((ref) {
     declined = false;
     try {
       if (android) {
-        if (!await caughtUp()) {
-          debugPrint('Generic notification hand-off could not read the relay');
-          return;
-        }
+        if (!await caughtUp()) return;
         // The app left the foreground, lost the connection or switched
         // community meanwhile, so it is no longer showing this one.
         if (!current) return;

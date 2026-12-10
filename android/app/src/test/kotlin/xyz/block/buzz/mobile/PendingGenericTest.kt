@@ -6,10 +6,16 @@ import kotlin.test.assertEquals
 /**
  * What the generic notification waits on after each kind of wake and once
  * the app has been open and connected to a community, which messages it has
- * already alerted for, and what a wake is told once the user dismisses it.
+ * already alerted for, when it alerts for a wake that would otherwise be
+ * silent, and what a wake is told once the user dismisses it.
  */
 class PendingGenericTest {
     private val waiting = PendingGeneric(firstPostedAtMillis = 1_000, failedCommunityIds = setOf("a", "b"))
+
+    // One that could not say which communities it waited on, and the same
+    // once the user has dismissed it, which covers every community.
+    private val unnamed = waiting.copy(failedCommunityIds = emptySet())
+    private val dismissedEverywhere = unnamed.copy(dismissedThroughMillis = 1_000)
 
     private class Failure(
         val why: String,
@@ -151,34 +157,129 @@ class PendingGenericTest {
         }
     }
 
-    private class Wake(val why: String, val failed: Set<String>?, val expected: Set<String>)
+    private class Wake(
+        val why: String,
+        val current: PendingGeneric,
+        val failed: Set<String>?,
+        val expected: PendingGeneric?,
+    )
 
     @Test
     fun theNotificationWaitsOnlyOnCommunitiesThatStillFail() {
         val rows = listOf(
-            Wake("both still fail", setOf("a", "b"), setOf("a", "b")),
-            Wake("one answered, and another failed that it was not waiting on", setOf("b", "c"), setOf("b")),
-            Wake("only a community it was not waiting on failed", setOf("c"), emptySet()),
-            Wake("every community answered", emptySet(), emptySet()),
-            Wake("the wake can't say which communities it missed", null, setOf("a", "b")),
+            Wake("both still fail", waiting, setOf("a", "b"), waiting),
+            Wake(
+                "one answered, and another failed that it was not waiting on",
+                waiting,
+                setOf("b", "c"),
+                waiting.copy(failedCommunityIds = setOf("b")),
+            ),
+            Wake("only a community it was not waiting on failed", waiting, setOf("c"), null),
+            Wake("every community answered", waiting, emptySet(), null),
+            Wake("the wake can't say which communities it missed", waiting, null, waiting),
+            Wake("one that can't say what it waits on goes when a wake reads some", unnamed, setOf("a"), null),
+            Wake("and when a wake can't say which it missed", unnamed, null, null),
+            Wake(
+                "a dismissal that covers every community waits on the ones a wake could not read",
+                dismissedEverywhere,
+                setOf("b", "c"),
+                dismissedEverywhere.copy(failedCommunityIds = setOf("b", "c")),
+            ),
+            Wake(
+                "and stays as it is when a wake can't say which it missed",
+                dismissedEverywhere,
+                null,
+                dismissedEverywhere,
+            ),
+            Wake("and is forgotten once a wake reads every community", dismissedEverywhere, emptySet(), null),
+            Wake(
+                "a dismissal that names its communities waits only on those",
+                waiting.copy(dismissedThroughMillis = 1_000),
+                setOf("b", "c"),
+                PendingGeneric(1_000, setOf("b"), dismissedThroughMillis = 1_000),
+            ),
         )
         for (row in rows) {
-            assertEquals(row.expected, waiting.stillFailing(row.failed), row.why)
+            assertEquals(row.expected, row.current.afterWake(row.failed), row.why)
         }
     }
 
-    private class Seen(val why: String, val current: PendingGeneric, val communityId: String, val expected: Set<String>)
+    private class Seen(
+        val why: String,
+        val current: PendingGeneric,
+        val communityId: String,
+        val expected: PendingGeneric?,
+        val handsOver: Boolean,
+    )
 
     @Test
     fun theNotificationStopsWaitingOnACommunityTheAppHasBeenOpenAndConnectedTo() {
         val rows = listOf(
-            Seen("one of the two it waits on", waiting, "a", setOf("b")),
-            Seen("the only one it waits on", waiting.copy(failedCommunityIds = setOf("b")), "b", emptySet()),
-            Seen("one it was not waiting on", waiting, "c", setOf("a", "b")),
-            Seen("it waits on nothing", waiting.copy(failedCommunityIds = emptySet()), "a", emptySet()),
+            Seen("one of the two it waits on", waiting, "a", waiting.copy(failedCommunityIds = setOf("b")), true),
+            Seen("the only one it waits on", waiting.copy(failedCommunityIds = setOf("b")), "b", null, true),
+            Seen("one it was not waiting on, where the app has nothing to take over", waiting, "c", waiting, false),
+            Seen("it can't say what it waits on, so any community takes it over", unnamed, "a", null, true),
+            Seen(
+                "a dismissal that covers every community is kept: this is only one of them",
+                dismissedEverywhere,
+                "a",
+                dismissedEverywhere,
+                true,
+            ),
+            Seen(
+                "a dismissal that names its communities is forgotten once the app has been in each",
+                PendingGeneric(1_000, setOf("b"), dismissedThroughMillis = 1_000),
+                "b",
+                null,
+                true,
+            ),
         )
         for (row in rows) {
             assertEquals(row.expected, row.current.afterSeenInForeground(row.communityId), row.why)
+            assertEquals(row.handsOver, row.current.handsOverIn(row.communityId), row.why)
+        }
+    }
+
+    private class Result(
+        val why: String,
+        val incomplete: Boolean,
+        val found: Boolean,
+        val alerted: Boolean,
+        val postedThisWake: Boolean,
+        val expected: Boolean,
+    )
+
+    @Test
+    fun theNotificationAlertsForAWakeThatCouldNotReadEverythingAndAlertedForNothing() {
+        val rows = listOf(
+            Result("nothing found, and a community could not be read", true, false, false, false, true),
+            Result("the same after this wake's own 2-second post, which it then names", true, false, false, true, true),
+            Result("nothing found, and every community answered", false, false, false, false, false),
+            Result("a message that alerted, though a community could not be read", true, true, true, false, false),
+            Result(
+                "only messages an earlier notification alerted for, and a community could not be read",
+                true,
+                true,
+                false,
+                false,
+                true,
+            ),
+            Result("the same, with every community read", false, true, false, false, false),
+            Result(
+                "messages posted silently after this wake's own 2-second post, which alerted",
+                true,
+                true,
+                false,
+                true,
+                false,
+            ),
+        )
+        for (row in rows) {
+            assertEquals(
+                row.expected,
+                PendingGeneric.standsInForWake(row.incomplete, row.found, row.alerted, row.postedThisWake),
+                row.why,
+            )
         }
     }
 

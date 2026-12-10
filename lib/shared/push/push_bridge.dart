@@ -283,6 +283,27 @@ Future<bool> reportCommunitySeenInForeground(String communityId) async {
   }
 }
 
+/// Whether Android has anything to hand over to the app once it is on screen
+/// with [communityId]'s relay connected: its "New activity" notification, or
+/// the record one left behind, waits on that community or can't say which it
+/// waits on. When it has not, [reportCommunitySeenInForeground] would change
+/// nothing.
+///
+/// Android only. iOS is not asked: it takes every report, since it compares
+/// each message with the time of the last one.
+Future<bool> genericNotificationPending(String communityId) async {
+  if (defaultTargetPlatform != TargetPlatform.android) return false;
+  try {
+    return await _channel.invokeMethod<bool>('genericNotificationPending', {
+          'communityId': communityId,
+        }) ??
+        false;
+  } on MissingPluginException {
+    // Flutter tests and non-Runner embeddings do not install the native bridge.
+    return false;
+  }
+}
+
 /// Pulls a notification response that arrived before the Flutter method
 /// handler was installed.
 Future<void> syncPendingBuzzPushNotificationResponse() async {
