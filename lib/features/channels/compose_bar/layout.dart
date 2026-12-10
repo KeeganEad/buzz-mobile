@@ -5,7 +5,7 @@ class _ComposeBarLayout extends HookWidget {
   final VoidCallback? removeEmptyEdit;
   final Widget? voiceNoteRecorder;
   final Animation<double> dictationTurns;
-  final bool keyboardToolbar;
+
   final VoidCallback? onTextTap;
   final List<_PendingAttachment> attachments;
   final ValueChanged<int> onRemoveAttachment;
@@ -22,16 +22,11 @@ class _ComposeBarLayout extends HookWidget {
   final ValueChanged<BuildContext> onAttachmentTap;
   final VoidCallback onExpand;
   final Animation<double> expansionAnimation;
-  final bool formattingOpen;
-  final VoidCallback onCloseFormatting;
   final Duration motionDuration;
   final Duration resizeDuration;
-  final void Function(String prefix, [String? suffix]) onFormat;
-  final VoidCallback onMention;
-  final VoidCallback onChannel;
   final VoidCallback onEmoji;
   final VoidCallback onVoiceNote;
-  final VoidCallback onOpenFormatting;
+
   final bool canSend;
   final bool hasPendingUploads;
   final bool isSending;
@@ -44,7 +39,6 @@ class _ComposeBarLayout extends HookWidget {
     this.removeEmptyEdit,
     required this.textStyle,
     required this.voiceNoteRecorder,
-    this.keyboardToolbar = false,
     this.onTextTap,
     required this.attachments,
     required this.onRemoveAttachment,
@@ -61,16 +55,10 @@ class _ComposeBarLayout extends HookWidget {
     required this.onAttachmentTap,
     required this.onExpand,
     required this.expansionAnimation,
-    required this.formattingOpen,
-    required this.onCloseFormatting,
     required this.motionDuration,
     required this.resizeDuration,
-    required this.onFormat,
-    required this.onMention,
-    required this.onChannel,
     required this.onEmoji,
     required this.onVoiceNote,
-    required this.onOpenFormatting,
     required this.canSend,
     required this.hasPendingUploads,
     required this.isSending,
@@ -107,9 +95,7 @@ class _ComposeBarLayout extends HookWidget {
       return null;
     }, [voiceNoteRecorder != null, compactRecording, motionDuration]);
     return _DragDownToDismissKeyboard(
-      child: defaultTargetPlatform == TargetPlatform.android
-          ? _buildAndroidBar(context, recordingTransition)
-          : _buildBar(context, recordingTransition, stripKey),
+      child: _buildBar(context, recordingTransition, stripKey),
     );
   }
 
@@ -202,7 +188,7 @@ class _ComposeBarLayout extends HookWidget {
       key: contentKey,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (!(isExpanded && keyboardToolbar)) ...[
+        if (!isExpanded) ...[
           if (attachmentStrip != null) ...[
             attachmentStrip,
             const SizedBox(height: Grid.xxs),
@@ -213,39 +199,19 @@ class _ComposeBarLayout extends HookWidget {
           ],
         ],
         // Keep the inactive state outside the focus system.
-        if (isExpanded && keyboardToolbar)
-          _IosEditingContent(
+        if (isExpanded)
+          _ComposerEditingContent(
             textStyle: textStyle,
             attachmentStrip: attachmentStrip,
             errorLabel: errorLabel,
+            errorText: uploadError,
             editor: _buildTextField(context),
           )
-        else if (isExpanded)
-          resizeDuration == Duration.zero
-              ? KeyedSubtree(
-                  key: const ValueKey('composer-text-height-motion'),
-                  child: _buildTextField(context),
-                )
-              : AnimatedSize(
-                  key: const ValueKey('composer-text-height-motion'),
-                  alignment: Alignment.topCenter,
-                  duration: resizeDuration,
-                  curve: Curves.easeOutCubic,
-                  child: _buildTextField(context),
-                )
         else
           ConstrainedBox(
-            constraints: BoxConstraints(minHeight: keyboardToolbar ? 28 : 0),
+            constraints: const BoxConstraints(minHeight: 28),
             child: Row(
               children: [
-                if (!keyboardToolbar) ...[
-                  _AttachmentTrigger(
-                    surface: attachmentSurface,
-                    formattingOpen: false,
-                    onTap: onAttachmentTap,
-                  ),
-                  const SizedBox(width: Grid.xxs),
-                ],
                 Expanded(
                   child: Semantics(
                     button: true,
@@ -256,14 +222,8 @@ class _ComposeBarLayout extends HookWidget {
                       onTap: () => _runComposerAction(onExpand),
                       child: Padding(
                         padding: EdgeInsets.symmetric(
-                          vertical: hasDraft
-                              ? Grid.half
-                              : keyboardToolbar
-                              ? 0
-                              : Grid.half,
-                          horizontal: keyboardToolbar || hasDraft
-                              ? Grid.half
-                              : 0,
+                          vertical: hasDraft ? Grid.half : 0,
+                          horizontal: Grid.half,
                         ),
                         child: Align(
                           alignment: Alignment.centerLeft,
@@ -272,81 +232,6 @@ class _ComposeBarLayout extends HookWidget {
                       ),
                     ),
                   ),
-                ),
-                if (!keyboardToolbar) ...[
-                  const SizedBox(width: Grid.xxs),
-                  _SendButton(
-                    isDisabled: !canSend || hasPendingUploads,
-                    isSending: isSending,
-                    onTap: onSend,
-                  ),
-                ],
-              ],
-            ),
-          ),
-        if (!keyboardToolbar)
-          _ExpandedComposerActionsMotion(
-            animation: expansionAnimation,
-            isExpanded: isExpanded,
-            child: Column(
-              children: [
-                const SizedBox(height: Grid.xxs),
-                Row(
-                  children: [
-                    _AttachmentTrigger(
-                      surface: attachmentSurface,
-                      formattingOpen: formattingOpen,
-                      onTap: (triggerContext) {
-                        if (formattingOpen) {
-                          onCloseFormatting();
-                        } else {
-                          onAttachmentTap(triggerContext);
-                        }
-                      },
-                    ),
-                    const SizedBox(width: Grid.half),
-                    Expanded(
-                      child: AnimatedSwitcher(
-                        duration: motionDuration,
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        layoutBuilder: (currentChild, previousChildren) =>
-                            Stack(
-                              alignment: Alignment.centerLeft,
-                              children: [...previousChildren, ?currentChild],
-                            ),
-                        child: formattingOpen
-                            ? _FormattingToolbar(onFormat: onFormat)
-                            : Row(
-                                key: const ValueKey('standard-actions'),
-                                children: [
-                                  _ComposeAction(
-                                    icon: BuzzIcons.atSign,
-                                    onTap: onMention,
-                                  ),
-                                  _ComposeAction(
-                                    icon: BuzzIcons.hash,
-                                    onTap: onChannel,
-                                  ),
-                                  _ComposeAction(
-                                    icon: BuzzIcons.smilePlus,
-                                    onTap: onEmoji,
-                                  ),
-                                  _ComposeAction(
-                                    icon: BuzzIcons.aLargeSmall,
-                                    onTap: onOpenFormatting,
-                                  ),
-                                  const Spacer(),
-                                  _SendButton(
-                                    isDisabled: !canSend || hasPendingUploads,
-                                    isSending: isSending,
-                                    onTap: onSend,
-                                  ),
-                                ],
-                              ),
-                      ),
-                    ),
-                  ],
                 ),
               ],
             ),
@@ -395,13 +280,12 @@ class _ComposeBarLayout extends HookWidget {
         final usesCapsule =
             !hasDraft && attachments.isEmpty && uploadError == null;
         final fixedTextCorners =
-            keyboardToolbar &&
             attachments.isEmpty &&
             uploadError == null &&
             (voiceNoteRecorder == null || inlineDictation);
         final composerRadius = fixedTextCorners
             ? 22.0
-            : defaultTargetPlatform == TargetPlatform.iOS && usesCapsule
+            : usesCapsule
             ? Radii.full
             : Radii.dialog + Grid.quarter * (1 - progress);
         final radius = BorderRadius.lerp(
@@ -409,32 +293,21 @@ class _ComposeBarLayout extends HookWidget {
           BorderRadius.circular(Radii.full),
           Curves.easeInOutCubic.transform(recordingTransition.value),
         )!;
-        final usesIosConcentricSurface =
-            defaultTargetPlatform == TargetPlatform.iOS;
         final voiceNoteInsetProgress = hasVoiceNoteAttachment
             ? 1.0
             : recordingTransition.value;
-        // Both draft presentations include four points around the text.
         final size = MediaQuery.sizeOf(context);
         final landscapeVoiceNote =
-            usesIosConcentricSurface &&
-            hasVoiceNoteAttachment &&
-            size.width > size.height;
-        final messageInsets =
-            !usesIosConcentricSurface &&
-            (hasDraft || (!keyboardToolbar && isExpanded)) &&
-            voiceNoteRecorder == null &&
-            voiceNoteInsetProgress == 0;
-        final showIosControls =
-            usesIosConcentricSurface &&
-            voiceNoteRecorder == null &&
-            recordingTransition.value <= 0.001;
+            hasVoiceNoteAttachment && size.width > size.height;
+        final showControls =
+            voiceNoteRecorder == null && recordingTransition.value <= 0.001;
         final composer = KeyedSubtree(
           key: surfaceKey,
           child: Container(
             key: const ValueKey('composer-surface'),
             decoration: BoxDecoration(
-              color: usesIosConcentricSurface
+              // iOS paints this through its glass; Android paints it here.
+              color: defaultTargetPlatform == TargetPlatform.iOS
                   ? Colors.transparent
                   : context.colors.surfaceContainerHighest,
               borderRadius: radius,
@@ -444,21 +317,13 @@ class _ComposeBarLayout extends HookWidget {
               ),
             ),
             padding: EdgeInsets.symmetric(
-              horizontal:
-                  (messageInsets
-                      ? messageBubbleHorizontalInset - Grid.half - 1
-                      : Grid.xxs) +
-                  Grid.half * voiceNoteInsetProgress,
+              horizontal: Grid.xxs + Grid.half * voiceNoteInsetProgress,
               vertical:
-                  (messageInsets
-                      ? messageBubbleVerticalInset - Grid.half - 1
-                      : usesIosConcentricSurface
-                      ? 5
-                      : Grid.xxs) +
+                  5 +
                   (landscapeVoiceNote ? 0 : Grid.half * voiceNoteInsetProgress),
             ),
-            child: showIosControls
-                ? _IosComposerControls(
+            child: showControls
+                ? _ComposerControls(
                     isExpanded: isExpanded,
                     expansion: progress,
                     showSend:
@@ -486,9 +351,6 @@ class _ComposeBarLayout extends HookWidget {
                 : child,
           ),
         );
-        if (!usesIosConcentricSurface) {
-          return _withRemoveAction(context, composer);
-        }
         final transcribing = voiceNoteRecorder is ComposerTranscribingLabel;
         final surface = LayoutBuilder(
           builder: (context, constraints) {
@@ -518,7 +380,7 @@ class _ComposeBarLayout extends HookWidget {
                   child: SizedBox(
                     width: constraints.maxWidth,
                     child: ConcentricSheetSurface(
-                      key: const ValueKey('composer-ios-concentric-surface'),
+                      key: const ValueKey('composer-concentric-surface'),
                       animateGeometry: true,
                       enabled: true,
                       usesGlass: true,
@@ -629,9 +491,7 @@ class _ComposeBarLayout extends HookWidget {
 
   Widget _buildEditableField(BuildContext context) {
     return TextField(
-      textAlignVertical: defaultTargetPlatform == TargetPlatform.iOS
-          ? TextAlignVertical.center
-          : null,
+      textAlignVertical: TextAlignVertical.center,
       onTap: onTextTap,
       controller: controller,
       focusNode: focusNode,
@@ -653,7 +513,7 @@ class _ComposeBarLayout extends HookWidget {
         onContentInserted: onContentInserted,
       ),
       minLines: 1,
-      maxLines: defaultTargetPlatform == TargetPlatform.iOS ? 10 : 5,
+      maxLines: 10,
       style: textStyle,
       decoration: InputDecoration(
         hintText: resolvedHint,
@@ -664,7 +524,7 @@ class _ComposeBarLayout extends HookWidget {
         focusedBorder: InputBorder.none,
         contentPadding: EdgeInsets.symmetric(
           horizontal: Grid.half,
-          vertical: keyboardToolbar && controller.text.isEmpty ? 0 : Grid.half,
+          vertical: controller.text.isEmpty ? 0 : Grid.half,
         ),
         isDense: true,
       ),
@@ -674,16 +534,18 @@ class _ComposeBarLayout extends HookWidget {
 
 /// Size to the draft, allowing scrolling earlier when a landscape keyboard
 /// leaves too little room for the editor and its controls.
-class _IosEditingContent extends HookWidget {
-  const _IosEditingContent({
+class _ComposerEditingContent extends HookWidget {
+  const _ComposerEditingContent({
     required this.textStyle,
     required this.attachmentStrip,
     required this.errorLabel,
+    required this.errorText,
     required this.editor,
   });
 
   final _AttachmentStrip? attachmentStrip;
   final Widget? errorLabel;
+  final String? errorText;
   final TextStyle textStyle;
   final Widget editor;
 
@@ -693,7 +555,12 @@ class _IosEditingContent extends HookWidget {
     final keyboardInset = useState(
       view.viewInsets.bottom / view.devicePixelRatio,
     );
+    // Hidden behind another tab, it stops following the keyboard and catches
+    // up when it shows again.
+    final shown = ConversationPaneScope.isShownOf(context);
     useEffect(() {
+      if (!shown) return null;
+      keyboardInset.value = view.viewInsets.bottom / view.devicePixelRatio;
       // Scaffold consumes the inherited IME inset before laying out its body.
       final observer = _ComposerKeyboardMetricsObserver(
         view: view,
@@ -707,7 +574,7 @@ class _IosEditingContent extends HookWidget {
         WidgetsBinding.instance.removeObserver(observer);
         observer.dispose();
       };
-    }, [view]);
+    }, [view, shown]);
     final size = MediaQuery.sizeOf(context);
     final landscape = size.width > size.height;
     final safeTop = view.viewPadding.top / view.devicePixelRatio;
@@ -716,7 +583,7 @@ class _IosEditingContent extends HookWidget {
         ? math.max(safeTop, FrostedScaffold.visibleHeaderHeightOf(context))
         : safeTop;
     final available = size.height - keyboardInset.value - top - gutter;
-    const stackedInsets = 44 + _iosComposerRowGap;
+    const stackedInsets = 44 + _composerRowGap;
     final scaler = MediaQuery.textScalerOf(context);
     final direction = Directionality.of(context);
     final minEditor = useMemoized(() {
@@ -745,6 +612,22 @@ class _IosEditingContent extends HookWidget {
           minEditor -
           (attachmentStrip != null && !inlineAttachment ? 80 : 0),
     );
+    // Android used to draw the error uncapped. When the keyboard leaves it
+    // less than a line, toast it instead so a failed upload is never silent.
+    final toastError =
+        defaultTargetPlatform == TargetPlatform.android &&
+        errorText != null &&
+        errorBudget < minEditor;
+    final toastedError = toastError ? errorText : null;
+    useEffect(() {
+      if (toastedError == null) return null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) {
+          showBuzzToast(context, toastedError, kind: ToastKind.error);
+        }
+      });
+      return null;
+    }, [toastedError]);
     final content = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -757,14 +640,14 @@ class _IosEditingContent extends HookWidget {
                 maxHeight -
                     minEditor -
                     Grid.xxs -
-                    (errorLabel == null ? 0 : minEditor),
+                    (errorLabel == null || toastError ? 0 : minEditor),
               ),
             ),
             child: attachmentStrip,
           ),
           const SizedBox(height: Grid.xxs),
         ],
-        if (errorLabel != null)
+        if (errorLabel != null && !toastError)
           ConstrainedBox(
             constraints: BoxConstraints(maxHeight: errorBudget),
             child: SingleChildScrollView(primary: false, child: errorLabel),
@@ -794,46 +677,6 @@ class _IosEditingContent extends HookWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _ExpandedComposerActionsMotion extends StatelessWidget {
-  final Animation<double> animation;
-  final bool isExpanded;
-  final Widget child;
-
-  const _ExpandedComposerActionsMotion({
-    required this.animation,
-    required this.isExpanded,
-    required this.child,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: animation,
-      child: child,
-      builder: (context, child) {
-        final value = animation.value;
-        final progress = value.clamp(0.0, 1.0).toDouble();
-        return ClipRect(
-          child: Align(
-            alignment: Alignment.topCenter,
-            heightFactor: value,
-            child: IgnorePointer(
-              ignoring: !isExpanded,
-              child: Opacity(
-                opacity: progress,
-                child: Transform.translate(
-                  offset: Offset(0, Grid.xxs * (1 - progress)),
-                  child: child,
-                ),
-              ),
-            ),
-          ),
-        );
-      },
     );
   }
 }

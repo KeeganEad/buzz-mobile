@@ -36,7 +36,7 @@ Future<bool?> showConversationPopover({
 }) {
   final box = anchorContext.findRenderObject() as RenderBox;
   final rect = box.localToGlobal(Offset.zero) & box.size;
-  final native = nativeSession != null || usesAndroidConversationMenu;
+  final native = nativeSession != null;
   final content = HookConsumer(
     builder: (context, ref, _) {
       final members =
@@ -73,11 +73,10 @@ Future<bool?> showConversationPopover({
         FutureOr<void> Function() onTap,
       ) {
         callbacks[label] = onTap;
-        return ListTile(
+        return AppMenuRow(
+          label: label,
           leading: Icon(icon),
-          title: Text(label),
           onTap: () => onTap(),
-          dense: true,
         );
       }
 
@@ -90,6 +89,7 @@ Future<bool?> showConversationPopover({
 
       final menu = Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           item(isUnread ? 'Mark read' : 'Mark unread', BuzzIcons.mail, () {
             if (isUnread) {
@@ -183,7 +183,10 @@ Future<bool?> showConversationPopover({
       context: anchorContext,
       width: 220,
       alignment: AnchoredPopoverAlignment.start,
-      items: [content],
+      // Content popovers start flush; menus take the shared row inset.
+      items: [
+        Padding(padding: const EdgeInsets.all(appMenuInset), child: content),
+      ],
     );
   }
   return _showNativeChannelSheet(anchorContext, (_) => content);

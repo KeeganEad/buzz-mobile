@@ -155,6 +155,7 @@ class PushWakeResult {
     this.failedCommunityIds = const [],
     this.interrupted = false,
     this.unreported = false,
+    this.relayBusy = false,
   });
 
   /// Every eligible unshown message, newest first, within the caps.
@@ -173,6 +174,12 @@ class PushWakeResult {
   /// no later wake finds it, and the caller shows its generic notification
   /// beside any others. Unlike [incomplete], a retry can't recover it.
   final bool unreported;
+
+  /// Whether a relay turned away a community's read because it was busy
+  /// (HTTP 503). That community's messages may be waiting even when other
+  /// communities returned notifications, so the caller keeps its generic
+  /// notification beside them until a later wake reads it.
+  final bool relayBusy;
 
   /// Whether the wake could not look everywhere. With no [notifications] the
   /// caller shows its generic notification, so the wake is never silent.
@@ -316,8 +323,11 @@ Future<PushWakeResult> resolvePushWake({
           avatars: avatars,
           timeouts: timeouts,
           clock: clock,
-        ).catchError((Object _) {
+        ).catchError((Object error) {
           run.failed.add(community.id);
+          if (error is RelayException && error.statusCode == 503) {
+            run.relayBusy = true;
+          }
         }),
     ];
     await Future.any([Future.wait(tasks), deadline.future]);
@@ -347,6 +357,7 @@ Future<PushWakeResult> resolvePushWake({
       notifications: capPushWakeNotifications(run.notifications),
       failedCommunityIds: run.failed.toSet().toList()..sort(),
       unreported: unreported,
+      relayBusy: run.relayBusy,
     );
   } finally {
     timer.cancel();
@@ -374,6 +385,7 @@ class _WakeRun {
   /// the wake ends before the community does.
   final claimed = <String, List<PushWakeNotification>>{};
   bool closed = false;
+  bool relayBusy = false;
   final _clock = Stopwatch()..start();
 
   /// Whether the wake's budget is spent, by [PushWakeTimeouts.total] or

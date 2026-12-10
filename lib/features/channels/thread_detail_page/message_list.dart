@@ -1,6 +1,7 @@
 part of '../thread_detail_page.dart';
 
 class _ThreadMessageList extends HookWidget {
+  final ScrollPhysics tailPhysics;
   final DateHeaderScrollActivity dateScrollActivity;
   final double headHeight;
   final ValueChanged<double> onHeadHeightChanged;
@@ -10,7 +11,6 @@ class _ThreadMessageList extends HookWidget {
   final bool visible;
   final ItemScrollController itemScrollController;
   final ItemPositionsListener itemPositionsListener;
-  final double bottomInset;
   final List<TimelineMessage> replies;
   final List<TypingEntry> inlineTyping;
   final Set<String> knownAgents;
@@ -37,6 +37,7 @@ class _ThreadMessageList extends HookWidget {
   final Map<String, List<TimelineMessage>> childrenByParent;
 
   const _ThreadMessageList({
+    required this.tailPhysics,
     required this.dateScrollActivity,
     required this.headHeight,
     required this.onHeadHeightChanged,
@@ -46,7 +47,6 @@ class _ThreadMessageList extends HookWidget {
     required this.visible,
     required this.itemScrollController,
     required this.itemPositionsListener,
-    required this.bottomInset,
     required this.replies,
     required this.inlineTyping,
     required this.knownAgents,
@@ -90,16 +90,13 @@ class _ThreadMessageList extends HookWidget {
     return '$count · ${relayReplyState.isLoading ? 'Retrying…' : 'Couldn’t refresh'}';
   }
 
-  Widget _buildHead(BuildContext context, List<TimelineMessage> liveMessages) =>
+  Widget _buildHead(BuildContext context, Widget? headMessage) =>
       _ThreadHeadLayout(
         onHeightChanged: onHeadHeightChanged,
-        child: _buildHeadContent(context, liveMessages),
+        child: _buildHeadContent(context, headMessage),
       );
 
-  Widget _buildHeadContent(
-    BuildContext context,
-    List<TimelineMessage> liveMessages,
-  ) {
+  Widget _buildHeadContent(BuildContext context, Widget? headMessage) {
     if (accessDenied) {
       return Padding(
         padding: const EdgeInsets.only(bottom: Grid.xs),
@@ -124,7 +121,7 @@ class _ThreadMessageList extends HookWidget {
               padding: EdgeInsets.only(bottom: Grid.xs),
               child: Text('This message was deleted'),
             )
-          else if (head == null)
+          else if (head == null || headMessage == null)
             const Text('This message is unavailable')
           else ...[
             DayDivider(
@@ -133,23 +130,7 @@ class _ThreadMessageList extends HookWidget {
               stickyDayTimestamp: stickyDayTimestamp,
               scrollVisible: dateScrollActivity,
             ),
-            _ThreadMessage(
-              message: head,
-              startsDay: true,
-              channelNames: channelNames,
-              channelId: channelId,
-              currentPubkey: currentPubkey,
-              showAuthor: true,
-              isHighlighted: head.id == highlightedMessageId,
-              allMessages: liveMessages.any((message) => message.id == head.id)
-                  ? liveMessages
-                  : null,
-              isMember: isMember,
-              isArchived: isArchived,
-              isThreadHead: true,
-              composerFocusNode: composerFocusNode,
-              restoreComposerFocus: restoreComposerFocus,
-            ),
+            headMessage,
           ],
           Padding(
             padding: const EdgeInsets.symmetric(vertical: Grid.xxs),
@@ -190,15 +171,67 @@ class _ThreadMessageList extends HookWidget {
     );
   }
 
+  /// The head's message, reused while nothing it is built from changes.
+  Widget? _cachedHeadMessage(
+    MessageRowCache rowCache,
+    List<TimelineMessage> liveMessages,
+    List<TimelineMessage> Function() readLiveMessages,
+  ) {
+    final head = this.head;
+    if (head == null || headIsDeleted || accessDenied) return null;
+    final live = liveMessages.any((message) => message.id == head.id);
+    final inputs = [head.id == highlightedMessageId, live];
+    if (rowCache.reuse(head, inputs) case final row?) return row;
+    return rowCache.keep(
+      head,
+      inputs,
+      _ThreadMessage(
+        message: head,
+        startsDay: true,
+        channelNames: channelNames,
+        channelId: channelId,
+        currentPubkey: currentPubkey,
+        showAuthor: true,
+        isHighlighted: head.id == highlightedMessageId,
+        readAllMessages: live ? readLiveMessages : null,
+        isMember: isMember,
+        isArchived: isArchived,
+        isThreadHead: true,
+        composerFocusNode: composerFocusNode,
+        restoreComposerFocus: restoreComposerFocus,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Rebuilds the Today and Yesterday dividers at midnight on an idle thread.
     useToday();
+    // The keyboard and composer move only this list's padding.
+    final bottomInset = _ThreadBottomInset.of(context);
     final liveMessages = savedOnlyIds.isEmpty
         ? allMessages
         : allMessages
               .where((message) => !savedOnlyIds.contains(message.id))
               .toList();
+    final readLiveMessages = useLatestMessagesReader(liveMessages);
+    final rowCache = useMessageRowCache([
+      channelNames,
+      channelId,
+      currentPubkey,
+      isMember,
+      isArchived,
+      composerFocusNode,
+      restoreComposerFocus,
+      stickyDayTimestamp,
+      dateScrollActivity,
+      headId,
+    ]);
+    final headMessage = _cachedHeadMessage(
+      rowCache,
+      liveMessages,
+      readLiveMessages,
+    );
     final headLink = useMemoized(LayerLink.new);
     final loadingHeadLink = useMemoized(LayerLink.new);
     final headScrollPosition = useRef<ScrollPosition?>(null);
@@ -245,6 +278,7 @@ class _ThreadMessageList extends HookWidget {
                       key: const ValueKey('thread-message-list'),
                       itemScrollController: itemScrollController,
                       itemPositionsListener: itemPositionsListener,
+                      physics: tailPhysics,
                       // Top-anchored, head first, replies flowing down — matching
                       // desktop's thread panel. The old reversed list bottom-anchored
                       // the content, which jammed the head against the composer
@@ -252,10 +286,8 @@ class _ThreadMessageList extends HookWidget {
                       padding: EdgeInsets.only(
                         left: messageListHorizontalGutter,
                         right: messageListHorizontalGutter,
-                        top: frostedAppBarHeight(
-                          context,
-                          alignWithStatusRegion: true,
-                        ),
+                        // The same height the thread header measures itself by.
+                        top: _threadHeaderHeight(context),
                         bottom: Grid.xs + bottomInset,
                       ),
                       // Head + replies + a stable zero-content tail target. The
@@ -331,82 +363,114 @@ class _ThreadMessageList extends HookWidget {
                                     (child) => !savedOnlyIds.contains(child.id),
                                   )
                                   .toList();
-                        final nestedSummary =
-                            nestedChildren != null && nestedChildren.isNotEmpty
+                        final hasNested =
+                            nestedChildren != null && nestedChildren.isNotEmpty;
+                        final saved = savedOnlyIds.contains(reply.id);
+                        final animate = isRecentLocalMessageSendAnimation(
+                          localSendAnimations,
+                          reply.id,
+                        );
+                        final endsDay =
+                            nextReply != null &&
+                            !isSameDay(reply.createdAt, nextReply.createdAt);
+                        final showsTyping =
+                            nextReply == null && inlineTyping.isNotEmpty;
+                        final inputs = [
+                          showDayDivider,
+                          showAuthor,
+                          showAvatar,
+                          endsDay,
+                          reply.id == highlightedMessageId,
+                          saved,
+                          animate,
+                          if (hasNested) ...[
+                            nestedChildren.length,
+                            ...nestedChildren,
+                          ],
+                          if (showsTyping) ...[
+                            inlineTyping.length,
+                            ...inlineTyping,
+                            knownAgents,
+                          ],
+                        ];
+                        if (rowCache.reuse(reply, inputs) case final row?) {
+                          return trackActiveScrollPosition(row);
+                        }
+                        final nestedSummary = hasNested
                             ? _buildNestedSummary(reply.id, nestedChildren)
                             : null;
 
                         return trackActiveScrollPosition(
-                          LocalMessageSendTransition(
-                            messageId: reply.id,
-                            channelId: channelId,
-                            threadHeadId: headId,
-                            key: ValueKey('thread-message-send-${reply.id}'),
-                            animate: isRecentLocalMessageSendAnimation(
-                              localSendAnimations,
-                              reply.id,
-                            ),
-                            startOffsetFactor: showAuthor
-                                ? localMessageSendTransitionAvatarStartOffset
-                                : localMessageSendTransitionStartOffset,
-                            child: Padding(
-                              key: ValueKey('thread-message-group-${reply.id}'),
-                              // Tail spacing comes from the list's own bottom padding now
-                              // that the list runs top-down; the reversed list used to
-                              // need it here because item 0 sat against the composer.
-                              padding: EdgeInsets.zero,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (showDayDivider)
-                                    DayDivider(
-                                      label: formatDayHeading(reply.createdAt),
-                                      dayTimestamp: reply.createdAt,
-                                      stickyDayTimestamp: stickyDayTimestamp,
-                                      scrollVisible: dateScrollActivity,
-                                    ),
-                                  _ThreadMessage(
-                                    message: reply,
-                                    startsDay: showDayDivider,
-                                    endsDay:
-                                        nextReply != null &&
-                                        !isSameDay(
+                          rowCache.keep(
+                            reply,
+                            inputs,
+                            LocalMessageSendTransition(
+                              messageId: reply.id,
+                              channelId: channelId,
+                              threadHeadId: headId,
+                              key: ValueKey('thread-message-send-${reply.id}'),
+                              animate: animate,
+                              startOffsetFactor: showAuthor
+                                  ? localMessageSendTransitionAvatarStartOffset
+                                  : localMessageSendTransitionStartOffset,
+                              child: Padding(
+                                key: ValueKey(
+                                  'thread-message-group-${reply.id}',
+                                ),
+                                // Tail spacing comes from the list's own bottom padding now
+                                // that the list runs top-down; the reversed list used to
+                                // need it here because item 0 sat against the composer.
+                                padding: EdgeInsets.zero,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (showDayDivider)
+                                      DayDivider(
+                                        label: formatDayHeading(
                                           reply.createdAt,
-                                          nextReply.createdAt,
                                         ),
-                                    channelNames: channelNames,
-                                    channelId: channelId,
-                                    currentPubkey: currentPubkey,
-                                    showAuthor: showAuthor,
-                                    showAvatar: showAvatar,
-                                    isHighlighted:
-                                        reply.id == highlightedMessageId,
-                                    allMessages: savedOnlyIds.contains(reply.id)
-                                        ? null
-                                        : liveMessages,
-                                    isMember: isMember,
-                                    isArchived: isArchived,
-                                    composerFocusNode: composerFocusNode,
-                                    restoreComposerFocus: restoreComposerFocus,
-                                  ),
-                                  if (nestedSummary != null)
-                                    _NestedThreadSummaryRow(
-                                      summary: nestedSummary,
-                                      replyMessage: reply,
-                                      allMessages: liveMessages,
+                                        dayTimestamp: reply.createdAt,
+                                        stickyDayTimestamp: stickyDayTimestamp,
+                                        scrollVisible: dateScrollActivity,
+                                      ),
+                                    _ThreadMessage(
+                                      message: reply,
+                                      startsDay: showDayDivider,
+                                      endsDay: endsDay,
+                                      channelNames: channelNames,
                                       channelId: channelId,
                                       currentPubkey: currentPubkey,
+                                      showAuthor: showAuthor,
+                                      showAvatar: showAvatar,
+                                      isHighlighted:
+                                          reply.id == highlightedMessageId,
+                                      readAllMessages: saved
+                                          ? null
+                                          : readLiveMessages,
                                       isMember: isMember,
                                       isArchived: isArchived,
+                                      composerFocusNode: composerFocusNode,
+                                      restoreComposerFocus:
+                                          restoreComposerFocus,
                                     ),
-                                  if (nextReply == null &&
-                                      inlineTyping.isNotEmpty)
-                                    InlineAgentTyping(
-                                      channelId: channelId,
-                                      entries: inlineTyping,
-                                      knownAgents: knownAgents,
-                                    ),
-                                ],
+                                    if (nestedSummary != null)
+                                      _NestedThreadSummaryRow(
+                                        summary: nestedSummary,
+                                        replyMessage: reply,
+                                        readAllMessages: readLiveMessages,
+                                        channelId: channelId,
+                                        currentPubkey: currentPubkey,
+                                        isMember: isMember,
+                                        isArchived: isArchived,
+                                      ),
+                                    if (showsTyping)
+                                      InlineAgentTyping(
+                                        channelId: channelId,
+                                        entries: inlineTyping,
+                                        knownAgents: knownAgents,
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -420,10 +484,7 @@ class _ThreadMessageList extends HookWidget {
                 Positioned(
                   left: messageListHorizontalGutter,
                   right: messageListHorizontalGutter,
-                  top: frostedAppBarHeight(
-                    context,
-                    alignWithStatusRegion: true,
-                  ),
+                  top: _threadHeaderHeight(context),
                   child: CompositedTransformTarget(
                     link: loadingHeadLink,
                     child: const SizedBox(),
@@ -443,11 +504,7 @@ class _ThreadMessageList extends HookWidget {
                       scrollPosition: () => headScrollPosition.value,
                       positions: itemPositionsListener.itemPositions,
                       viewportTopEdge:
-                          frostedAppBarHeight(
-                            context,
-                            alignWithStatusRegion: true,
-                          ) /
-                          constraints.maxHeight,
+                          _threadHeaderHeight(context) / constraints.maxHeight,
                       child: ConstrainedBox(
                         constraints: BoxConstraints(
                           maxHeight: visible
@@ -455,10 +512,7 @@ class _ThreadMessageList extends HookWidget {
                               : math.max(
                                   0,
                                   constraints.maxHeight -
-                                      frostedAppBarHeight(
-                                        context,
-                                        alignWithStatusRegion: true,
-                                      ) -
+                                      _threadHeaderHeight(context) -
                                       Grid.xs -
                                       bottomInset,
                                 ),
@@ -469,7 +523,7 @@ class _ThreadMessageList extends HookWidget {
                           physics: visible
                               ? const NeverScrollableScrollPhysics()
                               : null,
-                          child: _buildHead(context, liveMessages),
+                          child: _buildHead(context, headMessage),
                         ),
                       ),
                     ),

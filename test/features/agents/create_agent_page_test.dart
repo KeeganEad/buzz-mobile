@@ -15,10 +15,105 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
 
+import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/home/home_page.dart';
+import 'package:buzz/features/home/messages_navigation_bar.dart';
+import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
+
+import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'agents_harness.dart';
 
 void main() {
   final existing = existingDesktopKeys.public;
+
+  testWidgets('the Agents tab opens creation over the whole app', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(402, 874);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final h = await AgentsHarness.create();
+    final prefs = await SharedPreferences.getInstance();
+    await h.open(
+      tester,
+      directory: [existing],
+      overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        channelsProvider.overrideWith(_NoChannels.new),
+        appLifecycleProvider.overrideWith(_Resumed.new),
+      ],
+      home: HomePage(
+        settingsPageBuilder: (_) => const SizedBox(),
+        onAgents: (_) => fail('the tab hosts Agents'),
+        openBestieConversation: (_, _, _) async {},
+        agentsTabBuilder:
+            (
+              _, {
+              required leading,
+              required actions,
+              required reselected,
+              required shown,
+            }) => AgentsTab(
+              leading: leading,
+              actions: actions,
+              tabReselection: reselected,
+              shown: shown,
+            ),
+      ),
+    );
+    tester
+        .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+        .selectTab(MobileTab.agents);
+    await tester.pumpAndSettle();
+    // Lets Home's relay subscriptions settle before it goes.
+    Future<void> closeHome() async {
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    final list = tester.element(find.byType(AgentsPage));
+    if (!supportsRemoteAgents(h.community)) {
+      expect(find.byTooltip('Add agent'), findsNothing);
+      return closeHome();
+    }
+    await tester.tap(find.byTooltip('Add agent'));
+    await tester.pumpAndSettle();
+    // The form covers the tab bar on the root navigator, so switching tabs
+    // can't strand it inside the Agents tab.
+    final createContext = tester.element(find.byType(CreateAgentPage));
+    expect(Navigator.of(list), isNot(same(Navigator.of(createContext))));
+    expect(
+      Navigator.of(createContext),
+      same(Navigator.of(list, rootNavigator: true)),
+    );
+    expect(find.byType(MessagesNavigationBar), findsNothing);
+    // Back from a half-filled form returns to the Agents tab, not past it.
+    await tester.enterText(
+      find.descendant(
+        of: find.byWidgetPredicate(
+          (widget) => widget is Semantics && widget.properties.label == 'Name',
+        ),
+        matching: find.byType(TextField),
+      ),
+      'Half a name',
+    );
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(CreateAgentPage), findsNothing);
+    expect(find.byType(AgentsPage), findsOneWidget);
+    expect(
+      tester
+          .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+          .selectedTab,
+      MobileTab.agents,
+    );
+    await closeHome();
+  });
 
   testWidgets(
     'creation overlays the retained list, then failure and resume both land',
@@ -341,4 +436,14 @@ class _PosterClient extends http.BaseClient {
     }
     return (_pending..add(Completer())).last.future;
   }
+}
+
+class _NoChannels extends ChannelsNotifier {
+  @override
+  Future<List<Channel>> build() async => const [];
+}
+
+class _Resumed extends AppLifecycleNotifier {
+  @override
+  AppLifecycleState build() => AppLifecycleState.resumed;
 }

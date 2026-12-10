@@ -5,15 +5,16 @@ import 'dart:async';
 import 'dart:math' show max;
 
 import '../../shared/widgets/ios_message_create_button.dart';
+import '../../shared/widgets/swipe_read_action.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_scroll_to_top.dart';
 import '../../shared/widgets/ios_navigation_metrics.dart';
 import '../../shared/widgets/ios_navigation_bar.dart' show IosNavigationBar;
 import '../../shared/widgets/top_edge_fade.dart';
+import '../../shared/widgets/top_level_page_header.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
@@ -35,6 +36,7 @@ import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/use_clock.dart';
+import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
 import '../channels/channel_identity_names_provider.dart';
@@ -97,7 +99,20 @@ const _activityTypeOptions = {
 };
 
 class ActivityPage extends HookConsumerWidget {
-  const ActivityPage({this.tabReselection, super.key});
+  const ActivityPage({
+    this.tabReselection,
+    this.showClose = true,
+    this.leading,
+    this.actions = const [],
+    super.key,
+  });
+
+  /// Top-level tab header controls, drawn above a large title like Messages.
+  final Widget? leading;
+  final List<Widget> actions;
+
+  /// Shows a close control. Off when Activity is a top-level tab.
+  final bool showClose;
 
   /// Notifies this page when its already-selected tab is tapped again.
   final ValueListenable<int>? tabReselection;
@@ -112,31 +127,7 @@ class ActivityPage extends HookConsumerWidget {
     final agents = ref.watch(knownAgentPubkeysProvider);
     final profiles = ref.watch(userCacheProvider);
     final scrollController = useScrollController();
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    useEffect(() {
-      final tabReselection = this.tabReselection;
-      if (tabReselection == null) return null;
-
-      void scrollToTop() {
-        if (!scrollController.hasClients) return;
-        final position = scrollController.position;
-        if (position.pixels <= position.minScrollExtent + 0.5) return;
-        if (reducedMotion) {
-          scrollController.jumpTo(position.minScrollExtent);
-          return;
-        }
-        unawaited(
-          scrollController.animateTo(
-            position.minScrollExtent,
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutCubic,
-          ),
-        );
-      }
-
-      tabReselection.addListener(scrollToTop);
-      return () => tabReselection.removeListener(scrollToTop);
-    }, [tabReselection, scrollController, reducedMotion]);
+    useScrollToTopOn(tabReselection, scrollController);
     final headerTitleStyle = context.textTheme.titleMedium?.copyWith(
       fontSize: 22,
       fontWeight: FontWeight.w600,
@@ -605,6 +596,7 @@ class ActivityPage extends HookConsumerWidget {
         : null;
     final strip = DuoToolbarScope.maybeStripOf(context);
     final closeInRail =
+        showClose &&
         defaultTargetPlatform == TargetPlatform.iOS &&
         strip != null &&
         usesConversationPanes(
@@ -619,6 +611,75 @@ class ActivityPage extends HookConsumerWidget {
         defaultTargetPlatform == TargetPlatform.iOS && strip != null
         ? duoHeaderTopClearance
         : Grid.xxs;
+    final filters = SizedBox(
+      height: filterHeight,
+      child: SingleChildScrollView(
+        key: const ValueKey('activity-filters'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(
+          horizontal: Grid.gutter,
+          vertical: Grid.half,
+        ),
+        child: Row(
+          children: [
+            _ActivityMenuButton<InboxFilter>(
+              controlKey: 'activity-type-menu',
+              popoverKey: 'activity-type-popover',
+              semanticLabel:
+                  'Activity type, ${_activityTypeOptions[filter.value]}',
+              value: filter.value,
+              active: filter.value != InboxFilter.all,
+              options: _activityTypeOptions,
+              onChanged: (value) => filter.value = value,
+            ),
+            const SizedBox(width: Grid.xxs),
+            _ActivityMenuButton<String>(
+              controlKey: 'activity-sender-menu',
+              popoverKey: 'activity-sender-popover',
+              semanticLabel: 'From ${sender.value}',
+              value: sender.value,
+              active: sender.value != 'Anyone',
+              options: const {
+                'Anyone': 'Anyone',
+                'People': 'People',
+                'Agents': 'Agents',
+              },
+              onChanged: (value) => sender.value = value,
+            ),
+            const SizedBox(width: Grid.xxs),
+            _UnreadFilterButton(
+              selected: unreadOnly.value,
+              onPressed: () => unreadOnly.value = !unreadOnly.value,
+            ),
+          ],
+        ),
+      ),
+    );
+    if (leading != null || actions.isNotEmpty) {
+      return IosScrollToTop(
+        child: TopLevelPageScaffold(
+          title: 'Activity',
+          pinLargeTitle: true,
+          leading: leading,
+          actions: actions,
+          body: Padding(
+            padding: EdgeInsets.only(top: topLevelPageContentTop(context)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                filters,
+                Expanded(
+                  child: TopEdgeFade(
+                    key: const ValueKey('activity-content-viewport'),
+                    child: body,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return IosScrollToTop(
       child: Scaffold(
         backgroundColor: context.colors.surface,
@@ -682,7 +743,7 @@ class ActivityPage extends HookConsumerWidget {
                         ),
                         child: Row(
                           children: [
-                            if (!closeInRail)
+                            if (showClose && !closeInRail)
                               defaultTargetPlatform == TargetPlatform.iOS
                                   ? Padding(
                                       padding: const EdgeInsets.only(
@@ -711,7 +772,8 @@ class ActivityPage extends HookConsumerWidget {
                                       onPressed: () =>
                                           Navigator.of(context).pop(),
                                     ),
-                            if (!closeInRail &&
+                            if (showClose &&
+                                !closeInRail &&
                                 defaultTargetPlatform == TargetPlatform.android)
                               const SizedBox(width: Grid.twelve),
                             Expanded(
@@ -724,50 +786,7 @@ class ActivityPage extends HookConsumerWidget {
                   ),
                 ],
               ),
-              SizedBox(
-                height: filterHeight,
-                child: SingleChildScrollView(
-                  key: const ValueKey('activity-filters'),
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Grid.gutter,
-                    vertical: Grid.half,
-                  ),
-                  child: Row(
-                    children: [
-                      _ActivityMenuButton<InboxFilter>(
-                        controlKey: 'activity-type-menu',
-                        popoverKey: 'activity-type-popover',
-                        semanticLabel:
-                            'Activity type, ${_activityTypeOptions[filter.value]}',
-                        value: filter.value,
-                        active: filter.value != InboxFilter.all,
-                        options: _activityTypeOptions,
-                        onChanged: (value) => filter.value = value,
-                      ),
-                      const SizedBox(width: Grid.xxs),
-                      _ActivityMenuButton<String>(
-                        controlKey: 'activity-sender-menu',
-                        popoverKey: 'activity-sender-popover',
-                        semanticLabel: 'From ${sender.value}',
-                        value: sender.value,
-                        active: sender.value != 'Anyone',
-                        options: const {
-                          'Anyone': 'Anyone',
-                          'People': 'People',
-                          'Agents': 'Agents',
-                        },
-                        onChanged: (value) => sender.value = value,
-                      ),
-                      const SizedBox(width: Grid.xxs),
-                      _UnreadFilterButton(
-                        selected: unreadOnly.value,
-                        onPressed: () => unreadOnly.value = !unreadOnly.value,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              filters,
               Expanded(
                 child: TopEdgeFade(
                   key: const ValueKey('activity-content-viewport'),

@@ -3,21 +3,16 @@ import 'dart:math' as math;
 
 import 'package:buzz/features/profile/profile_edit_page.dart';
 import 'package:buzz/features/settings/settings_page.dart';
-import 'package:buzz/features/profile/profile_avatar_draft.dart';
 import 'package:buzz/features/profile/profile_avatar_crop_page.dart';
-import 'package:buzz/features/profile/avatar_background_grid.dart';
 import 'package:buzz/features/profile/avatar_editor_option_button.dart';
-import 'package:buzz/features/profile/animated_avatar_capture.dart';
 import 'package:buzz/features/profile/image_avatar_capture.dart';
 import 'package:buzz/shared/widgets/immediate_page_route.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
-import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
-import 'package:buzz/shared/widgets/ios_native_segmented_control.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/shared/widgets/playing_avatar_image.dart';
@@ -229,22 +224,10 @@ void main() {
     );
   });
 
-  testWidgets('uses the native segmented control for photo modes on iOS', (
+  testWidgets('keeps iOS photo editor options beside a Duo fold', (
     tester,
   ) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        overrides: [profileProvider.overrideWith(_FakeProfileNotifier.new)],
-        child: const ProfileEditPage(),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Edit Photo'));
-    await tester.pump();
-
-    expect(find.byType(IosNativeSegmentedControl), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(678, 466);
     tester.view.padding = const FakeViewPadding(right: 84);
@@ -286,15 +269,7 @@ void main() {
       tester.widget<Transform>(entrance).transform.getTranslation().y,
       greaterThan(enteringOffset),
     );
-    expect(
-      tester.getRect(find.byType(IosNativeSegmentedControl)).right,
-      lessThan(594),
-    );
     await tester.pumpAndSettle();
-    expect(
-      tester.getRect(find.byType(IosNativeSegmentedControl)).right,
-      lessThan(594),
-    );
     final sideOptions = find.byKey(
       const ValueKey('avatar-editor-side-options'),
     );
@@ -314,55 +289,10 @@ void main() {
     );
     expect(find.text('Camera'), findsOneWidget);
     expect(find.text('Photo Library'), findsOneWidget);
-    tester.view.physicalSize = const Size(466, 678);
-    tester.view.padding = const FakeViewPadding(right: 76);
-    tester.view.viewPadding = const FakeViewPadding(right: 76);
-    await tester.pumpAndSettle();
-    expect(
-      tester.getRect(find.byType(IosNativeSegmentedControl)).right,
-      lessThan(390),
-    );
-    final modeControl = tester.widget<IosNativeSegmentedControl>(
-      find.byType(IosNativeSegmentedControl),
-    );
-    expect(modeControl.items, ['Image', 'Animated']);
-    modeControl.onChanged!(1);
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(
-      tester
-          .widget<IosNativeSegmentedControl>(
-            find.byType(IosNativeSegmentedControl),
-          )
-          .selectedIndex,
-      1,
-    );
-    expect(
-      find.byKey(const ValueKey('animated-avatar-capture-preview')),
-      findsOneWidget,
-    );
-    tester
-        .widget<IosNativeSegmentedControl>(
-          find.byType(IosNativeSegmentedControl),
-        )
-        .onChanged!(0);
-    await tester.pumpAndSettle();
     tester.view.physicalSize = const Size(932, 656);
     tester.view.padding = const FakeViewPadding(right: 84);
     tester.view.viewPadding = const FakeViewPadding(right: 84);
     await tester.pumpAndSettle();
-    final unfoldedControl = tester.getRect(
-      find.byType(IosNativeSegmentedControl),
-    );
-    expect(unfoldedControl.left, greaterThan(280));
-    expect(unfoldedControl.right, lessThan(848));
-    expect(
-      tester
-          .widget<IosNativeSegmentedControl>(
-            find.byType(IosNativeSegmentedControl),
-          )
-          .selectedIndex,
-      0,
-    );
     expect(
       tester
           .getRect(
@@ -382,14 +312,6 @@ void main() {
     tester.view.padding = const FakeViewPadding(right: 76);
     tester.view.viewPadding = const FakeViewPadding(right: 76);
     await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<IosNativeSegmentedControl>(
-            find.byType(IosNativeSegmentedControl),
-          )
-          .selectedIndex,
-      0,
-    );
     final back = find.byKey(const ValueKey('duo-toolbar-Back to profile'));
     final bar = tester.widget<IosNavigationBar>(
       find.descendant(of: back, matching: find.byType(IosNavigationBar)),
@@ -401,7 +323,6 @@ void main() {
       tester.widget<Transform>(entrance).transform.getTranslation().y,
       lessThan(0),
     );
-    expect(find.byType(IosNativeSegmentedControl), findsOneWidget);
     await tester.pumpAndSettle();
     expect(photoRow, findsOneWidget);
     tester.platformDispatcher.accessibilityFeaturesTestValue =
@@ -563,33 +484,12 @@ void main() {
 
     await tester.tap(find.text('Edit Photo'));
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('avatar-mode-control')), findsOneWidget);
-    expect(find.text('Image'), findsOneWidget);
     expect(find.text('Camera'), findsOneWidget);
     expect(find.text('Photo Library'), findsOneWidget);
-    expect(find.text('Animated'), findsOneWidget);
     expect(find.text('Photo'), findsNothing);
-    final modeControl = find.byKey(const ValueKey('avatar-mode-control'));
-    final modeIndicator = find.byKey(const ValueKey('avatar-mode-indicator'));
-    final controlRect = tester.getRect(modeControl);
-    final indicatorRect = tester.getRect(modeIndicator);
-    expect(indicatorRect.left - controlRect.left, Grid.quarter);
-    expect(indicatorRect.top - controlRect.top, Grid.quarter);
-    expect(controlRect.bottom - indicatorRect.bottom, Grid.quarter);
-    expect(
-      controlRect.width - Grid.quarter * 2,
-      closeTo(indicatorRect.width * 2, 0.01),
-    );
-    final indicatorDecoration =
-        tester.widget<DecoratedBox>(modeIndicator).decoration as BoxDecoration;
-    expect(indicatorDecoration.boxShadow, isNull);
     final preview = find.descendant(
       of: find.byKey(const ValueKey('avatar-editor-content')),
       matching: find.byType(AvatarImage),
-    );
-    expect(
-      tester.getTopLeft(modeControl).dy,
-      lessThan(tester.getTopLeft(preview).dy),
     );
     expect(tester.widget<AvatarImage>(preview).radius, 110);
     await tester.tap(find.text('Photo Library'));
@@ -743,7 +643,7 @@ void main() {
     expect(uploadService.uploadCount, 1);
   });
 
-  testWidgets('centers every preview while controls fill the page gutters', (
+  testWidgets('centers the preview while controls fill the page gutters', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -792,45 +692,6 @@ void main() {
               .getRect(find.byKey(const ValueKey('image-source-camera')))
               .bottom,
       _editorControlBottomForTest,
-    );
-
-    await tester.tap(find.text('Animated'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(
-      tester
-          .getCenter(
-            find.byKey(const ValueKey('animated-avatar-capture-preview')),
-          )
-          .dy,
-      closeTo(screenSize.height / 2, 0.01),
-    );
-    expect(
-      tester.getSize(find.byKey(const ValueKey(2))).width,
-      closeTo(expectedContentWidth, 0.01),
-    );
-    final recordButton = find.byKey(
-      const ValueKey('animated-avatar-record-morph'),
-    );
-    expect(tester.getSize(recordButton).height, 64);
-    expect(
-      tester.getSize(recordButton).width,
-      closeTo(expectedContentWidth, 0.01),
-    );
-    final recordMaterial = tester.widget<Material>(
-      find.descendant(of: recordButton, matching: find.byType(Material)).first,
-    );
-    expect(
-      recordMaterial.borderRadius,
-      const BorderRadius.all(Radius.circular(Radii.full)),
-    );
-    expect(
-      screenSize.height - tester.getRect(recordButton).bottom,
-      _editorControlBottomForTest,
-    );
-    expect(
-      find.byKey(const ValueKey('avatar-mode-transition-transform')),
-      findsNothing,
     );
   });
 
@@ -901,58 +762,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(notifier.savedAvatarUrls, ['https://relay.example/profile.png']);
-  });
-
-  testWidgets('keeps the local animation visible after profile Save', (
-    tester,
-  ) async {
-    final notifier = _FakeProfileNotifier(updatesProfileState: true);
-    final uploadService = _FakeMediaUploadService();
-    addTearDown(uploadService.dispose);
-    final frame = Uint8List.fromList(
-      image.encodePng(
-        image.Image(width: 8, height: 8)..setPixelRgba(4, 4, 255, 0, 0, 255),
-      ),
-    );
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        overrides: [
-          profileProvider.overrideWith(() => notifier),
-          mediaUploadServiceProvider.overrideWithValue(uploadService),
-        ],
-        child: ProfileEditPage(
-          animatedAvatarCaptureBuilder:
-              ({required height, required onPrepareChanged}) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  onPrepareChanged(
-                    () async => ProfileAnimatedAvatarDraft(
-                      animation: frame,
-                      poster: frame,
-                    ),
-                  );
-                });
-                return const SizedBox(
-                  key: ValueKey('fake-animated-avatar-review'),
-                );
-              },
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Edit Photo'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Animated'));
-    await tester.pump();
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('avatar-save')));
-    await tester.pumpAndSettle();
-
-    expect(
-      find.byKey(const ValueKey('progressive-animated-avatar-local-handoff')),
-      findsOneWidget,
-    );
-    expect(notifier.savedAvatarUrls.single, contains('#buzz-anim='));
   });
 
   runProfileEditMotionAndAccessibilityTests();

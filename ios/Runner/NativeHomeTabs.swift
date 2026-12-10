@@ -17,7 +17,7 @@ private final class NativeHomeTabs: NSObject, FlutterPlatformView, UITabBarContr
   let host: HomeTabHost
   let channel: FlutterMethodChannel
   private var tabImages: [(item: UITabBarItem, outline: UIImage, filled: UIImage)] = []
-  private let names = ["home", "messages"]
+  private let names = ["home", "activity", "messages", "agents"]
 
   init(frame: CGRect, id: Int64, arguments: Any?, messenger: FlutterBinaryMessenger) {
     host = HomeTabHost(frame: frame)
@@ -26,11 +26,11 @@ private final class NativeHomeTabs: NSObject, FlutterPlatformView, UITabBarContr
     let controller = host.tabs
     controller.mode = .tabBar
     controller.traitOverrides.horizontalSizeClass = .compact
-    controller.viewControllers = zip(names, ["house", "message.circle"]).map { name, symbol in
+    controller.viewControllers = zip(names, ["house", "bell", "message.circle", "agent"]).map { name, symbol in
       let page = UIViewController()
       page.view.backgroundColor = .clear
       let icon = NativeTabler.image(symbol, size: 24)
-      let filled = UIImage(named: name == "home" ? "tabler-home-filled" : "tabler-message-circle-filled")
+      let filled = homeTabFilledImage(name) ?? icon
       page.tabBarItem = UITabBarItem(title: nil, image: icon, selectedImage: filled?.withRenderingMode(.alwaysTemplate))
       if let icon, let filled { tabImages.append((page.tabBarItem, icon, filled)) }
       page.tabBarItem.accessibilityLabel = name.capitalized
@@ -52,6 +52,7 @@ private final class NativeHomeTabs: NSObject, FlutterPlatformView, UITabBarContr
     if let name, let index = names.firstIndex(of: name), host.tabs.selectedIndex != index {
       host.tabs.selectedIndex = index
     }
+    applyActivityDot(values, to: host.tabs.viewControllers?.map(\.tabBarItem) ?? [])
   }
 
   func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
@@ -166,7 +167,7 @@ private final class RailTabBarHost: UIView {
 private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDelegate {
   private let host: RailTabBarHost
   private let channel: FlutterMethodChannel
-  private let names = ["home", "messages"]
+  private let names = ["home", "activity", "messages", "agents"]
   private var tabImages: [(item: UITabBarItem, outline: UIImage, filled: UIImage)] = []
 
   init(frame: CGRect, id: Int64, arguments: Any?, messenger: FlutterBinaryMessenger) {
@@ -174,9 +175,8 @@ private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDeleg
     channel = FlutterMethodChannel(name: "buzz/home_tabs/\(id)", binaryMessenger: messenger)
     super.init()
     host.bar.items = names.enumerated().map { index, name in
-      let home = index == 0
-      let outline = NativeTabler.image(home ? "house" : "message.circle", size: 24)
-      let filled = UIImage(named: home ? "tabler-home-filled" : "tabler-message-circle-filled")
+      let outline = NativeTabler.image(["house", "bell", "message.circle", "agent"][index], size: 24)
+      let filled = homeTabFilledImage(name) ?? outline
       let item = UITabBarItem(title: nil, image: upright(outline), selectedImage: upright(filled))
       item.tag = index
       item.accessibilityLabel = name.capitalized
@@ -209,10 +209,10 @@ private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDeleg
   private func update(_ arguments: Any?) {
     guard let values = arguments as? [String: Any] else { return }
     applyTabColors(values, to: host.bar, images: tabImages)
-    if let name = values["selected"] as? String, let index = names.firstIndex(of: name),
-       index != host.bar.selectedItem?.tag {
-      host.bar.selectedItem = host.bar.items?[index]
+    if let name = values["selected"] as? String, let index = names.firstIndex(of: name) {
+      if index != host.bar.selectedItem?.tag { host.bar.selectedItem = host.bar.items?[index] }
     }
+    applyActivityDot(values, to: host.bar.items ?? [], rotated: true)
   }
 
   func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
@@ -221,4 +221,44 @@ private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDeleg
 
   func view() -> UIView { host }
   deinit { channel.setMethodCallHandler(nil) }
+}
+
+/// Marks the Activity tab with a small dot, like the header bell had, while
+/// anything in it is unread. Runs after the tab colors reset its images.
+private func applyActivityDot(_ values: [String: Any], to items: [UITabBarItem], rotated: Bool = false) {
+  guard items.count > 1 else { return }
+  let item = items[1]
+  let unread = values["activityUnread"] as? Bool == true
+  item.accessibilityValue = unread ? "Unread items" : nil
+  guard unread, let bits = (values["dot"] as? NSNumber)?.uint32Value else { return }
+  let dot = UIColor(red: CGFloat((bits >> 16) & 255) / 255, green: CGFloat((bits >> 8) & 255) / 255,
+                    blue: CGFloat(bits & 255) / 255, alpha: CGFloat(bits >> 24) / 255)
+  item.image = item.image.map { dotted($0, color: dot, rotated: rotated) }
+  item.selectedImage = item.selectedImage.map { dotted($0, color: dot, rotated: rotated) }
+}
+
+/// [rotated] icons are pre-turned for the rail's rotated bar, so the corner
+/// that reads as top right on screen is the bitmap's top left.
+private func dotted(_ icon: UIImage, color: UIColor, rotated: Bool = false) -> UIImage {
+  let diameter: CGFloat = 8
+  let ring: CGFloat = 2
+  let rect = CGRect(x: rotated ? 0 : icon.size.width - diameter, y: 0, width: diameter, height: diameter)
+  return UIGraphicsImageRenderer(size: icon.size).image { context in
+    icon.draw(at: .zero)
+    // Clear a ring so the dot reads apart from the bell's outline.
+    context.cgContext.setBlendMode(.clear)
+    context.cgContext.fillEllipse(in: rect.insetBy(dx: -ring, dy: -ring))
+    context.cgContext.setBlendMode(.normal)
+    color.setFill()
+    context.cgContext.fillEllipse(in: rect)
+  }.withRenderingMode(.alwaysOriginal)
+}
+
+/// The selected icon for a Home tab; Activity and Agents have no filled variant yet.
+private func homeTabFilledImage(_ name: String) -> UIImage? {
+  switch name {
+  case "home": return UIImage(named: "tabler-home-filled")
+  case "messages": return UIImage(named: "tabler-message-circle-filled")
+  default: return nil
+  }
 }

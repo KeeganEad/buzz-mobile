@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
 import 'package:buzz/shared/relay/relay_query_response.dart';
@@ -116,6 +117,101 @@ void main() {
     );
     await aborted!.timeout(const Duration(seconds: 1));
   });
+
+  test(
+    'sendBounded reassembles a multi-chunk body byte-for-byte up to maxBytes',
+    () async {
+      final chunks = <Uint8List>[
+        Uint8List.fromList([0x01, 0x02, 0x03]),
+        Uint8List.fromList([0x10, 0x20, 0x30, 0x40]),
+        Uint8List.fromList([0xfe, 0xff]),
+      ];
+      final client = RelayHttpQueryClient(
+        client: MockClient.streaming((request, _) async {
+          return http.StreamedResponse(
+            Stream<List<int>>.fromIterable(chunks),
+            200,
+          );
+        }),
+      );
+
+      final response = await client.sendBounded(
+        http.Request('GET', Uri.parse('https://relay.example/query')),
+        maxBytes: 9,
+        timeout: const Duration(seconds: 5),
+        call: null,
+      );
+
+      expect(
+        response.bodyBytes,
+        orderedEquals([0x01, 0x02, 0x03, 0x10, 0x20, 0x30, 0x40, 0xfe, 0xff]),
+      );
+    },
+  );
+
+  test(
+    'sendBounded aborts when streamed chunks exceed maxBytes without contentLength',
+    () async {
+      Future<void>? aborted;
+      final client = RelayHttpQueryClient(
+        client: MockClient.streaming((request, _) async {
+          aborted = (request as http.Abortable).abortTrigger;
+          return http.StreamedResponse(
+            Stream<List<int>>.fromIterable([
+              Uint8List.fromList([1, 2, 3, 4]),
+              Uint8List.fromList([5, 6, 7, 8, 9, 10]),
+            ]),
+            200,
+          );
+        }),
+      );
+
+      await expectLater(
+        client.sendBounded(
+          http.Request('GET', Uri.parse('https://relay.example/query')),
+          maxBytes: 9,
+          timeout: const Duration(seconds: 5),
+          call: null,
+        ),
+        throwsA(isA<RelayResponseTooLarge>()),
+      );
+      await aborted!.timeout(const Duration(seconds: 1));
+    },
+  );
+
+  test(
+    'sendBounded copies each chunk as it arrives and returns an exact buffer',
+    () async {
+      // One read buffer the transport reuses for every chunk, as a transport
+      // is free to do: each chunk is a short view over it.
+      final readBuffer = Uint8List(64 * 1024);
+      Stream<List<int>> body() async* {
+        for (var chunk = 0; chunk < 4; chunk++) {
+          readBuffer.fillRange(0, 3, chunk + 1);
+          yield Uint8List.sublistView(readBuffer, 0, 3);
+        }
+        // Whatever arrives next overwrites the buffer.
+        readBuffer.fillRange(0, 3, 0xff);
+      }
+
+      final client = RelayHttpQueryClient(
+        client: MockClient.streaming(
+          (request, _) async => http.StreamedResponse(body(), 200),
+        ),
+      );
+
+      final response = await client.sendBounded(
+        http.Request('GET', Uri.parse('https://relay.example/query')),
+        maxBytes: 12,
+        timeout: const Duration(seconds: 5),
+        call: null,
+      );
+
+      expect(response.bodyBytes, [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]);
+      // Nothing but the body is kept alive or copied to another isolate.
+      expect(response.bodyBytes.buffer.lengthInBytes, 12);
+    },
+  );
 }
 
 /// Never responds; reports when the request's abort trigger fires.

@@ -15,8 +15,8 @@ class SkeletonReveal extends HookWidget {
   final String? loadingLabel;
   final Key? loadingSemanticsKey;
 
-  /// Live viewport insets, such as a measured composer dock.
-  final EdgeInsets skeletonPadding;
+  /// The bottom inset of the loading placeholder, such as a measured dock.
+  final ValueListenable<double>? skeletonBottomInset;
 
   /// Reports when loaded content has finished its reveal and layout frame.
   final ValueChanged<bool>? onReadyChanged;
@@ -28,7 +28,7 @@ class SkeletonReveal extends HookWidget {
     this.shimmerEnabled = true,
     this.loadingLabel,
     this.loadingSemanticsKey,
-    this.skeletonPadding = EdgeInsets.zero,
+    this.skeletonBottomInset,
     this.onReadyChanged,
     super.key,
   });
@@ -88,6 +88,10 @@ class SkeletonReveal extends HookWidget {
         final progress = reveal.value;
         final skeletonBlur = reducedMotion ? 0.0 : _revealBlur * progress;
         final contentBlur = reducedMotion ? 0.0 : _revealBlur * (1 - progress);
+        final placeholder = SkeletonShimmer(
+          enabled: loading && shimmerEnabled,
+          child: loadingSkeleton.value,
+        );
 
         return Stack(
           fit: StackFit.expand,
@@ -130,12 +134,18 @@ class SkeletonReveal extends HookWidget {
                       label: loadingLabel,
                       liveRegion: loadingLabel != null,
                       excludeSemantics: loadingLabel != null,
-                      child: Padding(
-                        padding: skeletonPadding,
-                        child: SkeletonShimmer(
-                          enabled: loading && shimmerEnabled,
-                          child: loadingSkeleton.value,
-                        ),
+                      child: HookBuilder(
+                        builder: (context) {
+                          useListenable(
+                            progress < 1 ? skeletonBottomInset : null,
+                          );
+                          return Padding(
+                            padding: EdgeInsets.only(
+                              bottom: skeletonBottomInset?.value ?? 0,
+                            ),
+                            child: placeholder,
+                          );
+                        },
                       ),
                     ),
                   ),

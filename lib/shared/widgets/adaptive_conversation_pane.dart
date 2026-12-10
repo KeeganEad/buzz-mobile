@@ -18,6 +18,7 @@ import 'duo_workspace_scaffold.dart';
 import '../theme/theme.dart';
 
 part 'adaptive_conversation_pane/bottom_controls_clearance.dart';
+part 'adaptive_conversation_pane/centered_conversation.dart';
 
 /// Duo uses the phone navigation model in portrait, even on its large display.
 /// Callers inside a pane supply the full window size.
@@ -71,210 +72,36 @@ double _splitListWidth(
       (width / 3).clamp(280.0, 360.0);
 }
 
+/// The usable width of the list pane in a side-by-side workspace [width]
+/// wide without a fold strip, short of any hinge, as
+/// [AdaptiveConversationPane] lays it out.
+double splitListContentWidth(
+  BuildContext context,
+  double width, {
+  double? preferred,
+}) {
+  final book = bookDivisionOf(context);
+  return _splitListWidth(width, book, 0, preferred, null) -
+      (book?.width ?? 0) / 2;
+}
+
 const duoMessagesListWidth = 375.0;
 
-/// Fades the whole window to the chat surface while the native route moves
-/// the centered conversation. Back gestures drive the same animation in reverse.
-///
-/// Nested conversation pages share a full-width navigator and the same body insets.
-class CenteredConversationRoute extends MaterialPageRoute<void> {
-  CenteredConversationRoute({required super.builder});
+/// The panes mounted on each route. A route may hold several, such as
+/// Home's Messages and the tab beside it; each registers its own controller.
+final _routePanes = Expando<Set<ConversationPaneController>>();
 
-  final _column = GlobalKey<NavigatorState>();
-  final _observer = appRouteObserver.createNestedObserver();
-  late final _first = _CenteredFirstPageRoute(this);
-
-  /// The centered route whose first page [context] is in, if any.
-  static CenteredConversationRoute? ofFirstPage(BuildContext context) =>
-      switch (ModalRoute.of(context)) {
-        _CenteredFirstPageRoute(:final column) => column,
-        _ => null,
-      };
-
-  // A page pushed inside the column, or a veto from the conversation, takes
-  // Back first. The swipe is disabled until the column is back at its start.
-  @override
-  RoutePopDisposition get popDisposition =>
-      _first.navigator != null &&
-          (!_first.isCurrent ||
-              _first.popDisposition == RoutePopDisposition.doNotPop)
-      ? RoutePopDisposition.doNotPop
-      : super.popDisposition;
-
-  @override
-  void onPopInvokedWithResult(bool didPop, void result) {
-    if (!didPop) _column.currentState?.maybePop();
-    super.onPopInvokedWithResult(didPop, result);
-  }
-
-  // Reduce Motion paints the backdrop at once only while opening.
-  var _opened = false;
-
-  @override
-  TickerFuture didPush() => super.didPush()..then((_) => _opened = true);
-
-  @override
-  Widget buildContent(BuildContext context) {
-    // The column's pages are current inside it even while another route
-    // covers the whole conversation.
-    final current = ModalRoute.isCurrentOf(context) ?? true;
-    return CenteredConversationColumn(
-      fullWidthNavigation: true,
-      // A sheet that keeps the chat's controls leaves them in the rail.
-      active: current || BottomUpPageRoute.hasRetainedControls(_first),
-      child: _ConversationPaneActive(
-        active: current,
-        child: Navigator(
-          key: _column,
-          observers: [_observer],
-          onGenerateInitialRoutes: (_, _) => [_first],
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget buildTransitions(
-    BuildContext context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-    Widget child,
-  ) {
-    // iOS reports Reduce Motion separately from disabled animations.
-    final reduceMotion =
-        MediaQuery.disableAnimationsOf(context) ||
-        WidgetsBinding
-            .instance
-            .platformDispatcher
-            .accessibilityFeatures
-            .reduceMotion;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        IgnorePointer(
-          child: ListenableBuilder(
-            listenable: animation,
-            builder: (context, backdrop) => Opacity(
-              key: const ValueKey('conversation-backdrop-fade'),
-              // Closing, including a back swipe and its cancel, still follows
-              // the route so Home appears as it goes.
-              opacity: reduceMotion && !_opened ? 1 : animation.value,
-              child: backdrop,
-            ),
-            child: ColoredBox(color: Theme.of(context).scaffoldBackgroundColor),
-          ),
-        ),
-        super.buildTransitions(context, animation, secondaryAnimation, child),
-      ],
-    );
-  }
-}
-
-/// The conversation a [CenteredConversationRoute] opens with. Back from it
-/// closes the whole route, so it returns to Home rather than an empty column.
-class _CenteredFirstPageRoute extends MaterialPageRoute<void> {
-  _CenteredFirstPageRoute(this.column) : super(builder: column.builder);
-
-  final CenteredConversationRoute column;
-
-  @override
-  void install() {
-    super.install();
-    addLocalHistoryEntry(LocalHistoryEntry(onRemove: _close));
-  }
-
-  void _close() {
-    final navigator = column.navigator;
-    if (column.isCurrent) {
-      navigator?.pop();
-    } else if (column.isActive) {
-      navigator?.removeRoute(column);
-    }
-  }
-}
-
-/// Centers the usable Messages detail width in the open Duo window.
-///
-/// Every pose builds the same wrappers, so folding or rotating keeps the
-/// conversation, its composer and its scroll position mounted.
-class CenteredConversationColumn extends StatelessWidget {
-  const CenteredConversationColumn({
-    super.key,
-    this.active = true,
-    this.fullWidthNavigation = false,
-    required this.child,
-  });
-
-  /// Lets conversation scaffolds draw their header across the open Duo.
-  final bool fullWidthNavigation;
-
-  /// Whether the column's rail controls are live.
-  final bool active;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final view = View.of(context);
-    final size = view.physicalSize / view.devicePixelRatio;
-    final strip = FoldGeometry.of(context).strip;
-    final book = bookDivisionOf(context);
-    final media = MediaQuery.of(context);
-    final parent = DuoToolbarScope.maybeOf(context);
-    final centered =
-        size.width > size.height &&
-        (strip != null || book != null) &&
-        usesConversationPanes(context, strip: strip, windowSize: size);
-    double? width;
-    if (centered) {
-      final available = size.width - (strip?.width ?? 0);
-      final leftInset = strip?.side == FoldStripSide.left ? strip!.width : 0.0;
-      final list = _splitListWidth(
-        available,
-        book,
-        leftInset,
-        strip == null ? null : duoMessagesListWidth,
-        null,
-      );
-      width = available - list - (book == null ? 1 : book.width / 2);
-    }
-    return Center(
-      child: SizedBox(
-        width: fullWidthNavigation ? double.infinity : width ?? double.infinity,
-        height: double.infinity,
-        child: MediaQuery(
-          data: width == null
-              ? media
-              : media.copyWith(
-                  size: Size(width, size.height),
-                  padding: media.padding.copyWith(left: 0, right: 0),
-                  viewPadding: media.viewPadding.copyWith(left: 0, right: 0),
-                ),
-          child: DuoToolbarScope(
-            strip: strip,
-            active: active && (parent?.active ?? true),
-            leadingSlots: width == null ? parent?.leadingSlots ?? 0 : 0,
-            contentInsets: width == null
-                ? duoContentInsetsOf(context)
-                : fullWidthNavigation
-                ? EdgeInsets.symmetric(horizontal: (size.width - width) / 2)
-                : EdgeInsets.zero,
-            child: child,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-final _compactPaneNavigators = Expando<GlobalKey<NavigatorState>>();
-final _paneNavigators = Expando<GlobalKey<NavigatorState>>();
+/// The pane on [route] whose conversation is shown and in use. At most one
+/// is: a pane hidden behind another tab is inactive.
+ConversationPaneController? _activePane(Route<dynamic> route) =>
+    _routePanes[route]?.where((pane) => pane._detailActive).firstOrNull;
 
 /// The sheet, dialog or page pushed onto the detail pane's own navigator over
 /// the selected conversation, in any layout, or null when none is. Shortcuts
 /// leave a sheet or dialog every key, and a page the keys that would replace
 /// the conversation, so they can't discard an unsaved edit.
 Route<dynamic>? conversationPaneDetailCover(Route<dynamic> route) {
-  final navigator = _paneNavigators[route]?.currentState;
+  final navigator = _activePane(route)?._detail;
   if (navigator == null) return null;
   Route<dynamic>? top;
   // A predicate that accepts the first route it sees pops nothing.
@@ -288,11 +115,14 @@ Route<dynamic>? conversationPaneDetailCover(Route<dynamic> route) {
 /// Unwinds a compact destination or a centered conversation for a shortcut
 /// or tab, without bypassing page vetoes or composer work. Returns false for
 /// other routes or when a nested page refuses to close.
-bool popCompactConversationDestination(Route<dynamic> route) {
-  final navigator = switch (route) {
-    CenteredConversationRoute(:final _column) => _column,
-    _ => _compactPaneNavigators[route],
-  }?.currentState;
+bool popCompactConversationDestination(Route<dynamic> route) => switch (route) {
+  CenteredConversationRoute(:final _column) => _popToFirst(
+    _column.currentState,
+  ),
+  _ => _activePane(route)?.popCompactConversation() ?? false,
+};
+
+bool _popToFirst(NavigatorState? navigator) {
   if (navigator == null || _holdsWork(navigator)) return false;
   var cleared = false;
   navigator.popUntil((nested) {
@@ -303,26 +133,15 @@ bool popCompactConversationDestination(Route<dynamic> route) {
   return cleared;
 }
 
-/// Whether leaving the compact chat over [route] loses work like a voice note.
-bool compactConversationHoldsWork(Route<dynamic> route) {
-  final navigator = _compactPaneNavigators[route]?.currentState;
-  return navigator != null && _holdsWork(navigator);
-}
+bool _holdsWork(NavigatorState navigator, {bool inSheet = false}) =>
+    _pinPopGuards.entries.any(
+      (entry) =>
+          entry.key.navigator == navigator &&
+          (!inSheet || entry.key is PopupRoute) &&
+          entry.value.any((guard) => guard()),
+    );
 
-/// Whether a page pushed over [route] would lose work in the conversation
-/// pane, in any layout, such as a voice note being recorded. Staged
-/// attachments and uploads survive being covered, so they don't count.
-bool coveringConversationPaneLosesWork(Route<dynamic> route) {
-  final navigator = _paneNavigators[route]?.currentState;
-  return navigator != null &&
-      _coverGuards.entries.any(
-        (entry) =>
-            entry.key.navigator == navigator &&
-            entry.value.any((guard) => guard()),
-      );
-}
-
-bool _holdsWork(NavigatorState navigator) => _pinPopGuards.entries.any(
+bool _losesWorkWhenHidden(NavigatorState navigator) => _coverGuards.entries.any(
   (entry) =>
       entry.key.navigator == navigator && entry.value.any((guard) => guard()),
 );
@@ -377,8 +196,11 @@ class _DetailCoverObserver extends NavigatorObserver {
 class ConversationPaneController extends ChangeNotifier {
   final _nativeHeaderKey = GlobalKey();
 
-  /// Reveals the pane for explicit navigation, including an already selected chat.
-  VoidCallback? onOpen;
+  /// Reveals the pane for explicit navigation to the given id, including an
+  /// already selected chat, which [reopen] rebuilds. Returns false to cancel
+  /// the open, such as when revealing the pane or replacing its chat would
+  /// lose work.
+  bool Function(String id, bool reopen)? onOpen;
   String? selectedId;
 
   /// Whether a sheet, viewer or other page covers the conversation.
@@ -394,13 +216,51 @@ class ConversationPaneController extends ChangeNotifier {
   // when Navigator removes the previous page.
   LocalKey get selectionKey => ValueKey((selectedId, _request));
 
+  // Kept by the one pane hosting this controller.
+  GlobalKey<NavigatorState>? _navigator;
+  bool _detailActive = false;
+  bool _compactSelection = false;
+
+  NavigatorState? get _detail =>
+      _detailActive ? _navigator?.currentState : null;
+
+  /// Whether closing this pane's conversation would lose work: staged
+  /// attachments, an upload, a voice note being recorded, or a sheet over it
+  /// that holds work, such as a message being edited.
+  bool get holdsWork {
+    final navigator = _navigator?.currentState;
+    return navigator != null && _holdsWork(navigator);
+  }
+
+  /// Whether a sheet or dialog over this pane's conversation holds work.
+  bool get holdsWorkInSheet {
+    final navigator = _navigator?.currentState;
+    return navigator != null && _holdsWork(navigator, inSheet: true);
+  }
+
+  /// Whether hiding or covering this pane's conversation would lose work,
+  /// such as a voice note being recorded. Staged attachments and uploads
+  /// survive being hidden, so they don't count.
+  bool get losesWorkWhenHidden {
+    final navigator = _navigator?.currentState;
+    return navigator != null && _losesWorkWhenHidden(navigator);
+  }
+
+  /// Returns a compact pane from its conversation to the list, without
+  /// bypassing page vetoes or composer work. False when nothing closed.
+  bool popCompactConversation() => _compactSelection && _popToFirst(_detail);
+
+  /// Goes back in this pane's conversation as the system Back does: a page
+  /// over it first, then the conversation itself, honoring page vetoes.
+  void maybePopConversation() => unawaited(_detail?.maybePop());
+
   void open(
     String id,
     WidgetBuilder builder, {
     bool animate = true,
     bool reopen = false,
   }) {
-    onOpen?.call();
+    if (onOpen?.call(id, reopen) == false) return;
     if (id == selectedId && !reopen) return;
     if (reopen) _request++;
     selectedId = id;
@@ -573,16 +433,20 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     final navigator = useMemoized(() => GlobalKey<NavigatorState>());
     final ownerRoute = ModalRoute.of(context);
     useEffect(() {
+      final panes = ownerRoute == null
+          ? null
+          : (_routePanes[ownerRoute] ??= {});
+      panes?.add(controller);
       return () {
-        if (ownerRoute != null &&
-            _compactPaneNavigators[ownerRoute] == navigator) {
-          _compactPaneNavigators[ownerRoute] = null;
-        }
-        if (ownerRoute != null && _paneNavigators[ownerRoute] == navigator) {
-          _paneNavigators[ownerRoute] = null;
+        panes?.remove(controller);
+        if (controller._navigator == navigator) {
+          controller
+            .._navigator = null
+            .._detailActive = false
+            .._compactSelection = false;
         }
       };
-    }, [ownerRoute, navigator]);
+    }, [ownerRoute, controller]);
     // The compact detail route that fully covers the list. While a detail
     // pushes, pops or follows a back swipe, the list stays painted beneath it.
     final coveringDetail = useValueNotifier<Route<Object?>?>(null);
@@ -614,11 +478,11 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             final detailActive = active && !expandList;
             final detailShown =
                 detailActive && (ModalRoute.isCurrentOf(context) ?? true);
-            if (ownerRoute != null) {
-              _compactPaneNavigators[ownerRoute] =
-                  detailActive && !wide && selected != null ? navigator : null;
-              _paneNavigators[ownerRoute] = detailActive ? navigator : null;
-            }
+            final popsWithList = detailActive && wide && persistentSelection;
+            controller
+              .._navigator = navigator
+              .._detailActive = detailActive
+              .._compactSelection = !wide && selected != null;
             // Pane surfaces meet at the fold so their header backdrops remain
             // continuous. Content insets below keep controls out of its bounds.
             final listWidth = wide
@@ -748,16 +612,23 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                     }
                                   },
                                   child: ExcludeFocus(
-                                    excluding: expandList || selected == null,
+                                    excluding:
+                                        expandList ||
+                                        selected == null ||
+                                        !active,
                                     child: _BottomControlsClearance(
                                       clearance: detailBottomClearance,
                                       child: NavigatorPopHandler<Object?>(
-                                        enabled:
-                                            detailActive &&
-                                            wide &&
-                                            persistentSelection,
-                                        onPopWithResult: (result) =>
-                                            navigator.currentState!.pop(result),
+                                        enabled: popsWithList,
+                                        // Flutter still calls this when
+                                        // disabled and another scope refused
+                                        // the Back, so the pane that isn't
+                                        // handling it must not pop.
+                                        onPopWithResult: (result) {
+                                          if (popsWithList) {
+                                            navigator.currentState!.pop(result);
+                                          }
+                                        },
                                         child: Navigator(
                                           requestFocus:
                                               !expandList && selected != null,
@@ -1096,18 +967,16 @@ void openPinnedConversation(
   String id,
   WidgetBuilder builder,
 ) {
-  if (ConversationPaneScope.maybeOf(context)?.selectedId == id) {
-    final owner = ModalRoute.of(context);
-    if (owner != null) {
-      _paneNavigators[owner]?.currentState?.popUntil(
-        (route) =>
-            route.settings is Page ||
-            route.isFirst ||
-            route is! PageRoute ||
-            (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
-            route.popDisposition == RoutePopDisposition.doNotPop,
-      );
-    }
+  final pane = ConversationPaneScope.maybeOf(context);
+  if (pane != null && pane.selectedId == id) {
+    pane._detail?.popUntil(
+      (route) =>
+          route.settings is Page ||
+          route.isFirst ||
+          route is! PageRoute ||
+          (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
+          route.popDisposition == RoutePopDisposition.doNotPop,
+    );
     return;
   }
   openConversationPane(context, id, builder);
@@ -1139,11 +1008,15 @@ class AdaptiveConversationDestination extends HookConsumerWidget {
     this.requireFoldForSplit = false,
     this.listToolbarSlots = 0,
     this.preferredListWidth,
+    this.detailBottomClearance = 0,
     super.key,
   });
 
   /// Optional list share of the usable width; defaults to the compact sidebar.
   final ConversationPaneController? controller;
+
+  /// See [AdaptiveConversationPane.detailBottomClearance].
+  final double detailBottomClearance;
   final bool persistentSelection;
   final bool requireFoldForSplit;
 
@@ -1177,6 +1050,7 @@ class AdaptiveConversationDestination extends HookConsumerWidget {
             persistentSelection: persistentSelection,
             requireFoldForSplit: requireFoldForSplit,
             listToolbarSlots: listToolbarSlots,
+            detailBottomClearance: detailBottomClearance,
             emptyLabel: emptyLabel,
             listWidthFraction: listWidthFraction,
             preferredListWidth: preferredListWidth,

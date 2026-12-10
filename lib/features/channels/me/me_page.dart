@@ -15,6 +15,7 @@ import '../channel_filter/channel_filter_provider.dart';
 import '../channel_filter/channel_filter_store.dart';
 import '../channels_page/filters.dart';
 import '../channels_page/messages_activity.dart';
+import '../channels_page/messages_row_unread.dart';
 import '../conversation_row_icon.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -58,6 +59,7 @@ import 'new_me_project.dart';
 import 'me_workspace_picker.dart';
 import 'me_recovery_dialog.dart';
 import '../channel_actions_sheet.dart';
+import '../../../shared/widgets/swipe_read_action.dart';
 import '../../../shared/share/share_suggestions.dart';
 import '../channel_detail_page.dart';
 import '../channel_management_provider.dart';
@@ -498,20 +500,33 @@ class _SoloFilterSection extends HookConsumerWidget {
     final pins = display.messages
         ? ref.watch(channelPinsProvider).store.channels
         : null;
-    final sectionChats = chats
-        .where(
-          (c) =>
-              !display.messages ||
-              !(pins?[c.id]?.enabled == true ||
-                  unread.contains(c.id) ||
-                  targets.containsKey(c.id) ||
-                  mutes?[c.id]?.muted == true),
-        )
-        .toList();
+    // A chat that looks unread, as its row shows it, stays listed however old
+    // its last message and past the preview limit.
+    bool looksUnread(Channel chat) =>
+        display.messages &&
+        messagesRowUnread(
+          chat,
+          unread: unread.contains(chat.id),
+          rowUnread: unread.contains(chat.id),
+          attention: false,
+          confirmedMuted: false,
+          target: targets[chat.id],
+          solo: true,
+        ).looksUnread;
+    // A pinned chat leaves the list for Pins, which shows no unread, so it
+    // stays here while it looks unread. Pins leaves out muted chats; a muted
+    // chat stays only for a mention or reply for you, as an unread row.
+    final sectionChats = chats.where((c) {
+      if (!display.messages) return true;
+      final muted = mutes?[c.id]?.muted == true;
+      if (muted) return targets.containsKey(c.id);
+      return pins?[c.id]?.enabled != true || looksUnread(c);
+    }).toList();
     final orderedChats =
         display.sort != null || sortMode == ChannelSortMode.alpha
         ? sortChannelsForList(sectionChats, sortMode)
         : sectionChats;
+    final listed = <Channel>[];
     for (final chat in orderedChats) {
       final activity = mode == ChannelFilterMode.active
           ? ref
@@ -531,16 +546,23 @@ class _SoloFilterSection extends HookConsumerWidget {
       }
       if (channelMatchesFilter(
         mode: mode,
-        unread: unread.contains(chat.id),
+        unread: unread.contains(chat.id) || targets.containsKey(chat.id),
         activitySeconds: at,
         activityKnown: activity != null,
         nowSeconds: now,
         windowSeconds: window,
-        selected: selected == chat.id,
+        selected: selected == chat.id || looksUnread(chat),
       )) {
-        if (limit == null || rows.length < limit) rows.add(row(chat));
+        listed.add(chat);
       }
     }
+    rows.addAll(
+      messagesPreview(
+        listed,
+        limit,
+        (chat) => selected == chat.id || looksUnread(chat),
+      ).map(row),
+    );
     useEffect(() {
       if (nextExpiry == null) return null;
       return Timer(
@@ -614,7 +636,12 @@ class _SoloFilterSection extends HookConsumerWidget {
         ),
       );
     }
+    final solo = group == 'solo';
     return MeSection(
+      expanded: solo ? ref.watch(soloSectionExpandedProvider) : null,
+      onToggle: solo
+          ? ref.read(soloSectionExpandedProvider.notifier).toggle
+          : null,
       compactHeaderGap: MessagesSectionOptions.active(context),
       label: label,
       sliver: true,

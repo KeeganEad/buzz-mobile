@@ -100,7 +100,6 @@ _ComposerVoiceNote _useComposerVoiceNote({
   required ValueNotifier<_InputTool?> inputTool,
   required FocusNode focusNode,
   required ValueNotifier<bool> isComposerExpanded,
-  required ValueNotifier<bool> showFormatting,
   required ValueNotifier<_AttachmentSurface> attachmentSurface,
   required ValueNotifier<String?> uploadError,
   required ObjectRef<int> draftRevision,
@@ -167,7 +166,6 @@ _ComposerVoiceNote _useComposerVoiceNote({
       return;
     }
     attachmentSurface.value = _AttachmentSurface.closed;
-    showFormatting.value = false;
     isComposerExpanded.value = false;
     _dismissComposerKeyboard(focusNode);
     if (ref.read(huddleSessionProvider).isInSession) {

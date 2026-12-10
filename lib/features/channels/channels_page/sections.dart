@@ -6,11 +6,16 @@ class _CustomChannelSection extends StatelessWidget {
   final WorkspaceSection section;
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
+
+  /// Rows kept in the preview past its limit, such as those that look unread.
+  final bool Function(Channel)? alwaysShown;
   final SectionChatRowBuilder buildRow;
   final Widget Function(Channel) buildDetail;
   final int? previewLimit;
   final bool expanded;
-  final VoidCallback onToggle;
+
+  /// Null while a chip controls expansion: the heading has no disclosure.
+  final VoidCallback? onToggle;
   final _SectionEdits? edits;
   final ChannelSortMode sortMode;
   final ValueChanged<ChannelSortMode>? onSortModeChange;
@@ -20,6 +25,7 @@ class _CustomChannelSection extends StatelessWidget {
     required this.section,
     required this.channels,
     required this.isVisible,
+    this.alwaysShown,
     required this.buildRow,
     required this.buildDetail,
     required this.previewLimit,
@@ -46,11 +52,22 @@ class _CustomChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: 'group:${section.id}',
         title: section.name,
+        // The sheet shows the sort the list uses, read when it opens.
+        // The sheet stays available when Sort is read-only: it disables
+        // only Sort.
+        onOptions: (context) => showSectionViewSheet(
+          context,
+          title: section.name,
+          group: sectionSortGroupKey(section.id),
+          sortMode: sortMode,
+          onSort: (mode) => onSortModeChange?.call(mode),
+        ),
         buildDetail: buildDetail,
         previewLimit: previewLimit,
         expanded: expanded,
         channels: channels,
         isVisible: isVisible,
+        alwaysShown: alwaysShown,
         buildRow: buildRow,
       ),
     ],
@@ -222,7 +239,9 @@ final _sectionEmoji = RegExp(
 class _CustomSectionHeader extends StatelessWidget {
   final WorkspaceSection section;
   final bool expanded;
-  final VoidCallback onToggle;
+
+  /// Null while a chip controls expansion: the heading has no disclosure.
+  final VoidCallback? onToggle;
   final _SectionEdits? edits;
   final ChannelSortMode sortMode;
   final ValueChanged<ChannelSortMode>? onSortModeChange;
@@ -277,7 +296,7 @@ class _CustomSectionHeader extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           MessagesSectionOptions.leadingInset(context),
-          messages ? Grid.inventorySectionTopInset : inset,
+          messages ? LeadingSection.topInset(context) : inset,
           Grid.twelve,
           inset,
         ),
@@ -288,12 +307,12 @@ class _CustomSectionHeader extends StatelessWidget {
               // The options button stays its own screen-reader stop.
               child: Semantics(
                 label: label,
-                button: true,
-                expanded: expanded,
+                button: onToggle != null,
+                expanded: onToggle == null ? null : expanded,
                 onTap: onToggle,
                 excludeSemantics: true,
                 child: SectionHeadingLabel(
-                  expanded: expanded,
+                  expanded: onToggle == null ? null : expanded,
                   label: hasPrefix
                       ? label.substring(first.length).trimLeft()
                       : label,
@@ -328,9 +347,14 @@ class _ChannelSection extends StatelessWidget {
   /// The sort and filter group key, such as `channels` or `dms`.
   final String group;
   final bool expanded;
-  final VoidCallback onToggle;
+
+  /// Null while a chip controls expansion: the heading has no disclosure.
+  final VoidCallback? onToggle;
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
+
+  /// Rows kept in the preview past its limit, such as those that look unread.
+  final bool Function(Channel)? alwaysShown;
   final SectionChatRowBuilder buildRow;
   final Widget Function(Channel) buildDetail;
   final int? previewLimit;
@@ -346,6 +370,7 @@ class _ChannelSection extends StatelessWidget {
     required this.onToggle,
     required this.channels,
     required this.isVisible,
+    this.alwaysShown,
     required this.buildRow,
     required this.buildDetail,
     required this.previewLimit,
@@ -370,11 +395,21 @@ class _ChannelSection extends StatelessWidget {
       _SectionChannelsBody(
         sectionKey: group,
         title: title,
+        onOptions: sortMode == null
+            ? null
+            : (context) => showSectionViewSheet(
+                context,
+                title: title,
+                group: group,
+                sortMode: sortMode,
+                onSort: (mode) => onSortModeChange?.call(mode),
+              ),
         buildDetail: buildDetail,
         previewLimit: previewLimit,
         expanded: expanded,
         channels: channels,
         isVisible: isVisible,
+        alwaysShown: alwaysShown,
         emptySliver: SliverToBoxAdapter(
           child: Padding(
             padding: EdgeInsets.only(
@@ -411,15 +446,22 @@ class _SectionChannelsBody extends StatelessWidget {
     required this.expanded,
     required this.channels,
     required this.isVisible,
+    this.alwaysShown,
     required this.buildRow,
     required this.buildDetail,
     required this.previewLimit,
     this.emptySliver,
+    this.onOptions,
   });
 
+  /// Opens this section's own sort and view settings, from its See all page.
+  final void Function(BuildContext)? onOptions;
   final bool expanded;
   final List<Channel> channels;
   final bool Function(Channel) isVisible;
+
+  /// Rows kept in the preview past its limit, such as those that look unread.
+  final bool Function(Channel)? alwaysShown;
   final SectionChatRowBuilder buildRow;
   final Widget Function(Channel) buildDetail;
   final int? previewLimit;
@@ -429,7 +471,11 @@ class _SectionChannelsBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final messages = MessagesSectionOptions.active(context);
     final matching = channels.where(isVisible).toList();
-    final displayed = matching.take(previewLimit ?? matching.length).toList();
+    final displayed = messagesPreview(
+      matching,
+      previewLimit,
+      alwaysShown ?? (_) => false,
+    );
     final hiddenCount = channels.length - displayed.length;
     return CollapsibleSliverBody(
       expanded: expanded,
@@ -455,6 +501,7 @@ class _SectionChannelsBody extends StatelessWidget {
                   title: title,
                   channels: channels,
                   buildDetail: buildDetail,
+                  onOptions: onOptions,
                 );
               },
             ),
@@ -496,7 +543,9 @@ class _SectionHeader extends StatelessWidget {
   final String label;
   final String group;
   final bool expanded;
-  final VoidCallback onToggle;
+
+  /// Null while a chip controls expansion: the heading has no disclosure.
+  final VoidCallback? onToggle;
   final ChannelSortMode? sortMode;
 
   /// Null when the sort is read-only; the menu still offers filters.
@@ -533,7 +582,7 @@ class _SectionHeader extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.fromLTRB(
           MessagesSectionOptions.leadingInset(context),
-          messages ? Grid.inventorySectionTopInset : inset,
+          messages ? LeadingSection.topInset(context) : inset,
           Grid.twelve,
           inset,
         ),
@@ -542,12 +591,15 @@ class _SectionHeader extends StatelessWidget {
           children: [
             Expanded(
               child: Semantics(
-                button: true,
-                expanded: expanded,
+                button: onToggle != null,
+                expanded: onToggle == null ? null : expanded,
                 label: label,
                 excludeSemantics: true,
                 onTap: onToggle,
-                child: SectionHeadingLabel(label: label, expanded: expanded),
+                child: SectionHeadingLabel(
+                  label: label,
+                  expanded: onToggle == null ? null : expanded,
+                ),
               ),
             ),
             if (sortMode case final mode? when !messages) ...[

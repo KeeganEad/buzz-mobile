@@ -44,21 +44,9 @@ Future<bool?> openConversationListDetails(
 /// A Solo chat row. It opens as a personal chat in whichever sidebar
 /// section the chat is filed.
 class SoloChatTile extends ConsumerWidget {
-  const SoloChatTile({
-    super.key,
-    required this.channel,
-    this.onTap,
-    this.hasActivityTarget = false,
-    this.inUnreadSection = false,
-    this.unreadCount = 0,
-  });
+  const SoloChatTile({super.key, required this.channel, this.onTap});
   final VoidCallback? onTap;
   final Channel channel;
-
-  /// The row represents a mention or reply in Messages.
-  final bool hasActivityTarget;
-  final bool inUnreadSection;
-  final int unreadCount;
 
   static void showActions(
     BuildContext context,
@@ -77,10 +65,28 @@ class SoloChatTile extends ConsumerWidget {
     final legacyChannels = ref.watch(
       meGroupsProvider.select((g) => g.value?.channels ?? const <String>[]),
     );
-    final isUnread = ref.watch(
+    final messages = MessagesSectionOptions.active(context);
+    // A mention or reply to you reads as the row's own unread state, wherever
+    // the Solo chat is listed, and a tap opens it.
+    final target = messages
+        ? ref.watch(
+            messagesActivityTargetsProvider.select((t) => t[channel.id]),
+          )
+        : null;
+    final unread = ref.watch(
       meUnreadChannelIdsProvider.select((ids) => ids.contains(channel.id)),
     );
-    final canMarkRead = isUnread || hasActivityTarget;
+    final state = messagesRowUnread(
+      channel,
+      unread: unread,
+      rowUnread: unread,
+      attention: false,
+      confirmedMuted: false,
+      target: target,
+      solo: true,
+    );
+    final canMarkRead = state.needsYou;
+    final openTarget = MessagesSectionOptions.openTargetOf(context);
     final pane = ConversationPaneScope.maybeOf(context);
     final selected = pane?.selectedId == channel.id;
     return IosConversationMenuRow(
@@ -92,54 +98,82 @@ class SoloChatTile extends ConsumerWidget {
         isUnread: canMarkRead,
         nativeSession: session,
       ),
-      child: markMessagesRow(
+      child: _swipeToRead(
         context,
-        Stack(
-          children: [
-            if (selected)
-              Positioned.fill(
-                left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
-                right: Grid.gutter - Grid.xxs,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: context.colors.primaryContainer,
-                    borderRadius: BorderRadius.circular(Radii.container),
+        ref,
+        isUnread: canMarkRead,
+        child: markMessagesRow(
+          context,
+          Stack(
+            children: [
+              if (selected)
+                Positioned.fill(
+                  left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
+                  right: Grid.gutter - Grid.xxs,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: context.colors.primaryContainer,
+                      borderRadius: BorderRadius.circular(Radii.container),
+                    ),
                   ),
                 ),
-              ),
-            Semantics(
-              selected: selected,
-              value: hasActivityTarget ? 'Needs your attention' : null,
-              child: _MeChatRow(
-                channelId: channel.id,
-                name: channel.name,
-                isUnread: isUnread || inUnreadSection,
-                unreadCount: unreadCount,
-                onLongPress: () => openConversationListDetails(
-                  context,
-                  channel,
-                  viewer,
-                  personal: channel.isPersonalChat(viewer, legacyChannels),
-                  isUnread: canMarkRead,
-                ),
-                onTap:
-                    onTap ??
-                    () => openConversationPane(
-                      context,
-                      channel.id,
-                      (_) => ChannelDetailPage(
-                        channel: channel,
-                        personalChat: channel.isPersonalChat(
-                          viewer,
-                          legacyChannels,
+              Semantics(
+                selected: selected,
+                value: target != null ? 'Needs your attention' : null,
+                child: _MeChatRow(
+                  channelId: channel.id,
+                  name: channel.name,
+                  isUnread: state.bold,
+                  unreadCount: state.count,
+                  onLongPress: () => openConversationListDetails(
+                    context,
+                    channel,
+                    viewer,
+                    personal: channel.isPersonalChat(viewer, legacyChannels),
+                    isUnread: canMarkRead,
+                  ),
+                  onTap:
+                      onTap ??
+                      (target != null && openTarget != null
+                          ? () => openTarget(channel)
+                          : null) ??
+                      () => openConversationPane(
+                        context,
+                        channel.id,
+                        (_) => ChannelDetailPage(
+                          channel: channel,
+                          personalChat: channel.isPersonalChat(
+                            viewer,
+                            legacyChannels,
+                          ),
                         ),
                       ),
-                    ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+
+  /// In Messages, Solo rows share the conversation rows' swipe to toggle
+  /// read state. The surface fill keeps the action hidden until it slides.
+  Widget _swipeToRead(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool isUnread,
+    required Widget child,
+  }) {
+    if (!MessagesSectionOptions.active(context)) return child;
+    return SwipeReadAction(
+      contentPadding: _MeChatRow.contentPadding(context),
+      isRead: !isUnread,
+      onMarkRead: () =>
+          toggleChannelReadState(context, ref, channel.id, isUnread: true),
+      onMarkUnread: () =>
+          toggleChannelReadState(context, ref, channel.id, isUnread: false),
+      child: ColoredBox(color: context.colors.surface, child: child),
     );
   }
 }
@@ -160,6 +194,13 @@ class _MeChatRow extends ConsumerWidget {
   final VoidCallback onTap;
   final VoidCallback onLongPress;
 
+  static EdgeInsets contentPadding(BuildContext context) => EdgeInsets.fromLTRB(
+    MessagesSectionOptions.leadingInset(context),
+    Grid.inventoryRowInset,
+    0,
+    Grid.inventoryRowInset,
+  );
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final color = channelNavigationForeground(context, unread: isUnread);
@@ -178,12 +219,7 @@ class _MeChatRow extends ConsumerWidget {
         onTap: onTap,
         onLongPress: usesIosConversationMenu ? null : onLongPress,
         child: Padding(
-          padding: EdgeInsets.fromLTRB(
-            MessagesSectionOptions.leadingInset(context),
-            Grid.inventoryRowInset,
-            0,
-            Grid.inventoryRowInset,
-          ),
+          padding: contentPadding(context),
           child: Row(
             children: [
               SizedBox(

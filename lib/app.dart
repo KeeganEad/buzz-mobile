@@ -390,10 +390,31 @@ class App extends HookConsumerWidget {
     final pairedCommunity = ref.watch(pairedCommunityLandingProvider);
 
     useEffect(() {
+      // A launch with no scene still draws a first frame, but has nothing to
+      // show the age check on, and the check runs once. Ask once the app is
+      // first in front.
+      AppLifecycleListener? untilForeground;
+      void request() =>
+          unawaited(ref.read(ageSignalProvider.notifier).request());
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(ref.read(ageSignalProvider.notifier).request());
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        if (lifecycle == null || lifecycle == AppLifecycleState.resumed) {
+          request();
+          return;
+        }
+        untilForeground = AppLifecycleListener(
+          onResume: () => Future.microtask(() {
+            if (untilForeground == null || !isSettledResume()) return;
+            untilForeground?.dispose();
+            untilForeground = null;
+            request();
+          }),
+        );
       });
-      return null;
+      return () {
+        untilForeground?.dispose();
+        untilForeground = null;
+      };
     }, const []);
 
     // A quick action menu can outlive its session (the app stopped during
@@ -471,6 +492,19 @@ class App extends HookConsumerWidget {
             child: FailedClearNotice(
               child: HomePage(
                 onAgents: showAgents,
+                agentsTabBuilder:
+                    (
+                      _, {
+                      required leading,
+                      required actions,
+                      required reselected,
+                      required shown,
+                    }) => AgentsTab(
+                      leading: leading,
+                      actions: actions,
+                      tabReselection: reselected,
+                      shown: shown,
+                    ),
                 openBestieConversation: openBestieConversation,
                 mePageBuilder: (_, chat, workspace) => MePage(
                   sliver: true,

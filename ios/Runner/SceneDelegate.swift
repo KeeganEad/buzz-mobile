@@ -8,6 +8,18 @@ class SceneDelegate: FlutterSceneDelegate {
     willConnectTo session: UISceneSession,
     options connectionOptions: UIScene.ConnectionOptions
   ) {
+    // The root view controller must exist before Flutter's scene handling
+    // runs, so it finds the app's engine in it. The manifest allows one scene.
+    guard let windowScene = scene as? UIWindowScene,
+      let appDelegate = UIApplication.shared.delegate as? AppDelegate
+    else {
+      preconditionFailure("Buzz expects one window scene and its AppDelegate.")
+    }
+    let window = UIWindow(windowScene: windowScene)
+    window.rootViewController = appDelegate.makeFlutterViewController()
+    self.window = window
+    window.makeKeyAndVisible()
+
     super.scene(scene, willConnectTo: session, options: connectionOptions)
 
     // app_links 6 uses UIApplicationDelegate callbacks. With UIScene, launch
@@ -25,6 +37,15 @@ class SceneDelegate: FlutterSceneDelegate {
     if let item = connectionOptions.shortcutItem {
       HomeScreenShortcuts.shared.handle(item)
     }
+  }
+
+  override func sceneDidDisconnect(_ scene: UIScene) {
+    super.sceneDidDisconnect(scene)
+    // iOS may connect a new scene later in this process. Like a scene that
+    // made its own engine, this one's engine goes with it, and the next
+    // scene, or background work that comes first, starts a fresh one.
+    window = nil
+    (UIApplication.shared.delegate as? AppDelegate)?.discardEngine()
   }
 
   override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
@@ -48,7 +69,6 @@ class SceneDelegate: FlutterSceneDelegate {
 }
 
 /// Owns scanner visibility without replacing Flutter's normal status-bar policy.
-@objc(BuzzFlutterViewController)
 class BuzzFlutterViewController: FlutterViewController {
   private var scannerHidesStatusBar = false
 

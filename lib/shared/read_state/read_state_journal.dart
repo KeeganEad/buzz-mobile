@@ -1,5 +1,8 @@
 part of 'read_state_manager.dart';
 
+const _viewportReadLimit = 512;
+const _viewportReadByteLimit = 32 * 1024;
+
 /// The local journal: this installation's durable read-state copy.
 extension ReadStateJournal on ReadStateManager {
   /// Baseline the first channel-list landing once per identity/community.
@@ -34,6 +37,7 @@ extension ReadStateJournal on ReadStateManager {
       (key, value) => MapEntry(key as String, value as int),
     );
     if (journal != null) {
+      _readsGeneration = (journal['readsGen'] as int?) ?? 0;
       // An existing journal, even empty, means this is not a first landing,
       // unless it was saved before the first landing's baseline applied:
       // `true` before its capture, else the captured baseline.
@@ -142,8 +146,42 @@ extension ReadStateJournal on ReadStateManager {
         ),
       );
     }
-    _persistLocalState();
+    _storedViewportGeneration = _storage.storedViewportGeneration(_journalKey);
+    if (journal != null) {
+      _journalViewportReads = _storage.readViewportReads(
+        _journalKey,
+        _readsGeneration,
+      );
+    }
+    // A successor hydrates before the previous owner's fenced save can
+    // finish. Reads stay in the shared lane until a write covers them.
+    for (final reads in [_journalViewportReads, _pendingViewportReads]) {
+      for (final MapEntry(:key, :value) in reads.entries) {
+        _advanceContext(
+          key,
+          value,
+          publishable: !key.startsWith(msgContextPrefix),
+        );
+      }
+    }
+    if (_journalViewportReads.isEmpty) {
+      _persistLocalState();
+    } else if (_pendingViewportReads.isNotEmpty) {
+      _persistLocalState(readsOnly: true);
+    }
   }
+
+  void _foldViewportReads() {
+    if (!_disposed &&
+        (_journalViewportReads.isNotEmpty ||
+            _pendingViewportReads.isNotEmpty)) {
+      _persistLocalState();
+    }
+  }
+
+  /// Register a startup fold only when hydration recovered a side record.
+  VoidCallback? get recoveredViewportFold =>
+      _journalViewportReads.isEmpty ? null : _foldViewportReads;
 
   /// The journal field that keeps a retained packet for coordinate [key].
   String _pendingField(String key) => key.startsWith(threadFollowsDTagPrefix)
@@ -159,7 +197,8 @@ extension ReadStateJournal on ReadStateManager {
     return _savedFollows;
   }
 
-  Future<void> _persistLocalState() {
+  Future<void> _persistLocalState({bool readsOnly = false}) {
+    if (!readsOnly) _foldScheduled = true;
     if (_saveScheduled) return _saved;
     _saveScheduled = true;
     Future<Map<String, int>> save() async {
@@ -167,6 +206,31 @@ extension ReadStateJournal on ReadStateManager {
       if (!_ownsJournal) {
         throw StateError('Read-state journal writer retired');
       }
+      final fold = _foldScheduled;
+      _foldScheduled = false;
+      final pendingReads = Map.of(_pendingViewportReads);
+      if (!fold) {
+        if (pendingReads.isEmpty) return const {};
+        final reads = Map.of(_journalViewportReads);
+        for (final MapEntry(:key, :value) in pendingReads.entries) {
+          reads[key] = max(reads[key] ?? 0, value);
+        }
+        if (reads.length <= _viewportReadLimit) {
+          final encoded = jsonEncode({'gen': _readsGeneration, 'reads': reads});
+          if (utf8.encode(encoded).length <= _viewportReadByteLimit) {
+            await _storage.writeViewportReads(
+              _journalKey,
+              encoded,
+              owner: _journalOwner,
+            );
+            _journalViewportReads = reads;
+            _ackViewportReads(pendingReads);
+            return const {};
+          }
+        }
+      }
+      final nextGeneration =
+          max(_readsGeneration, _storedViewportGeneration) + 1;
       _discardOverrides();
       final observed = pruneStaleContexts(
         _effectiveState,
@@ -182,6 +246,7 @@ extension ReadStateJournal on ReadStateManager {
       final watermark = _expiryNow;
       final encoded = jsonEncode({
         'v': 1,
+        'readsGen': nextGeneration,
         'clientId': _clientId,
         'observed': observed,
         'local': _localContexts,
@@ -223,7 +288,15 @@ extension ReadStateJournal on ReadStateManager {
       final follows = {
         for (final key in threadFollows.keys) key: _followEdits[key] ?? 0,
       };
-      await _storage.writeJournal(_journalKey, encoded, owner: _journalOwner);
+      try {
+        await _storage.writeJournal(_journalKey, encoded, owner: _journalOwner);
+      } catch (_) {
+        _foldScheduled = true;
+        rethrow;
+      }
+      _readsGeneration = nextGeneration;
+      _journalViewportReads = {};
+      _ackViewportReads(pendingReads);
       // Only a saved watermark is safe to compare against; a failed save
       // leaves the next expiry check asking again.
       _savedExpiryWatermark = max(_savedExpiryWatermark, watermark);
@@ -244,5 +317,13 @@ extension ReadStateJournal on ReadStateManager {
       }),
     );
     return _saved;
+  }
+
+  void _ackViewportReads(Map<String, int> saved) {
+    for (final MapEntry(:key, :value) in saved.entries) {
+      if (_pendingViewportReads[key] == value) {
+        _pendingViewportReads.remove(key);
+      }
+    }
   }
 }

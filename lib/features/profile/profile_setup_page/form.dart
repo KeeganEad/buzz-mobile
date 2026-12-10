@@ -81,11 +81,6 @@ class _ProfileSetupForm extends HookWidget {
                           radius: 110,
                           backgroundImage: MemoryImage(bytes),
                         ),
-                        ProfileAnimatedAvatarDraft(:final poster) =>
-                          CircleAvatar(
-                            radius: 110,
-                            backgroundImage: MemoryImage(poster),
-                          ),
                         null => const ProfileSetupEmptyAvatar(),
                       },
                     ),

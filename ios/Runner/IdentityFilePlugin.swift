@@ -85,7 +85,7 @@ final class IdentityFilePlugin: NSObject, UIDocumentPickerDelegate,
       result(FlutterError(code: "import_busy", message: nil, details: nil))
       return
     }
-    // The implicit Flutter engine can initialize before a view controller is
+    // The Flutter engine starts before any view controller is
     // attached. Resolve the live scene at the user action, never cache the
     // registrar's possibly-nil launch-time view controller.
     let root = UIApplication.shared.connectedScenes

@@ -546,6 +546,8 @@ class IosNavigationBar extends HookConsumerWidget {
             report(true);
           } on PlatformException catch (error) {
             debugPrint('Native navigation configuration failed: $error');
+          } on MissingPluginException {
+            // The native view went away while the call was in flight.
           }
         }());
       }
@@ -559,10 +561,13 @@ class IosNavigationBar extends HookConsumerWidget {
         final current = channel.value;
         if (current != null) {
           unawaited(
-            current.invokeMethod<void>(
-              'scroll',
-              (offset?.value ?? 0).clamp(0.0, double.infinity),
-            ),
+            current
+                .invokeMethod<void>(
+                  'scroll',
+                  (offset?.value ?? 0).clamp(0.0, double.infinity),
+                )
+                // The native view can go away while the call is in flight.
+                .onError<MissingPluginException>((_, _) {}),
           );
         }
       }
@@ -595,6 +600,8 @@ class IosNavigationBar extends HookConsumerWidget {
           await current.invokeMethod<void>('prepareForReveal');
         } on PlatformException catch (error) {
           debugPrint('Native navigation reveal failed: $error');
+        } on MissingPluginException {
+          // The native view went away while the call was in flight.
         }
       }
 

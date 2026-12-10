@@ -540,7 +540,6 @@ Future<BlobDescriptor> _uploadPendingAttachment(
 class _AttachmentTrigger extends StatelessWidget {
   final Animation<double>? turns;
   final _AttachmentSurface surface;
-  final bool formattingOpen;
   final double size;
   final bool enabled;
   final ValueChanged<BuildContext> onTap;
@@ -551,102 +550,34 @@ class _AttachmentTrigger extends StatelessWidget {
     this.size = 36,
     this.enabled = true,
     required this.surface,
-    required this.formattingOpen,
     required this.onTap,
   });
 
   @override
-  Widget build(BuildContext context) {
-    if (_usesMobileComposer) {
-      return SizedBox.square(
-        dimension: size,
-        child: IconButton(
-          tooltip: switch (surface) {
-            _AttachmentSurface.closed =>
-              formattingOpen ? 'Close formatting' : 'Add attachment',
-            _AttachmentSurface.menu => 'Close attachments',
-            _AttachmentSurface.camera ||
-            _AttachmentSurface.photos => 'Back to attachment options',
-          },
-          style: _composerIconStyle,
-          icon: RotationTransition(
-            turns: turns ?? const AlwaysStoppedAnimation(0),
-            child: Icon(switch (surface) {
-              _AttachmentSurface.closed =>
-                formattingOpen ? BuzzIcons.x : BuzzIcons.plus,
-              _AttachmentSurface.menu => BuzzIcons.x,
-              _AttachmentSurface.photos ||
-              _AttachmentSurface.camera => BuzzIcons.chevronLeft,
-            }, size: 24),
-          ),
-          onPressed: enabled
-              ? () => _runComposerAction(() => onTap(context))
-              : null,
-        ),
-      );
-    }
-    final duration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 240);
-
-    return SizedBox.square(
-      dimension: size,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: context.colors.surface,
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: Colors.black.withValues(alpha: 0.04),
-            width: 1,
-          ),
-        ),
-        child: IconButton(
-          tooltip: switch (surface) {
-            _AttachmentSurface.closed =>
-              formattingOpen ? 'Close formatting' : 'Add attachment',
-            _AttachmentSurface.menu => 'Close attachments',
-            _AttachmentSurface.camera ||
-            _AttachmentSurface.photos => 'Back to attachment options',
-          },
-          onPressed: enabled
-              ? () => _runComposerAction(() => onTap(context))
-              : null,
-          padding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          icon: AnimatedRotation(
-            duration: duration,
-            curve: Curves.easeOutBack,
-            turns: surface == _AttachmentSurface.menu || formattingOpen
-                ? 0.125
-                : 0,
-            child: AnimatedSwitcher(
-              duration: duration,
-              switchInCurve: Curves.easeOutBack,
-              switchOutCurve: Curves.easeInOutCubic,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: ScaleTransition(
-                  scale: Tween<double>(begin: 0.92, end: 1).animate(animation),
-                  child: child,
-                ),
-              ),
-              child: Icon(
-                switch (surface) {
-                  _AttachmentSurface.camera => BuzzIcons.camera,
-                  _AttachmentSurface.photos => BuzzIcons.images,
-                  _AttachmentSurface.closed ||
-                  _AttachmentSurface.menu => BuzzIcons.plus,
-                },
-                key: ValueKey('attachment-trigger-${surface.name}'),
-                size: 20,
-                color: context.colors.onSurfaceVariant,
-              ),
-            ),
-          ),
-        ),
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: IconButton(
+      tooltip: switch (surface) {
+        _AttachmentSurface.closed => 'Add attachment',
+        _AttachmentSurface.menu => 'Close attachments',
+        _AttachmentSurface.camera ||
+        _AttachmentSurface.photos => 'Back to attachment options',
+      },
+      style: _composerIconStyle,
+      icon: RotationTransition(
+        turns: turns ?? const AlwaysStoppedAnimation(0),
+        child: Icon(switch (surface) {
+          _AttachmentSurface.closed => BuzzIcons.plus,
+          _AttachmentSurface.menu => BuzzIcons.x,
+          _AttachmentSurface.photos ||
+          _AttachmentSurface.camera => BuzzIcons.chevronLeft,
+        }, size: 24),
       ),
-    );
-  }
+      onPressed: enabled
+          ? () => _runComposerAction(() => onTap(context))
+          : null,
+    ),
+  );
 }
 
 class _AttachmentMenu extends StatelessWidget {

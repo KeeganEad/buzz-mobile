@@ -172,7 +172,6 @@ class _HuddleHistoryMessages extends HookConsumerWidget {
           isMember: false,
           isArchived: true,
           appBarTitleContentHeight: 0,
-          composerBottomInset: 0,
         );
       },
     );

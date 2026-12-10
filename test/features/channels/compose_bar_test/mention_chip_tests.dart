@@ -896,7 +896,7 @@ void mentionChipTests() {
     sent = null;
     await pickRow('@bo', row('Bob'));
     await select(0, 4);
-    await tester.tap(find.byIcon(BuzzIcons.smilePlus));
+    await tester.tap(find.byTooltip('Emoji'));
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(BuzzIcons.sparkles));
     await tester.pump();

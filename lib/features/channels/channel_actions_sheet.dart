@@ -191,6 +191,32 @@ Future<bool?> _showChannelLongPressSheet({
   );
 }
 
+/// Toggles [channelId]'s read state the way every conversation menu does:
+/// unread marks it read now; read marks it unread, showing an error toast
+/// when that can't be saved.
+void toggleChannelReadState(
+  BuildContext context,
+  WidgetRef ref,
+  String channelId, {
+  required bool isUnread,
+}) {
+  if (isUnread) {
+    _markChannelReadNow(ref, channelId);
+    return;
+  }
+  final marked = ref
+      .read(readStateProvider.notifier)
+      .markContextUnread(channelId, channelId: channelId);
+  if (!marked) {
+    ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+      const SnackBar(
+        content: Text('Couldn’t mark this conversation unread. Try again.'),
+      ),
+      kind: ToastKind.error,
+    );
+  }
+}
+
 /// Marks [channelId] read through the newest message known at the moment of
 /// the call, its listed last message or a newer observed unread event, so a
 /// message that arrived while a menu was open is covered and
@@ -325,23 +351,12 @@ class ChannelActionsSheet extends HookConsumerWidget {
           isUnread: isUnread,
           onToggleRead: () {
             close();
-            if (isUnread) {
-              _markChannelReadNow(ref, channel.id);
-            } else {
-              final marked = ref
-                  .read(readStateProvider.notifier)
-                  .markContextUnread(channel.id, channelId: channel.id);
-              if (!marked) {
-                ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      'Couldn’t mark this conversation unread. Try again.',
-                    ),
-                  ),
-                  kind: ToastKind.error,
-                );
-              }
-            }
+            toggleChannelReadState(
+              context,
+              ref,
+              channel.id,
+              isUnread: isUnread,
+            );
           },
         ),
         const SizedBox(height: Grid.xs),

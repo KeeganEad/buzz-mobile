@@ -38,15 +38,11 @@ class ProfileEditPage extends HookConsumerWidget {
   const ProfileEditPage({
     super.key,
     this.startInPhotoEditor = false,
-    this.animatedAvatarCaptureBuilder,
     this.imageAvatarCaptureBuilder,
   });
 
   /// Opens directly into the photo editor when launched from Settings.
   final bool startInPhotoEditor;
-
-  /// Overrides animated capture for focused integration tests.
-  final AnimatedAvatarCaptureBuilder? animatedAvatarCaptureBuilder;
 
   /// Overrides still-image capture for focused integration tests.
   final ImageAvatarCaptureBuilder? imageAvatarCaptureBuilder;
@@ -71,18 +67,13 @@ class ProfileEditPage extends HookConsumerWidget {
     final profileHydrated = profileAsync.hasValue;
     final isEditingAvatar = useState(startInPhotoEditor);
     final avatarDraft = useState<ProfileAvatarDraft?>(null);
-    final avatarDraftMode = useState<ProfileAvatarMode?>(null);
     final avatarEditConfig = useRef<RelayConfig?>(
       startInPhotoEditor ? ref.read(relayConfigProvider) : null,
     );
     final isSavingAvatar = useState(false);
     final isClosingAvatar = useState(false);
-    final prepareAnimatedAvatar =
-        useRef<Future<ProfileAvatarDraft?> Function()?>(null);
     final avatarSaveError = useState<String?>(null);
-    final canPrepareAnimatedAvatar = useState(false);
     final isImageCameraActive = useState(false);
-    final avatarMode = useState(ProfileAvatarMode.image);
     final avatarTransition = useAnimationController(
       initialValue: directWideDuoEditor ? 1 : 0,
       duration: reduceMotion
@@ -188,12 +179,8 @@ class ProfileEditPage extends HookConsumerWidget {
       }
       isEditingAvatar.value = false;
       avatarDraft.value = null;
-      avatarDraftMode.value = null;
       avatarEditConfig.value = null;
-      prepareAnimatedAvatar.value = null;
-      canPrepareAnimatedAvatar.value = false;
       isImageCameraActive.value = false;
-      avatarMode.value = ProfileAvatarMode.image;
       isClosingAvatar.value = false;
     }
 
@@ -217,9 +204,6 @@ class ProfileEditPage extends HookConsumerWidget {
 
       Future<void> discardStaleEditor() async {
         avatarDraft.value = null;
-        avatarDraftMode.value = null;
-        prepareAnimatedAvatar.value = null;
-        canPrepareAnimatedAvatar.value = false;
         if (context.mounted) await closeAvatarEditor(whileSaving: true);
       }
 
@@ -227,37 +211,12 @@ class ProfileEditPage extends HookConsumerWidget {
       avatarSaveError.value = null;
       try {
         requireCurrentCommunity();
-        var nextDraft = avatarDraftMode.value == avatarMode.value
-            ? avatarDraft.value
-            : null;
-        if (avatarMode.value == ProfileAvatarMode.animated &&
-            nextDraft == null) {
-          nextDraft = await prepareAnimatedAvatar.value?.call();
-          requireCurrentCommunity();
-          if (nextDraft != null) {
-            avatarDraft.value = nextDraft;
-            avatarDraftMode.value = ProfileAvatarMode.animated;
-          }
-        }
+        final nextDraft = avatarDraft.value;
         if (nextDraft == null) return;
-        requireCurrentCommunity();
         final nextAvatar = await nextDraft.upload(uploadService);
         requireCurrentCommunity();
         await ref.read(profileProvider.notifier).updateAvatarUrl(nextAvatar);
         requireCurrentCommunity();
-        if (nextDraft is ProfileAnimatedAvatarDraft) {
-          ref
-              .read(profileAvatarHandoffProvider.notifier)
-              .show(
-                ProfileAvatarHandoff(
-                  avatarUrl: nextAvatar,
-                  animation: nextDraft.animation,
-                  poster: nextDraft.poster,
-                ),
-              );
-        } else {
-          ref.read(profileAvatarHandoffProvider.notifier).clearAny();
-        }
         if (context.mounted) await closeAvatarEditor(whileSaving: true);
       } on ProfileCommunityChangedException {
         await discardStaleEditor();
@@ -278,14 +237,7 @@ class ProfileEditPage extends HookConsumerWidget {
     final canSaveAvatar =
         profileHydrated &&
         !isImageCameraActive.value &&
-        (avatarMode.value == ProfileAvatarMode.animated
-            ? canPrepareAnimatedAvatar.value
-            : avatarDraftMode.value == avatarMode.value &&
-                  avatarDraft.value != null);
-    final activeDraft = avatarDraftMode.value == avatarMode.value
-        ? avatarDraft.value
-        : null;
-    final avatarHandoff = ref.watch(profileAvatarHandoffProvider);
+        avatarDraft.value != null;
     final pageTitle = isEditingAvatar.value ? 'Edit Photo' : 'Profile';
 
     return PopScope(
@@ -389,32 +341,13 @@ class ProfileEditPage extends HookConsumerWidget {
                               key: const ValueKey('profile-avatar-editor-page'),
                               currentAvatarUrl: profile?.avatarUrl,
                               fallbackInitial: profile?.initial ?? '?',
-                              draft: activeDraft,
-                              mode: avatarMode.value,
+                              draft: avatarDraft.value,
                               transition: avatarTransition,
-                              onModeChanged: (nextMode) =>
-                                  avatarMode.value = nextMode,
-                              onDraftChanged: (draft) {
-                                avatarDraft.value = draft;
-                                avatarDraftMode.value = draft == null
-                                    ? null
-                                    : avatarMode.value;
-                              },
-                              onAnimatedPrepareChanged: (prepare) {
-                                prepareAnimatedAvatar.value = prepare;
-                                canPrepareAnimatedAvatar.value =
-                                    prepare != null;
-                                if (avatarMode.value ==
-                                    ProfileAvatarMode.animated) {
-                                  avatarDraft.value = null;
-                                  avatarDraftMode.value = null;
-                                }
-                              },
+                              onDraftChanged: (draft) =>
+                                  avatarDraft.value = draft,
                               onImageCameraActiveChanged: (active) {
                                 isImageCameraActive.value = active;
                               },
-                              animatedCaptureBuilder:
-                                  animatedAvatarCaptureBuilder,
                               imageCaptureBuilder: imageAvatarCaptureBuilder,
                             ),
                           ),
@@ -456,7 +389,6 @@ class ProfileEditPage extends HookConsumerWidget {
                 children: [
                   _ProfilePhotoEditor(
                     profile: profile,
-                    handoff: avatarHandoff,
                     onEditPhoto: profileHydrated ? openAvatarEditor : null,
                   ),
                   AppListCard(
@@ -535,22 +467,14 @@ String _fieldValue(String? value) {
   return trimmed.isEmpty ? 'Not set' : trimmed;
 }
 
-class _ProfilePhotoEditor extends ConsumerWidget {
-  const _ProfilePhotoEditor({
-    required this.profile,
-    required this.handoff,
-    required this.onEditPhoto,
-  });
+class _ProfilePhotoEditor extends StatelessWidget {
+  const _ProfilePhotoEditor({required this.profile, required this.onEditPhoto});
 
   final UserProfile? profile;
-  final ProfileAvatarHandoff? handoff;
   final VoidCallback? onEditPhoto;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final activeHandoff = handoff?.avatarUrl == profile?.avatarUrl
-        ? handoff
-        : null;
+  Widget build(BuildContext context) {
     return Column(
       children: [
         PlayingAvatarImage(
@@ -558,17 +482,6 @@ class _ProfilePhotoEditor extends ConsumerWidget {
           imageUrl: profile?.avatarUrl,
           radius: ProfileEditPage._avatarRadius,
           backgroundColor: context.controlSurface,
-          loadingImage: activeHandoff == null
-              ? null
-              : MemoryImage(activeHandoff.animation),
-          loadingPosterImage: activeHandoff == null
-              ? null
-              : MemoryImage(activeHandoff.poster),
-          onAnimationReady: activeHandoff == null
-              ? null
-              : () => ref
-                    .read(profileAvatarHandoffProvider.notifier)
-                    .clear(activeHandoff.avatarUrl),
           fallback: Text(
             profile?.initial ?? '?',
             style: context.textTheme.displaySmall?.copyWith(

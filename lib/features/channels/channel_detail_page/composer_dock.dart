@@ -213,39 +213,37 @@ extension on _ResolvedChannelDetailPage {
 
     if (!showsComposer) return null;
 
-    return AndroidImeLift(
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        child: ComposerDockSizeReporter(
-          key: const ValueKey('channel-composer-dock'),
-          onHeightChanged: (height) {
-            if ((composerDockHeight.value - height).abs() < 0.5) return;
-            composerDockHeight.value = height;
-          },
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ?refreshNotice,
-              BestieTranscriptionStatus(channelId: channel.id),
-              ?assistantNotice,
-              ?outboxRows,
-              if (personalChat)
-                Flexible(
-                  child: SoloFollowUps(
-                    key: ValueKey(queueScope),
-                    scope: queueScope,
-                    agent: selectedAssistant,
-                    busy: assistantBusy,
-                    connected: placementKnown && connected,
-                    channelId: channel.id,
-                    send: submit,
-                    composer: composer,
-                  ),
-                )
-              else
-                stableComposer ?? composer(submit),
-            ],
-          ),
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: ComposerDockSizeReporter(
+        key: const ValueKey('channel-composer-dock'),
+        onHeightChanged: (height) {
+          if ((composerDockHeight.value - height).abs() < 0.5) return;
+          composerDockHeight.value = height;
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ?refreshNotice,
+            BestieTranscriptionStatus(channelId: channel.id),
+            ?assistantNotice,
+            ?outboxRows,
+            if (personalChat)
+              Flexible(
+                child: SoloFollowUps(
+                  key: ValueKey(queueScope),
+                  scope: queueScope,
+                  agent: selectedAssistant,
+                  busy: assistantBusy,
+                  connected: placementKnown && connected,
+                  channelId: channel.id,
+                  send: submit,
+                  composer: composer,
+                ),
+              )
+            else
+              stableComposer ?? composer(submit),
+          ],
         ),
       ),
     );

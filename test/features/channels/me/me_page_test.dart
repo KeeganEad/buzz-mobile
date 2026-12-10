@@ -743,6 +743,7 @@ void main() {
                 HomeScreenShortcutHost(
                   newChat: action,
                   newDm: dmAction,
+                  covering: (action) => action,
                   onAgents: (_) {},
                   openBestieConversation: (_, _, _) async {},
                 ),

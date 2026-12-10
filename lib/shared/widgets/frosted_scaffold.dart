@@ -32,11 +32,22 @@ class FrostedScaffold extends HookWidget {
     );
   }
 
+  /// Whether the page around [context] has hidden its header for a
+  /// landscape keyboard, leaving only the status bar above its body.
+  static bool headerYieldedOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_HeaderVisibility>()?.hidden ??
+      false;
+
+  /// Whether a page with [yieldHeaderToLandscapeKeyboard] hides its header
+  /// at this route [size] with this [keyboard] inset.
+  static bool yieldsHeaderToKeyboard(Size size, double keyboard) =>
+      size.width > size.height && keyboard > 0 && size.height - keyboard < 260;
+
   /// The frosted app bar displayed at the top of the screen.
   final FrostedAppBar appBar;
 
   /// Keeps header overlays mounted but out of the way while editing on a
-  /// landscape iPhone.
+  /// landscape phone.
   final bool yieldHeaderToLandscapeKeyboard;
 
   /// The primary content of the scaffold. Must handle its own top spacing
@@ -270,23 +281,21 @@ class FrostedScaffold extends HookWidget {
         ),
       ),
     );
-    final page = defaultTargetPlatform == TargetPlatform.iOS
-        ? Builder(
-            builder: (context) {
-              // Read the route's insets before Scaffold consumes them for its body.
-              final size = MediaQuery.sizeOf(context);
-              final keyboard =
-                  yieldHeaderToLandscapeKeyboard && size.width > size.height
-                  ? MediaQuery.viewInsetsOf(context).bottom
-                  : 0.0;
-              return _HeaderVisibility(
-                bar: appBar,
-                hidden: keyboard > 0 && size.height - keyboard < 260,
-                child: scaffold,
-              );
-            },
-          )
-        : scaffold;
+    final page = Builder(
+      builder: (context) {
+        // Read the route's insets before Scaffold consumes them for its body.
+        return _HeaderVisibility(
+          bar: appBar,
+          hidden:
+              yieldHeaderToLandscapeKeyboard &&
+              yieldsHeaderToKeyboard(
+                MediaQuery.sizeOf(context),
+                MediaQuery.viewInsetsOf(context).bottom,
+              ),
+          child: scaffold,
+        );
+      },
+    );
     if (!useUtilitySurfaceTheme) return page;
     return Theme(data: utilitySurfaceThemeData(Theme.of(context)), child: page);
   }
@@ -350,21 +359,18 @@ class FrostedScaffold extends HookWidget {
         padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
         child: bodyMotion,
       ),
-      if (defaultTargetPlatform == TargetPlatform.iOS)
-        Positioned.fill(
-          child: Builder(
-            builder: (context) {
-              final visibility = context
-                  .dependOnInheritedWidgetOfExactType<_HeaderVisibility>()!;
-              return Offstage(
-                offstage: visibility.hidden,
-                child: Stack(children: overlays),
-              );
-            },
-          ),
-        )
-      else
-        ...overlays,
+      Positioned.fill(
+        child: Builder(
+          builder: (context) {
+            final visibility = context
+                .dependOnInheritedWidgetOfExactType<_HeaderVisibility>()!;
+            return Offstage(
+              offstage: visibility.hidden,
+              child: Stack(children: overlays),
+            );
+          },
+        ),
+      ),
     ];
   }
 }

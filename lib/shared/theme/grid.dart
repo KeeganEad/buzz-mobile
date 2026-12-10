@@ -5,6 +5,9 @@ class Grid {
   /// Leading column shared by inventory rows and custom section headings.
   static const double inventoryIconSize = 20.0;
 
+  /// A pull-down control's chevron, at caption size as iOS draws it.
+  static const double menuChevronSize = 12.0;
+
   /// Gap from inventory icons to labels.
   static const double inventoryLabelGap = 8.0;
 

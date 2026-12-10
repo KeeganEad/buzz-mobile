@@ -1,5 +1,8 @@
 import 'package:path_provider/path_provider.dart';
 import 'features/channels/solo_queue_store.dart';
+import 'features/channels/channel_timeline_projection.dart';
+import 'shared/channels/cached_thread_summary.dart';
+import 'shared/relay/thread_summary.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -87,6 +90,19 @@ ProviderScope buildRootProviderScope({
   // everything else.
   retry: relayProviderRetry,
   overrides: [
+    watchCachedThreadSummaryProvider.overrideWithValue((
+      ref,
+      channelId,
+      rootId,
+    ) {
+      final cache = channelThreadSummariesProvider((
+        channelId: channelId,
+        personal: false,
+      ));
+      if (!ref.exists(cache)) return null;
+      final summary = ref.watch(cache.select((values) => values[rootId]));
+      return threadSummaryFromRelay(rootId, summary);
+    }),
     agentCreationSurfaceProvider.overrideWithValue(
       (context, link) async => unawaited(showAgents(context, draft: link)),
     ),

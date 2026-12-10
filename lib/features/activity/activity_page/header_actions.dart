@@ -22,14 +22,6 @@ class _ActivityMenuButton<T> extends StatelessWidget {
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       final textScaler = MediaQuery.textScalerOf(context);
       final height = max(48.0, textScaler.scale(16) * 1.4 + 16);
-      final labelWidth = (TextPainter(
-        text: TextSpan(
-          text: label,
-          style: filterChipTextStyle.copyWith(fontWeight: FontWeight.w600),
-        ),
-        textScaler: textScaler,
-        textDirection: Directionality.of(context),
-      )..layout()).width;
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: IosMessageCreateButton(
@@ -37,10 +29,11 @@ class _ActivityMenuButton<T> extends StatelessWidget {
           label: label,
           labelFontSize: 16,
           icon: 'chevronDown',
+          iconSize: Grid.menuChevronSize,
           showIconWithLabel: true,
           eagerGestures: false,
           accessibilityLabel: semanticLabel,
-          width: labelWidth + 56,
+          width: nativeGlassChipWidth(context, label, menu: true),
           height: height - 8,
           plain: false,
           fillWidth: true,
@@ -94,7 +87,7 @@ class _ActivityMenuButton<T> extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: Grid.quarter),
-              const Icon(BuzzIcons.chevronDown, size: 16),
+              const Icon(BuzzIcons.chevronDown, size: Grid.menuChevronSize),
             ],
           ),
         ),

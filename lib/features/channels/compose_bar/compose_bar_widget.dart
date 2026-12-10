@@ -77,7 +77,6 @@ class ComposeBar extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final sendSurfaceKey = useMemoized(GlobalKey.new);
     final controller = useMemoized(_MarkdownEditingController.new);
-    final draftText = useListenableSelector(controller, () => controller.text);
     useEffect(() => controller.dispose, [controller]);
     final draftKey = _composeEditorKey(channelId, threadHeadId, queuedEditText);
     final draftRevision = useRef(0);
@@ -119,7 +118,6 @@ class ComposeBar extends HookConsumerWidget {
       [iosAttachmentPopover],
     );
     final isSending = useState(false);
-    final showFormatting = useState(false);
     final attachments = useState<List<_PendingAttachment>>([]);
     _useOwnedAttachmentCleanup(attachments);
     final uploadError = useState<String?>(null);
@@ -155,7 +153,6 @@ class ComposeBar extends HookConsumerWidget {
       ref: ref,
       focusNode: focusNode,
       isComposerExpanded: isComposerExpanded,
-      showFormatting: showFormatting,
       attachmentSurface: attachmentSurface,
       uploadError: uploadError,
       draftRevision: draftRevision,
@@ -212,7 +209,6 @@ class ComposeBar extends HookConsumerWidget {
 
     void collapseComposer() {
       if (!isComposerExpanded.value || inputTool.value != null) return;
-      showFormatting.value = false;
       isComposerExpanded.value = false;
     }
 
@@ -478,12 +474,6 @@ class ComposeBar extends HookConsumerWidget {
       channel,
     );
 
-    // Insert `@` at the cursor to manually trigger mention mode.
-    void triggerMention() => _insertTriggerAtCursor(controller, focusNode, '@');
-
-    // Insert `#` at the cursor to manually trigger channel mode.
-    void triggerChannel() => _insertTriggerAtCursor(controller, focusNode, '#');
-
     // A picked row returns the composer to the keyboard, as a channel does.
     void insertMention(MentionCandidate candidate) {
       mentionChooser.insert(candidate);
@@ -505,7 +495,6 @@ class ComposeBar extends HookConsumerWidget {
       mentionChooser.close();
       channelQuery.value = null;
       attachmentSurface.value = _AttachmentSurface.closed;
-      showFormatting.value = false;
       uploadError.value = null;
       focusNode.requestFocus();
     }
@@ -1082,11 +1071,15 @@ class ComposeBar extends HookConsumerWidget {
       ),
     );
     final turns = _useDictationTurns(voiceNote, reducedMotion);
+    // After the draft hooks: hydrating a saved draft notifies during this
+    // build, which cannot schedule another, so select the text once it is in.
+    final draftText = useListenableSelector(controller, () => controller.text);
     return _ComposerDockFrame(
       expansionAnimation: composerExpansionController,
       hasDraft: draftText.isNotEmpty && !voiceNote.usesInactiveWidth,
       mediaPickerOpen: _androidMediaPickerOpen(attachmentSurface.value),
       forceFullWidth: _voiceNoteFullWidth(voiceNote, attachments.value),
+      reducedMotion: reducedMotion,
       child: _ComposerInputTray(
         tool: inputTool,
         attachments: buildOverlayPanel,
@@ -1146,7 +1139,6 @@ class ComposeBar extends HookConsumerWidget {
                   textStyle: textStyle ?? chatBodyTextStyle,
                   voiceNoteRecorder: voiceNote.buildRecorder(turns: turns),
                   dictationTurns: turns,
-                  keyboardToolbar: _usesMobileComposer,
                   onTextTap: () {
                     inputTool.value = null;
                     attachmentSurface.value = _AttachmentSurface.closed;
@@ -1166,25 +1158,10 @@ class ComposeBar extends HookConsumerWidget {
                   onAttachmentTap: handleAttachmentTap,
                   onExpand: expandComposer,
                   expansionAnimation: composerExpansionController,
-                  formattingOpen: showFormatting.value,
-                  onCloseFormatting: () => showFormatting.value = false,
                   motionDuration: motionDuration,
                   resizeDuration: resizeDuration,
-                  onFormat: format,
-                  onMention: () {
-                    attachmentSurface.value = _AttachmentSurface.closed;
-                    triggerMention();
-                  },
-                  onChannel: () {
-                    attachmentSurface.value = _AttachmentSurface.closed;
-                    triggerChannel();
-                  },
                   onVoiceNote: voiceNote.startTranscription,
                   onEmoji: openEmoji,
-                  onOpenFormatting: () {
-                    attachmentSurface.value = _AttachmentSurface.closed;
-                    showFormatting.value = true;
-                  },
                   hasPendingUploads: uploadingCount.value > 0,
                   canSend: canSend(),
                   isSending:

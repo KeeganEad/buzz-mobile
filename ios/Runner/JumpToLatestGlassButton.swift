@@ -653,6 +653,8 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     case "moon": buttonIconName = "moon"
     case "trash": buttonIconName = "trash"
     case "bell": buttonIconName = "bell"
+    case "search": buttonIconName = "magnifyingglass"
+    case "compose": buttonIconName = "square.and.pencil"
     case "more", "moreCircle": buttonIconName = "ellipsis"
     case "chevronDown": buttonIconName = "chevron.down"
     case "reply": buttonIconName = "arrowshape.turn.up.left"
@@ -661,7 +663,14 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     default: buttonIconName = "chevron.backward"
     }
     if buttonLabel != nil {
-      buttonImage = showIconWithLabel ? NativeTabler.image(buttonIconName, size: 24) : nil
+      // A label's icon takes the requested size, as a pull-down's small
+      // chevron does; it defaults to the icon-only size.
+      buttonImage = showIconWithLabel
+        ? NativeTabler.image(
+          buttonIconName,
+          size: (arguments?["iconSize"] as? NSNumber)?.doubleValue ?? 24
+        )
+        : nil
       button.configuration?.contentInsets = NSDirectionalEdgeInsets(
         top: 8,
         leading: 8,
@@ -771,106 +780,6 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     let green = CGFloat((value >> 8) & 0xFF) / 255
     let blue = CGFloat(value & 0xFF) / 255
     return UIColor(red: red, green: green, blue: blue, alpha: alpha)
-  }
-
-  deinit {
-    channel.setMethodCallHandler(nil)
-  }
-}
-
-final class NativeSegmentedControlFactory: NSObject, FlutterPlatformViewFactory {
-  private let messenger: FlutterBinaryMessenger
-
-  init(messenger: FlutterBinaryMessenger) {
-    self.messenger = messenger
-    super.init()
-  }
-
-  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
-    FlutterStandardMessageCodec.sharedInstance()
-  }
-
-  func create(
-    withFrame frame: CGRect,
-    viewIdentifier viewId: Int64,
-    arguments args: Any?
-  ) -> FlutterPlatformView {
-    NativeSegmentedControlPlatformView(
-      frame: frame,
-      viewIdentifier: viewId,
-      arguments: args,
-      messenger: messenger
-    )
-  }
-}
-
-final class NativeSegmentedControlPlatformView: NSObject, FlutterPlatformView {
-  private let containerView: UIView
-  private let channel: FlutterMethodChannel
-  private let segmentedControl: UISegmentedControl
-
-  init(
-    frame: CGRect,
-    viewIdentifier viewId: Int64,
-    arguments args: Any?,
-    messenger: FlutterBinaryMessenger
-  ) {
-    let arguments = args as? [String: Any]
-    let items = arguments?["items"] as? [String] ?? []
-    containerView = UIView(frame: frame)
-    channel = FlutterMethodChannel(
-      name: "buzz/native_segmented_control/\(viewId)",
-      binaryMessenger: messenger
-    )
-    segmentedControl = UISegmentedControl(items: items)
-    super.init()
-
-    containerView.backgroundColor = .clear
-    containerView.isOpaque = false
-    segmentedControl.translatesAutoresizingMaskIntoConstraints = false
-    segmentedControl.addTarget(
-      self,
-      action: #selector(selectionChanged),
-      for: .valueChanged
-    )
-    applyState(from: arguments)
-
-    channel.setMethodCallHandler { [weak self] call, result in
-      guard call.method == "setState" else {
-        result(FlutterMethodNotImplemented)
-        return
-      }
-      self?.applyState(from: call.arguments)
-      result(nil)
-    }
-
-    containerView.addSubview(segmentedControl)
-    NSLayoutConstraint.activate([
-      segmentedControl.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
-      segmentedControl.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
-      segmentedControl.centerYAnchor.constraint(equalTo: containerView.centerYAnchor),
-    ])
-  }
-
-  func view() -> UIView {
-    containerView
-  }
-
-  @objc private func selectionChanged() {
-    channel.invokeMethod("changed", arguments: segmentedControl.selectedSegmentIndex)
-  }
-
-  private func applyState(from value: Any?) {
-    let arguments = value as? [String: Any]
-    let selectedIndex = (arguments?["selectedIndex"] as? NSNumber)?.intValue ?? 0
-    let brightness = arguments?["brightness"] as? String
-    let enabled = arguments?["enabled"] as? Bool ?? true
-    let interfaceStyle: UIUserInterfaceStyle = brightness == "dark" ? .dark : .light
-
-    containerView.overrideUserInterfaceStyle = interfaceStyle
-    segmentedControl.overrideUserInterfaceStyle = interfaceStyle
-    segmentedControl.selectedSegmentIndex = selectedIndex
-    segmentedControl.isEnabled = enabled
   }
 
   deinit {

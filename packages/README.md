@@ -3,7 +3,7 @@
 Local Dart packages that wrap a native C library through `dart:ffi`. Each one
 compiles its library from vendored source with a Dart build hook
 (`hook/build.dart`), so Flutter's native assets support builds it for every
-target (iOS, Android, and the host for `flutter test`). No CocoaPods, Gradle,
+target (iOS, Android, and the host for `flutter test`). No Swift package, Gradle
 or CMake plugin wiring is involved.
 
 ## Layout

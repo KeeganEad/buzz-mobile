@@ -113,6 +113,14 @@ class _Relay extends FakeRelay {
 class GatedController extends RelayFakeController {
   GatedController(super.account, {super.onCreated});
   Completer<void>? gate;
+  int refreshes = 0;
+
+  @override
+  Future<void> refresh() {
+    refreshes++;
+    return super.refresh();
+  }
+
   String? submittedName;
   String? submittedInstructions;
 

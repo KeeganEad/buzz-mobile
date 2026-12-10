@@ -586,7 +586,7 @@ void main() {
     expect(backButton.color, colors.onSurface);
     expect(
       backButton.style?.backgroundColor?.resolve({}),
-      colors.surfaceContainerHighest,
+      BuzzTokens.light.surfaceApp,
     );
     expect(backButton.style?.shape?.resolve({}), isA<CircleBorder>());
   });

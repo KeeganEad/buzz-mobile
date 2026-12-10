@@ -7,6 +7,7 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:uuid/uuid.dart';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../features/age_gate/age_signal_provider.dart';
@@ -58,6 +59,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     Random? random,
     RelayQueryDecoder queryDecoder = decodeRelayQueryResponse,
     ReadStateSnapshotDecoder snapshotDecoder = decodeReadStateSnapshot,
+    AppLifecycleState? Function() lifecycleState = _noLifecycleState,
   }) : _httpQueryClient = RelayHttpQueryClient(
          client: httpClient,
          clientFactory: httpClientFactory,
@@ -71,11 +73,13 @@ class RelaySessionNotifier extends Notifier<SessionState> {
        _reconnectTimerFactory = reconnectTimerFactory,
        _random = random ?? Random(),
        _queryDecoder = queryDecoder,
-       _snapshotDecoder = snapshotDecoder;
+       _snapshotDecoder = snapshotDecoder,
+       _lifecycleState = lifecycleState;
 
   final RelayHttpQueryClient _httpQueryClient;
   final RelaySocketFactory _socketFactory;
   final DateTime Function() _now;
+  final AppLifecycleState? Function() _lifecycleState;
   final Duration Function() _elapsed;
   final RelayRateLimitGate _rateLimitGate;
   final RelayTimerFactory _retryTimerFactory;
@@ -166,6 +170,19 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     _disposed = false;
 
     ref.onDispose(_dispose);
+
+    // A launch with no scene (a notification reply while terminated) starts
+    // in the background, and no lifecycle event says so. Without this the
+    // socket would stay open after the work and the first open would skip
+    // its reconnect. Only these two states are background: a foreground
+    // launch can build the session while still `inactive`.
+    if (_backgroundedAt == null &&
+        switch (_lifecycleState()) {
+          AppLifecycleState.detached || AppLifecycleState.paused => true,
+          _ => false,
+        }) {
+      onAppPaused();
+    }
 
     // Auto-connect when authenticated and we have a signing key (NIP-42 AUTH).
     final isAuthenticated = auth.status == AuthStatus.authenticated;
@@ -1214,5 +1231,9 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
 final relaySessionProvider =
     NotifierProvider<RelaySessionNotifier, SessionState>(
-      RelaySessionNotifier.new,
+      () => RelaySessionNotifier(
+        lifecycleState: () => WidgetsBinding.instance.lifecycleState,
+      ),
     );
+
+AppLifecycleState? _noLifecycleState() => null;

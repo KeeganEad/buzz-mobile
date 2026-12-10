@@ -30,7 +30,12 @@ class MessagesDisplay {
     final fallback = messages
         ? ChannelFilterMode.active
         : ChannelFilterMode.all;
-    return mode ?? store?.modeFor(group, fallback: fallback) ?? fallback;
+    final saved = mode ?? store?.modeFor(group, fallback: fallback);
+    // Messages' Unreads chip replaced its Unreads view; a saved one falls
+    // back to the default view.
+    return saved == null || (messages && saved == ChannelFilterMode.unreads)
+        ? fallback
+        : saved;
   }
 
   bool explicitlyActive(ChannelFilterStore? store, String group) =>
@@ -68,8 +73,12 @@ class _DisplayPreferences extends Notifier<MessagesDisplay> {
       if (record is! Map) return const MessagesDisplay();
       return MessagesDisplay(
         sort: ChannelSortMode.fromWire(record['sort']),
+        // A saved Unreads view, which the Unreads chip replaced, reads as
+        // none, so each section uses its own view.
         mode: ChannelFilterMode.values
-            .where((m) => m.name == record['mode'])
+            .where(
+              (m) => m.name == record['mode'] && m != ChannelFilterMode.unreads,
+            )
             .firstOrNull,
         count: record['count'] is int && sectionCounts.contains(record['count'])
             ? record['count'] as int

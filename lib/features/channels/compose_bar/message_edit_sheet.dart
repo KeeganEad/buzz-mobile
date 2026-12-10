@@ -118,6 +118,14 @@ class _MessageEditSheet extends HookConsumerWidget {
       text: controller.text,
       bound: [for (final m in controller.mentions) (m.range, m.pubkey)],
     );
+    // An edit that differs from the message is work its pane keeps, so
+    // leaving the chat waits for it. One left as it opened loses nothing.
+    usePinPopGuard(
+      context,
+      () =>
+          seeded.value != null &&
+          !_sameEditedDraft(seeded.value!, currentDraft()),
+    );
     final seedBound = [for (final m in seed.mentions) (m.range, m.pubkey)];
     useEffect(() {
       final last = seeded.value;

@@ -274,7 +274,7 @@ class RunnerTests: XCTestCase {
     window.rootViewController = root
     // Present only once the new root's view is in the key window: UIKit
     // drops a presentation from a controller that is not in a window yet.
-    await fulfillment(of: [keyWindowReady(window, showing: root)], timeout: 5)
+    await waitUntilKey(window, showing: root)
     let temporary = UIViewController()
     let presented = expectation(description: "Temporary native modal appeared")
     root.present(temporary, animated: false) { presented.fulfill() }
@@ -1322,10 +1322,7 @@ class RunnerTests: XCTestCase {
         viewIdentifier: 999992, arguments: ["title": "Home", "largeTitle": true, "alignCollapsedTitleToLeading": leadingTitle])
       parent.view.addSubview(bar.view())
       parent.view.layoutIfNeeded()
-      let metricsReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-        messenger.metrics != nil
-      }, object: nil)
-      await fulfillment(of: [metricsReady], timeout: 5)
+      await waitUntil("the bar reports its metrics") { messenger.metrics != nil }
       let navigation = try XCTUnwrap(parent.children.first as? UINavigationController)
       let metrics = try XCTUnwrap(messenger.metrics)
       let expanded = try XCTUnwrap(metrics["expandedHeight"] as? Double)
@@ -1385,11 +1382,10 @@ class RunnerTests: XCTestCase {
       // Core Animation may still be rendering intermediate opacity when the
       // nominal duration elapses, especially on a busy CI simulator.
       func assertCompactTitleOpacity(_ expected: Float, file: StaticString = #filePath, line: UInt = #line) async {
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        await waitUntil("the compact title settles at opacity \(expected)", file: file, line: line) {
           mask.animation(forKey: "titleFade") == nil &&
             abs(visibleOpacity(of: centeredTitle) - expected) <= 0.01
-        }, object: nil)
-        await fulfillment(of: [settled], timeout: 5)
+        }
         XCTAssertEqual(visibleOpacity(of: centeredTitle), expected, accuracy: 0.01, file: file, line: line)
       }
 
@@ -2593,15 +2589,12 @@ extension XCTestCase {
   @MainActor
   func keyWindow(showing root: UIViewController) async throws -> UIWindow {
     // The scene can still be activating when the first test runs.
-    let activeScene = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-      self.foregroundActiveScene() != nil
-    }, object: nil)
-    await fulfillment(of: [activeScene], timeout: 5)
+    await waitUntil("a scene is foreground active") { self.foregroundActiveScene() != nil }
     let scene = try XCTUnwrap(foregroundActiveScene())
     let window = UIWindow(windowScene: scene)
     window.rootViewController = root
     window.makeKeyAndVisible()
-    await fulfillment(of: [keyWindowReady(window, showing: root)], timeout: 5)
+    await waitUntilKey(window, showing: root)
     return window
   }
 
@@ -2635,12 +2628,15 @@ extension XCTestCase {
     }
   }
 
-  /// Fulfilled once `window` is the key window and shows `root`'s view.
+  /// Returns once `window` is the key window and shows `root`'s view.
   @MainActor
-  func keyWindowReady(_ window: UIWindow, showing root: UIViewController) -> XCTestExpectation {
-    XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+  func waitUntilKey(
+    _ window: UIWindow, showing root: UIViewController,
+    file: StaticString = #filePath, line: UInt = #line
+  ) async {
+    await waitUntil("the test window is key and shows its root", file: file, line: line) {
       window.isKeyWindow && root.viewIfLoaded?.window === window
-    }, object: nil)
+    }
   }
 }
 

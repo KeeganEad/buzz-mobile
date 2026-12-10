@@ -83,7 +83,7 @@ class ImageAvatarCapture extends HookConsumerWidget {
   @visibleForTesting
   final Future<List<CameraDescription>> Function() loadCameras;
 
-  /// Serializes ownership release with another profile capture surface.
+  /// Orders a closed camera's teardown before a reopened one starts.
   final CameraDisposalBarrier? disposalBarrier;
 
   @override

@@ -63,11 +63,11 @@ void main() {
       final first = open('relay-a:alice');
       final store = ChannelFilterStore.empty().edit(
         'channels',
-        ChannelFilterMode.unreads,
+        ChannelFilterMode.all,
         previewCount: 15,
       );
       final inherited = first.read(messagesDisplayProvider);
-      expect(inherited.modeFor(store, 'channels'), ChannelFilterMode.unreads);
+      expect(inherited.modeFor(store, 'channels'), ChannelFilterMode.all);
       expect(inherited.limitFor(store, 'channels'), 15);
       expect(inherited.sort, isNull);
       expect(inherited.modeFor(store, 'dms'), ChannelFilterMode.active);
@@ -104,10 +104,41 @@ void main() {
       final restored = open('relay-a:alice').read(messagesDisplayProvider);
       expect(restored.sort, ChannelSortMode.recent);
       expect(restored.limitFor(store, 'channels'), 10);
-      expect(restored.modeFor(store, 'channels'), ChannelFilterMode.unreads);
+      expect(restored.modeFor(store, 'channels'), ChannelFilterMode.all);
       for (final scope in ['relay-b:alice', 'relay-a:bob']) {
         expect(open(scope).read(messagesDisplayProvider).count, isNull);
       }
     },
   );
+
+  test('a saved Unreads view falls back to the default view', () async {
+    // The Unreads chip replaced the Unreads view, so nobody stays on a
+    // filter Display options no longer offers.
+    SharedPreferences.setMockInitialValues({
+      'messages-display.v1:relay-a:alice':
+          '{"sort":null,"mode":"unreads","count":10,"days":null}',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        mobileSectionOrderKeyProvider.overrideWithValue('relay-a:alice'),
+        savedPrefsProvider.overrideWithValue(prefs),
+      ],
+    );
+    addTearDown(container.dispose);
+    final display = container.read(messagesDisplayProvider);
+    expect(display.mode, isNull);
+    expect(display.count, 10);
+    final saved = ChannelFilterStore.empty().edit(
+      'channels',
+      ChannelFilterMode.unreads,
+    );
+    expect(display.modeFor(saved, 'channels'), ChannelFilterMode.active);
+    expect(display.modeFor(saved, 'dms'), ChannelFilterMode.active);
+    // Outside Messages the view is unchanged.
+    expect(
+      const MessagesDisplay(messages: false).modeFor(saved, 'channels'),
+      ChannelFilterMode.unreads,
+    );
+  });
 }

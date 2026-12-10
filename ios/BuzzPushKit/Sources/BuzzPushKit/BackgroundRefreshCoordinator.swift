@@ -77,6 +77,16 @@ public final class BackgroundRefreshCoordinator {
         flush()
     }
 
+    /// Dart's engine stopped. A run it was refreshing will get no answer, so
+    /// it completes as failed now. A run it never saw stays waiting for the
+    /// next `attach`.
+    public func detach() {
+        deliver = nil
+        guard let run, run.delivered else { return }
+        self.run = nil
+        run.complete(false)
+    }
+
     /// Dart finished the run with this id. Ignored when that run already
     /// ended, such as by expiry, even if another run has begun since: a late
     /// answer must not end the next one. Returns whether this completed the

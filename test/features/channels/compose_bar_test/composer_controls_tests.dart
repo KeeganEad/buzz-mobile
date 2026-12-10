@@ -201,9 +201,7 @@ void iosControlsTests() {
       );
       await tester.pumpWidget(composer());
       await tester.pumpAndSettle();
-      final surface = find.byKey(
-        const ValueKey('composer-ios-concentric-surface'),
-      );
+      final surface = find.byKey(const ValueKey('composer-concentric-surface'));
       final restingWidth = tester.getSize(surface).width;
       await _tapComposerControl(tester, 'Dictate');
       await tester.pumpAndSettle();
@@ -234,9 +232,7 @@ void iosControlsTests() {
       expect(find.byTooltip('Discard recording'), findsNothing);
       expect(
         tester
-            .getSize(
-              find.byKey(const ValueKey('composer-ios-concentric-surface')),
-            )
+            .getSize(find.byKey(const ValueKey('composer-concentric-surface')))
             .width,
         restingWidth,
       );
@@ -441,9 +437,7 @@ void iosControlsTests() {
       await tester.tap(find.text('Retry'));
       await tester.pump();
       await tester.pumpAndSettle();
-      final glass = find.byKey(
-        const ValueKey('composer-ios-concentric-surface'),
-      );
+      final glass = find.byKey(const ValueKey('composer-concentric-surface'));
       final pillElement = tester.element(glass);
 
       speech.result.complete('Keep the exact recipient.');
@@ -1074,7 +1068,7 @@ void iosControlsTests() {
         List.filled(12, 'Line').join('\n'),
       );
       await tester.pump();
-      final controls = find.byKey(const ValueKey('ios-composer-controls'));
+      final controls = find.byKey(const ValueKey('composer-controls'));
       expect(
         find.descendant(of: controls, matching: find.byType(AnimatedSize)),
         findsNothing,
@@ -1214,9 +1208,7 @@ void iosControlsTests() {
         onSend: (_, _, {mediaTags = const []}) async {},
       ),
     );
-    final surface = find.byKey(
-      const ValueKey('composer-ios-concentric-surface'),
-    );
+    final surface = find.byKey(const ValueKey('composer-concentric-surface'));
     final closedBounds = tester.getRect(surface);
     expect(closedBounds.height, 44);
     expect(closedBounds.left, 36);
@@ -1243,7 +1235,7 @@ void iosControlsTests() {
     );
     expect(tester.widget<ConcentricSheetSurface>(surface).fixedRadius, isTrue);
     expect(tester.getSize(find.text(hint)).height, lessThan(30));
-    final plus = find.byKey(const ValueKey('ios-composer-plus'));
+    final plus = find.byKey(const ValueKey('composer-plus'));
     final composer = find.byKey(const ValueKey('composer-surface'));
     expect(find.descendant(of: composer, matching: plus), findsOneWidget);
     for (final control in [
@@ -1396,7 +1388,7 @@ void iosControlsTests() {
     }
     await tester.pumpAndSettle();
     expect(recorder.cancelled, isTrue);
-    expect(find.byKey(const ValueKey('ios-composer-plus')), findsOneWidget);
+    expect(find.byKey(const ValueKey('composer-plus')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
@@ -1494,7 +1486,7 @@ void iosControlsTests() {
     );
     await tester.tap(find.text('Message'));
     await tester.pumpAndSettle();
-    final plus = find.byKey(const ValueKey('ios-composer-plus'));
+    final plus = find.byKey(const ValueKey('composer-plus'));
     final glass = find.byWidgetPredicate(
       (widget) =>
           widget is UiKitView &&
@@ -1559,7 +1551,6 @@ void iosControlsTests() {
       for (final label in ['Emoji', 'Dictate']) {
         expect(find.byTooltip(label), findsOneWidget);
       }
-      expect(find.byKey(const ValueKey('standard-actions')), findsNothing);
       expect(find.byTooltip('Add attachment'), findsOneWidget);
       await _tapComposerControl(tester, 'Attachments');
       await tester.pumpAndSettle();
@@ -1761,11 +1752,11 @@ void iosControlsTests() {
         action.$1 == 'Mention' ? '@' : '#',
       );
       expect(find.byKey(ValueKey(action.$2)), findsOneWidget);
-      expect(find.byKey(const ValueKey('ios-composer-plus')), findsOneWidget);
+      expect(find.byKey(const ValueKey('composer-plus')), findsOneWidget);
       await tester.tapAt(const Offset(20, 100));
       await tester.pumpAndSettle();
       expect(find.byKey(ValueKey(action.$2)), findsNothing);
-      expect(find.byKey(const ValueKey('ios-composer-plus')), findsOneWidget);
+      expect(find.byKey(const ValueKey('composer-plus')), findsOneWidget);
       await tester.enterText(find.byType(TextField), '');
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -1776,7 +1767,7 @@ void iosControlsTests() {
       await tester.tap(find.text(action.$1 == 'Mention' ? 'Scout' : 'shared'));
       await tester.pumpAndSettle();
       expect(find.byKey(ValueKey(action.$2)), findsNothing);
-      expect(find.byKey(const ValueKey('ios-composer-plus')), findsOneWidget);
+      expect(find.byKey(const ValueKey('composer-plus')), findsOneWidget);
       expect(tester.testTextInput.isVisible, isTrue);
       expect(
         tester.widget<TextField>(find.byType(TextField)).controller!.text,

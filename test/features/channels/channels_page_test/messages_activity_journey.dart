@@ -13,7 +13,7 @@ void _messagesActivityJourney(
   SharedPreferences Function() prefs,
   List<Channel> testChannels,
 ) {
-  testWidgets('Messages promotes and routes unread conversation activity', (
+  testWidgets('Messages carries and routes unread conversation activity', (
     tester,
   ) async {
     final pane = ConversationPaneController();
@@ -174,10 +174,10 @@ void _messagesActivityJourney(
     );
     await tester.pumpAndSettle();
 
-    double headingY(String label) => tester.getTopLeft(find.text(label)).dy;
     expect(find.text('Mentions'), findsNothing);
     expect(find.text('Threads'), findsNothing);
-    expect(headingY('Unread'), lessThan(headingY('Team')));
+    // No Unread section: rows needing you stay in their own sections.
+    expect(find.text('Unread'), findsNothing);
     expect(find.text('2'), findsOneWidget);
     expect(find.text('Team'), findsOneWidget);
     expect(find.text('Direct messages'), findsOneWidget);
@@ -231,12 +231,45 @@ void _messagesActivityJourney(
       expect(detail.initialThreadRootId, parent);
     }
 
+    // Quick filter chips sit below search and narrow the list in place. The
+    // Unreads chip lists the rows that look unread, each in its own section.
+    final chipBar = find.byWidgetPredicate((w) => w is FilterChipBar);
+    Future<void> chip(String label) async {
+      await tester.tap(
+        find.descendant(of: chipBar, matching: find.text(label)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final unreadRows = {general.id, threadOnly.id, dm.id, solo.id};
+    await chip('Unreads');
+    expect(find.text('Search...'), findsOneWidget);
+    expect(find.text('Unread'), findsNothing);
+    expect(find.text('Team'), findsOneWidget);
+    expect(find.text('Direct messages'), findsOneWidget);
+    expect(find.text('Solo'), findsOneWidget);
+    for (final id in unreadRows) {
+      expect(find.byKey(ValueKey(id)), findsOneWidget);
+    }
+    await chip('Favorites');
+    expect(find.text('Search...'), findsOneWidget);
+    expect(find.text('Unread'), findsNothing);
+    expect(find.text('No favorites yet'), findsOneWidget);
+    await chip('All');
+    expect(find.text('Unread'), findsNothing);
+
     pins.show({general.id, threadOnly.id, solo.id});
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('Open pinned general'), findsOneWidget);
+    // A pinned chat leaves its section for the pins only once read; Pins
+    // shows no unread, so the unread Solo chat keeps its row too.
     expect(find.text(solo.name), findsNWidgets(2));
-    final search = find
-        .ancestor(of: find.text('Search...'), matching: find.byType(InkWell))
+    expect(find.byType(SoloChatTile), findsOneWidget);
+    // The pins sit below the quick filter chips as far as the chips sit
+    // below search. Measure from the painted chip, not its taller touch
+    // target.
+    final chips = find
+        .descendant(of: chipBar, matching: find.byType(FilterChip))
         .first;
     final pin = find.byTooltip('general');
     final artwork = find
@@ -247,22 +280,30 @@ void _messagesActivityJourney(
           ),
         )
         .first;
-    final above =
-        tester.getTopLeft(artwork).dy - tester.getBottomLeft(search).dy;
-    final below =
-        tester.getTopLeft(find.text('Unread')).dy -
-        tester
-            .getBottomLeft(
-              find.descendant(of: pin, matching: find.text('general')),
-            )
-            .dy;
-    expect(below, closeTo(above, 1));
+    final search = find
+        .ancestor(of: find.text('Search...'), matching: find.byType(Material))
+        .first;
+    expect(
+      tester.getTopLeft(artwork).dy - tester.getBottomLeft(chips).dy,
+      closeTo(tester.getTopLeft(chips).dy - tester.getBottomLeft(search).dy, 1),
+    );
+    // The gap from the pins' captions to the next heading holds.
+    expect(
+      tester.getTopLeft(find.text('Solo')).dy -
+          tester
+              .getBottomLeft(
+                find.descendant(of: pin, matching: find.text('general')),
+              )
+              .dy,
+      closeTo(21.4, .5),
+    );
     await tester.tap(find.byTooltip('general'));
     await tester.pumpAndSettle();
     expectDestination(general, null, null);
     await tester.tap(find.text('general').last);
     await tester.pumpAndSettle();
     expect(pane.selectedId, general.id);
+    // Its unread reply keeps the pinned thread-only chat listed in Team too.
     expect(find.text(threadOnly.name), findsNWidgets(2));
     await tester.tap(pin);
     await tester.pumpAndSettle();
@@ -271,14 +312,8 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     expect(pane.selectionKey, existingPage);
     expect(find.text('No stream channels yet'), findsNothing);
-    final allPinnedTeam = find.bySemanticsLabel('See all Team');
-    await tester.ensureVisible(allPinnedTeam);
-    await tester.tap(allPinnedTeam);
-    await tester.pumpAndSettle();
-    expect(find.text(general.name), findsOneWidget);
-    expect(find.text(threadOnly.name), findsOneWidget);
-    Navigator.of(tester.element(find.text(general.name))).pop();
-    await tester.pumpAndSettle();
+    // Team keeps the unread pinned row, so it isn't left with only See all.
+    expect(find.text(threadOnly.name), findsNWidgets(2));
     pins.show({});
     pane.clear();
     await tester.pumpAndSettle();
@@ -462,7 +497,7 @@ void _messagesActivityJourney(
     await tester.pumpAndSettle();
     expect(find.text('Team'), findsOneWidget);
     expect(find.text('general'), findsOneWidget);
-    expect(headingY('Team'), greaterThan(headingY('Unread')));
+    expect(find.text('Unread'), findsNothing);
 
     read.markContextRead(solo.id, now);
     await tester.pumpAndSettle();
@@ -481,6 +516,30 @@ void _messagesActivityJourney(
     expect(pane.selectedId, isNot(solo.id));
     expect(stepper.step!(forward: false, unreadOnly: false), isTrue);
     expectDestination(solo, null, null);
+
+    // Under a chip, Next Unread steps only through the rows it shows: no
+    // pins, and a row with a mention or reply opens at it.
+    await chip('Unreads');
+    pane.clear();
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Open pinned ${solo.name}'), findsNothing);
+    expect(find.byKey(ValueKey(threadOnly.id)), findsOneWidget);
+    expect(find.byKey(ValueKey(dm.id)), findsOneWidget);
+    // Both ways, stepping wraps past the pinned Solo chat All would visit,
+    // and the reply opens at its anchor.
+    for (final (forward, unreadOnly, target) in [
+      (true, false, threadOnly),
+      (true, true, dm),
+      (true, false, threadOnly),
+      (false, true, dm),
+      (false, false, threadOnly),
+    ]) {
+      expect(stepper.step!(forward: forward, unreadOnly: unreadOnly), isTrue);
+      expect(pane.selectedId, target.id);
+      if (target == threadOnly) {
+        expectDestination(threadOnly, otherReply.id, null);
+      }
+    }
   });
 }
 

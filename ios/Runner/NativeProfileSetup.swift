@@ -16,7 +16,6 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
   private var editorRequested = false
   private var editorReady = false
   private var editorCanDone = false
-  private var editorBusy = false
   private var avatarDraft: [String: Any]?
   private let scheduleEditorWatchdog: (@escaping () -> Void) -> Void
   private let startEditorEngine: (FlutterEngine) -> Bool
@@ -62,8 +61,6 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
       }
       controller.prepareAvatar = { [weak self, weak controller] in
         guard let self, let controller else { return }
-        // Animated mode acquires the camera, so only prepare passive modes.
-        guard self.avatarDraft?["type"] as? String != "animated" else { return }
         self.openAvatar(from: controller, args: args, session: session, preparing: true)
       }
       controller.closeAvatar = { [weak self, weak controller] in
@@ -107,7 +104,7 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
       editorRequested = true
       controller.setEditorVisible(true)
       controller.navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Done", primaryAction: UIAction { [weak self] _ in self?.avatarChannel?.invokeMethod("done", arguments: nil) })
-      controller.navigationItem.rightBarButtonItem?.isEnabled = editorCanDone && !editorBusy
+      controller.navigationItem.rightBarButtonItem?.isEnabled = editorCanDone
     }
     if avatarEngine != nil {
       if !preparing && editorReady { revealEditor(controller) }
@@ -138,13 +135,11 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
       if call.method == "controls", let state = call.arguments as? [String: Any] {
         guard !finishing else { result(nil); return }
         self.editorCanDone = state["canDone"] as? Bool ?? false
-        self.editorBusy = state["busy"] as? Bool ?? false
         let fullScreen = state["fullScreen"] as? Bool == true
         navigation.setNavigationBarHidden(fullScreen, animated: false)
         navigation.view.layoutIfNeeded()
         self.avatarController?.view.frame = fullScreen ? controller.view.bounds : controller.editorFrame
-        controller.navigationItem.rightBarButtonItem?.isEnabled = self.editorCanDone && !self.editorBusy
-        controller.navigationItem.leftBarButtonItem?.isEnabled = !self.editorBusy
+        controller.navigationItem.rightBarButtonItem?.isEnabled = self.editorCanDone
         result(nil); return
       }
       if call.method == "initial" { result(["dark": controller.appearance["dark"] ?? false, "draft": self.avatarDraft ?? [:], "previewRect": ["x": avatarFrame.minX, "y": avatarFrame.minY, "width": avatarFrame.width, "height": avatarFrame.height]]); return }
@@ -181,7 +176,6 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
     configureEditorEngine(engine)
     let messenger = engine.binaryMessenger
     engine.registrar(forPlugin: "BuzzNavigationGlassButton")?.register(NavigationGlassButtonFactory(messenger: messenger), withId: "buzz/navigation_glass")
-    engine.registrar(forPlugin: "BuzzNativeSegmentedControl")?.register(NativeSegmentedControlFactory(messenger: messenger), withId: "buzz/native_segmented_control")
     let editor = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
     avatarController = editor
     engine.registrar(forPlugin: "BuzzToastLayer")?.register(ToastLayerFactory(), withId: "buzz/toast_layer")
@@ -223,7 +217,7 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
 
   /// Both failed startup and normal editor return must leave a retryable sheet.
   private func restoreProfilePage(_ controller: NativeProfileSetupController?) {
-    editorRequested = false; editorReady = false; editorCanDone = false; editorBusy = false
+    editorRequested = false; editorReady = false; editorCanDone = false
     navigation?.setNavigationBarHidden(false, animated: false)
     controller?.navigationItem.rightBarButtonItem = nil
     avatarChannel?.setMethodCallHandler(nil); avatarChannel = nil
@@ -247,7 +241,7 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
     navigation?.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { [weak self] in self?.complete(action) }
   }
   private func complete(_ action: String) {
-    editorRequested = false; editorReady = false; editorCanDone = false; editorBusy = false
+    editorRequested = false; editorReady = false; editorCanDone = false
     navigation?.setNavigationBarHidden(false, animated: false)
     disabledSheetPans.forEach { $0.isEnabled = true }; disabledSheetPans.removeAll()
     let result = pending; pending = nil; navigation = nil; session = nil
@@ -523,7 +517,7 @@ private final class NativeProfileSetupController: UIViewController, UITextFieldD
     skip.accessibilityElementsHidden = visible
     notNow.accessibilityElementsHidden = visible
     let motion = visible && !UIAccessibility.isReduceMotionEnabled
-    // Clear the heading quickly before the segmented control replaces it.
+    // Clear the heading quickly before the editor replaces it.
     UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : (visible ? 0.06 : 0.2), delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
       self.heading.alpha = visible ? 0 : 1
       self.explanationRow.alpha = visible ? 0 : 1

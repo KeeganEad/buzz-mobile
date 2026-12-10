@@ -25,6 +25,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
+import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
@@ -535,6 +536,8 @@ void main() {
     var composeBuilds = 0;
     var headerBuilds = 0;
     var messageListBuilds = 0;
+    var channelPageBuilds = 0;
+    var timelineBuilds = 0;
 
     final timelineSub = container.listen(
       channelMessagesProvider(_channelId),
@@ -561,6 +564,9 @@ void main() {
       if (element.widget.key == const ValueKey('channel-message-list')) {
         messageListBuilds++;
       }
+      final widgetType = element.widget.runtimeType.toString();
+      if (widgetType == '_ResolvedChannelDetailPage') channelPageBuilds++;
+      if (widgetType == '_MessageList') timelineBuilds++;
       previousRebuildHook?.call(element, builtOnce);
     };
 
@@ -962,8 +968,25 @@ void main() {
 
     await tester.tap(find.text('Message'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'one\ntwo\nthree\nfour');
+    final editor = find.byType(TextField);
+    await tester.enterText(editor, 'one');
     await tester.pumpAndSettle();
+    double bottomPadding() => tester
+        .widget<ScrollablePositionedList>(
+          find.byKey(const ValueKey('channel-message-list')),
+        )
+        .padding!
+        .bottom;
+    final initialBottomPadding = bottomPadding();
+    channelPageBuilds = timelineBuilds = 0;
+    await tester.enterText(editor, 'one\ntwo\nthree\nfour');
+    await tester.pumpAndSettle(const Duration(milliseconds: 16));
+    expect(bottomPadding(), greaterThan(initialBottomPadding));
+    expect(
+      (channelPageBuilds, timelineBuilds),
+      (0, 0),
+      reason: 'composer growth must leave the channel page and timeline clean',
+    );
     expect(
       mainEntryBuilds,
       0,

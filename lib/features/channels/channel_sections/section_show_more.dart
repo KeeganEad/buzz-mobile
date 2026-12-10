@@ -48,7 +48,11 @@ class SectionShowMore extends StatelessWidget {
     required this.buildDetail,
     required this.buildRow,
     this.rowInset = 0,
+    this.onOptions,
   });
+
+  /// Opens the section's own settings from its See all page.
+  final void Function(BuildContext)? onOptions;
   final SectionChatContent Function(WidgetRef)? liveContent;
   final double? leadingInset;
   final double horizontalInset;
@@ -75,6 +79,7 @@ class SectionShowMore extends StatelessWidget {
                 buildRow: content.buildRow,
                 rowInset: rowInset,
                 buildDetail: content.buildDetail,
+                onOptions: onOptions,
               );
               final live = liveContent;
               final page = live == null
@@ -142,7 +147,9 @@ class _SectionChatsPage extends HookConsumerWidget {
     required this.buildRow,
     required this.rowInset,
     required this.buildDetail,
+    this.onOptions,
   });
+  final void Function(BuildContext)? onOptions;
   final SectionChatRowBuilder buildRow;
   final double rowInset;
   final Widget Function(Channel) buildDetail;
@@ -288,6 +295,25 @@ class _SectionChatsPage extends HookConsumerWidget {
                                         ? androidPageHeader(
                                             context,
                                             title: title,
+                                            actions: [
+                                              if (onOptions case final open?)
+                                                Builder(
+                                                  builder: (buttonContext) =>
+                                                      IconButton(
+                                                        tooltip:
+                                                            '$title options',
+                                                        style:
+                                                            androidNavigationButtonStyle(
+                                                              context,
+                                                            ),
+                                                        icon: const Icon(
+                                                          BuzzIcons.ellipsis,
+                                                        ),
+                                                        onPressed: () =>
+                                                            open(buttonContext),
+                                                      ),
+                                                ),
+                                            ],
                                             leading: IconButton(
                                               tooltip: MaterialLocalizations.of(
                                                 context,
@@ -545,7 +571,25 @@ class _SectionChatsPage extends HookConsumerWidget {
                               nativePaneSoftEdge: true,
                               automaticallyImplyLeading: false,
                               alwaysFrosted: true,
-                              nativeActions: const [],
+                              // Portrait draws Options as a Flutter button
+                              // below; the native bar adds it otherwise.
+                              nativeActions: [
+                                if (!portrait)
+                                  if (onOptions case final open?)
+                                    IosNavigationAction(
+                                      label: '$title options',
+                                      symbol: 'ellipsis',
+                                      onPressed: () => open(context),
+                                    ),
+                              ],
+                              actions: [
+                                if (portrait && onOptions != null)
+                                  IosGlassNavigationButton(
+                                    icon: IosGlassNavigationIcon.more,
+                                    semanticLabel: '$title options',
+                                    onPressed: () => onOptions!(context),
+                                  ),
+                              ],
                               nativeLeading: portrait || strip != null
                                   ? null
                                   : IosNavigationAction(

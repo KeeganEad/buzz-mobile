@@ -57,6 +57,12 @@ final class HomeScreenShortcuts {
     }
   }
 
+  /// The engine stopped. Taps wait in the buffer for the next one's Dart.
+  func detach() {
+    channel = nil
+    listening = false
+  }
+
   /// Returns false for items this bridge does not own.
   @discardableResult
   func handle(_ item: UIApplicationShortcutItem) -> Bool {

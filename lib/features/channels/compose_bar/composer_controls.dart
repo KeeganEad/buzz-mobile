@@ -1,10 +1,11 @@
 part of '../compose_bar.dart';
 
-const _iosComposerRowGap = 4.0;
+const _composerRowGap = 4.0;
 
-/// Actions share the glass surface with the message field.
-class _IosComposerControls extends StatelessWidget {
-  const _IosComposerControls({
+/// Actions share the composer surface with the message field: iOS glass,
+/// or Android's solid fill with its Flutter send button.
+class _ComposerControls extends StatelessWidget {
+  const _ComposerControls({
     required this.isExpanded,
     required this.expansion,
     required this.dictationTurns,
@@ -51,7 +52,12 @@ class _IosComposerControls extends StatelessWidget {
         const leadingStep = buttonWidth + Grid.xxs;
         const trailingStep = leadingStep + 6;
         const leading = leadingStep + buttonWidth + 2;
-        final trailing = buttonWidth + 2 + (showSend ? trailingStep : 0);
+        // Android has no device transcription backend yet, so no Dictate.
+        final showDictate = defaultTargetPlatform == TargetPlatform.iOS;
+        final trailingButtons = (showDictate ? 1 : 0) + (showSend ? 1 : 0);
+        final trailing = trailingButtons == 0
+            ? 0.0
+            : buttonWidth + 2 + (trailingButtons - 1) * trailingStep;
         final fieldWidth = constraints.maxWidth;
         final inlineWidth = math.max(
           0.0,
@@ -74,8 +80,18 @@ class _IosComposerControls extends StatelessWidget {
                 textStyle,
               ],
             );
-            final rowProgress = wraps ? 1.0 : expansion;
-            final stacked = isExpanded || rowProgress > 0;
+            // An Android landscape keyboard leaves room for one composer row,
+            // so a focused draft stays inline there until it wraps.
+            final inlineWhileFocused =
+                defaultTargetPlatform == TargetPlatform.android &&
+                MediaQuery.orientationOf(context) == Orientation.landscape;
+            final rowProgress = wraps
+                ? 1.0
+                : inlineWhileFocused
+                ? 0.0
+                : expansion;
+            final stacked =
+                rowProgress > 0 || (isExpanded && !inlineWhileFocused);
             final field = Padding(
               key: useMemoized(() => GlobalKey()),
               // Lay out at the destination width once. Animating the width
@@ -83,7 +99,7 @@ class _IosComposerControls extends StatelessWidget {
               padding: EdgeInsets.only(
                 left: stacked ? 0 : leading,
                 right: stacked ? 0 : trailing,
-                bottom: (buttonWidth + _iosComposerRowGap) * rowProgress,
+                bottom: (buttonWidth + _composerRowGap) * rowProgress,
               ),
               child: Transform.translate(
                 offset: Offset(stacked ? leading * (1 - rowProgress) : 0, 0),
@@ -94,7 +110,7 @@ class _IosComposerControls extends StatelessWidget {
               ),
             );
             return Stack(
-              key: const ValueKey('ios-composer-controls'),
+              key: const ValueKey('composer-controls'),
               children: [
                 ClipRect(
                   child: OverflowBox(
@@ -123,11 +139,10 @@ class _IosComposerControls extends StatelessWidget {
                   child: Center(
                     child: _AttachmentTrigger(
                       turns: dictationTurns,
-                      key: const ValueKey('ios-composer-plus'),
+                      key: const ValueKey('composer-plus'),
                       size: buttonWidth,
                       enabled: enabled,
                       surface: attachmentSurface,
-                      formattingOpen: false,
                       onTap: onAttachments,
                     ),
                   ),
@@ -148,24 +163,25 @@ class _IosComposerControls extends StatelessWidget {
                     ),
                   ),
                 ),
-                AnimatedPositioned(
-                  duration: transitionDuration,
-                  curve: Curves.easeOutCubic,
-                  right: showSend ? trailingStep : 0,
-                  bottom: 0,
-                  width: buttonWidth,
-                  child: Center(
-                    child: SizedBox.square(
-                      dimension: buttonWidth,
-                      child: IconButton(
-                        tooltip: 'Dictate',
-                        style: _composerIconStyle,
-                        icon: const Icon(BuzzIcons.mic, size: 24),
-                        onPressed: enabled ? onVoiceNote : null,
+                if (showDictate)
+                  AnimatedPositioned(
+                    duration: transitionDuration,
+                    curve: Curves.easeOutCubic,
+                    right: showSend ? trailingStep : 0,
+                    bottom: 0,
+                    width: buttonWidth,
+                    child: Center(
+                      child: SizedBox.square(
+                        dimension: buttonWidth,
+                        child: IconButton(
+                          tooltip: 'Dictate',
+                          style: _composerIconStyle,
+                          icon: const Icon(BuzzIcons.mic, size: 24),
+                          onPressed: enabled ? onVoiceNote : null,
+                        ),
                       ),
                     ),
                   ),
-                ),
                 Positioned(
                   right: 0,
                   bottom: 0,
@@ -178,8 +194,21 @@ class _IosComposerControls extends StatelessWidget {
                         opacity: animation,
                         child: ScaleTransition(scale: animation, child: child),
                       ),
-                      child: showSend
-                          ? IosGlassNavigationButton(
+                      child: !showSend
+                          ? const SizedBox.shrink()
+                          : defaultTargetPlatform == TargetPlatform.android
+                          ? SizedBox.square(
+                              // Keyed so the switcher animates it in and out
+                              // rather than updating the empty box in place.
+                              key: const ValueKey('composer-send'),
+                              dimension: buttonWidth,
+                              child: _SendButton(
+                                isDisabled: onSend == null,
+                                isSending: isSending,
+                                onTap: onSend ?? () {},
+                              ),
+                            )
+                          : IosGlassNavigationButton(
                               icon: IosGlassNavigationIcon.send,
                               semanticLabel: 'Send',
                               width: buttonWidth,
@@ -194,8 +223,7 @@ class _IosComposerControls extends StatelessWidget {
                                   : context.colors.onSurfaceVariant,
                               isBusy: isSending,
                               onPressed: onSend,
-                            )
-                          : const SizedBox.shrink(),
+                            ),
                     ),
                   ),
                 ),

@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/app_route_observer.dart';
 import 'package:buzz/shared/widgets/dm_header_portrait.dart';
 
 import 'dart:async';
@@ -252,6 +253,75 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     },
   );
+
+  testWidgets('a native view gone mid-call does not throw', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final offset = ValueNotifier<double>(0);
+    addTearDown(offset.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final disposed = Completer<void>();
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      if (call.method == 'create') {
+        final id = (call.arguments as Map)['id'];
+        final channel = MethodChannel('${IosNavigationBar.viewType}/$id');
+        // Every call stays in flight until UIKit disposes the view, then gets
+        // the reply of a channel with no handler.
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.method);
+          await disposed.future;
+          throw MissingPluginException();
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      _testApp(
+        navigatorKey: navigator,
+        navigatorObservers: [appRouteObserver],
+        home: IosNavigationScrollScope(
+          offset: offset,
+          child: const SizedBox(
+            height: 100,
+            child: IosNavigationBar(title: 'Bravo'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, containsAll(['configure', 'scroll']));
+    calls.clear();
+    offset.value = 40;
+    expect(calls, ['scroll']);
+    unawaited(
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    calls.clear();
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    // Revealing the bar replays its scroll depth before preparing the reveal.
+    expect(calls, contains('scroll'));
+
+    await tester.pumpWidget(const SizedBox());
+    disposed.complete();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    debugDefaultTargetPlatformOverride = null;
+  });
 
   testWidgets('native landing ignores pending profile artwork', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -967,11 +1037,13 @@ Widget _testApp({
   ThemeData? theme,
   required Widget home,
   GlobalKey<NavigatorState>? navigatorKey,
+  List<NavigatorObserver> navigatorObservers = const [],
 }) => ProviderScope(
   child: MaterialApp(
     theme: theme,
     home: home,
     navigatorKey: navigatorKey,
+    navigatorObservers: navigatorObservers,
     builder: (context, child) => IosNavigationMetricsHost(child: child!),
   ),
 );

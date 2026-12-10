@@ -239,9 +239,15 @@ void main() {
         LogicalKeyboardKey.keyA,
         modifiers: [mod, LogicalKeyboardKey.shiftLeft],
       );
+      // Activity is a tab, so the shortcut selects it instead of pushing a
+      // second page.
+      MessagesNavigationBar tabs() => tester.widget<MessagesNavigationBar>(
+        find.byType(MessagesNavigationBar),
+      );
+      expect(tabs().selectedTab, MobileTab.activity);
       expect(find.byType(ActivityPage), findsOneWidget);
-      await chord(LogicalKeyboardKey.bracketLeft, modifiers: [mod]);
-      expect(find.byType(ActivityPage), findsNothing);
+      tabs().selectTab(MobileTab.messages);
+      await tester.pumpAndSettle();
 
       await chord(LogicalKeyboardKey.comma, modifiers: [mod]);
       expect(find.text('Settings destination'), findsOneWidget);
@@ -413,6 +419,7 @@ class _ReadState extends ReadStateNotifier {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) => state = state.copyWithContext(contextId, unixTimestamp);
 }
 

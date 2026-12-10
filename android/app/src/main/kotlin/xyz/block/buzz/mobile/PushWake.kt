@@ -224,6 +224,10 @@ internal object PushWake {
                     if (notifier.keepGeneric(genericShown, silent)) genericShown = true
                 }
                 notifications.isEmpty() && map["incomplete"] == true -> showGeneric()
+                // A busy relay turned a community away, so it may have a
+                // message no named notification covers. The generic stays,
+                // silently, until a later wake reads that community.
+                map["relayBusy"] == true -> showGeneric(silent = true)
                 else -> removeGeneric()
             }
         }

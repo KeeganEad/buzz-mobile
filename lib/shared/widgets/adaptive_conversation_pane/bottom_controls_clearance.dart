@@ -39,18 +39,23 @@ class _ClearsBottomControls extends StatelessWidget {
         0;
     // One wrapper at every clearance, so crossing the phone/wide breakpoint
     // doesn't remount the conversation.
-    return MediaQueryOverride(
-      transform: (media) {
-        if (clearance == 0) return media;
-        final bottom = math.max(media.viewPadding.bottom, clearance);
-        return media.copyWith(
-          viewPadding: media.viewPadding.copyWith(bottom: bottom),
-          padding: media.padding.copyWith(
-            bottom: math.max(0, bottom - media.viewInsets.bottom),
-          ),
-        );
-      },
-      child: child,
+    // A pane another tab hides keeps its conversation, which holds the
+    // keyboard insets so keyboard motion elsewhere doesn't rebuild it.
+    return CoveredRouteKeyboardInsets(
+      isCovered: !ConversationPaneScope.isShownOf(context),
+      child: MediaQueryOverride(
+        transform: (media) {
+          if (clearance == 0) return media;
+          final bottom = math.max(media.viewPadding.bottom, clearance);
+          return media.copyWith(
+            viewPadding: media.viewPadding.copyWith(bottom: bottom),
+            padding: media.padding.copyWith(
+              bottom: math.max(0, bottom - media.viewInsets.bottom),
+            ),
+          );
+        },
+        child: child,
+      ),
     );
   }
 }

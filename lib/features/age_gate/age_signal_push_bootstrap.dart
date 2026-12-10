@@ -66,45 +66,6 @@ class AgeSignalPushBootstrap extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(ageSignalProvider);
-    final restoreNotifications = ref.watch(
-      ageAllowedNotificationRestorerProvider,
-    );
-    final waitBeforeRetry = ref.watch(ageSignalPushSnapshotRetryWaitProvider);
-    final retryGeneration = useState(0);
-    final consecutiveFailures = useRef(0);
-    final previousState = useRef<AgeSignalState?>(null);
-
-    useEffect(() {
-      if (previousState.value != state) {
-        previousState.value = state;
-        consecutiveFailures.value = 0;
-      }
-      // On Android the age check itself releases the restriction once it
-      // finishes allowed (see AgeSignalNotifier). Restoring here would lift a
-      // restriction the process still holds from an earlier engine.
-      if (state == AgeSignalState.restricted ||
-          defaultTargetPlatform == TargetPlatform.android) {
-        return null;
-      }
-      var cancelled = false;
-      unawaited(() async {
-        try {
-          await restoreNotifications();
-          consecutiveFailures.value = 0;
-        } catch (_) {
-          final delay = ageSignalPushSnapshotRetryDelay(
-            consecutiveFailures.value,
-          );
-          await waitBeforeRetry(delay);
-          if (!cancelled) {
-            consecutiveFailures.value += 1;
-            retryGeneration.value += 1;
-          }
-        }
-      }());
-      return () => cancelled = true;
-    }, [state, restoreNotifications, waitBeforeRetry, retryGeneration.value]);
-
     return switch (state) {
       AgeSignalState.restricted => _AgeRestrictedPushCleanup(child: child),
       _ => BuzzPushBootstrap(child: child),

@@ -211,7 +211,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       if (next == AppLifecycleState.paused ||
           next == AppLifecycleState.detached ||
           next == AppLifecycleState.hidden) {
-        unawaited(manager.flush());
+        unawaited(manager.flush(foldViewportReads: true));
       } else if (next == AppLifecycleState.resumed) {
         manager.maintainOverrideClock();
         unawaited(manager.retrySync());
@@ -227,6 +227,9 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       }
     });
 
+    if (manager.recoveredViewportFold case final fold?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => fold());
+    }
     Future.microtask(() async {
       await manager.initialize();
       if (_manager != manager) return;
@@ -252,6 +255,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     var removed = _forcedUnreadContexts.remove(contextId) != null;
     if (clearForcedMessages) {
@@ -265,6 +269,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       contextId,
       unixTimestamp,
       explicit: explicit,
+      fromReadingDwell: fromReadingDwell,
     );
     if (removed) _refreshForcedState();
     if (explicit) clearCovered(scope: contextId);

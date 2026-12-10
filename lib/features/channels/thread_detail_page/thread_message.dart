@@ -12,7 +12,9 @@ class _ThreadMessage extends HookConsumerWidget {
   final bool startsDay;
   final bool endsDay;
   final bool isHighlighted;
-  final List<TimelineMessage>? allMessages;
+
+  /// Reads the live messages at tap time; null when the row offers no reply.
+  final List<TimelineMessage> Function()? readAllMessages;
   final bool isMember;
   final bool isArchived;
   final FocusNode? composerFocusNode;
@@ -32,7 +34,7 @@ class _ThreadMessage extends HookConsumerWidget {
     this.startsDay = false,
     this.endsDay = false,
     this.isHighlighted = false,
-    this.allMessages,
+    this.readAllMessages,
     this.isMember = false,
     this.isArchived = false,
     this.isThreadHead = false,
@@ -48,8 +50,11 @@ class _ThreadMessage extends HookConsumerWidget {
     // composer rather than pushing another copy of the page. A head without a
     // composer offers no reply.
     final onReply = isThreadHead ? restoreComposerFocus : null;
-    final replyMessages = isThreadHead && onReply == null ? null : allMessages;
-    final VoidCallback? onMediaReply = replyMessages == null || !startsThreads
+    final readReplyMessages = isThreadHead && onReply == null
+        ? null
+        : readAllMessages;
+    final VoidCallback? onMediaReply =
+        readReplyMessages == null || !startsThreads
         ? null
         : onReply ??
               () {
@@ -58,7 +63,7 @@ class _ThreadMessage extends HookConsumerWidget {
                   ConversationPageRoute<void>(
                     builder: (_) => ThreadDetailPage(
                       threadHead: message,
-                      allMessages: replyMessages,
+                      allMessages: readReplyMessages(),
                       channelId: channelId,
                       currentPubkey: currentPubkey,
                       isMember: isMember,
@@ -132,7 +137,7 @@ class _ThreadMessage extends HookConsumerWidget {
         message: message,
         channelId: channelId,
         canManageMessage: readCanManageMessage(ref, pk, currentPubkey),
-        allMessages: replyMessages,
+        allMessages: readReplyMessages?.call(),
         onReply: onReply,
         currentPubkey: currentPubkey,
         isMember: isMember,
@@ -475,7 +480,7 @@ class _ThreadMessage extends HookConsumerWidget {
     return MessageSwipeReply(
       contentKey: swipeContentKey,
       message: message,
-      allMessages: replyMessages,
+      readAllMessages: readReplyMessages,
       onReply: onReply,
       channelId: channelId,
       currentPubkey: currentPubkey,

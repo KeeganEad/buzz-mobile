@@ -12,6 +12,7 @@ import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -154,6 +155,7 @@ Future<_RecordingActions> _openEditSheet(
   required TimelineMessage message,
   Future<List<UserProfile>> Function(String query)? searchPeople,
   Future<List<ChannelMember>>? members,
+  ConversationPaneController? pane,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final prefs = await SharedPreferences.getInstance();
@@ -187,19 +189,40 @@ Future<_RecordingActions> _openEditSheet(
         theme: AppTheme.light(),
         home: Scaffold(
           body: Builder(
-            builder: (context) => TextButton(
-              onPressed: () => showMessageEditSheet(
-                context: context,
-                message: message,
-                channelId: _channelId,
-              ),
-              child: const Text('open'),
-            ),
+            builder: (context) {
+              Widget opener(BuildContext context) => TextButton(
+                onPressed: () => showMessageEditSheet(
+                  context: context,
+                  message: message,
+                  channelId: _channelId,
+                ),
+                child: const Text('open'),
+              );
+              if (pane == null) return opener(context);
+              // A chat in a conversation pane, where Android opens the
+              // sheet on the chat's own navigator.
+              return AdaptiveConversationDestination(
+                controller: pane,
+                child: Builder(
+                  builder: (listContext) => TextButton(
+                    onPressed: () => pane.open(
+                      'chat',
+                      (_) => Scaffold(body: Builder(builder: opener)),
+                    ),
+                    child: const Text('chat'),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),
     ),
   );
+  if (pane != null) {
+    await tester.tap(find.text('chat'));
+    await tester.pumpAndSettle();
+  }
   await tester.tap(find.text('open'));
   await tester.pumpAndSettle();
   return actions;
@@ -724,6 +747,28 @@ void main() {
     await tester.pump();
     expect(hasWritingGap(), isFalse);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('a changed edit is work its conversation pane keeps', (
+    tester,
+  ) async {
+    final pane = ConversationPaneController();
+    addTearDown(pane.dispose);
+    await _openEditSheet(tester, message: _message('Draft'), pane: pane);
+    expect(field, findsOneWidget);
+    // Opened and untouched, the edit holds nothing to lose.
+    expect(pane.holdsWork, isFalse);
+    expect(pane.holdsWorkInSheet, isFalse);
+    await tester.enterText(field, 'Draft changed');
+    expect(pane.holdsWork, isTrue);
+    expect(pane.holdsWorkInSheet, isTrue);
+    // Typing back to the original is untouched again.
+    await tester.enterText(field, 'Draft');
+    expect(pane.holdsWork, isFalse);
+    await tester.enterText(field, 'Draft changed');
+    Navigator.of(tester.element(field)).pop();
+    await tester.pumpAndSettle();
+    expect(pane.holdsWork, isFalse);
+  });
 
   testWidgets('an unchanged or emptied edit saves nothing', (tester) async {
     final actions = await _openEditSheet(

@@ -383,15 +383,8 @@ class _UnreadReplyCount extends HookWidget {
       read: (ref) {
         final opener = this.opener;
         if (opener == null) {
-          final cache = channelThreadSummariesProvider((
-            channelId: item.channel.id,
-            personal: false,
-          ));
-          if (!ref.exists(cache)) return null;
-          final summary = ref.watch(
-            cache.select((values) => values[item.replyRootId]),
-          );
-          return AsyncData(threadSummaryFromRelay(item.replyRootId, summary));
+          final watchCached = ref.watch(watchCachedThreadSummaryProvider);
+          return AsyncData(watchCached(ref, item.channel.id, item.replyRootId));
         }
         if (item.channelMessages.length > visibleReplies ||
             opener.id != item.replyRootId ||

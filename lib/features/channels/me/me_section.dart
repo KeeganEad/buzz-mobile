@@ -1,6 +1,8 @@
+import '../../../shared/widgets/leading_section.dart';
 import '../../../shared/widgets/section_state_chevron.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../shared/theme/theme.dart';
 import '../../../shared/widgets/collapsible_section_body.dart';
@@ -8,6 +10,20 @@ import '../../../shared/widgets/collapsible_sliver_body.dart';
 
 import '../channel_sections/section_options_button.dart';
 import '../channels_page/filters.dart';
+
+/// Whether the Solo heading is open, kept while Messages shows it, so Next
+/// Unread can skip the chats a closed Solo hides.
+final soloSectionExpandedProvider =
+    NotifierProvider.autoDispose<SoloSectionExpanded, bool>(
+      SoloSectionExpanded.new,
+    );
+
+class SoloSectionExpanded extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  void toggle() => state = !state;
+}
 
 /// A project or unassigned-chat section matching the Channels list headings.
 class MeSection extends HookWidget {
@@ -18,6 +34,8 @@ class MeSection extends HookWidget {
     this.sliver = false,
     this.compactHeaderGap = false,
     this.onFilter,
+    this.expanded,
+    this.onToggle,
   }) : buildBody = null;
 
   const MeSection.sliverBody({
@@ -27,6 +45,8 @@ class MeSection extends HookWidget {
     this.onFilter,
     this.compactHeaderGap = false,
   }) : sliver = true,
+       expanded = null,
+       onToggle = null,
        children = const [];
 
   final String label;
@@ -36,29 +56,36 @@ class MeSection extends HookWidget {
   final List<Widget> children;
   final Widget Function(bool expanded)? buildBody;
 
+  /// Open state kept by the caller; without it the section keeps its own.
+  final bool? expanded;
+  final VoidCallback? onToggle;
+
   @override
   Widget build(BuildContext context) {
-    final expanded = useState(true);
+    final own = useState(true);
+    final isOpen = expanded ?? own.value;
+    void toggleOpen() =>
+        onToggle != null ? onToggle!() : own.value = !own.value;
     final inset = compactHeaderGap ? Grid.inventoryRowInset : Grid.xxs;
     final toggle = Semantics(
       label: label,
       excludeSemantics: true,
-      onTap: () => expanded.value = !expanded.value,
+      onTap: toggleOpen,
       button: true,
-      expanded: expanded.value,
+      expanded: isOpen,
       child: InkWell(
         borderRadius: BorderRadius.circular(Radii.md),
-        onTap: () => expanded.value = !expanded.value,
+        onTap: toggleOpen,
         child: Padding(
           padding: EdgeInsets.fromLTRB(
             Grid.xxs,
-            compactHeaderGap ? Grid.inventorySectionTopInset : inset,
+            compactHeaderGap ? LeadingSection.topInset(context) : inset,
             Grid.xxs,
             inset,
           ),
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: compactHeaderGap ? 0 : 28),
-            child: SectionHeadingLabel(label: label, expanded: expanded.value),
+            child: SectionHeadingLabel(label: label, expanded: isOpen),
           ),
         ),
       ),
@@ -90,7 +117,7 @@ class MeSection extends HookWidget {
             ),
           ),
           CollapsibleSliverBody(
-            expanded: expanded.value,
+            expanded: isOpen,
             sliver: SliverList.list(children: children),
           ),
         ],
@@ -101,7 +128,7 @@ class MeSection extends HookWidget {
       children: [
         header,
         CollapsibleSectionBody(
-          expanded: expanded.value,
+          expanded: isOpen,
           child: Column(children: children),
         ),
       ],

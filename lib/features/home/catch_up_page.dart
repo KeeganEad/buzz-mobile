@@ -1,8 +1,10 @@
+import '../../shared/widgets/use_scroll_to_top_on.dart';
 import 'dart:async';
 
 import 'package:duo_kit/duo_kit.dart';
 
 import '../../shared/widgets/duo_toolbar.dart';
+import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/pause_when_hidden.dart';
 import '../../shared/widgets/skeleton.dart';
 
@@ -13,7 +15,7 @@ import '../channels/message_actions.dart';
 import '../channels/edit_authority.dart';
 import '../channels/channels_provider.dart';
 import '../channels/channel_messages_provider.dart';
-import '../channels/channel_timeline_projection.dart';
+import '../../shared/channels/cached_thread_summary.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/message_mention_pill.dart';
 import '../channels/channel_identity_names_provider.dart';
@@ -26,6 +28,7 @@ import '../channels/reaction_row.dart';
 import '../channels/message_footer_layout.dart';
 import '../channels/timeline_message.dart';
 import '../../shared/channels/thread_events.dart';
+
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -121,7 +124,13 @@ class CatchUpPage extends HookConsumerWidget {
     this.communityAvatarKey,
     this.communityActions = const [],
     this.creationActions = const [],
+    this.headerActions = const [],
+    this.mayOpenMenu,
+    this.tabReselection,
   });
+
+  /// Fires when the tab already showing this page is tapped again.
+  final ValueListenable<int>? tabReselection;
   final bool visible;
   final bool fullWidth;
   final double? tabBarTopInset;
@@ -133,6 +142,12 @@ class CatchUpPage extends HookConsumerWidget {
   communityActions;
   final List<({String label, String symbol, VoidCallback? onPressed})>
   creationActions;
+
+  /// Global header controls drawn before New, such as Search.
+  final List<Widget> headerActions;
+
+  /// Asked before an Android header menu opens over the page.
+  final bool Function()? mayOpenMenu;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -285,6 +300,7 @@ class CatchUpPage extends HookConsumerWidget {
     final dark = theme.brightness == Brightness.dark;
     final colors = _catchUpColors(theme);
     final controller = useScrollController(keepScrollOffset: false);
+    useScrollToTopOn(tabReselection, controller);
     final feedKey = useMemoized(GlobalKey.new);
     final fold = FoldGeometry.of(context);
     final strip = DuoToolbarScope.maybeStripOf(context) ?? fold.strip;
@@ -409,10 +425,33 @@ class CatchUpPage extends HookConsumerWidget {
     final pushed = route?.isFirst == false;
     final messageMenuOpen = isMessageActionsSheetOpen(route);
     final sharedHeader = defaultTargetPlatform == TargetPlatform.iOS && !pushed;
-    final androidButtonColor =
-        defaultTargetPlatform == TargetPlatform.android && !dark
-        ? Colors.white
-        : null;
+    final Widget communityMenu = sharedHeader
+        ? IosMessageCreateButton(
+            key: communityAvatarKey,
+            keepVisibleBehindSheet: messageMenuOpen,
+            actions: communityActions,
+            avatarUrl: communityIcon,
+            avatarInitial: communityName.isEmpty
+                ? '?'
+                : communityName.characters.first.toUpperCase(),
+            accessibilityLabel: 'Community menu',
+            width: 44,
+            height: 44,
+            plain: false,
+          )
+        : AndroidExpandingMenuButton(
+            key: communityAvatarKey,
+            label: 'Community menu',
+            width: androidNavigationActionSize,
+            height: androidNavigationActionSize,
+            actions: communityActions,
+            mayOpen: mayOpenMenu,
+            trigger: CommunityAvatar(
+              name: communityName,
+              relayUrl: communityRelay,
+              size: buzzNavigationAvatarSize,
+            ),
+          );
     Widget summaryScaffold(Widget body) => FrostedScaffold(
       useUtilitySurfaceTheme: !dark,
       backgroundColor: colors.background,
@@ -441,37 +480,13 @@ class CatchUpPage extends HookConsumerWidget {
                     children: creationActions.map(menuItem).toList(),
                   ),
               ],
+        leading: pushed || communityActions.isEmpty ? null : communityMenu,
         actions: [
-          if (sharedHeader && communityActions.isNotEmpty)
-            IosMessageCreateButton(
-              key: communityAvatarKey,
-              keepVisibleBehindSheet: messageMenuOpen,
-              actions: communityActions,
-              avatarUrl: communityIcon,
-              avatarInitial: communityName.isEmpty
-                  ? '?'
-                  : communityName.characters.first.toUpperCase(),
-              accessibilityLabel: 'Community menu',
-              width: 44,
-              height: 44,
-              plain: false,
-            )
-          else if (communityActions.isNotEmpty)
-            AndroidExpandingMenuButton(
-              backgroundColor: androidButtonColor,
-              key: communityAvatarKey,
-              label: 'Community menu',
-              width: 48,
-              height: 48,
-              actions: communityActions,
-              trigger: CommunityAvatar(
-                name: communityName,
-                relayUrl: communityRelay,
-                size: 36,
-              ),
-            ),
+          if (pushed && communityActions.isNotEmpty) communityMenu,
+          ...headerActions,
           if (creationActions.isNotEmpty) ...[
-            if (communityActions.isNotEmpty) const SizedBox(width: Grid.xs),
+            if (pushed && communityActions.isNotEmpty)
+              const SizedBox(width: Grid.xs),
             if (sharedHeader)
               IosMessageCreateButton(
                 keepVisibleBehindSheet: messageMenuOpen,
@@ -484,12 +499,12 @@ class CatchUpPage extends HookConsumerWidget {
               )
             else
               AndroidExpandingMenuButton(
-                backgroundColor: androidButtonColor,
                 label: 'New',
                 actions: creationActions,
+                mayOpen: mayOpenMenu,
                 dividerBefore: const {3},
-                width: 48,
-                height: 48,
+                width: androidNavigationActionSize,
+                height: androidNavigationActionSize,
                 trigger: const Icon(BuzzIcons.plus),
               ),
           ],

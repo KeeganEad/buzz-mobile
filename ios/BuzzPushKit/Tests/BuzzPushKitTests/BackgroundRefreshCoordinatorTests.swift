@@ -137,6 +137,40 @@ final class BackgroundRefreshCoordinatorTests: XCTestCase {
         XCTAssertEqual(completions, [true, false])
     }
 
+    func testDetachFailsADeliveredRunAndTheNextEngineGetsTheNextRun() {
+        let coordinator = makeCoordinator()
+        var completions: [Bool] = []
+        var firstEngine: [BackgroundRefreshDelivery] = []
+        coordinator.attach { firstEngine.append($0) }
+        coordinator.begin { completions.append($0) }
+        XCTAssertEqual(firstEngine, [.run(id: 1, elapsed: 0)])
+
+        coordinator.detach()
+        XCTAssertEqual(completions, [false])
+        XCTAssertFalse(coordinator.isRunning)
+        // The stopped engine's late answer changes nothing.
+        XCTAssertFalse(coordinator.finish(run: 1, success: true))
+
+        // A run that begins before the next engine attaches waits for it, and
+        // nothing reaches the stopped one.
+        coordinator.begin { completions.append($0) }
+        XCTAssertTrue(coordinator.isWaitingForDart)
+        var nextEngine: [BackgroundRefreshDelivery] = []
+        coordinator.attach { nextEngine.append($0) }
+        XCTAssertEqual(nextEngine, [.run(id: 2, elapsed: 0)])
+        XCTAssertEqual(firstEngine, [.run(id: 1, elapsed: 0)])
+        XCTAssertEqual(completions, [false])
+    }
+
+    func testDetachLeavesARunDartNeverSawWaiting() {
+        let coordinator = makeCoordinator()
+        var completions: [Bool] = []
+        coordinator.begin { completions.append($0) }
+        coordinator.detach()
+        XCTAssertTrue(coordinator.isWaitingForDart)
+        XCTAssertTrue(completions.isEmpty)
+    }
+
     func testAClockSetBackWhileWaitingCountsAsNoTimeSpent() {
         let coordinator = makeCoordinator()
         coordinator.begin { _ in }

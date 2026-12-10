@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:buzz/main.dart' show buildRootProviderScope;
+import 'package:buzz/features/channels/channel_timeline_projection.dart';
+import 'package:buzz/shared/relay/channel_window.dart';
+
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:flutter/semantics.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
@@ -129,6 +133,7 @@ Future<void> _openHome(
   int openerKind = 9,
   bool relayParents = false,
   bool iosMetricsHost = false,
+  ChannelWindowThreadSummary? cachedSummary,
 }) async {
   final rows = [
     ...?inbox,
@@ -240,7 +245,12 @@ Future<void> _openHome(
           catchUpIncompleteProvider.overrideWithValue(false)
         else if (!historyReady && !completeWindow)
           catchUpIncompleteProvider.overrideWithValue(true),
-        savedPrefsProvider.overrideWithValue(prefs),
+        ...buildRootProviderScope(prefs: prefs, child: page).overrides,
+        if (cachedSummary != null)
+          channelThreadSummariesProvider((
+            channelId: 'mobile',
+            personal: false,
+          )).overrideWithBuild((ref, notifier) => {root: cachedSummary}),
         if (!relayParents)
           catchUpParentProvider.overrideWith(
             (ref, target) async => NostrEvent(
@@ -2255,6 +2265,12 @@ void main() {
         await _openHome(
           tester,
           viewer: 'observer',
+          cachedSummary: const ChannelWindowThreadSummary(
+            replyCount: 5,
+            descendantCount: 5,
+            lastReplyAt: 100,
+            participantPubkeys: [],
+          ),
           relay: relay,
           relayParents: true,
           inbox: buildInboxItems([
@@ -2277,6 +2293,18 @@ void main() {
         await tester.tap(find.text('1 thread reply'));
         await tester.pumpAndSettle();
         expect(find.text('Loading original message…'), findsOneWidget);
+        final cache = channelThreadSummariesProvider((
+          channelId: 'mobile',
+          personal: false,
+        ));
+        final scope = ProviderScope.containerOf(
+          tester.element(find.byType(CatchUpPage)),
+        );
+        expect(scope.exists(cache), isFalse);
+        if (!served) {
+          final subscription = scope.listen(cache, (_, _) {});
+          addTearDown(subscription.close);
+        }
         response.complete(served ? relay.parentEvents : []);
         await tester.pumpAndSettle();
         expect(
@@ -2287,7 +2315,10 @@ void main() {
           ),
           findsOneWidget,
         );
-        expect(find.text('See all replies'), findsOneWidget);
+        expect(
+          find.text(served ? 'See all replies' : '4 more replies'),
+          findsOneWidget,
+        );
         final histories = [for (final filter in relay.parents) ?filter.ids];
         expect(histories.single, orderedEquals([root]));
         final reactionReads = [

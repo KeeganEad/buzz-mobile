@@ -984,6 +984,7 @@ IosNavigationAction? _nativeAction(Widget? widget) {
       IosGlassNavigationIcon.microphone => 'mic',
       IosGlassNavigationIcon.more => 'ellipsis',
       IosGlassNavigationIcon.bell => 'bell',
+      IosGlassNavigationIcon.search => 'magnifyingglass',
       IosGlassNavigationIcon.trash => 'trash',
       IosGlassNavigationIcon.reply => 'arrowshape.turn.up.left',
       IosGlassNavigationIcon.back => 'chevron.backward',

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:image/image.dart' as image;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -16,156 +17,123 @@ void main() {
           (_) async => null,
         );
   });
-  testWidgets(
-    'accepted animated draft can reopen and finish without recapture',
-    (tester) async {
-      final draft = ProfileAnimatedAvatarDraft(
-        animation: Uint8List(0),
-        poster: Uint8List(0),
-      );
-      ProfileAvatarDraft? accepted;
-      Rect? nativePreview;
-      Future<void> open(ProfileAvatarDraft? initial) async {
-        await tester.pumpWidget(
-          ProviderScope(
-            child: MaterialApp(
-              home: ProfileSetupAvatarEditor(
-                key: UniqueKey(),
-                initialDraft: initial,
-                onPreviewReady: (rect) async {
-                  nativePreview = rect;
-                },
-                onFinished: (value) => accepted = value,
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-      }
-
-      await open(null);
-      final openingEditor = tester.widget<ProfileAvatarEditor>(
-        find.byType(ProfileAvatarEditor),
-      );
-      expect(openingEditor.mode, ProfileAvatarMode.image);
-      expect(openingEditor.draft, isNull);
-      expect(find.byType(ProfileSetupEmptyAvatar), findsOneWidget);
-      expect(
-        tester
-            .widget<TextButton>(find.widgetWithText(TextButton, 'Done'))
-            .onPressed,
-        isNull,
-      );
-      await tester.tap(find.byTooltip('Back to profile'));
-      await tester.pump();
-      expect(accepted, isNull);
-      tester
-          .widget<ProfileAvatarEditor>(find.byType(ProfileAvatarEditor))
-          .onModeChanged(ProfileAvatarMode.animated);
-      await tester.pump();
-      tester
-          .widget<ProfileAvatarEditor>(find.byType(ProfileAvatarEditor))
-          .onAnimatedPrepareChanged
-          .call(() async => draft);
-      await tester.pump();
-      await tester.tap(find.text('Done'));
-      await tester.pump();
-      expect(accepted, same(draft));
-      nativePreview = null;
-      await open(accepted);
-      expect(nativePreview, isNotNull);
-      expect(nativePreview!.width, greaterThan(0));
-      accepted = null;
-      expect(find.byTooltip('Back to profile'), findsOneWidget);
-      await tester.tap(find.text('Done'));
-      await tester.pump();
-      expect(accepted, same(draft));
-      tester
-          .widget<ProfileAvatarEditor>(find.byType(ProfileAvatarEditor))
-          .onModeChanged(ProfileAvatarMode.image);
-      await tester.pump();
-      expect(
-        tester
-            .widget<TextButton>(find.widgetWithText(TextButton, 'Done'))
-            .onPressed,
-        isNull,
-      );
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
-
-  testWidgets('discarding a new avatar crossfades to the empty circle', (
+  testWidgets('accepted draft can reopen and finish without reselecting', (
     tester,
   ) async {
-    for (final mode in ProfileAvatarMode.values) {
+    final draft = ProfileImageAvatarDraft(
+      Uint8List.fromList(image.encodeJpg(image.Image(width: 8, height: 8))),
+    );
+    ProfileAvatarDraft? accepted;
+    Rect? nativePreview;
+    Future<void> open(ProfileAvatarDraft? initial) async {
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
             home: ProfileSetupAvatarEditor(
               key: UniqueKey(),
-              anchoredPreview: const Rect.fromLTWH(306.5, 236.5, 187, 187),
-              onFinished: (draft) => expect(draft, isNull),
+              initialDraft: initial,
+              onPreviewReady: (rect) async {
+                nativePreview = rect;
+              },
+              onFinished: (value) => accepted = value,
             ),
           ),
         ),
       );
-      Future<void> send(String method) =>
-          tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-            'buzz/profile_avatar_sheet',
-            const StandardMethodCodec().encodeMethodCall(MethodCall(method)),
-            (_) {},
-          );
       await tester.pump();
-      await send('reveal');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.tap(
-        find.text(switch (mode) {
-          ProfileAvatarMode.image => 'Image',
-          ProfileAvatarMode.animated => 'Animated',
-        }).first,
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      if (mode == ProfileAvatarMode.image) {
-        expect(find.byType(ProfileSetupEmptyAvatar), findsOneWidget);
-        expect(
-          tester
-              .widget<ProfileAvatarEditor>(find.byType(ProfileAvatarEditor))
-              .draft,
-          isNull,
-        );
-      }
-      await send('back');
-      await tester.pump();
-      double emptyOpacity() => tester
-          .widget<Opacity>(
-            find.byKey(const ValueKey('avatar-return-empty-opacity')),
-          )
-          .opacity;
-      expect(emptyOpacity(), 0);
-      final hiding = send('hide');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(emptyOpacity(), closeTo(0.5, 0.01));
-      if (mode != ProfileAvatarMode.animated) {
-        expect(
-          tester
-              .widget<Opacity>(
-                find.byKey(const ValueKey('avatar-return-draft-opacity')),
-              )
-              .opacity,
-          closeTo(0.5, 0.01),
-        );
-      }
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 16));
-      await tester.pump();
-      await hiding;
-      expect(emptyOpacity(), 1);
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
     }
+
+    await open(null);
+    final openingEditor = tester.widget<ProfileAvatarEditor>(
+      find.byType(ProfileAvatarEditor),
+    );
+    expect(openingEditor.draft, isNull);
+    expect(find.byType(ProfileSetupEmptyAvatar), findsOneWidget);
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Done'))
+          .onPressed,
+      isNull,
+    );
+    await tester.tap(find.byTooltip('Back to profile'));
+    await tester.pump();
+    expect(accepted, isNull);
+    tester
+        .widget<ProfileAvatarEditor>(find.byType(ProfileAvatarEditor))
+        .onDraftChanged(draft);
+    await tester.pump();
+    await tester.tap(find.text('Done'));
+    await tester.pump();
+    expect(accepted, same(draft));
+    nativePreview = null;
+    await open(accepted);
+    expect(nativePreview, isNotNull);
+    expect(nativePreview!.width, greaterThan(0));
+    accepted = null;
+    expect(find.byTooltip('Back to profile'), findsOneWidget);
+    await tester.tap(find.text('Done'));
+    await tester.pump();
+    expect(accepted, same(draft));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('discarding a new avatar crossfades to the empty circle', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: ProfileSetupAvatarEditor(
+            key: UniqueKey(),
+            anchoredPreview: const Rect.fromLTWH(306.5, 236.5, 187, 187),
+            onFinished: (draft) => expect(draft, isNull),
+          ),
+        ),
+      ),
+    );
+    Future<void> send(String method) =>
+        tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          'buzz/profile_avatar_sheet',
+          const StandardMethodCodec().encodeMethodCall(MethodCall(method)),
+          (_) {},
+        );
+    await tester.pump();
+    await send('reveal');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(ProfileSetupEmptyAvatar), findsOneWidget);
+    expect(
+      tester
+          .widget<ProfileAvatarEditor>(find.byType(ProfileAvatarEditor))
+          .draft,
+      isNull,
+    );
+    await send('back');
+    await tester.pump();
+    double emptyOpacity() => tester
+        .widget<Opacity>(
+          find.byKey(const ValueKey('avatar-return-empty-opacity')),
+        )
+        .opacity;
+    expect(emptyOpacity(), 0);
+    final hiding = send('hide');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(emptyOpacity(), closeTo(0.5, 0.01));
+    expect(
+      tester
+          .widget<Opacity>(
+            find.byKey(const ValueKey('avatar-return-draft-opacity')),
+          )
+          .opacity,
+      closeTo(0.5, 0.01),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump();
+    await hiding;
+    expect(emptyOpacity(), 1);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('avatar draft editor lays out within a full height sheet', (
@@ -229,88 +197,6 @@ void main() {
         expect(tester.getSize(visibleAvatar), const Size.square(220));
         await tester.pump(const Duration(milliseconds: 100));
         expect(tester.getTopLeft(visibleAvatar).dy, closeTo(220, 0.01));
-        // Every tab keeps one diameter and moves from the currently painted
-        // circle position. Controls always enter upward, including Animated.
-        var previousTop = tester.getTopLeft(visibleAvatar).dy;
-        for (final label in ['Animated', 'Image', 'Animated', 'Image']) {
-          await tester.tap(find.text(label));
-          await tester.pump();
-          final circleFinder = label == 'Animated'
-              ? find.byKey(const ValueKey('animated-avatar-capture-preview'))
-              : visibleAvatar;
-          expect(tester.getSize(circleFinder), const Size.square(220));
-          expect(
-            tester.getTopLeft(circleFinder).dy,
-            closeTo(previousTop, 0.01),
-          );
-          final controlsKey = label == 'Animated'
-              ? 'animated-avatar-controls-transition'
-              : 'avatar-mode-transition-transform';
-          final controls = find.byKey(ValueKey(controlsKey));
-          final controlsContent = find
-              .descendant(of: controls, matching: find.byType(Opacity))
-              .first;
-          final startControlsTop = tester.getTopLeft(controlsContent).dy;
-          final startOffset = tester
-              .widget<Transform>(controls)
-              .transform
-              .getTranslation();
-          expect(startOffset.x, 0);
-          expect(startOffset.y, greaterThan(0));
-          await tester.pump(const Duration(milliseconds: 50));
-          final midwayTop = tester.getTopLeft(circleFinder).dy;
-          final midwayControlsTop = tester.getTopLeft(controlsContent).dy;
-          expect(midwayControlsTop, lessThan(startControlsTop));
-          expect(tester.getSize(circleFinder), const Size.square(220));
-          final midwayOffset = tester
-              .widget<Transform>(controls)
-              .transform
-              .getTranslation();
-          expect(
-            midwayOffset.y,
-            allOf(greaterThan(0), lessThan(startOffset.y)),
-          );
-          await tester.pump(const Duration(milliseconds: 150));
-          final destinationTop = tester.getTopLeft(circleFinder).dy;
-          expect(
-            tester.getTopLeft(controlsContent).dy,
-            lessThan(midwayControlsTop),
-          );
-          expect(
-            midwayTop,
-            allOf(
-              greaterThan(
-                previousTop < destinationTop ? previousTop : destinationTop,
-              ),
-              lessThan(
-                previousTop > destinationTop ? previousTop : destinationTop,
-              ),
-            ),
-          );
-          expect(tester.getSize(circleFinder), const Size.square(220));
-          expect(
-            tester.widget<Transform>(controls).transform.getTranslation().y,
-            0,
-          );
-          previousTop = destinationTop;
-        }
-        // Changing direction mid-flight starts from the painted position.
-        await tester.tap(find.text('Animated'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 50));
-        final interruptedTop = tester
-            .getTopLeft(
-              find.byKey(const ValueKey('animated-avatar-capture-preview')),
-            )
-            .dy;
-        await tester.tap(find.text('Image'));
-        await tester.pump();
-        expect(
-          tester.getTopLeft(visibleAvatar).dy,
-          closeTo(interruptedTop, 0.01),
-        );
-        expect(tester.getSize(visibleAvatar), const Size.square(220));
-        await tester.pump(const Duration(milliseconds: 200));
         // Empty native previews start 15% smaller, then reach editor size.
         await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
           'buzz/profile_avatar_sheet',
@@ -376,14 +262,6 @@ void main() {
         );
         await tester.pump();
         expect(accepted, isNull);
-        await tester.tap(find.text('Animated'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 200));
-        final capture = find.byKey(
-          const ValueKey('animated-avatar-capture-preview'),
-        );
-        expect(tester.getSize(capture).width, 220);
-        expect(tester.getTopLeft(capture).dy, 156);
       }
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());

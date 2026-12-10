@@ -8,6 +8,7 @@ import 'package:buzz/shared/push/push_avatar_cache.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/push_wake_runner.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import '../../helpers/push_wake_fixture.dart';
@@ -121,6 +122,8 @@ void main() {
       expect(payload['notifications'], isEmpty);
       expect(payload['incomplete'], isTrue);
       expect(payload['unreported'], isFalse);
+      // Only a busy relay keeps the generic beside named notifications.
+      expect(payload['relayBusy'], isFalse);
 
       // A message the wake lost track of is reported too, so the handler
       // shows its generic notification beside any named ones.
@@ -131,6 +134,27 @@ void main() {
         ),
       ).wake();
       expect(lost['unreported'], isTrue);
+    });
+
+    test('reports a relay too busy to answer beside named ones', () async {
+      final busy = fixture.addCommunity();
+      busy.message(busy.dmChannel(), busy.person('Friend'), 'hello');
+      busy.hostileResponse = () =>
+          http.Response('{"error":"database unavailable"}', 503);
+      final reachable = fixture.addCommunity();
+      reachable.message(reachable.dmChannel(), reachable.person('Other'), 'hi');
+      final handler = PushWakeChannelHandler(
+        PushWakeRunner((_) => fixture.wake()),
+      );
+
+      final payload = await handler.wake();
+
+      expect(
+        [for (final n in payload['notifications']! as List) (n as Map)['body']],
+        ['hi'],
+      );
+      expect(payload['incomplete'], isTrue);
+      expect(payload['relayBusy'], isTrue);
     });
 
     test(
@@ -232,6 +256,48 @@ void main() {
         );
       }
     }
+  });
+
+  test('a busy relay stays reported until a rerun reads everything', () async {
+    Future<bool> busyAfterRerun(PushWakeResult rerun) async {
+      final busy = Completer<PushWakeResult>();
+      final passes = [busy.future, Future.value(rerun)];
+      var pass = 0;
+      final runner = PushWakeRunner((_) => passes[pass++]);
+      final run = runner.wake();
+      // A wake that arrives during the first pass coalesces into a rerun.
+      unawaited(runner.wake());
+      busy.complete(
+        const PushWakeResult(
+          notifications: [],
+          failedCommunityIds: ['a'],
+          relayBusy: true,
+        ),
+      );
+      final result = await run;
+      expect(pass, 2);
+      return result.relayBusy;
+    }
+
+    // The rerun timed out on the busy community, or could not load the
+    // community list, so it never read it again.
+    expect(
+      await busyAfterRerun(
+        const PushWakeResult(notifications: [], failedCommunityIds: ['a']),
+      ),
+      isTrue,
+    );
+    expect(
+      await busyAfterRerun(
+        const PushWakeResult(notifications: [], interrupted: true),
+      ),
+      isTrue,
+    );
+    // The rerun read everything, so nothing is waiting.
+    expect(
+      await busyAfterRerun(const PushWakeResult(notifications: [])),
+      isFalse,
+    );
   });
 
   test('a wake sends the relay the headers the community needs', () async {

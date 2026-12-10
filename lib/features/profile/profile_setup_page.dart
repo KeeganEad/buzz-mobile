@@ -129,7 +129,6 @@ class ProfileSetupPage extends HookConsumerWidget {
               return {
                 'avatar': switch (avatar.value) {
                   ProfileImageAvatarDraft(:final bytes) => bytes,
-                  ProfileAnimatedAvatarDraft(:final poster) => poster,
                   _ => null,
                 },
               };
@@ -154,7 +153,6 @@ class ProfileSetupPage extends HookConsumerWidget {
           while (current()) {
             final Uint8List? bytes = switch (avatar.value) {
               ProfileImageAvatarDraft(:final bytes) => bytes,
-              ProfileAnimatedAvatarDraft(:final poster) => poster,
               _ => null,
             };
             final action = await _channel.invokeMethod<String>('present', {

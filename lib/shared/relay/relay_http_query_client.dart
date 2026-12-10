@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -137,7 +138,11 @@ class RelayHttpQueryClient {
       if ((response.contentLength ?? 0) > maxBytes) {
         throw const RelayResponseTooLarge('Relay response exceeds byte limit');
       }
-      final bytes = <int>[];
+      // Copy each chunk as it arrives. Holding the transport's chunks would
+      // keep their read buffers alive until the body ends, which [maxBytes]
+      // does not bound. toBytes() returns exactly the body, so neither the
+      // response nor an isolate hand-off carries the builder's spare capacity.
+      final bytes = BytesBuilder();
       while (await iterator!.moveNext()) {
         final chunk = iterator!.current;
         if (bytes.length + chunk.length > maxBytes) {
@@ -145,11 +150,11 @@ class RelayHttpQueryClient {
             'Relay response exceeds byte limit',
           );
         }
-        bytes.addAll(chunk);
+        bytes.add(chunk);
       }
       iterator = null; // An exhausted stream needs no cancellation.
       return http.Response.bytes(
-        bytes,
+        bytes.toBytes(),
         response.statusCode,
         headers: response.headers,
         request: request,

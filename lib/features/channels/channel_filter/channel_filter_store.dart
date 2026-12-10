@@ -140,9 +140,11 @@ class ChannelFilterStore {
   }) {
     if (!_key(group) ||
         (previewCount != null && !sectionCounts.contains(previewCount)) ||
+        // Unreads may carry a window: Messages, which has no Unreads view,
+        // lists such a section as Active and saves only its window.
         (windowSeconds != null &&
             (!validActiveWindow(windowSeconds) ||
-                mode != ChannelFilterMode.active))) {
+                mode == ChannelFilterMode.all))) {
       throw const FormatException('Invalid filter choice');
     }
     final data = toJson();

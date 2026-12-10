@@ -1,20 +1,13 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'app_colors.dart';
-import 'color_scheme.dart';
+import 'buzz_tokens.dart';
 
 /// Shared neutral background for mobile controls and selected tabs.
-Color neutralControlSurface(Brightness brightness) {
-  if (defaultTargetPlatform == TargetPlatform.android) {
-    return brightness == Brightness.dark
-        ? darkColorScheme.surfaceContainerHigh
-        : lightColorScheme.surfaceContainerLow;
-  }
-  return brightness == Brightness.dark
-      ? const Color(0xFF101010)
-      : const Color(0xFFF0F0F0);
-}
+/// Desktop's quiet app gray (`--bg-app`), behind compact chrome controls.
+Color neutralControlSurface(Brightness brightness) =>
+    (brightness == Brightness.dark ? BuzzTokens.dark : BuzzTokens.light)
+        .surfaceApp;
 
 extension AppThemeExtension on BuildContext {
   ThemeData get theme => Theme.of(this);

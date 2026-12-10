@@ -4,21 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   const posterUrl = 'https://relay.example/media/poster.png';
   const animationUrl = 'https://relay.example/media/animation.png?loop=1';
+  final animatedAvatarUrl =
+      '$posterUrl#buzz-anim=${Uri.encodeComponent(animationUrl)}';
 
   test('parses the selected poster and animated PNG URLs', () {
-    final url = buildAnimatedAvatarUrl(posterUrl, animationUrl);
-
-    final parsed = parseAnimatedAvatarUrl(url);
+    final parsed = parseAnimatedAvatarUrl(animatedAvatarUrl);
 
     expect(parsed?.posterUrl, posterUrl);
     expect(parsed?.animationUrl, animationUrl);
-  });
-
-  test('builds the shared desktop and mobile fragment format', () {
-    expect(
-      buildAnimatedAvatarUrl(posterUrl, animationUrl),
-      '$posterUrl#buzz-anim=${Uri.encodeComponent(animationUrl)}',
-    );
   });
 
   test('rejects malformed and non-http animated avatar URLs', () {
@@ -56,9 +49,6 @@ void main() {
     );
     expect(usesInsetAgentArtwork(''), isFalse);
     expect(usesInsetAgentArtwork(null), isFalse);
-    expect(
-      usesInsetAgentArtwork(buildAnimatedAvatarUrl(posterUrl, animationUrl)),
-      isTrue,
-    );
+    expect(usesInsetAgentArtwork(animatedAvatarUrl), isTrue);
   });
 }

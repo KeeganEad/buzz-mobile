@@ -8,12 +8,17 @@ import UIKit
 /// view mirrors the Flutter viewport so UIKit performs the large-title layout.
 final class IosNavigationBarFactory: NSObject, FlutterPlatformViewFactory {
   private let messenger: FlutterBinaryMessenger
-  private weak var parent: UIViewController?
+  /// Read when a bar is created: the engine can run before its view controller exists.
+  private let parent: () -> UIViewController?
 
-  init(messenger: FlutterBinaryMessenger, parent: UIViewController?) {
+  init(messenger: FlutterBinaryMessenger, parentProvider: @escaping () -> UIViewController?) {
     self.messenger = messenger
-    self.parent = parent
+    parent = parentProvider
     super.init()
+  }
+
+  convenience init(messenger: FlutterBinaryMessenger, parent: UIViewController?) {
+    self.init(messenger: messenger, parentProvider: { [weak parent] in parent })
   }
 
   func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
@@ -21,7 +26,7 @@ final class IosNavigationBarFactory: NSObject, FlutterPlatformViewFactory {
   }
 
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
-    IosNavigationBarView(frame: frame, id: viewId, args: args, messenger: messenger, parent: parent)
+    IosNavigationBarView(frame: frame, id: viewId, args: args, messenger: messenger, parent: parent())
   }
 }
 

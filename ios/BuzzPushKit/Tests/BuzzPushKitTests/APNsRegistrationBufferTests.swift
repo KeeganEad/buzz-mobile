@@ -26,4 +26,18 @@ final class APNsRegistrationBufferTests: XCTestCase {
             APNsRegistrationUpdate(method: "apnsRegistrationFailed", arguments: ["message": "denied"]),
         ])
     }
+
+    func testKeepsUpdatesWhileDetachedForTheNextAttachment() {
+        let buffer = APNsRegistrationBuffer()
+        var stale: [APNsRegistrationUpdate] = []
+        buffer.attach { stale.append($0) }
+        buffer.detach()
+        buffer.recordToken(Data([0x02]))
+        XCTAssertTrue(stale.isEmpty)
+        var delivered: [APNsRegistrationUpdate] = []
+        buffer.attach { delivered.append($0) }
+        XCTAssertEqual(delivered, [
+            APNsRegistrationUpdate(method: "apnsTokenChanged", arguments: ["token": "02"])
+        ])
+    }
 }

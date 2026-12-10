@@ -314,6 +314,15 @@ from the native section menu, which also retains its quick-sort actions. Show of
 Active; Active reveals inline 1-, 7-, 30-, and 90-day choices. Apply commits the
 draft; Cancel discards it. A failed filter save keeps the draft for Retry.
 
+On Messages, the All, Unreads, Favorites and project chips narrow the list in
+place, and there is no Unread section: a row that looks unread (bold, dot or
+count) stays in its own section past the preview and the active window, pinned
+or not, and Next Unread visits each such row once. A collapsed Solo section is
+skipped. Messages' View offers All chats and Active only; a section saved as
+Unreads elsewhere lists as Active here, and changing just its window saves the
+window beside the stored Unreads, which mobile overwrites only when a view is
+picked. See all saves sorts against the sections live when it applies them.
+
 Filtered sections offer **Show more** in the main list, expanding
 the original sorted roster without changing the saved filter. Filtered-empty
 sections retain their header, options and recovery control. Section membership
