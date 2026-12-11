@@ -1,0 +1,12 @@
+# The root options minus the analyzer plugins, which check app code only.
+# Skipping test/ saves them a full pass over it. This can't include the root
+# options: an inner options file may not enable plugins, even by inclusion.
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    invalid_use_of_visible_for_overriding_member: ignore
+
+linter:
+  rules:
+    prefer_single_quotes: true

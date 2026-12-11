@@ -1,11 +1,8 @@
+# test/analysis_options.yaml repeats these settings without the plugins.
 include: package:flutter_lints/flutter.yaml
 
 analyzer:
-  plugins:
-    - custom_lint
   errors:
-    # riverpod_lint 3.1 uses custom_lint, which still requires legacy plugins.
-    analysis_options_deprecated_plugins: ignore
     invalid_use_of_visible_for_overriding_member: ignore
   exclude:
     - build/**
@@ -19,3 +16,14 @@ analyzer:
 linter:
   rules:
     prefer_single_quotes: true
+
+# Analyzer plugins report in editors and `dart analyze`. `flutter analyze`
+# can exit before plugin results arrive, so checks use `dart analyze`.
+plugins:
+  buzz_lints:
+    path: packages/buzz_lints
+  riverpod_lint:
+    version: 3.2.0
+    diagnostics:
+      # Off by choice: several notifiers expose public getters.
+      avoid_public_notifier_properties: false

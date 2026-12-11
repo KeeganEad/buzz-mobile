@@ -367,7 +367,7 @@ unreachable; no automatic cleanup retry or offline filter-save queue is added.
 
 ```bash
 dart format --output=none --set-exit-if-changed .
-flutter analyze
+dart analyze --fatal-infos
 flutter test
 ```
 
@@ -410,5 +410,5 @@ lib/
 - **State management:** Riverpod + Hooks (`HookConsumerWidget`)
 - **Theme:** selectable catalog, defaulting to the first-party `buzz` / `buzz-dark` pair; light/dark pairs such as Catppuccin Latte / Mocha match desktop
 - **Spacing:** `Grid` tokens for consistent spacing
-- **Linting:** `flutter_lints` + `riverpod_lint` via `custom_lint`
+- **Linting:** `flutter_lints`, plus `riverpod_lint` and the repo's own rules (`packages/buzz_lints`) as analyzer plugins, which check `lib/` only
 - **Feature isolation:** No cross-feature imports except `shared/`

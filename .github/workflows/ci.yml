@@ -135,18 +135,22 @@ jobs:
         with:
           path: ~/.pub-cache
           key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
-      - name: Format check
+      # The same recipe pre-push runs, so local and CI checks can't drift.
+      - name: Fetch Hermit tools
         if: matrix.lane == 'checks'
-        run: dart format --output=none --set-exit-if-changed .
-      - name: Analyze
+        run: scripts/ci-hermit-retry.sh ./bin/just --version
+      - name: Format, analyze and lint
         if: matrix.lane == 'checks'
-        run: flutter analyze
+        run: just mobile-check
       - name: Test
         if: matrix.lane == 'test'
         run: /bin/bash scripts/mobile-test-shard.sh ${{ matrix.shard }} 3
       - name: Test native secp256k1 package
         if: matrix.lane == 'checks'
         run: cd packages/buzz_secp256k1 && dart pub get && dart test
+      - name: Test lint rules
+        if: matrix.lane == 'checks'
+        run: cd packages/buzz_lints && dart pub get && dart test
       - name: Test internal build
         if: matrix.lane == 'checks'
         run: >-

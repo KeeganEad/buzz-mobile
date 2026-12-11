@@ -1,0 +1,6 @@
+# Own options, so this package isn't analyzed with the plugin it provides.
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    prefer_single_quotes: true

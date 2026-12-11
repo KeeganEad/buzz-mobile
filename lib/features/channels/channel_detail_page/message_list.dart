@@ -1,3 +1,6 @@
+// Predates this lint. Split under 1200 lines, then remove the ignore.
+// ignore_for_file: buzz_lints/max_file_lines
+
 part of '../channel_detail_page.dart';
 
 class _MessageList extends HookConsumerWidget {

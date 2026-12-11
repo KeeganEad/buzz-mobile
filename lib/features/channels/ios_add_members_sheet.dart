@@ -1,3 +1,6 @@
+// Predates this lint. Convert to a hook widget, then remove the ignore.
+// ignore_for_file: buzz_lints/no_stateful_widget
+
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'dart:async';
 import 'dart:collection';
