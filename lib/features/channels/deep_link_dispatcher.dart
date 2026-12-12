@@ -1,6 +1,3 @@
-// Predates this lint. Convert to a hook widget, then remove the ignore.
-// ignore_for_file: buzz_lints/no_stateful_widget
-
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'dart:async';
 
@@ -32,6 +29,8 @@ import 'open_conversation.dart';
 typedef DeepLinkDestinationBuilder =
     Widget Function(Channel channel, BuzzDeepLink link);
 
+// Predates this lint. Convert to a hook widget, then remove the ignore.
+// ignore: buzz_lints/no_stateful_widget
 class DeepLinkDispatcher extends ConsumerStatefulWidget {
   final Widget child;
   final DeepLinkDestinationBuilder? destinationBuilder;

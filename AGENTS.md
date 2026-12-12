@@ -97,7 +97,15 @@ plugins (`riverpod_lint` and this repo's rules in `packages/buzz_lints`)
 report asynchronously, and `flutter analyze` can exit before their results
 arrive. The plugins check `lib/` only (`test/analysis_options.yaml` leaves
 them out). Suppress a plugin diagnostic with the plugin prefix, e.g.
-`// ignore: buzz_lints/no_stateful_widget`.
+`// ignore: buzz_lints/no_stateful_widget`. Run `dart analyze --fatal-infos`
+from the repo root with no directory argument, or `just mobile-check`: a
+folder argument such as `lib/` silently skips every plugin rule. To check
+one file, pass the library; a `part` file is only checked together with
+its library. Analysis
+with the plugins needs pub.dev, because the analysis server resolves them
+on every start. Root analysis excludes `packages/buzz_lints`, so when you
+change the lint rules, use `just mobile-check` or open `packages/buzz_lints`
+in its own editor window.
 
 To run the app locally with a worktree-specific debug identity and a
 started or reused iOS Simulator:

@@ -2,16 +2,15 @@ import 'package:analyzer/analysis_rule/analysis_rule.dart';
 import 'package:analyzer/analysis_rule/rule_context.dart';
 import 'package:analyzer/analysis_rule/rule_visitor_registry.dart';
 import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/error/error.dart';
 
-/// Rejects widgets built on `StatefulWidget` or a stateful Riverpod or hooks
-/// base, directly or through a base class declared in the same package.
-///
-/// It checks the nearest base class from another package rather than every
-/// ancestor, because the allowed `ConsumerWidget` and `HookConsumerWidget`
-/// are themselves implemented as stateful widgets.
+/// Rejects any subclass of Flutter's `StatefulWidget`, such as
+/// `ConsumerStatefulWidget` or `ImplicitlyAnimatedWidget`, other than
+/// `ConsumerWidget` and `HookConsumerWidget`, which Riverpod implements as
+/// stateful widgets.
 class NoStatefulWidget extends AnalysisRule {
   NoStatefulWidget()
     : super(name: code.lowerCaseName, description: code.problemMessage);
@@ -25,12 +24,11 @@ class NoStatefulWidget extends AnalysisRule {
     severity: DiagnosticSeverity.WARNING,
   );
 
-  /// Stateful widget bases, keyed by the package that declares them.
-  static const _statefulBases = {
-    'flutter': {'StatefulWidget'},
-    'flutter_riverpod': {'ConsumerStatefulWidget'},
-    'hooks_riverpod': {'StatefulHookConsumerWidget'},
-    'flutter_hooks': {'StatefulHookWidget'},
+  /// Allowed `StatefulWidget` subclasses, keyed by the package that declares
+  /// them.
+  static const _allowedBases = {
+    'flutter_riverpod': {'ConsumerWidget'},
+    'hooks_riverpod': {'HookConsumerWidget'},
   };
 
   @override
@@ -42,18 +40,21 @@ class NoStatefulWidget extends AnalysisRule {
     RuleContext context,
   ) {
     if (!context.isInLibDir) return;
-    registry.addClassDeclaration(this, _Visitor(this));
+    final visitor = _Visitor(this);
+    registry.addClassDeclaration(this, visitor);
+    registry.addClassTypeAlias(this, visitor);
   }
 
+  /// Walks the superclass chain. An allowed base sits below `StatefulWidget`
+  /// in it, so whichever the walk reaches first decides.
   static bool isStatefulWidget(InterfaceElement element) {
-    final home = _packageOf(element);
-    var type = element.supertype;
-    while (type != null && _packageOf(type.element) == home) {
-      type = type.superclass;
+    for (var type = element.supertype; type != null; type = type.superclass) {
+      final base = type.element;
+      final package = _packageOf(base);
+      if (_allowedBases[package]?.contains(base.name) ?? false) return false;
+      if (package == 'flutter' && base.name == 'StatefulWidget') return true;
     }
-    final base = type?.element;
-    if (base == null) return false;
-    return _statefulBases[_packageOf(base)]?.contains(base.name) ?? false;
+    return false;
   }
 
   /// The package an element is declared in, or null outside `package:` URIs.
@@ -71,10 +72,16 @@ class _Visitor extends SimpleAstVisitor<void> {
   final AnalysisRule rule;
 
   @override
-  void visitClassDeclaration(ClassDeclaration node) {
-    final element = node.declaredFragment?.element;
+  void visitClassDeclaration(ClassDeclaration node) =>
+      _check(node.declaredFragment?.element, node.namePart.typeName);
+
+  /// A named mixin application, such as `class A = StatefulWidget with M;`.
+  @override
+  void visitClassTypeAlias(ClassTypeAlias node) =>
+      _check(node.declaredFragment?.element, node.name);
+
+  void _check(InterfaceElement? element, Token name) {
     if (element != null && NoStatefulWidget.isStatefulWidget(element)) {
-      final name = node.namePart.typeName;
       rule.reportAtToken(name, arguments: [name.lexeme]);
     }
   }

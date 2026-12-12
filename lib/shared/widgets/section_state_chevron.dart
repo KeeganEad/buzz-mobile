@@ -1,6 +1,3 @@
-// Predates this lint. Convert to a hook widget, then remove the ignore.
-// ignore_for_file: buzz_lints/no_stateful_widget
-
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -39,6 +36,8 @@ class SectionHeadingLabel extends StatelessWidget {
 }
 
 /// Briefly indicates the new disclosure state without shifting the title.
+// Predates this lint. Convert to a hook widget, then remove the ignore.
+// ignore: buzz_lints/no_stateful_widget
 class SectionStateChevron extends StatefulWidget {
   const SectionStateChevron({super.key, required this.expanded});
 

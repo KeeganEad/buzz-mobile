@@ -1,6 +1,3 @@
-// Predates this lint. Convert to a hook widget, then remove the ignore.
-// ignore_for_file: buzz_lints/no_stateful_widget
-
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -14,6 +11,8 @@ typedef MeSettingsPresenter =
     );
 
 /// Keeps the modal route, native surface and scrim alive across picker pages.
+// Predates this lint. Convert to a hook widget, then remove the ignore.
+// ignore: buzz_lints/no_stateful_widget
 class MeSettingsSheet extends StatefulWidget {
   const MeSettingsSheet({super.key, required this.builder});
 

@@ -12,6 +12,9 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    # The lint plugin is its own package; `just mobile-check` analyzes it
+    # after resolving it, and the plugin still loads from `plugins:` below.
+    - packages/buzz_lints/**
 
 linter:
   rules:
@@ -19,6 +22,8 @@ linter:
 
 # Analyzer plugins report in editors and `dart analyze`. `flutter analyze`
 # can exit before plugin results arrive, so checks use `dart analyze`.
+# On every start the analysis server resolves the plugins with
+# `dart pub upgrade`, so analysis with plugins needs pub.dev.
 plugins:
   buzz_lints:
     path: packages/buzz_lints

@@ -46,6 +46,10 @@ abstract class StatefulWidget extends Widget {
   const StatefulWidget({super.key});
 }
 abstract class State<T extends StatefulWidget> {}
+abstract class ImplicitlyAnimatedWidget extends StatefulWidget {
+  const ImplicitlyAnimatedWidget({super.key});
+}
+mixin M {}
 ''');
     newPackage('flutter_riverpod').addFile('lib/flutter_riverpod.dart', '''
 import 'package:flutter/widgets.dart';
@@ -92,10 +96,14 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
       'abstract class D extends StatefulHookWidget {}',
       // A base declared in the same package doesn't hide the stateful one.
       'abstract class E extends A {}',
+      // Nor does another Flutter base.
+      'abstract class F extends ImplicitlyAnimatedWidget {}',
+      // A named mixin application.
+      'abstract class G = StatefulWidget with M;',
     ];
     final source = imports + declarations.join('\n');
     await assertDiagnostics(source, [
-      for (final name in ['A', 'B', 'C', 'D', 'E'])
+      for (final name in ['A', 'B', 'C', 'D', 'E', 'F', 'G'])
         lint(source.indexOf('class $name ') + 'class '.length, 1),
     ]);
   }
@@ -111,6 +119,8 @@ abstract class B extends HookConsumerWidget {}
 abstract class C extends HookWidget {}
 abstract class D extends StatelessWidget {}
 abstract class E extends State<StatefulWidget> {}
+abstract class F extends A {}
+abstract class G = HookConsumerWidget with M;
 ''');
   }
 

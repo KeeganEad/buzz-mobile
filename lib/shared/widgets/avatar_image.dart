@@ -1,6 +1,3 @@
-// Predates this lint. Convert to a hook widget, then remove the ignore.
-// ignore_for_file: buzz_lints/no_stateful_widget
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
@@ -90,6 +87,8 @@ class AvatarImage extends StatelessWidget {
 }
 
 /// Image content for avatar surfaces whose shape is supplied by their parent.
+// Predates this lint. Convert to a hook widget, then remove the ignore.
+// ignore: buzz_lints/no_stateful_widget
 class AvatarImageContent extends ConsumerStatefulWidget {
   final String? imageUrl;
   final Widget fallback;

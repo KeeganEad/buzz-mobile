@@ -1,12 +1,11 @@
-// Predates this lint. Convert to a hook widget, then remove the ignore.
-// ignore_for_file: buzz_lints/no_stateful_widget
-
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 /// Native iOS availability pill with a system menu owned by UIKit.
+// Predates this lint. Convert to a hook widget, then remove the ignore.
+// ignore: buzz_lints/no_stateful_widget
 class IosPresenceMenu extends StatefulWidget {
   const IosPresenceMenu({
     super.key,

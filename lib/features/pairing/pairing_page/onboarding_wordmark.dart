@@ -1,12 +1,11 @@
-// Predates this lint. Convert to a hook widget, then remove the ignore.
-// ignore_for_file: buzz_lints/no_stateful_widget
-
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 /// The website's animated noise/displacement treatment over the shared artwork.
+// Predates this lint. Convert to a hook widget, then remove the ignore.
+// ignore: buzz_lints/no_stateful_widget
 class OnboardingWordmark extends StatefulWidget {
   /// Optional tint for dark appearances; null keeps the original ink.
   final Color? color;
