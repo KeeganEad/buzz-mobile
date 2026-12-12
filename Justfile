@@ -14,7 +14,7 @@ fmt-all: mobile-fmt
 
 mobile_dir := "."
 
-# Install mobile Flutter dependencies and the lint plugin package's
+# Install mobile Flutter dependencies, including the lint plugin package's
 mobile-install:
     unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}} && flutter pub get
     unset GIT_DIR GIT_WORK_TREE; cd {{mobile_dir}}/packages/buzz_lints && dart pub get

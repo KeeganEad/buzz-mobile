@@ -85,6 +85,7 @@ which buzz-app also uses), even where a payload is documented only in code.
 ### Quality Checks
 
 ```bash
+just mobile-install  # after any pubspec.yaml change; dart analyze doesn't resolve
 dart format --output=none --set-exit-if-changed .
 dart analyze --fatal-infos
 flutter test

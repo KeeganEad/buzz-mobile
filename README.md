@@ -366,6 +366,7 @@ unreachable; no automatic cleanup retry or offline filter-save queue is added.
 ## Checks
 
 ```bash
+just mobile-install  # after any pubspec.yaml change; dart analyze doesn't resolve
 dart format --output=none --set-exit-if-changed .
 dart analyze --fatal-infos
 flutter test
