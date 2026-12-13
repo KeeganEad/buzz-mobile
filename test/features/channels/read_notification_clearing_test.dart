@@ -57,7 +57,7 @@ void main() {
       _notification('4', communityId: 'elsewhere', createdAt: 500),
       // Delivered to an earlier account signed in to the same community.
       _notification('6', recipientPubkey: 'earlier', createdAt: 900),
-      // From an earlier build, which doesn't say whose it was.
+      // From an earlier build, which doesn't say whose it was: it stays.
       _notification('7', recipientPubkey: null, createdAt: 800),
     ];
     var queries = 0;
@@ -92,19 +92,19 @@ void main() {
     expect(ids(), ['1', '2', '3', '5', '4', '6', '7']);
 
     // Read on another device up to the first message: a newer one stays,
-    // and so does the earlier account's.
+    // and so do the earlier account's and the one that doesn't say.
     final readState = container.read(readStateProvider.notifier) as _ReadState;
     readState.sync('dm', 1000);
     await pumpEventQueue();
-    expect(ids(), ['2', '3', '5', '4', '6']);
+    expect(ids(), ['2', '3', '5', '4', '6', '7']);
 
     readState.sync(threadContextKey(_root), 1500);
     await pumpEventQueue();
-    expect(ids(), ['2', '5', '4', '6']);
+    expect(ids(), ['2', '5', '4', '6', '7']);
 
     readState.sync('forum', 1200);
     await pumpEventQueue();
-    expect(ids(), ['2', '4', '6']);
+    expect(ids(), ['2', '4', '6', '7']);
 
     // An unchanged re-emit doesn't ask iOS again.
     final asked = queries;

@@ -29,16 +29,15 @@ final readNotificationClearerProvider = Provider<void>((ref) {
         final delivered = await deliveredMessageNotifications();
         final communityId = ref.read(activeCommunityProvider).value?.id;
         final readState = ref.read(readStateProvider);
-        if (!readState.isReady) continue;
+        final account = readState.pubkey?.toLowerCase();
+        if (!readState.isReady || account == null) continue;
         final read = [
           for (final notification in delivered)
             if (notification.link.communityId == communityId &&
                 // A community signed in again as another account keeps its
                 // ID; only the account it was delivered to reads it. One from
-                // an earlier build doesn't say, so only its community counts.
-                (notification.recipientPubkey == null ||
-                    notification.recipientPubkey!.toLowerCase() ==
-                        readState.pubkey?.toLowerCase()) &&
+                // an earlier build doesn't say whose it was, so it stays.
+                notification.recipientPubkey?.toLowerCase() == account &&
                 !isMessageUnread(
                   readState,
                   channelId: notification.link.channelId,
