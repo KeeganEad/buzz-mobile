@@ -261,10 +261,11 @@ typedef DeliveredMessageNotification = ({
   MessageDeepLink link,
   String? replyRootId,
   int messageCreatedAt,
+  String? recipientPubkey,
 });
 
 /// The message notifications iOS is showing, with where and when each
-/// message was.
+/// message was and which account it was delivered to.
 Future<List<DeliveredMessageNotification>>
 deliveredMessageNotifications() async {
   if (defaultTargetPlatform != TargetPlatform.iOS) return const [];
@@ -280,18 +281,21 @@ deliveredMessageNotifications() async {
                 _pushNotificationLink(value),
                 value['replyRootId'],
                 int.tryParse('${value['messageCreatedAt']}'),
+                value['recipientPubkey'],
               )
               case (
                 final String id,
                 final MessageDeepLink link,
                 final String? replyRootId,
                 final int messageCreatedAt,
+                final String? recipientPubkey,
               ))
             (
               id: id,
               link: link,
               replyRootId: replyRootId,
               messageCreatedAt: messageCreatedAt,
+              recipientPubkey: recipientPubkey,
             ),
     ];
   } on MissingPluginException {

@@ -300,6 +300,7 @@ final class BuzzNotificationReplyBridge {
           arguments["id"] = notification.request.identifier
           arguments["replyRootId"] = context.threadRootID
           arguments["messageCreatedAt"] = String(context.messageCreatedAt)
+          arguments["recipientPubkey"] = context.recipientPubkey
           return arguments
         }
         DispatchQueue.main.async { result(messages) }

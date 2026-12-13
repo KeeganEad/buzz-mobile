@@ -23,6 +23,7 @@ Map<String, String> _notification(
   String communityId = 'community',
   String channelId = 'dm',
   String? replyRootId,
+  String? recipientPubkey = 'me',
   required int createdAt,
 }) => {
   'id': id,
@@ -31,6 +32,7 @@ Map<String, String> _notification(
   'channelId': channelId,
   'replyRootId': ?replyRootId,
   'messageCreatedAt': '$createdAt',
+  'recipientPubkey': ?recipientPubkey,
 };
 
 void main() {
@@ -53,6 +55,10 @@ void main() {
       _notification('5', channelId: 'forum', createdAt: 1200),
       // Another community's read state isn't loaded.
       _notification('4', communityId: 'elsewhere', createdAt: 500),
+      // Delivered to an earlier account signed in to the same community.
+      _notification('6', recipientPubkey: 'earlier', createdAt: 900),
+      // From an earlier build, which doesn't say whose it was.
+      _notification('7', recipientPubkey: null, createdAt: 800),
     ];
     var queries = 0;
     messenger.setMockMethodCallHandler(_push, (call) async {
@@ -83,21 +89,22 @@ void main() {
     container.listen(readNotificationClearerProvider, (_, _) {});
     await pumpEventQueue();
     List<String?> ids() => [for (final n in delivered) n['id']];
-    expect(ids(), ['1', '2', '3', '5', '4']);
+    expect(ids(), ['1', '2', '3', '5', '4', '6', '7']);
 
-    // Read on another device up to the first message: a newer one stays.
+    // Read on another device up to the first message: a newer one stays,
+    // and so does the earlier account's.
     final readState = container.read(readStateProvider.notifier) as _ReadState;
     readState.sync('dm', 1000);
     await pumpEventQueue();
-    expect(ids(), ['2', '3', '5', '4']);
+    expect(ids(), ['2', '3', '5', '4', '6']);
 
     readState.sync(threadContextKey(_root), 1500);
     await pumpEventQueue();
-    expect(ids(), ['2', '5', '4']);
+    expect(ids(), ['2', '5', '4', '6']);
 
     readState.sync('forum', 1200);
     await pumpEventQueue();
-    expect(ids(), ['2', '4']);
+    expect(ids(), ['2', '4', '6']);
 
     // An unchanged re-emit doesn't ask iOS again.
     final asked = queries;
