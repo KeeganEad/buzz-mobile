@@ -29,7 +29,8 @@ import '../../helpers/widget_helpers.dart';
 // Main Search lists the people the relay returns for the query together with
 // the people this device already knows, so a coworker the relay's page misses
 // is still found, the people the viewer already talks to lead, and the people
-// who still match stay listed while the next query loads. The people text is
+// who still match stay listed while the next query loads. A query of several
+// words finds a name by its words in any order. The people text is
 // the typed text without a leading "@"; a "#" asks for no people, and a
 // pasted public key reads that one person. A read the relay or the
 // connection drops is sent again quietly, up to three times, while the page
@@ -444,6 +445,32 @@ void main() {
     expect(session.searches, ['s', 'sa']);
     expect(session.limits, everyElement(30));
     expect(container.read(searchProvider).userResults, hasLength(30));
+
+    // A name's words match in any order. Sam Rivera, listed for "sa", stays
+    // from the keystroke for "rivera sam", and the Sachas go. The relay
+    // finds only Zed, by something that is no name: the cached Sam Rivera
+    // is listed, above them.
+    session.answers['rivera sam'] = [
+      _profile(_zed, {'display_name': 'Zed', 'nip05': 'rivera@example.org'}),
+    ];
+    final sachas = [
+      for (var i = 0; i < 8; i++) (0x60 + i).toRadixString(16) * 32,
+    ];
+    await type('rivera sam');
+    expect(session.searches.last, 'sa');
+    expectListed([_sam], gone: sachas);
+    await settle();
+    expect(session.searches.last, 'rivera sam');
+    expect(_inRow(_sam, 'Sam Rivera'), findsOneWidget);
+    expect(top(_sam), lessThan(top(_zed)));
+    // A verified full name matches the same way, and the last word may be
+    // the start of one.
+    await search('rao sa');
+    expectListed([_verifiedSam], gone: [_sam]);
+    // Every word but the last must be a whole word of the name.
+    await search('riv sam');
+    expectListed(const [], gone: [_sam, _verifiedSam]);
+    expect(find.text("No results for 'riv sam'"), findsOneWidget);
 
     // A leading "@" asks for a person: people are searched without it, and
     // the rows the text matches stay from the keystroke. Messages are still

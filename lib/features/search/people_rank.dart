@@ -2,11 +2,12 @@
 /// people already cached on this device, ordered by how closely the viewer
 /// relates to them and how well a name matches.
 ///
-/// The match is the shared name rule ([foldedNameMatchTier]), as desktop
-/// search ranks people (buzz-app `src/features/search/people-rank.ts`). A
-/// shown name scores its tier, 0 to 3. A relay row that only a hidden profile
-/// name matches scores 5 plus that tier, after every shown name. Tier 4 is
-/// left for a name's words in any order.
+/// The match is the shared name rule ([foldedNameMatchTier]) with its
+/// people-search tier on, as desktop search ranks people (buzz-app
+/// `src/features/search/people-rank.ts`). A shown name scores its tier: 0 to
+/// 3, or 4 when a query of several words matches the name's words in any
+/// order (`rivera sam` for `Sam Rivera`). A relay row that only a hidden
+/// profile name matches scores 5 plus that tier, after every shown name.
 ///
 /// An exact name leads. Every other match is ordered by relationship band
 /// ([PeopleBands]) first, then tier: the person the viewer DMs comes before
@@ -34,11 +35,12 @@ import 'people_bands.dart';
 /// The score of a hidden name that equals the query.
 const _hiddenTier = 5;
 
-/// The score of a relay row that no name matches. A relay on the NIP-50
-/// fallback matches other profile fields, so the row is kept, last.
-const _unmatchedTier = 9;
+/// The score of a relay row that no name matches, after the last hidden
+/// tier (5 plus 4). A relay on the NIP-50 fallback matches other profile
+/// fields, so the row is kept, last.
+const _unmatchedTier = 10;
 
-/// Order keys are a band times this, plus a tier below it.
+/// Order keys are a band times this, plus a matched tier (1 to 9) below it.
 const _bandStride = 10;
 
 /// Where a match at [tier] in [band] sorts; lower is earlier. An exact name
@@ -60,7 +62,7 @@ List<int> _needle(String query) => normalizeName(query).runes.toList();
 
 int? _better(int? best, String? name, List<int> needle) {
   if (name == null || best == 0) return best;
-  final tier = foldedNameMatchTier(name, needle);
+  final tier = foldedNameMatchTier(name, needle, anyOrder: true);
   return tier != null && (best == null || tier < best) ? tier : best;
 }
 

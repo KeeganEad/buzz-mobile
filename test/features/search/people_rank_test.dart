@@ -196,13 +196,43 @@ void main() {
           expected: ['exact', 'plain', 'verified'],
         ),
         (
-          name: 'a query with a space matches only from the start of a name',
-          query: 'sam r',
-          relay: [_relay('later', shown: 'Ana Sam Rivera')],
-          stale: const [],
-          cached: [_cached('start', 'Sam Rivera', 1)],
-          verified: const {},
-          expected: ['start', 'later'],
+          name:
+              "a name's words in any order match a query of several words, "
+              'after a name that starts with it; every word but the last '
+              'must be whole',
+          query: 'rivera s',
+          relay: [
+            _relay('unmatched', shown: 'Sam River'),
+            _relay('hidden-any', shown: 'Ace', hidden: 'sam rivera'),
+            _relay('any', shown: 'Sam Rivera'),
+            _relay('hidden-start', shown: 'Bea', hidden: 'rivera sol'),
+            _relay('middle', shown: 'Ana Sam Rivera'),
+            _relay('start', shown: 'Rivera Sol'),
+            _relay('verified', shown: 'Sammy'),
+            _relay('exact', shown: 'Rivera S'),
+          ],
+          // An earlier row stays while a name's words match in any order,
+          // a hidden name's too.
+          stale: [
+            _relay('stale-gone', shown: 'Sam River'),
+            _relay('stale-hidden', shown: 'Cy', hidden: 'sam rivera'),
+            _relay('stale-any', shown: 'Samuel Rivera'),
+          ],
+          cached: [_cached('cached', 'Sam Rivera-Lee', 4)],
+          verified: {_key('verified'): _verified('Sam', full: 'Sam Rivera')},
+          expected: [
+            'exact',
+            'start',
+            'any',
+            'middle',
+            'verified',
+            'stale-any',
+            'cached',
+            'hidden-start',
+            'hidden-any',
+            'stale-hidden',
+            'unmatched',
+          ],
         ),
         (
           name:
@@ -307,12 +337,14 @@ void main() {
     });
   }
 
-  // Each row: the viewer's listed channels and cached rosters, the relay's
-  // page for "sam" in relay order, the cached matches, and the ids expected.
+  // Each row: the query, the viewer's listed channels and cached rosters,
+  // the relay's page in relay order, the cached matches, and the ids
+  // expected.
   final relationships =
       <
         ({
           String name,
+          String query,
           List<Channel> channels,
           Map<String, List<ChannelMember>> rosters,
           List<DirectoryUser> relay,
@@ -324,6 +356,7 @@ void main() {
           name:
               'the DM partner, then group DMs, then channel co-members, '
               'then strangers in relay order; an exact name still leads',
+          query: 'sam',
           channels: [
             _channel('general'),
             _dm('group', [_viewer, 'group-a', 'group-b']),
@@ -355,6 +388,7 @@ void main() {
         ),
         (
           name: 'the band decides before the tier, hidden names included',
+          query: 'sam',
           channels: [
             _dm('direct-a', [_viewer, 'partner-later']),
             _dm('direct-b', [_viewer, 'partner-hidden']),
@@ -372,6 +406,7 @@ void main() {
         ),
         (
           name: 'a relay row no name matches goes last, whatever its band',
+          query: 'sam',
           channels: [
             _dm('direct', [_viewer, 'partner']),
           ],
@@ -388,6 +423,7 @@ void main() {
           name:
               'the closest relationship counts; keys match in any case; a '
               'DM with no named participants reads its roster',
+          query: 'sam',
           channels: [
             _channel('general'),
             _dm('group', [_viewer, 'both', 'someone']),
@@ -414,6 +450,7 @@ void main() {
           name:
               'only rosters of joined, live, listed channels count, and '
               'the viewer alone in a DM relates to nobody',
+          query: 'sam',
           channels: [
             _channel('open', joined: false),
             _channel('archived', archived: true),
@@ -444,6 +481,7 @@ void main() {
           name:
               'at most $peopleBandsEntryLimit entries are read: DMs first, '
               'then rosters in list order',
+          query: 'sam',
           channels: [
             _channel('huge'),
             _channel('after'),
@@ -468,12 +506,40 @@ void main() {
           cached: const [],
           expected: ['partner', 'within', 'after-member', 'past'],
         ),
+        (
+          name:
+              'words in any order keep their band: a DM partner found by a '
+              'hidden name in any order comes before a stranger whose name '
+              'starts with the query',
+          query: 'rivera sam',
+          channels: [
+            _dm('direct-a', [_viewer, 'partner-hidden']),
+            _dm('direct-b', [_viewer, 'partner']),
+          ],
+          rosters: const {},
+          relay: [
+            _relay('unmatched', shown: 'Zed'),
+            _relay('stranger-any', shown: 'Sam Rivera'),
+            _relay('stranger', shown: 'Rivera Samson'),
+            _relay('partner-hidden', shown: 'Ace', hidden: 'sam rivera'),
+            _relay('exact', shown: 'Rivera Sam'),
+          ],
+          cached: [_cached('partner', 'Samuel Rivera', 4)],
+          expected: [
+            'exact',
+            'partner',
+            'partner-hidden',
+            'stranger',
+            'stranger-any',
+            'unmatched',
+          ],
+        ),
       ];
 
   for (final row in relationships) {
     test('rankSearchPeople by relationship: ${row.name}', () {
       final people = rankSearchPeople(
-        'sam',
+        row.query,
         limit: 24,
         relay: row.relay,
         cached: row.cached,
@@ -658,7 +724,21 @@ void main() {
       (
         'a surname only in the verified full name',
         'sam rivera-',
-        [(_key('verified-profile'), 'Sammy', 1)],
+        [
+          // The query's words are "sam" and "rivera", whatever separates
+          // them: a name of those words matches, after one that starts
+          // with the text as typed.
+          (_key('named'), 'Sam Rivera', 4),
+          (_key('verified-profile'), 'Sammy', 1),
+        ],
+      ),
+      (
+        "a name's words in any order, the verified full name's too",
+        'rivera sam',
+        [
+          (_key('named'), 'Sam Rivera', 4),
+          (_key('verified-profile'), 'Sammy', 4),
+        ],
       ),
       ('no match lists nobody', 'zed', []),
       (
