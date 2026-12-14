@@ -9,7 +9,8 @@ import kotlin.test.assertEquals
  * already alerted for, which is none unless a post of it alerted, when it
  * alerts for a wake that would otherwise be
  * silent, what a wake does with it once the app has taken it over while
- * the wake ran, what a wake is told once the user dismisses it, which
+ * the wake ran, also when the wake lost track of a message and unless the
+ * user dismissed it, what a wake is told once the user dismisses it, which
  * communities that dismissal goes on covering, and what the open app takes
  * over when a dismissal covers every community.
  */
@@ -581,6 +582,80 @@ class PendingGenericTest {
         assertEquals(PendingGeneric(NOW, b), again)
         assertEquals(false, PendingGeneric.handsOverIn(again, "a", showing = true))
         assertEquals(true, PendingGeneric.handsOverIn(again, "b", showing = true))
+    }
+
+    private class Lost(
+        val why: String,
+        val failed: Set<String>?,
+        val seen: Set<String>,
+        val postedThisWake: Boolean,
+        val showing: Boolean,
+        val dismissed: Boolean,
+        val step: LostStandIn.Step,
+        val waiting: Set<String>?,
+    )
+
+    @Test
+    fun aLostMessagesNotificationIsPostedAgainWhenTheAppAndNotTheUserRemovedIt() {
+        val a = setOf("a")
+        val b = setOf("b")
+        val both = setOf("a", "b")
+        val none = emptySet<String>()
+        val post = LostStandIn.Step.POST
+        val postAgain = LostStandIn.Step.POST_AGAIN
+        val leave = LostStandIn.Step.LEAVE
+        val rows = listOf(
+            // The wake has not posted the notification, or the one it
+            // posted is still showing: it is posted with the mark, waiting
+            // on what the wake could not read.
+            Lost("a wake that has not posted it posts it", b, none, false, false, false, post, b),
+            Lost("so does one that can't say what it missed", null, none, false, false, false, post, null),
+            Lost("and one the app reported to", both, a, false, false, false, post, both),
+            Lost("one still showing is posted with the mark", b, none, true, true, false, post, b),
+            Lost("so is one a report left showing", both, a, true, true, false, post, both),
+
+            // The one the wake posted is gone.
+            Lost("neither a report nor a dismissal: the user cleared it", b, none, true, false, false, leave, b),
+            Lost("a report: the app removed it, and it waits on the rest", both, a, true, false, false, postAgain, b),
+            Lost("a report, and the wake read every other community", a, a, true, false, false, postAgain, none),
+            Lost("a report, and the wake read everything", none, a, true, false, false, postAgain, none),
+            Lost("a report, and the wake can't say what it missed", null, a, true, false, false, postAgain, null),
+            Lost("a dismissal: the user cleared it", b, none, true, false, true, leave, b),
+            Lost("both: the user dismissed it before the app reported", both, a, true, false, true, leave, both),
+        )
+        for (row in rows) {
+            assertEquals(
+                LostStandIn(row.step, row.waiting),
+                PendingGeneric.lostStandInAfter(row.failed, row.seen, row.postedThisWake, row.showing, row.dismissed),
+                row.why,
+            )
+        }
+
+        // Whether the user dismissed it is read from the record. A wake's
+        // own notification, posted at 1 second, names no community, so
+        // the app's report ends its record: nothing says it was dismissed.
+        val own = PendingGeneric.afterNewPost(null, null, 1_000)
+        assertEquals(false, PendingGeneric.userDismissed(own, 1_000))
+        assertEquals(null, own.afterSeenInForeground("a"))
+        assertEquals(false, PendingGeneric.userDismissed(null, 1_000))
+        // The user's dismissal is recorded under that time, and a report
+        // made afterwards leaves it on record.
+        val swiped = own.afterDismissal(1_000)
+        assertEquals(true, PendingGeneric.userDismissed(swiped, 1_000))
+        assertEquals(true, PendingGeneric.userDismissed(swiped.afterSeenInForeground("a"), 1_000))
+        // A dismissal of an earlier notification is not one of the wake's,
+        // before the app takes the wake's over and after. A dismissal of
+        // the wake's own is.
+        assertEquals(false, PendingGeneric.userDismissed(postedSince, 3_000))
+        assertEquals(false, PendingGeneric.userDismissed(postedSince.afterSeenInForeground("a"), 3_000))
+        assertEquals(true, PendingGeneric.userDismissed(postedSince.afterDismissal(3_000), 3_000))
+        // A wake that posted none had none dismissed.
+        assertEquals(false, PendingGeneric.userDismissed(swiped, null))
+        // A record that names its communities goes, dismissal and all,
+        // once the app has been open in each, and then reads as not
+        // dismissed.
+        assertEquals(true, PendingGeneric.userDismissed(dismissedInA, 1_000))
+        assertEquals(false, PendingGeneric.userDismissed(dismissedInA.afterSeenInForeground("a"), 1_000))
     }
 
     private class Post(

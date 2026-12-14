@@ -318,6 +318,61 @@ internal data class PendingGeneric(
         }
 
         /**
+         * What a wake's result does with the generic notification when it
+         * reports a message it lost track of. No wake can name that message
+         * or find it again, so the notification stands in for it, marked so
+         * that no wake removes it. [failed] are the communities the wake
+         * could not read, or null when it can't say which it missed.
+         *
+         * A wake that has not posted the notification ([postedThisWake]),
+         * or whose notification is still [showing], posts it with the
+         * mark, waiting on [failed].
+         *
+         * One whose notification is gone looks at why. The app's report
+         * that it was on screen and connected to a community
+         * ([seenInForeground], the ones it reported while the wake ran)
+         * removes a notification that names no community yet, and it was
+         * made before the wake knew of the lost message. The notification
+         * is then posted again, with the mark, to wait on [failed] less the
+         * communities the app reported. With no report the user cleared
+         * it, and it stays cleared. It stays cleared too when the user
+         * [dismissed] it (see [userDismissed]), whatever the app reported
+         * afterwards.
+         *
+         * A tap removes the notification without a word to the app. With a
+         * report during the wake it is taken for the report's removal.
+         */
+        fun lostStandInAfter(
+            failed: Set<String>?,
+            seenInForeground: Set<String>,
+            postedThisWake: Boolean,
+            showing: Boolean,
+            dismissed: Boolean,
+        ): LostStandIn = when {
+            !postedThisWake || showing -> LostStandIn(LostStandIn.Step.POST, failed)
+            seenInForeground.isNotEmpty() && !dismissed ->
+                LostStandIn(LostStandIn.Step.POST_AGAIN, failed?.minus(seenInForeground))
+            else -> LostStandIn(LostStandIn.Step.LEAVE, failed)
+        }
+
+        /**
+         * Whether the user dismissed the generic notification a wake
+         * posted, whose first post time is [postedAtMillis], or null when
+         * the wake posted none: the [record] holds a dismissal of that
+         * notification. A dismissal is recorded under the first post time
+         * of the notification it was for ([afterDismissal]), so an earlier
+         * notification's is before [postedAtMillis].
+         *
+         * The record goes once the app has been open in every community it
+         * names, and a dismissal with it, so a notification the user
+         * dismissed before that reads as not dismissed.
+         */
+        fun userDismissed(record: PendingGeneric?, postedAtMillis: Long?): Boolean {
+            val dismissedThrough = record?.dismissedThroughMillis ?: return false
+            return postedAtMillis != null && dismissedThrough >= postedAtMillis
+        }
+
+        /**
          * The record after a wake that left the notification standing, having
          * failed to read [failed]: those are what it waits on from now, in
          * place of any it waited on before, since the rest answered. A null
@@ -412,6 +467,25 @@ internal data class WakeStandIn(val step: Step, val unread: Set<String>?) {
 
         /** The app took over every community the wake could not read: the wake has read the rest. */
         SETTLE,
+    }
+}
+
+/**
+ * What a wake's result does with the generic notification when it reports
+ * a message it lost track of (see [PendingGeneric.lostStandInAfter]).
+ * [waiting] are the communities a post of it waits on, or null when the
+ * wake can't say which it missed.
+ */
+internal data class LostStandIn(val step: Step, val waiting: Set<String>?) {
+    enum class Step {
+        /** Post it, marked as standing in for a lost message, waiting on [waiting]. */
+        POST,
+
+        /** The app's report removed the one the wake posted: post it again, silently, with the mark. */
+        POST_AGAIN,
+
+        /** The user cleared the one the wake posted: post nothing. */
+        LEAVE,
     }
 }
 

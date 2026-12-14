@@ -156,7 +156,8 @@ internal data class GenericPost(val posted: Boolean, val alerted: Boolean)
  * a second alert (see [postConversations]), the open app takes over from it
  * one community at a time (see [seenInForeground]), a wake that was still
  * running then waits again on what the app did not take over (see
- * [standIn]), and one the user
+ * [standIn]) and posts it again for a message it lost track of (see
+ * [keepGeneric]), and one the user
  * dismissed keeps later wakes from notifying for the messages it stood for
  * (see [dismissedWakeArguments]). The communities the app took it over in
  * keep later wakes from notifying for what the app was showing (see
@@ -167,6 +168,13 @@ internal class WakeNotifier(
     private val pending: PendingGenericStore = PendingGenericStore(context),
 ) {
     private val manager = NotificationManagerCompat.from(context)
+
+    // The first post time of the generic notification this notifier last
+    // posted, or null when it has posted none. A wake has a notifier of
+    // its own, so this is the notification its wake posted. Its delete
+    // intent names that time, which is how a dismissal of it is told
+    // from the app taking it over (see [keepGeneric]).
+    private var genericPostedAtMillis: Long? = null
 
     companion object {
         const val OTHER_CHANNEL = "other"
@@ -395,6 +403,7 @@ internal class WakeNotifier(
             // post time.
             val record = pending.recordFailure(failedCommunityIds, newNotification = showing == null, alerts = alerts)
             builder.setDeleteIntent(GenericDismissedReceiver.deleteIntent(context, record.firstPostedAtMillis))
+            genericPostedAtMillis = record.firstPostedAtMillis
             manager.notify(GENERIC_TAG, GENERIC_ID, builder.build())
             alerted = alerts
         }
@@ -548,19 +557,41 @@ internal class WakeNotifier(
     }
 
     /**
-     * Posts the generic notification marked lost, so later wakes leave it. A
-     * card this wake already showed ([shownThisWake]), and the user has since
-     * cleared, stays cleared. Returns whether it is showing, and whether
-     * this call posted it with an alert.
-     * [failedCommunityIds] is as for [postGeneric].
+     * Posts the generic notification marked lost, so later wakes leave it,
+     * for a wake whose result reports a message it lost track of. Returns
+     * whether it is showing, and whether this call posted it with an
+     * alert. [failedCommunityIds] is as for [postGeneric].
+     *
+     * A card this wake already showed ([shownThisWake]) and that is gone is
+     * posted again only when the app removed it: the app reported a
+     * community while the wake ran ([seenCommunityIds]), which takes over a
+     * card that names no community yet, and the user did not dismiss it.
+     * The app took it over before the wake knew of the lost message, which
+     * no later wake will show. It is posted silently, since the wake's
+     * first post was its alert, and waits on [failedCommunityIds] less the
+     * communities the app reported. A card the user cleared stays cleared
+     * (see [PendingGeneric.lostStandInAfter]).
      */
     fun keepGeneric(
         shownThisWake: Boolean,
         silent: Boolean,
         failedCommunityIds: Set<String>? = null,
+        seenCommunityIds: Set<String> = emptySet(),
     ): GenericPost {
-        if (shownThisWake && activeGeneric() == null) return GenericPost(posted = false, alerted = false)
-        val alerted = postGeneric(silent, lost = true, failedCommunityIds = failedCommunityIds)
+        val decision = PendingGeneric.lostStandInAfter(
+            failedCommunityIds,
+            seenCommunityIds,
+            postedThisWake = shownThisWake,
+            showing = activeGeneric() != null,
+            dismissed = PendingGeneric.userDismissed(pending.read(), genericPostedAtMillis),
+        )
+        val alerted = when (decision.step) {
+            LostStandIn.Step.POST -> postGeneric(silent, lost = true, failedCommunityIds = decision.waiting)
+            // A new notification, which is not recorded as having alerted.
+            LostStandIn.Step.POST_AGAIN ->
+                postGeneric(silent = true, lost = true, failedCommunityIds = decision.waiting)
+            LostStandIn.Step.LEAVE -> return GenericPost(posted = false, alerted = false)
+        }
         return GenericPost(posted = true, alerted = alerted)
     }
 

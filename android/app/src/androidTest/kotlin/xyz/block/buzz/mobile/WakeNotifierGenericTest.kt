@@ -26,7 +26,8 @@ import kotlin.test.fail
  * later wakes, one the user cleared stays cleared, one waiting on a
  * community stays until a wake reads that community or the app has been open
  * and connected to it, a wake still running when the app takes its card
- * over posts it again for the communities the app did not report, the
+ * over posts it again for the communities the app did not report, and for
+ * a message it lost track of unless the user dismissed the card, the
  * messages it alerted for are posted without a
  * second alert, one posted silently alerted for none until a later post of
  * it alerts, a wake that posts only those and still can't read a
@@ -351,6 +352,61 @@ class WakeNotifierGenericTest {
         )
         drain()
         assertEquals(Generic.NONE, generic())
+
+        // The app is opened and connects to the first community while a
+        // wake is running, and takes its 2-second card over. The result
+        // then reports a lost message, which no later wake will show, and
+        // says the wake could read neither community. The app removed the
+        // card and the user did not, so it is posted again, marked,
+        // without a second alert, waiting on the second community alone.
+        val takenOver = alertedAt + 1_000
+        clock = takenOver
+        assertTrue(notifier.postGeneric())
+        awaitGeneric(Generic.SHOWING)
+        assertFalse(notifier.seenInForeground(FIRST))
+        awaitGeneric(Generic.NONE)
+        assertNull(pending.read())
+        clock = takenOver + 100
+        assertEquals(
+            GenericPost(posted = true, alerted = false),
+            notifier.keepGeneric(
+                shownThisWake = true,
+                silent = false,
+                failedCommunityIds = setOf(FIRST, SECOND),
+                seenCommunityIds = setOf(FIRST),
+            ),
+        )
+        val restored = awaitGeneric(Generic.LOST)!!
+        assertEquals(
+            NotificationCompat.GROUP_ALERT_SUMMARY,
+            NotificationCompat.getGroupAlertBehavior(restored.notification),
+        )
+        assertEquals(PendingGeneric(takenOver + 100, setOf(SECOND)), pending.read())
+        assertFalse(notifier.seenInForeground(SECOND))
+        awaitGeneric(Generic.NONE)
+        assertNull(pending.read())
+
+        // The user dismisses the 2-second card, and the app then connects
+        // to the first community. A card the user dismissed is not posted
+        // again for the lost message, whatever the app reported since.
+        clock = takenOver + 200
+        notifier.postGeneric()
+        awaitGeneric(Generic.SHOWING)
+        dismissGeneric()
+        assertFalse(notifier.seenInForeground(FIRST))
+        assertEquals(
+            GenericPost(posted = false, alerted = false),
+            notifier.keepGeneric(
+                shownThisWake = true,
+                silent = true,
+                failedCommunityIds = setOf(SECOND),
+                seenCommunityIds = setOf(FIRST),
+            ),
+        )
+        drain()
+        assertEquals(Generic.NONE, generic())
+        assertFalse(notifier.cancelGeneric())
+        assertNull(pending.read())
 
         // Nothing posted this wake yet: the kept card is posted, and alerts.
         assertEquals(

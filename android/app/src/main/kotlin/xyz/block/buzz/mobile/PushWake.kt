@@ -42,7 +42,8 @@ import java.util.concurrent.TimeUnit
  * message it could not read (see [PendingGeneric.standsInForWake]).
  * When the app is opened and takes the notification over while the wake is
  * still running, the wake waits again on the communities it could not read
- * and the app did not report (see [seenInForeground]).
+ * and the app did not report, and posts the notification again for a
+ * message it lost track of (see [seenInForeground]).
  * A watchdog ends the work at [WATCHDOG_MS] whatever Dart does, inside the
  * time FCM gives a handler, and leaves the generic notification when no
  * result came.
@@ -76,7 +77,9 @@ internal object PushWake {
      * That can remove the notification a wake posted before its result. A
      * wake still running remembers the community, and at its result waits
      * again on what it could not read and the app did not report (see
-     * [WakeNotifier.standIn]). Call it on the main thread.
+     * [WakeNotifier.standIn]), or posts the notification again when the
+     * result reports a lost message (see [WakeNotifier.keepGeneric]). Call
+     * it on the main thread.
      */
     fun seenInForeground(communityId: String) {
         run?.seenInForeground(communityId)
@@ -268,9 +271,11 @@ internal object PushWake {
                 // A message claimed but never returned can't be named, and no
                 // later wake finds it, so the generic notification stands in
                 // for it, beside any named ones, until the user clears it.
+                // One this wake posted and the app has since taken over is
+                // posted again for it.
                 map["unreported"] == true -> {
                     val silent = genericAlerted || alerted
-                    val kept = notifier.keepGeneric(genericShown, silent, failed)
+                    val kept = notifier.keepGeneric(genericShown, silent, failed, seenCommunityIds)
                     if (kept.posted) genericShown = true
                     if (kept.alerted) genericAlerted = true
                 }
