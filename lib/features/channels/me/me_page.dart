@@ -73,6 +73,7 @@ part 'me_page_helpers.dart';
 part 'me_empty_state.dart';
 part 'new_me_chat.dart';
 part 'me_chat_draft.dart';
+part 'forward_solo_chat.dart';
 
 /// Personal chats and projects shared with the desktop Me workspace.
 class MePage extends HookConsumerWidget {

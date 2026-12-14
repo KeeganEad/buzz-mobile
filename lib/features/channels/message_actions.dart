@@ -29,6 +29,8 @@ import '../../shared/reminders/reminder_service.dart';
 import 'channel_management_provider.dart';
 import 'me/me_page.dart';
 import 'channels_provider.dart';
+import 'forward/forward_sheet.dart';
+import 'pending_local_messages_provider.dart';
 import 'compose_bar.dart';
 import '../../shared/emoji/emoji_picker.dart';
 import 'reaction_row.dart';
@@ -188,6 +190,26 @@ Future<void> showMessageActions({
                             // Copy to clipboard
                             final data = ClipboardData(text: message.content);
                             Clipboard.setData(data);
+                          },
+                        ),
+                        ListTile(
+                          leading: const AppListRowIcon(BuzzIcons.arrowRight),
+                          title: const Text('Forward'),
+                          // Not yet accepted by the relay, so there is
+                          // nothing to forward.
+                          enabled: !ref
+                              .read(pendingLocalMessagesProvider(channelId))
+                              .containsKey(message.id),
+                          onTap: () {
+                            if (!_selectMessageAction(sheetContext)) return;
+                            unawaited(
+                              showForwardSheet(
+                                context,
+                                ref,
+                                channelId: channelId,
+                                message: message,
+                              ),
+                            );
                           },
                         ),
                         ListTile(
