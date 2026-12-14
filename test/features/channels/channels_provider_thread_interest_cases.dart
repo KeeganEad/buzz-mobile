@@ -28,6 +28,9 @@ class _RootLookupRelay extends _FakeRelaySession {
        );
   int attempts = 0;
   int otherQueries = 0;
+
+  /// The thread roots looked up so far.
+  final lookedUp = <String>{};
   bool fail = false;
 
   /// While set, a root lookup waits for it before it answers.
@@ -42,6 +45,7 @@ class _RootLookupRelay extends _FakeRelaySession {
           (f) => f.ids != null && f.authors?.contains('me') == true,
         )) {
       attempts++;
+      lookedUp.addAll([for (final filter in filters) ...filter.ids!]);
       await hold?.future;
       if (fail) throw RelayException(503, '{"error":"query timed out"}');
       return [
@@ -181,8 +185,14 @@ void _threadInterestCases() {
     );
   });
 
-  test('one catch-up judges every post by its own channel: mentions, mutes, '
-      'thread follows, and replies to the reader\'s older posts', () async {
+  // With [slice], the response is worked out that many events at a time
+  // with the event loop running in between, as a large one is.
+  Future<void> judgesEveryPost({int? slice}) async {
+    if (slice != null) {
+      final configured = debugUnreadCatchUpSlice;
+      addTearDown(() => debugUnreadCatchUpSlice = configured);
+      debugUnreadCatchUpSlice = slice;
+    }
     const stream = _channelA;
     const mutedStream = _channelB;
     const dm = _channelD;
@@ -306,6 +316,7 @@ void _threadInterestCases() {
     );
     final channels = container.listen(channelsProvider, (_, _) {});
     await container.read(channelsProvider.future);
+    await _waitUntil(() => relay.attempts == 1);
     await _settle();
     expect(relay.attempts, 1);
 
@@ -409,6 +420,12 @@ void _threadInterestCases() {
         'muted dm: reply to mine',
       ]),
     );
+  }
+
+  test('one catch-up judges every post by its own channel: mentions, mutes, '
+      'thread follows, and replies to the reader\'s older posts', () async {
+    await judgesEveryPost();
+    await judgesEveryPost(slice: 3);
   });
 
   test('unread catch-up saves own thread interest once per batch', () async {

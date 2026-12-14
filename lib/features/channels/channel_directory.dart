@@ -175,6 +175,11 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
       _generation == _coordinator.generation &&
       scope == _coordinator.currentScope();
 
+  /// [isCurrent] without the scope, which is read from providers: whether no
+  /// newer refresh has started. Enough to stop work early, not to write.
+  bool get isNewest =>
+      _coordinator.isMounted() && _generation == _coordinator.generation;
+
   /// Throws [StaleChannelRefresh] once this refresh has been retired.
   ///
   /// Call after every await and immediately before every write to metadata,
@@ -679,65 +684,59 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     if (!countQuiet && isQuietAgentMessage(event.tags)) {
       return (recorded: false, inserted: false);
     }
-    // A counted quiet event is only a backlog marker: it never earns attention
-    // through its mentions or thread.
-    final isBroadcast = !countQuiet && _isBroadcastReply(event);
-    final thread = event.threadReference;
-    final isThreadedReply =
-        !countQuiet && thread.parentId != null && !isBroadcast;
-    // A reply also sent to the channel earns attention only in one of the
-    // viewer's threads; elsewhere it is ordinary unread, like a top-level post.
-    final isHighPriority =
-        channel.isDm ||
-        (!countQuiet &&
-            (isHighPriorityEvent(event.tags, myPk) ||
-                (isBroadcast &&
-                    isInViewerThread(
-                      thread.rootId,
-                      participatedRootIds: _participatedRootIds,
-                      followedRootIds: _followedRootIds(),
-                      authoredRootIds: _authoredRootIds,
-                    ))));
-    final inserted = recordObservedUnreadEvent(
-      _observedUnreadEventsByChannel,
+    final inserted = _storeObservedUnread(
       channel.id,
-      makeObservedUnreadEvent(
-        id: event.id,
-        createdAt: event.createdAt,
-        // A reply also sent to the channel is kept without its thread root.
-        rootId: countQuiet || isBroadcast ? null : thread.rootId,
-        highPriority: isHighPriority,
-        channelType: channel.channelType,
-        isThreadedReply: isThreadedReply,
-        isBroadcast: isBroadcast,
-        // Activity lists DM messages, mentions and the thread replies that
-        // earn attention, including replies also sent to the channel, which
-        // earn it only here. Ordinary channel traffic and quiet backlog
-        // markers stay out.
-        recapEvent: countQuiet ? null : event,
-        activityEvent:
-            !countQuiet && (channel.isDm || isThreadedReply || isHighPriority)
-            ? event
-            : null,
+      _observedUnread(
+        channel,
+        event,
+        myPk,
+        countQuiet: countQuiet,
+        participatedRootIds: _participatedRootIds,
+        followedRootIds: _followedRootIds,
+        authoredRootIds: _authoredRootIds,
       ),
-      _unreadCatchUpLimit,
     );
+    return (recorded: true, inserted: inserted);
+  }
+
+  /// Keeps [observed] as unread evidence in [channelId]. True when it was not
+  /// held already.
+  bool _storeObservedUnread(String channelId, ObservedUnreadEvent observed) =>
+      _storeObservedUnreadEvents(channelId, [observed], observed.createdAt);
+
+  /// Keeps [observed], in order, as unread evidence in [channelId];
+  /// [newestAt] is when the newest of them was created. True when any was not
+  /// held already. The channel's own state is looked up once, not per event.
+  bool _storeObservedUnreadEvents(
+    String channelId,
+    List<ObservedUnreadEvent> observed,
+    int newestAt,
+  ) {
+    final eventsById = _observedUnreadEventsByChannel.putIfAbsent(
+      channelId,
+      () => {},
+    );
+    var inserted = false;
+    for (final event in observed) {
+      inserted |= insertObservedUnreadEvent(
+        eventsById,
+        event,
+        _unreadCatchUpLimit,
+      );
+    }
 
     // Refresh and reconnect replay history the registry already holds. Only
     // an insertion changes the channel's events, so only it stamps them.
     if (inserted) {
-      _observedUnreadRevisions.touch(channel.id);
-      if (_observedUnreadEventsByChannel[channel.id]!.length >=
-          _unreadCatchUpLimit) {
-        _completeWindows.remove(channel.id);
+      _observedUnreadRevisions.touch(channelId);
+      if (eventsById.length >= _unreadCatchUpLimit) {
+        _completeWindows.remove(channelId);
       }
     }
 
-    final current = _latestObservedByChannel[channel.id] ?? 0;
-    if (event.createdAt > current) {
-      _latestObservedByChannel[channel.id] = event.createdAt;
-    }
-    return (recorded: true, inserted: inserted);
+    final current = _latestObservedByChannel[channelId] ?? 0;
+    if (newestAt > current) _latestObservedByChannel[channelId] = newestAt;
+    return inserted;
   }
 }
 

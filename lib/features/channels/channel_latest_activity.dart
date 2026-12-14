@@ -262,20 +262,37 @@ class _ChannelActivity {
   authenticHeadIds(
     List<NostrEvent> events, [
     Set<String> skippedIds = const {},
-  ]) async {
+  ]) {
     final heads = <String, NostrEvent>{};
     for (final event in events) {
-      if (skippedIds.contains(event.id) ||
-          !EventKind.channelMessageEventKinds.contains(event.kind)) {
-        continue;
-      }
-      if (event.channelId case final channelId?) {
-        final head = heads[channelId];
-        if (head == null || event.createdAt > head.createdAt) {
-          heads[channelId] = event;
-        }
+      offerHead(heads, event, skippedIds);
+    }
+    return checkHeads(heads);
+  }
+
+  /// Makes [event] its channel's entry in [heads] when it is a message, not
+  /// in [skippedIds], and newer than the entry.
+  static void offerHead(
+    Map<String, NostrEvent> heads,
+    NostrEvent event,
+    Set<String> skippedIds,
+  ) {
+    if (skippedIds.contains(event.id) ||
+        !EventKind.channelMessageEventKinds.contains(event.kind)) {
+      return;
+    }
+    if (event.channelId case final channelId?) {
+      final head = heads[channelId];
+      if (head == null || event.createdAt > head.createdAt) {
+        heads[channelId] = event;
       }
     }
+  }
+
+  /// [authenticHeadIds] of the newest message per channel in [heads].
+  static Future<({Set<String> authentic, Set<String> rejected})> checkHeads(
+    Map<String, NostrEvent> heads,
+  ) async {
     if (heads.isEmpty) {
       return (authentic: const <String>{}, rejected: const <String>{});
     }
@@ -329,11 +346,6 @@ class _ChannelActivity {
 }
 
 extension _ChannelLatestMessages on ChannelsNotifier {
-  Set<String> _deletionTargets(NostrEvent deletion) => {
-    for (final tag in deletion.tags)
-      if (tag.length >= 2 && tag[0] == 'e') tag[1],
-  };
-
   /// Fetches each channel's independent latest-message window in one HTTP
   /// bridge request, with [_ChannelActivity.authenticHeadIds] of the result.
   /// The relay preserves NIP-01 per-filter limits while executing the filters

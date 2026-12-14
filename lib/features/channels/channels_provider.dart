@@ -36,6 +36,7 @@ part 'huddle_creation_receipts.dart';
 part 'channel_lookup.dart';
 part 'channel_unread_deletions.dart';
 part 'channel_unread_catch_up.dart';
+part 'channel_unread_catch_up_plan.dart';
 part 'channel_snapshot.dart';
 part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
@@ -136,6 +137,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final _admissionVersion = _AdmissionVersion();
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
+  // Counts the deletions applied to the two above; see [_CatchUpPlan].
+  int _unreadDeletionRevision = 0;
   Set<String> _participatedRootIds = {};
   Set<String> _authoredRootIds = {};
   String? _threadInterestPubkey;
@@ -868,15 +871,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ttlDeadline: data.ttlDeadline,
       isUnlisted: data.isUnlisted,
       joinsAsGuest: data.joinsAsGuest,
-    );
-  }
-
-  void _publishUnreadCatchUp(Map<String, int> recordedAtByChannel) {
-    state = state.whenData(
-      (channels) => [
-        for (final channel in channels)
-          _advanceLastMessageAt(channel, recordedAtByChannel[channel.id]),
-      ],
     );
   }
 

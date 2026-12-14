@@ -1,0 +1,474 @@
+part of 'channels_provider_test.dart';
+
+/// What a test can change while an unread catch-up is in flight.
+typedef _CatchUpWorld = ({
+  _RootLookupRelay relay,
+  ProviderContainer container,
+  _ReadyReadState reads,
+  _TestFollows follows,
+  _TestMutes mutes,
+  void Function() dispose,
+});
+
+void _slicedCatchUpCases() {
+  // A large unread catch-up is worked out a slice at a time, with the event
+  // loop running in between, and applied in one go. Whatever lands between
+  // two slices must leave what the same thing landing before the response
+  // leaves, and nothing may show until the whole response is applied.
+  test('a catch-up worked out in slices ends as one applied in one go, '
+      'whatever lands between two slices', () async {
+    const stream = _channelA;
+    const other = _channelB;
+    const dm = _channelD;
+    const joined = '66666666-6666-4666-8666-666666666666';
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    // The root lookup answers for IDs that start with `a`: the reader's own
+    // posts, older than this window.
+    final mine = 'a' * 64;
+    final theirs = 'b' * 64;
+    final ownRoot = 'c' * 64;
+    // A thread the reader replies to in this window, and a thread started
+    // in it by someone else.
+    final joinedThread = 'e' * 64;
+    final theirRoot = 'f' * 64;
+    NostrEvent post(
+      String id,
+      String channel,
+      int age, {
+      String pubkey = 'alice',
+      String? replyTo,
+      List<List<String>> tags = const [],
+    }) => NostrEvent(
+      id: id,
+      pubkey: pubkey,
+      createdAt: now - age,
+      kind: 9,
+      tags: [
+        ['h', channel],
+        if (replyTo != null) ['e', replyTo, '', 'root'],
+        if (replyTo != null) ['e', replyTo, '', 'reply'],
+        ...tags,
+      ],
+      content: id,
+      sig: '',
+    );
+    NostrEvent deletion(String target, int age) => NostrEvent(
+      id: 'delete $target',
+      pubkey: 'alice',
+      createdAt: now - age,
+      kind: EventKind.deletion,
+      tags: [
+        ['h', stream],
+        ['e', target],
+      ],
+      content: '',
+      sig: '',
+    );
+    const mention = [
+      ['p', 'me'],
+    ];
+    // Signed, so they can be a chat's latest activity. A deletion in another
+    // chat names the newer one, which then cannot be.
+    final signed = _signedPost(now - 38, channel: dm, key: _aliceKey);
+    final named = _signedPost(now - 37, channel: dm, key: _aliceKey);
+    final events = [
+      post('plain', stream, 50),
+      post('mention', stream, 49, tags: mention),
+      post('reply to mine', stream, 48, replyTo: mine),
+      post('reply to theirs', stream, 47, replyTo: theirs),
+      post('doomed', stream, 46, tags: mention),
+      post('gone', stream, 45, tags: mention),
+      deletion('gone', 44),
+      post(theirRoot, stream, 43),
+      post('reply to their root', stream, 42, replyTo: theirRoot),
+      post(ownRoot, stream, 41, pubkey: 'me'),
+      post('own reply', stream, 40, pubkey: 'me', replyTo: joinedThread),
+      // The chat's newest post that counts, and only while its thread does.
+      post('reply to own', stream, 39, replyTo: ownRoot),
+      post('other plain', other, 50),
+      post('other reply to theirs', other, 41, replyTo: theirs),
+      post('dm', dm, 50),
+      signed,
+      named,
+      deletion(named.id, 36),
+    ];
+
+    final configuredSlice = debugUnreadCatchUpSlice;
+    final configuredPause = debugUnreadCatchUpPause;
+    addTearDown(() {
+      debugUnreadCatchUpSlice = configuredSlice;
+      debugUnreadCatchUpPause = configuredPause;
+      SharedPreferences.setMockInitialValues({});
+    });
+
+    // Runs the catch-up over [events]. With [slice] it is worked out that
+    // many events at a time. [act] runs at pause [at], or while the request
+    // is still out when [at] is null. Returns what the reader ends up with,
+    // how many pauses came before anything was applied, and how often the
+    // channel list was published from the response on.
+    Future<({String state, int planPauses, int published})> run({
+      int? slice,
+      int? at,
+      FutureOr<void> Function(_CatchUpWorld world)? act,
+      bool everyPause = false,
+    }) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final relay =
+          _RootLookupRelay(
+              events,
+              channelTypes: const {stream: 'stream', other: 'stream', dm: 'dm'},
+            )
+            // Leaves each chat's latest time to what the catch-up records.
+            ..latestBatchError = RelayException(
+              503,
+              '{"error":"query timed out"}',
+            )
+            ..pauseNextUnreadCatchUpQuery();
+      final reads = _ReadyReadState();
+      final follows = _TestFollows();
+      final mutes = _TestMutes();
+      final container = _buildContainer(
+        session: relay,
+        mutes: mutes,
+        follows: follows,
+        overrides: [
+          readStateProvider.overrideWith(() => reads),
+          savedPrefsProvider.overrideWithValue(prefs),
+        ],
+      );
+      var disposed = false;
+      addTearDown(() {
+        if (!disposed) container.dispose();
+      });
+      final world = (
+        relay: relay,
+        container: container,
+        reads: reads,
+        follows: follows,
+        mutes: mutes,
+        dispose: () {
+          disposed = true;
+          container.dispose();
+        },
+      );
+      var published = 0;
+      container.listen(channelsProvider, (_, _) => published++);
+      await container.read(channelsProvider.future);
+      await relay.nextUnreadCatchUpQueryStarted;
+      await _settle();
+      ChannelsNotifier notifier() => container.read(channelsProvider.notifier);
+      expect(notifier().observedUnreadEventsByChannel, isEmpty);
+
+      debugUnreadCatchUpSlice = slice ?? configuredSlice;
+      var pauses = 0;
+      var planPauses = 0;
+      final early = <int>[];
+      var acted = false;
+      late int publishedAtResponse;
+      debugUnreadCatchUpPause = () async {
+        // Off the catch-up's own stack, as a timer would be.
+        await null;
+        if (disposed) return;
+        pauses++;
+        final applied = notifier().observedUnreadEventsByChannel.isNotEmpty;
+        if (!applied) {
+          planPauses++;
+          // Nothing of the response shows, or is kept, before all of it is.
+          // Noted rather than expected here: the catch-up would catch it.
+          if (!acted &&
+              (published != publishedAtResponse ||
+                  notifier().latestObservedByChannel.isNotEmpty ||
+                  container
+                      .read(threadFollowsProvider)
+                      .channelByRoot
+                      .isNotEmpty ||
+                  prefs.getKeys().any(
+                    (key) => key.startsWith('buzz-thread-'),
+                  ))) {
+            early.add(pauses);
+          }
+        }
+        if (act != null && (everyPause ? !applied : pauses == at)) {
+          acted = true;
+          await act(world);
+        }
+      };
+      if (at == null && act != null) {
+        await act(world);
+        await _settle();
+      }
+      publishedAtResponse = published;
+      relay.resumePausedUnreadCatchUpQuery();
+      await _settle();
+      await _settle();
+      debugUnreadCatchUpSlice = configuredSlice;
+      debugUnreadCatchUpPause = configuredPause;
+      expect(early, isEmpty, reason: 'pauses that saw part of the response');
+      if (disposed) {
+        return (state: 'gone', planPauses: planPauses, published: 0);
+      }
+
+      final channels = container.read(channelsProvider).value ?? const [];
+      final observed = notifier().observedUnreadEventsByChannel;
+      final state = [
+        for (final channel in channels) ...[
+          '${channel.name} last=${switch (channel.lastMessageAt) {
+                final at? => now - at.millisecondsSinceEpoch ~/ 1000,
+                null => null,
+              }} '
+              'observed=${notifier().latestObservedByChannel[channel.id]} '
+              'window=${notifier().hasCompleteUnreadWindow(channel.id)} '
+              'latest=${switch (notifier().activityFor(channel.id).at) {
+                final at? => now - at,
+                null => 'none',
+              }}',
+          for (final unread
+              in observed[channel.id]?.values ?? const <ObservedUnreadEvent>[])
+            '  ${unread.id} root=${unread.rootId} '
+                'mention=${unread.highPriority} attention=${unread.attention} '
+                'badge=${unread.countsTowardBadge} '
+                'activity=${unread.activityEvent != null}',
+        ],
+        'unlisted=${observed.keys.toSet().difference({for (final channel in channels) channel.id})}',
+        'activity=${[for (final event in notifier().observedActivityEvents(channels)) event.id]}',
+        'threads=${[for (final MapEntry(key: root, value: channel) in follows.notedChannelByRoot.entries) '${root[0]}:${channel[0]}']..sort()}',
+        for (final key in prefs.getKeys().toList()..sort())
+          if (key.startsWith('buzz-thread-')) '$key=${prefs.getString(key)}',
+        'lookups=${relay.attempts} ${relay.lookedUp.toList()..sort()}',
+      ].join('\n');
+      return (
+        state: state,
+        planPauses: planPauses,
+        published: published - publishedAtResponse,
+      );
+    }
+
+    // Unchanged results: the response in one go, as every catch-up was
+    // before, and a slice per event give the same state and publish as often.
+    final whole = await run();
+    expect(whole.planPauses, 0);
+    const ordinary = 'mention=false attention=false badge=false activity=false';
+    const mentioned = 'mention=true attention=true badge=true activity=true';
+    const threadReply = 'mention=false attention=true badge=true activity=true';
+    expect(
+      whole.state,
+      [
+        // The deleted post is gone, and a reply in someone else's thread
+        // does not count. The reply in the reader's own thread does, and
+        // sets the latest time.
+        'chat-1 last=39 observed=${now - 39} window=true latest=none',
+        '  plain root=null $ordinary',
+        '  mention root=null $mentioned',
+        '  doomed root=null $mentioned',
+        '  $theirRoot root=null $ordinary',
+        '  reply to own root=$ownRoot $threadReply',
+        // Counted once the lookup found its root to be the reader's.
+        '  reply to mine root=$mine $threadReply',
+        'chat-2 last=50 observed=${now - 50} window=true latest=none',
+        '  other plain root=null $ordinary',
+        // The signed post is the chat's latest activity: the newer one is
+        // named by a deletion, though the deletion is in another chat.
+        'chat-4 last=38 observed=${now - 38} window=true latest=38',
+        '  dm root=null $mentioned',
+        '  ${signed.id} root=null $mentioned',
+        'unlisted={}',
+        'activity=[mention, doomed, reply to own, reply to mine, dm, '
+            '${signed.id}]',
+        // Every thread a reply belongs to is noted with its chat.
+        'threads=[a:1, b:2, c:1, e:1, f:1]',
+        'buzz-thread-authored.v1:me=["$ownRoot","$mine"]',
+        'buzz-thread-participation.v1:me=["$joinedThread"]',
+        // Only the roots outside the window are looked up.
+        'lookups=1 [$mine, $theirs]',
+      ].join('\n'),
+    );
+    final sliced = await run(slice: 1);
+    expect(sliced.planPauses, greaterThan(events.length * 4));
+    expect(sliced.state, whole.state);
+    expect(sliced.published, whole.published);
+
+    // The outcome without what an applied response leaves behind whoever
+    // reads next: the reader's saved threads and the threads it noted.
+    String unsaved(String state) => state
+        .split('\n')
+        .where(
+          (line) =>
+              !line.startsWith('buzz-thread-') && !line.startsWith('threads='),
+        )
+        .join('\n');
+    var ghosts = 0;
+    final interleavings =
+        <
+          String,
+          ({
+            FutureOr<void> Function(_CatchUpWorld) act,
+            // Whether the outcome holds wherever it lands, even after the
+            // response was applied.
+            bool anywhere,
+            // What it adds to the undisturbed outcome, so the row is known
+            // to have changed something: a line, or true for any change.
+            // False when it must leave no trace.
+            Object changes,
+          })
+        >{
+          'a live post the response also holds': (
+            act: (w) => w.relay.emit(events[1]),
+            anywhere: false,
+            changes: true,
+          ),
+          'a live post newer than the response': (
+            act: (w) => w.relay.emit(post('live', stream, 5, tags: mention)),
+            anywhere: false,
+            changes: '  live root=null mention=true',
+          ),
+          'a live deletion of a post in the response': (
+            act: (w) => w.relay.emit(deletion('doomed', 4)),
+            anywhere: false,
+            changes: true,
+          ),
+          "a live deletion, in another chat, of a chat's newest post": (
+            act: (w) => w.relay.emit(deletion(signed.id, 4)),
+            anywhere: false,
+            // No older post was verified, so the chat has no latest activity.
+            changes: 'window=true latest=none\n  dm root=null',
+          ),
+          "the reader's own live reply in a thread of the response": (
+            act: (w) => w.relay.emit(
+              post('d' * 64, stream, 4, pubkey: 'me', replyTo: theirs),
+            ),
+            anywhere: false,
+            changes: '  reply to theirs root=$theirs',
+          ),
+          // Neither thread is the reader's until the response is applied.
+          "live replies in threads the response makes the reader's": (
+            act: (w) => w.relay
+              ..emit(post('live to own', stream, 4, replyTo: ownRoot))
+              ..emit(post('live to joined', stream, 3, replyTo: joinedThread)),
+            anywhere: false,
+            changes: false,
+          ),
+          'a thread followed': (
+            act: (w) => w.follows.choose(followed: {theirs}),
+            anywhere: false,
+            changes: '  other reply to theirs root=$theirs',
+          ),
+          'a thread unfollowed': (
+            act: (w) => w.follows.choose(unfollowed: {mine, ownRoot}),
+            anywhere: false,
+            changes: true,
+          ),
+          'a chat read': (
+            act: (w) => w.reads.read({stream: now - 47}),
+            anywhere: false,
+            changes: true,
+          ),
+          'a chat muted': (
+            act: (w) => w.mutes.mute(other),
+            anywhere: false,
+            changes: true,
+          ),
+          'a refresh that finds a newly joined channel': (
+            act: (w) {
+              w.relay
+                ..memberships = [
+                  ...w.relay.memberships,
+                  _membership(joined, 'me'),
+                ]
+                ..metadata = [
+                  ...w.relay.metadata,
+                  _meta(id: joined, name: 'chat-j', channelType: 'stream'),
+                ]
+                ..recentMessages = [
+                  ...events,
+                  post('joined plain', joined, 30),
+                  post('later', stream, 3, tags: mention),
+                ];
+              unawaited(w.container.read(channelsProvider.notifier).refresh());
+            },
+            anywhere: false,
+            changes: '  joined plain root=null',
+          ),
+          'a refresh after leaving a channel': (
+            act: (w) {
+              w.relay.memberships = [
+                for (final membership in w.relay.memberships)
+                  if (!membership.tags.any((tag) => tag.contains(other)))
+                    membership,
+              ];
+              unawaited(w.container.read(channelsProvider.notifier).refresh());
+            },
+            anywhere: false,
+            changes: true,
+          ),
+          'a reconnect': (
+            act: (w) {
+              // The first response's deletion goes with that response.
+              w.relay.recentMessages = [
+                for (final event in events)
+                  if (event.kind != EventKind.deletion) event,
+                post('missed', stream, 2, tags: mention),
+              ];
+              w.relay
+                ..setStatus(SessionStatus.reconnecting)
+                ..setStatus(SessionStatus.connected);
+            },
+            anywhere: false,
+            changes: '  gone root=null mention=true',
+          ),
+          'a switch to another identity': (
+            act: (w) {
+              w.relay.memberships = [_membership(other, _otherPk)];
+              w.relay.recentMessages = [post('theirs to read', other, 9)];
+              w.container.read(_testPubkeyProvider.notifier).set(_otherPk);
+            },
+            anywhere: true,
+            changes: '  theirs to read root=null',
+          ),
+          'signing out': (
+            act: (w) =>
+                w.container.read(_testPubkeyProvider.notifier).set(null),
+            anywhere: false,
+            changes: true,
+          ),
+          'the channel list going away': (
+            act: (w) => w.dispose(),
+            anywhere: true,
+            changes: 'gone',
+          ),
+        };
+    for (final MapEntry(key: name, value: row) in interleavings.entries) {
+      // What it leaves when it lands while the request is still out: the
+      // response is then applied in one go to the state it left.
+      final before = await run(act: row.act);
+      expect(before.state, switch (row.changes) {
+        final String line => contains(line),
+        false => whole.state,
+        _ => isNot(whole.state),
+      }, reason: name);
+      final pauses = row.anywhere ? sliced.planPauses + 2 : sliced.planPauses;
+      for (var at = 1; at <= pauses; at++) {
+        final between = await run(slice: 1, at: at, act: row.act);
+        // Past the plan's own pauses the response is applied, and what it
+        // saved and noted of the reader's threads stays.
+        final view = at > sliced.planPauses ? unsaved : (String state) => state;
+        expect(
+          view(between.state),
+          view(before.state),
+          reason: '$name at pause $at',
+        );
+      }
+    }
+
+    // A catch-up whose inputs change at every pause still finishes: after a
+    // few attempts it is worked out in one go.
+    final restless = await run(
+      slice: 1,
+      everyPause: true,
+      act: (w) => w.relay.emit(deletion('ghost ${ghosts++}', 1)),
+    );
+    expect(ghosts, greaterThan(1));
+    expect(restless.planPauses, lessThan(sliced.planPauses));
+    expect(restless.state, whole.state);
+  });
+}

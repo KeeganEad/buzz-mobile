@@ -5,12 +5,10 @@ part of 'channels_provider.dart';
 /// deleted mention after the live deletion has removed it from unread state.
 extension _UnreadDeletions on ChannelsNotifier {
   bool _applyUnreadDeletion(NostrEvent event) {
-    if (event.kind != EventKind.deletion &&
-        event.kind != EventKind.nip29DeleteEvent) {
-      return false;
-    }
+    if (!_isUnreadDeletion(event)) return false;
     final channelId = event.channelId;
-    if (channelId == null && event.kind != EventKind.deletion) return false;
+    // A catch-up being worked out read the tombstones as they were.
+    _unreadDeletionRevision++;
     // NIP-09 can omit h: the relay scopes the event using its target's stored
     // channel. Event IDs are globally unique, so retain those targets across
     // this community until their messages arrive, without guessing a channel.
@@ -19,10 +17,7 @@ extension _UnreadDeletions on ChannelsNotifier {
         : _unreadDeletedIdsByChannel.putIfAbsent(channelId, () => {});
     final targets = _deletionTargets(event);
     if (channelId != null) _removeSavedMessageTargets(channelId, targets);
-    deleted.addAll(targets);
-    while (deleted.length > _unreadCatchUpLimit) {
-      deleted.remove(deleted.first);
-    }
+    _addUnreadTombstones(deleted, targets);
     final channels = channelId == null
         ? _observedUnreadEventsByChannel.keys.toList()
         : [channelId];

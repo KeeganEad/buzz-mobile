@@ -156,8 +156,19 @@ bool recordObservedUnreadEvent(
   String channelId,
   ObservedUnreadEvent event,
   int limit,
+) => insertObservedUnreadEvent(
+  eventsByChannel.putIfAbsent(channelId, () => {}),
+  event,
+  limit,
+);
+
+/// Adds [event] to one channel's observed events, dropping the oldest once
+/// they pass [limit]. True when it was not held already.
+bool insertObservedUnreadEvent(
+  Map<String, ObservedUnreadEvent> eventsById,
+  ObservedUnreadEvent event,
+  int limit,
 ) {
-  final eventsById = eventsByChannel.putIfAbsent(channelId, () => {});
   if (eventsById.containsKey(event.id)) return false;
 
   eventsById[event.id] = event;

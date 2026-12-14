@@ -3,8 +3,17 @@ part of 'channels_provider_test.dart';
 /// Merged thread follow choices a test sets directly, as a peer's would
 /// arrive through read state.
 class _TestFollows extends ThreadFollowsNotifier {
+  /// The channel each thread was last noted in.
+  final notedChannelByRoot = <String, String>{};
+
   @override
   ThreadFollowsState build() => const ThreadFollowsState(incomplete: false);
+
+  @override
+  void noteThreadChannel(String rootId, String channelId) {
+    notedChannelByRoot[rootId] = channelId;
+    super.noteThreadChannel(rootId, channelId);
+  }
 
   void choose({
     Set<String> followed = const {},

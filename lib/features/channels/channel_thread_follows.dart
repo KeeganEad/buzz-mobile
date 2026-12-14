@@ -2,6 +2,15 @@
 // ignore_for_file: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
 part of 'channels_provider.dart';
 
+/// The unfollowed threads that quiet replies in a chat. A DM's replies are
+/// read like messages, so an unfollow quiets them only while the DM is
+/// [muted], as on desktop.
+Set<String> _unfollowedRootIdsIn(
+  bool isDm,
+  bool muted,
+  Set<String> unfollowed,
+) => isDm && !muted ? const {} : unfollowed;
+
 /// Synced thread follow choices in unread admission and re-evaluation.
 extension _ChannelThreadFollows on ChannelsNotifier {
   Set<String> _followedRootIds() =>
@@ -9,15 +18,6 @@ extension _ChannelThreadFollows on ChannelsNotifier {
 
   Set<String> _unfollowedRootIds() =>
       ref.read(threadFollowsProvider).unfollowedRootIds;
-
-  /// The unfollowed threads that quiet replies in [channelId]. A DM's replies
-  /// are read like messages, so an unfollow quiets them only while the DM is
-  /// muted, as on desktop.
-  Set<String> _unfollowedRootIdsIn(
-    bool isDm,
-    bool muted,
-    Set<String> unfollowed,
-  ) => isDm && !muted ? const {} : unfollowed;
 
   /// Records the user's own thread interest and the thread's channel.
   void _noteThreadEvent(NostrEvent event, String channelId, String? myPk) {

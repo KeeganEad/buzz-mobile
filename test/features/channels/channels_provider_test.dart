@@ -60,6 +60,7 @@ part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
 part 'channels_provider_unread_revision_cases.dart';
 part 'channels_provider_saved_page_cases.dart';
+part 'channels_provider_sliced_catch_up_cases.dart';
 
 /// Tests for [ChannelsNotifier] in the pure-Nostr world.
 ///
@@ -85,6 +86,7 @@ void main() {
   _savedDirectoryCases();
   _savedPageCatchUpCases();
   _threadInterestCases();
+  _slicedCatchUpCases();
   const myPk = 'me';
 
   test('unread readiness does not wait on activity signature checks', () async {
