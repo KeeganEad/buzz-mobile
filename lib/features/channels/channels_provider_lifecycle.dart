@@ -298,6 +298,12 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
   bool get _freshReadRunning =>
       _freshRead != null && _freshReadConnection == _connections;
 
+  /// Retries the list read after a failed fetchFresh. A fetchFresh running
+  /// then owns the retry: a read started now would retire it.
+  void _retryListRead() {
+    if (!_freshReadRunning) _readListIfChanged();
+  }
+
   Future<void> _refreshInBackground({bool queueIfBusy = false}) async {
     if (_lifecycleRef.read(relaySessionProvider).status !=
         SessionStatus.connected) {

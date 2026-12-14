@@ -308,6 +308,41 @@ void main() {
       minutes(10);
       expect(membershipReads(), readsAfterCovered + 2);
 
+      // A pull to refresh retires the read a change started, then fails. The
+      // retired read left its retry to the pull, so the pull's failure
+      // schedules one, and the change still shows up.
+      relay.seed([roster(_fourth), meta(_fourth, 'fourth')]);
+      final readsBeforePull = membershipReads();
+      var changeReadHeld = false;
+      final changeRead = relay.holdQuery(
+        match: (f) {
+          if (changeReadHeld || !isMembership(f)) return false;
+          return changeReadHeld = true;
+        },
+      );
+      relay.deliver(notice(EventKind.memberAddedNotification, _fourth));
+      seconds(3);
+      expect(changeReadHeld, isTrue);
+      relay.failQuery(isMembership);
+      final notifier = container.read(channelsProvider.notifier);
+      unawaited(notifier.refresh());
+      seconds(1);
+      expect(membershipReads(), readsBeforePull + 2);
+      changeRead.complete();
+      seconds(1);
+      expect(names(), isNot(contains('fourth')));
+      seconds(15);
+      expect(membershipReads(), readsBeforePull + 3);
+      expect(names(), contains('fourth'));
+      minutes(10);
+      expect(membershipReads(), readsBeforePull + 3);
+
+      // A failed pull on a list that was current schedules nothing.
+      relay.failQuery(isMembership);
+      unawaited(notifier.refresh());
+      minutes(10);
+      expect(membershipReads(), readsBeforePull + 4);
+
       // On a cold load with no saved list, as after a fresh sign-in, the
       // read doesn't get the hidden DMs. It keeps the DM shown and is
       // retried.
