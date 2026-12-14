@@ -94,17 +94,31 @@ struct BuzzPushCandidate {
   let assertion: BuzzRelayAssertion?
 }
 
-/// What the communities offered in one fetch, before any message is claimed.
+/// The communities one pass may ask, worked out once so that both of its requests go
+/// to the same ones.
+struct BuzzPushEligibleCommunities {
+  /// Communities with an account, a readable key and a policy, in snapshot order.
+  let communities: [PushLeaseCommunity]
+  /// Every community in the snapshot, eligible or not.
+  let configuredCommunityIDs: [String]
+  /// Communities that are left out only because their key could not be read for
+  /// now. They have an account and a policy, so they are asked once it can be. A
+  /// community without an account, a stored key or a policy is in neither list.
+  let deferredCommunityIDs: [String]
+}
+
+/// What the communities offered in answer to one request each, before any message is
+/// claimed. A pass makes two: the push's own query, for each community's newest
+/// messages, and the repair's, for the time generic notifications arrived.
 struct BuzzPushCandidates {
-  /// The communities that were queried, in snapshot order.
+  /// The communities that were sent the request, in snapshot order. The push's own
+  /// query goes to every eligible community, the repair's only to some.
   let communities: [PushLeaseCommunity]
   /// Every community in the snapshot, queried or not.
   let configuredCommunityIDs: [String]
-  /// Queried communities that gave no usable answer.
+  /// Communities that were sent the request and gave no usable answer.
   let failedCommunityIDs: [String]
-  /// Communities that were not queried only because their key could not be read for
-  /// now. They have an account and a policy, so they are asked once it can be. A
-  /// community without an account, a stored key or a policy is in neither list.
+  /// As in ``BuzzPushEligibleCommunities``.
   let deferredCommunityIDs: [String]
   let newestFirst: [BuzzPushCandidate]
 
@@ -193,28 +207,25 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   }
 
   public func resolveOutcome(completion: @escaping (BuzzPushResolveOutcome) -> Void) {
-    fetchCandidates { self.claimNewest(from: $0, completion: completion) }
+    fetchCandidates(from: eligibleCommunities()) {
+      self.claimNewest(from: $0, completion: completion)
+    }
   }
 
-  /// How many of its newest messages each policy is asked for.
+  /// How many of its newest messages each policy is asked for, for the push itself.
   static let newestQueryLimit = 10
-  /// How many more each policy is asked for from the time generic notifications are
-  /// waiting on. A message is pushed as it is created, so the newest in that range
-  /// are the likeliest to be the ones the notifications stand for.
+  /// How many each policy is asked for from the time generic notifications arrived.
+  /// A message is pushed as it is created, so the newest in that range are the
+  /// likeliest to be the ones the notifications stand for.
   static let repairQueryLimit = 50
 
-  /// Asks every community with an account, key and policy for its newest messages,
-  /// without claiming any. A community that one of `placeholders` may stand for a
-  /// message in is also asked for the messages created around the time those
-  /// notifications arrived, which its newest few may no longer include.
-  func fetchCandidates(
-    covering placeholders: [BuzzNotificationRepairPlaceholder] = [],
-    completion: @escaping (BuzzPushCandidates) -> Void
-  ) {
+  /// The communities with an account, key and policy, which are the ones a pass may
+  /// ask. The snapshot and each key are read once here, so a community is never both
+  /// asked and deferred, and both of a pass's requests go to the same communities.
+  func eligibleCommunities() -> BuzzPushEligibleCommunities {
     let configured = loadCommunities()
     var communities: [PushLeaseCommunity] = []
     var deferred: [String] = []
-    // Each key is read once here, so a community is never both asked and deferred.
     for community in configured
     where community.pubkey?.isEmpty == false && !community.policies.isEmpty {
       guard let scope = BuzzNotificationCacheScope(community: community) else { continue }
@@ -225,11 +236,61 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       case .missing: break
       }
     }
+    return BuzzPushEligibleCommunities(
+      communities: communities, configuredCommunityIDs: configured.map(\.id),
+      deferredCommunityIDs: deferred)
+  }
+
+  /// The push's own query: asks every eligible community for its newest messages,
+  /// without claiming any. It asks for nothing a repair needs, so a push is resolved
+  /// from the same request whether or not a generic notification is showing.
+  func fetchCandidates(
+    from eligible: BuzzPushEligibleCommunities,
+    completion: @escaping (BuzzPushCandidates) -> Void
+  ) {
+    fetch(from: eligible.communities, of: eligible, completion: completion) { community in
+      community.policies.map { $0.filter.queryFilter(since: nil, limit: Self.newestQueryLimit) }
+    }
+  }
+
+  /// The repair's request: asks each eligible community that one of `placeholders`
+  /// may stand for a message in for the messages created around the time those
+  /// notifications arrived, which its newest few may no longer include. A community
+  /// none of them may stand for is sent nothing, and with no such community this
+  /// completes at once. What comes back is for a repair only, never for a push.
+  func fetchRepairCandidates(
+    covering placeholders: [BuzzNotificationRepairPlaceholder],
+    from eligible: BuzzPushEligibleCommunities,
+    completion: @escaping (BuzzPushCandidates) -> Void
+  ) {
+    var windows: [String: ClosedRange<Int>] = [:]
+    for community in eligible.communities {
+      windows[community.id] = Self.repairQueryWindow(for: community.id, placeholders: placeholders)
+    }
+    fetch(
+      from: eligible.communities.filter { windows[$0.id] != nil }, of: eligible,
+      completion: completion
+    ) { community in
+      guard let window = windows[community.id] else { return [] }
+      return community.policies.map {
+        $0.filter.queryFilter(
+          since: window.lowerBound, until: window.upperBound, limit: Self.repairQueryLimit)
+      }
+    }
+  }
+
+  /// Sends each of `communities` one `/query` with the filters `filters` gives for it.
+  private func fetch(
+    from communities: [PushLeaseCommunity], of eligible: BuzzPushEligibleCommunities,
+    completion: @escaping (BuzzPushCandidates) -> Void,
+    filters: (PushLeaseCommunity) -> [[String: Any]]
+  ) {
     guard !communities.isEmpty else {
       completion(
         BuzzPushCandidates(
-          communities: [], configuredCommunityIDs: configured.map(\.id), failedCommunityIDs: [],
-          deferredCommunityIDs: deferred, newestFirst: []))
+          communities: [], configuredCommunityIDs: eligible.configuredCommunityIDs,
+          failedCommunityIDs: [], deferredCommunityIDs: eligible.deferredCommunityIDs,
+          newestFirst: []))
       return
     }
     let group = DispatchGroup()
@@ -238,8 +299,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     var failedIDs: Set<String> = []
     for community in communities {
       group.enter()
-      let window = Self.repairQueryWindow(for: community.id, placeholders: placeholders)
-      query(community, repairWindow: window) { answer, assertion in
+      query(community, filters: filters(community)) { answer, assertion in
         lock.lock()
         switch answer {
         case .answered(let messages):
@@ -256,9 +316,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     group.notify(queue: .global(qos: .userInitiated)) {
       completion(
         BuzzPushCandidates(
-          communities: communities, configuredCommunityIDs: configured.map(\.id),
+          communities: communities, configuredCommunityIDs: eligible.configuredCommunityIDs,
           failedCommunityIDs: communities.map(\.id).filter(failedIDs.contains),
-          deferredCommunityIDs: deferred,
+          deferredCommunityIDs: eligible.deferredCommunityIDs,
           newestFirst: candidates.sorted {
             $0.event.createdAt == $1.event.createdAt
               ? $0.event.id < $1.event.id : $0.event.createdAt > $1.event.createdAt
@@ -279,7 +339,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   }
 
   /// Claims the newest of `fetched` not yet shown, for a push, and resolves how to
-  /// present it. The messages left unclaimed stay available to a repair.
+  /// present it. `fetched` is what the push's own query returned: a message only the
+  /// repair's request returned is never a push's own.
   func claimNewest(
     from fetched: BuzzPushCandidates, completion: @escaping (BuzzPushResolveOutcome) -> Void
   ) {
@@ -370,7 +431,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
 
   private func query(
     _ community: PushLeaseCommunity,
-    repairWindow: ClosedRange<Int>? = nil,
+    filters: [[String: Any]],
     completion: @escaping (QueryAnswer, BuzzRelayAssertion?) -> Void
   ) {
     guard let privateKey = accountPrivateKey(for: community), community.pubkey?.isEmpty == false else {
@@ -378,20 +439,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       return
     }
     guard
-      !community.policies.isEmpty,
+      !community.policies.isEmpty, !filters.isEmpty,
       let relayURL = community.relayURL,
       let url = URL(string: "/query", relativeTo: relayURL),
-      let body = try? JSONSerialization.data(
-        withJSONObject: community.policies.map {
-          $0.filter.queryFilter(since: nil, limit: Self.newestQueryLimit)
-        }
-          + community.policies.compactMap { policy in
-            repairWindow.map {
-              policy.filter.queryFilter(
-                since: $0.lowerBound, until: $0.upperBound, limit: Self.repairQueryLimit)
-            }
-          }
-      )
+      let body = try? JSONSerialization.data(withJSONObject: filters)
     else {
       completion(.failed, nil)
       return

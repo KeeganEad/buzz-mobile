@@ -13,12 +13,14 @@ The extension marks each generic notification in its `userInfo`, under `buzz_gen
 Every push now runs one pass, `BuzzGenericNotificationRepair`:
 
 1. It lists the delivered notifications and keeps the marked ones.
-2. It asks each community for its newest 10 messages per policy, as before. A community that a marked notification may be replaced from is also asked for up to 50 per policy from the time range those notifications cover.
-3. It claims the newest unshown message for the push itself, as before, and keeps that content ready to deliver.
-4. It pairs up to five marked notifications, oldest first, each with the oldest message that comes from a community it waits on (any community, for one that waits on none), was created between 75 minutes before and 1 minute after it arrived, and has not been shown or paired already. The 75 minutes are the hour a relay keeps trying to deliver a push plus the 15 minutes of timestamp drift it accepts.
+2. It sends each community the push's own query, for its newest 10 messages per policy, as before. A community that a marked notification may be replaced from is sent a second request at the same time, for up to 50 per policy from the time range those notifications cover.
+3. It claims the newest unshown message for the push itself, as before, from the answers to the push's own query alone, and keeps that content ready to deliver.
+4. It pairs up to five marked notifications, oldest first, each with the oldest message among the second request's answers that comes from a community it waits on (any community, for one that waits on none), was created between 75 minutes before and 1 minute after it arrived, and has not been shown or paired already. The 75 minutes are the hour a relay keeps trying to deliver a push plus the 15 minutes of timestamp drift it accepts.
 5. It adds each message as a new local notification named `buzz.message.<event id>`, oldest first, with no sound and the passive interruption level. The notification has the sender, text, conversation grouping, tap target and Reply action a first-time one has, and passes the same account, organization-session and age-restriction checks.
 6. It removes a generic notification only after the add of its replacement succeeds.
 7. It removes a marked notification that got no message once every community it waits on has answered or has been open in the app since the notification arrived. One that waits on none goes with the first pass that reaches a relay, unless an earlier pass paired it with a message, as below. A community is no longer waited on once no push can ask it: it has left the account snapshot, or it has no account, no stored key or no policy there. One whose key can't be read for now, as between a restart and the first unlock, is still waited on.
+
+The two requests are separate so that a push is resolved from the same query whether or not a generic notification is showing, and never shows as its own, with an alert, an older message that only the time range returned. For a repair, a community that was sent the second request has answered when that request did, and one that was sent none has answered when the push's own query did. The cost is a second signed request to a relay with each push, for as long as a marked notification may be replaced from its community.
 
 Pairings are recorded in the extension's cache, under its file lock, before anything is added, and a paired notification is never given a different message. Two pushes handled at once therefore agree, and the push's own claim skips a paired message. A pass that was cut short is finished by the next pass the message is offered to.
 
@@ -28,7 +30,7 @@ Pairings are kept in each community's store, and a store can't be read while its
 
 A store that is damaged, or was written by a later version, can't be read at all, and is replaced by an empty one that records when it was replaced. What the old store had shown and paired is lost, so a pass pairs no message from that community created at or before that time: any of them may be showing already. The push that found the store unreadable still shows its own message, and records it in the new store, so neither a later push nor a pass shows it again.
 
-A generic notification also stays as it is when no relay answered, when the cache can't be written, when its message has no text to show, when the account or organization session behind its message has changed, or when the add fails. The pass stops 2 seconds after the push's own content is ready, and running out of time delivers that content.
+A generic notification also stays as it is when no relay answered, when the cache can't be written, when its message has no text to show, when the account or organization session behind its message has changed, or when the add fails. The pass stops 2 seconds after the push's own content is ready, whether or not the second request has been answered by then, and running out of time delivers that content.
 
 A repair looks back further than a push does, so it has to tell a message that was shown from one that never was. The cache now keeps shown messages by count (256 per community) rather than for 15 minutes, records the newest message it has dropped, and offers a repair nothing at or before that.
 
@@ -71,7 +73,7 @@ The iOS repair on a later push relies on notification service extension behaviou
 The same test should measure two delays the pass adds to a push's own notification. Both are bounded:
 
 - **Every push waits for the delivered list before it asks any relay**, whether or not a generic notification is showing. The wait is however long the list takes, and 1 second when it never comes back.
-- **While a marked generic notification is showing, the push's own notification is held until the pass ends.** Its content is ready first, and is delivered when the repair finishes or 2 seconds later, whichever comes first.
+- **While a marked generic notification is showing, the push's own notification is held until the pass ends.** Its content is ready first, and is delivered when the repair finishes or 2 seconds later, whichever comes first. The repair can't start until the second request is answered, so that wait is part of the hold.
 
 `BuzzGenericRepairPlatform` holds one constant for each of these except the identifier, so a device test changes one line. If an extension can't list or add, setting `serviceExtensionRepairs` to false returns it to resolving each push as it did before, with neither delay, and iOS generic notifications are then repaired only by opening the app. The foreground hand-off runs in the app, which already lists and removes delivered notifications, and depends on none of this.
 

@@ -121,26 +121,85 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     }
   }
 
+  /// The app group's defaults. A pass reads the record of the app's visits from them
+  /// once, when both of its requests have been answered and just before it asks the
+  /// cache to pair anything, so a step can act at that moment.
+  private final class GroupDefaults: UserDefaults {
+    var whenVisitsAreRead: (() -> Void)?
+
+    override func dictionary(forKey defaultName: String) -> [String: Any]? {
+      if defaultName == BuzzForegroundSeenStore.defaultsKey { whenVisitsAreRead?() }
+      return super.dictionary(forKey: defaultName)
+    }
+  }
+
   /// Two relays that answer `/query` the way a relay does: each filter returns its
   /// newest `limit` messages between `since` and `until`, so a message that matches two
   /// filters comes back twice.
   private final class RelaysFake {
+    /// The two requests a pass sends a relay for messages: the push's own, for the
+    /// newest, and the repair's, for a bounded range of time.
+    enum Ask: Hashable {
+      case newest, timeRange
+    }
+
     private let lock = NSLock()
     private var messages: [String: [VerifiedNostrEvent]] = [:]
     private var unreachable: Set<String> = []
+    private var failing: [Ask: Set<String>] = [:]
     private var behind: Set<String> = []
-    private var windowed: Set<String> = []
+    private var asked: [String: [Ask]] = [:]
+    private var mixed = 0
+    private var slowWithTimeRange = false
+    private var keptBack: Set<String> = []
 
     /// Hosts that were asked for a bounded range of time as well as their newest.
     var hostsAskedForAWindow: Set<String> {
       lock.lock()
       defer { lock.unlock() }
-      return windowed
+      return Set(asked.filter { $0.value.contains(.timeRange) }.keys)
+    }
+
+    /// How many requests of one kind a host has been sent, answered or not.
+    func requests(_ ask: Ask, at host: String) -> Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return asked[host, default: []].filter { $0 == ask }.count
+    }
+
+    /// Requests that asked for the newest messages and for a range of time at once.
+    var requestsForBothAtOnce: Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return mixed
     }
 
     func setUnreachable(_ hosts: Set<String>) {
       lock.lock()
       unreachable = hosts
+      lock.unlock()
+    }
+
+    /// While set, a relay takes the repair's request and its answer does not arrive.
+    func setSlowWithTimeRange(_ slow: Bool) {
+      lock.lock()
+      slowWithTimeRange = slow
+      lock.unlock()
+    }
+
+    /// Whether the answer to `request` arrives. Each request is signed, so its
+    /// authorization names it.
+    func answerArrives(_ request: URLRequest) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return !keptBack.contains(request.value(forHTTPHeaderField: "Authorization") ?? "")
+    }
+
+    /// Hosts that fail one of a pass's two requests and answer the other, as when
+    /// one of them times out.
+    func setFailing(_ ask: Ask?, at hosts: Set<String> = []) {
+      lock.lock()
+      failing = ask.map { [$0: hosts] } ?? [:]
       lock.unlock()
     }
 
@@ -171,8 +230,20 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
         ?? []
       lock.lock()
       defer { lock.unlock() }
-      if filters.contains(where: { $0["until"] != nil }) { windowed.insert(host) }
-      guard !unreachable.contains(host) else {
+      // Only a request for messages is one of the two. The rest look up a sender or
+      // a channel.
+      var ask: Ask?
+      if filters.contains(where: { ($0["kinds"] as? [Int] ?? []).contains(9) }) {
+        let ranged = filters.filter { $0["until"] != nil }.count
+        let sent: Ask = ranged == 0 ? .newest : .timeRange
+        if ranged != 0, ranged != filters.count { mixed += 1 }
+        asked[host, default: []].append(sent)
+        ask = sent
+      }
+      if ask == .timeRange, slowWithTimeRange {
+        keptBack.insert(request.value(forHTTPHeaderField: "Authorization") ?? "")
+      }
+      guard !unreachable.contains(host), !(ask.flatMap { failing[$0] } ?? []).contains(host) else {
         return Fixtures.response(request, status: 500, data: Data())
       }
       var held = messages[host] ?? []
@@ -213,7 +284,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     var keyReads: [String: BuzzSigningKeyRead] = ["community-c": .missing]
     let snapshot = try JSONEncoder().encode(PushLeaseSnapshot(communities: communities))
     let suite = "generic-repair-\(UUID().uuidString)"
-    let groupDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    let groupDefaults = try XCTUnwrap(GroupDefaults(suiteName: suite))
     addTeardownBlock { groupDefaults.removePersistentDomain(forName: suite) }
     var clock = Int(Date().timeIntervalSince1970)
     // Every read of the account snapshot, and whether it was made on the main
@@ -237,14 +308,19 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     let center = NotificationCenterFake()
     let relays = RelaysFake()
     Relays.handler = relays.answer
+    Relays.finishLoading = relays.answerArrives
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [Relays.self]
 
-    /// Someone sends a message, ten seconds after the last.
-    func send(_ text: String, to host: String = "a.example") throws -> VerifiedNostrEvent {
+    /// Someone sends a message, ten seconds after the last. With `mine`, I send it
+    /// myself from another device, and no notification shows it.
+    func send(
+      _ text: String, to host: String = "a.example", mine: Bool = false
+    ) throws -> VerifiedNostrEvent {
       clock += 10
       let message = try Fixtures.signedEvent(
-        privateKey: Fixtures.profilePrivateKey, createdAt: clock, kind: 9,
+        privateKey: mine ? Fixtures.privateKey : Fixtures.profilePrivateKey, createdAt: clock,
+        kind: 9,
         tags: [["h", Fixtures.channelID]], content: text)
       relays.add(message, to: host)
       return message
@@ -254,9 +330,14 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     var runOutOfBudget: (() -> Void)?
     /// Set for a step in which another run of the extension takes the cache's lock as
     /// soon as the push's own content is ready, and keeps it until the step lets go.
+    /// The pass's time then runs out as it comes to ask the cache.
     var cacheLockIsTaken = false
     var heldCacheLock: Int32?
     var lastPass: BuzzGenericNotificationRepair?
+    /// Set for a step in which the pass's time runs out the moment its push's own
+    /// content is ready.
+    var timeRunsOutAtOnce = false
+    var lastSession: URLSession?
     /// The other run lets go of the cache's lock. The claim that waited for it
     /// returns, and whatever that leads the pass to do has been done.
     func releaseCacheLock() {
@@ -272,17 +353,24 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     func push(file: StaticString = #filePath, line: UInt = #line) -> String? {
       pushes += 1
       runOutOfBudget = nil
+      // The pass reads the visits once it has both relays' answers and is about to
+      // ask the cache. Ending its time there means the claim is made, and waits for
+      // the lock, whichever of the pass's two requests was answered first.
+      groupDefaults.whenVisitsAreRead = cacheLockIsTaken ? { runOutOfBudget?() } : nil
+      defer { groupDefaults.whenVisitsAreRead = nil }
       let receivedAt = Date(timeIntervalSince1970: TimeInterval(clock))
+      let session = URLSession(configuration: configuration)
+      lastSession = session
       let repair = environment.makeRepair(
-        resolver: environment.makeResolver(session: URLSession(configuration: configuration)),
+        resolver: environment.makeResolver(session: session),
         center: center,
         schedule: { delay, action in
           // Removal checks run at once. Of the two timeouts, only the budget ever
-          // fires, and only when a step says so: at a moment the step picks, or at
-          // once while the cache's lock is held. The claim can't return then, so the
-          // order of the two is not left to chance.
+          // fires, and only when a step says so, at a moment the step picks. So a
+          // pass has the answers to both of its requests before it repairs, in
+          // whichever order they arrive, unless a step keeps one back.
           if delay == BuzzGenericRepairPlatform.removalCheckInterval
-            || (heldCacheLock != nil && delay == BuzzGenericNotificationRepair.defaultBudget)
+            || (timeRunsOutAtOnce && delay == BuzzGenericNotificationRepair.defaultBudget)
           {
             action()
           } else if delay == BuzzGenericNotificationRepair.defaultBudget {
@@ -315,6 +403,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       if XCTWaiter().wait(for: [finished], timeout: 10) != .completed {
         XCTFail("the pass did not end", file: file, line: line)
         releaseCacheLock()
+        session.invalidateAndCancel()
       }
       repair.queue.async { unblocked.fulfill() }
       if XCTWaiter().wait(for: [unblocked], timeout: 10) != .completed {
@@ -781,6 +870,128 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Behind the lock")
     XCTAssertEqual(center.generics, [])
     XCTAssertEqual(center.addAttempts, total + 4)
+    XCTAssertEqual(Set(center.messages).count, center.messages.count, "no message shows twice")
+
+    // A's relay answers the push's own query at once and is slow with the repair's
+    // request, which is still unanswered when the pass's time runs out. The push is
+    // not kept waiting for it: its message is shown, and nothing is repaired.
+    relays.setUnreachable(["a.example"])
+    _ = try send("Behind a slow request")
+    XCTAssertNil(push())
+    let behindASlowRequest = center.generics
+    XCTAssertEqual(behindASlowRequest.count, 1)
+    relays.setUnreachable([])
+    relays.setSlowWithTimeRange(true)
+    timeRunsOutAtOnce = true
+    _ = try send("Not kept waiting")
+    XCTAssertEqual(push(), "Not kept waiting")
+    timeRunsOutAtOnce = false
+    XCTAssertEqual(center.generics, behindASlowRequest)
+    XCTAssertEqual(center.addAttempts, total + 4)
+    // That run of the extension is over, and its request with it. The next pass
+    // gets both answers and replaces the notification.
+    lastSession?.invalidateAndCancel()
+    relays.setSlowWithTimeRange(false)
+    _ = try send("Answered in time")
+    XCTAssertEqual(push(), "Answered in time")
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Behind a slow request")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 5)
+
+    // A's relay is out of reach for a message from someone else, whose push is left
+    // generic and waits on A. I then send ten messages in A from another device, so
+    // the newest ten there are all mine.
+    relays.setUnreachable(["a.example"])
+    _ = try send("Under ten of mine")
+    XCTAssertNil(push())
+    XCTAssertEqual(center.generics.count, 1)
+    for number in 1...10 { _ = try send("Mine \(number)", mine: true) }
+    // A's relay comes back and B's goes away for a message in B. A is sent two
+    // requests, B one. The push's own query finds nothing to show: B gives no answer
+    // and A's newest ten are mine. The older message in A comes back only to the
+    // repair's request, so it is not the push's own: the push stays generic and waits
+    // on B, and that message replaces the generic notification that stood for it,
+    // silently.
+    relays.setUnreachable(["b.example"])
+    _ = try send("In B meanwhile", to: "b.example")
+    var asked = (
+      newestA: relays.requests(.newest, at: "a.example"),
+      rangeA: relays.requests(.timeRange, at: "a.example"),
+      newestB: relays.requests(.newest, at: "b.example"),
+      rangeB: relays.requests(.timeRange, at: "b.example")
+    )
+    XCTAssertNil(push(), "a message only the repair's request returned is not the push's own")
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Under ten of mine")
+    XCTAssertEqual(center.addAttempts, total + 6)
+    let waitingOnB = center.generics
+    XCTAssertEqual(waitingOnB.count, 1)
+    XCTAssertEqual(waitingOnB.first.flatMap(center.marker)?.reason, .relayFailed)
+    XCTAssertEqual(waitingOnB.first.flatMap(center.marker)?.waitingOn, ["community-b"])
+    XCTAssertEqual(relays.requests(.newest, at: "a.example"), asked.newestA + 1)
+    XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), asked.rangeA + 1)
+    XCTAssertEqual(relays.requests(.newest, at: "b.example"), asked.newestB + 1)
+    XCTAssertEqual(
+      relays.requests(.timeRange, at: "b.example"), asked.rangeB,
+      "no generic notification may stand for a message in B")
+    // B's relay is back. A push with nothing newer shows B's message, and the
+    // generic notification that waited on B has nothing left to stand for.
+    relays.setUnreachable([])
+    XCTAssertEqual(push(), "In B meanwhile")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 6)
+
+    // One relay can answer one of a pass's two requests and fail the other. A
+    // generic notification waits on A.
+    relays.setUnreachable(["a.example"])
+    _ = try send("Between two requests")
+    XCTAssertNil(push())
+    let betweenRequests = center.generics
+    XCTAssertEqual(betweenRequests.count, 1)
+    relays.setUnreachable([])
+    // A answers the push's own query and fails the repair's request. The push shows
+    // its message. A has said nothing about the time the generic notification
+    // arrived, so it stays, where a relay that answered with nothing would remove it.
+    relays.setFailing(.timeRange, at: ["a.example"])
+    _ = try send("Own query answered")
+    XCTAssertEqual(push(), "Own query answered")
+    XCTAssertEqual(center.generics, betweenRequests, "A has not answered for that time")
+    XCTAssertEqual(center.addAttempts, total + 6)
+    // The other way round: A fails the push's own query and answers the repair's
+    // request. The push is left generic, and the earlier one gets its message.
+    relays.setFailing(.newest, at: ["a.example"])
+    _ = try send("Repair's request answered")
+    XCTAssertNil(push())
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Between two requests")
+    XCTAssertEqual(center.addAttempts, total + 7)
+    XCTAssertEqual(center.generics.count, 1)
+    XCTAssertFalse(center.generics.contains(betweenRequests[0]))
+    // With both answered, a push with nothing newer shows the message the last one
+    // missed, and the generic notification it left goes.
+    relays.setFailing(nil)
+    XCTAssertEqual(push(), "Repair's request answered")
+    XCTAssertEqual(center.generics, [])
+
+    // A generic notification waits on A, and A is then signed out, so no push can
+    // ask it. B is sent the push's own query alone, since the notification can't be
+    // replaced from B. B's answer is still a relay reached: the notification has
+    // nothing left to wait on and goes.
+    relays.setUnreachable(["a.example"])
+    _ = try send("Before signing out")
+    XCTAssertNil(push())
+    XCTAssertEqual(center.generics.count, 1)
+    relays.setUnreachable([])
+    keyReads["community-a"] = .missing
+    asked.rangeA = relays.requests(.timeRange, at: "a.example")
+    asked.rangeB = relays.requests(.timeRange, at: "b.example")
+    _ = try send("From B alone", to: "b.example")
+    XCTAssertEqual(push(), "From B alone")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), asked.rangeA)
+    XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), asked.rangeB)
+    XCTAssertEqual(center.addAttempts, total + 7)
+
+    XCTAssertEqual(
+      relays.requestsForBothAtOnce, 0, "the push's own query never asks for a range of time")
     XCTAssertEqual(Set(center.messages).count, center.messages.count, "no message shows twice")
   }
 

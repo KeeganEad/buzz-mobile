@@ -119,10 +119,25 @@ struct BuzzGenericRepairPlan: Equatable {
     }
   }
 
+  /// The communities that were asked and gave a pass no answer. `own` is what the
+  /// push's own query returned and `ranged` what the repair's request did.
+  ///
+  /// A community that was sent the repair's request has answered when that request
+  /// did: only it says what the community holds from the time a generic notification
+  /// arrived. A community that was sent none has answered when the push's own query
+  /// did. No generic notification may be replaced from it, but one may be waiting
+  /// for a pass to reach any relay at all.
+  static func failed(own: BuzzPushCandidates, ranged: BuzzPushCandidates) -> Set<String> {
+    let sentBoth = Set(ranged.eligibleCommunityIDs)
+    return Set(ranged.failedCommunityIDs).union(
+      own.failedCommunityIDs.filter { !sentBoth.contains($0) })
+  }
+
   /// Decides each of `placeholders` from what the pass learned.
   ///
   /// - `claim` is the cache's answer for the claimable ones.
-  /// - `answered` are the communities whose relay replied to this pass.
+  /// - `answered` are the communities whose relay replied to this pass, as
+  ///   ``failed(own:ranged:)`` counts it.
   /// - `unanswered` are those that did not and still may: a relay that failed, and a
   ///   community whose key could not be read for now.
   /// - `seen` says when the app was last open and connected to each community.
@@ -184,6 +199,12 @@ struct BuzzGenericRepairPlan: Equatable {
 ///
 /// The service extension runs a pass with every push, which also resolves the push's
 /// own message. A caller with no push of its own runs the same pass without one.
+///
+/// A pass reads each relay twice, in two requests sent together. The push's own
+/// query asks for the newest messages and nothing else, and the push's message is
+/// claimed from its answer alone. The repair's request asks for the time generic
+/// notifications arrived, goes only to the communities one may stand for a message
+/// in, and its answer is used only to replace them.
 public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   /// What a pass changed in Notification Center.
   public struct Report: Equatable, Sendable {
@@ -256,11 +277,12 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
 
   /// Runs the pass. With `ownPush`, the newest message not yet shown is claimed for
   /// the caller's push first and reported through it as soon as it is ready, before
-  /// any repair; pass nil when there is no push to resolve.
+  /// any repair and whether or not the repair's request has been answered; pass nil
+  /// when there is no push to resolve.
   ///
   /// `completion` runs once: when the repair is done and its removals have taken
-  /// effect, or when the budget runs out, whether or not the cache has answered by
-  /// then. Both closures run on a private queue.
+  /// effect, or when the budget runs out, whether or not the repair's request or the
+  /// cache has answered by then. Both closures run on a private queue.
   public func run(
     ownPush: ((BuzzPushResolveOutcome) -> Void)?,
     completion: @escaping (Report) -> Void
@@ -273,19 +295,41 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
           finish()
           return
         }
-        resolver.fetchCandidates(covering: placeholders) { [self] fetched in
-          guard let ownPush else {
+        let eligible = resolver.eligibleCommunities()
+        // Both set on `queue`. The repair starts once both are, in whichever order.
+        var own: BuzzPushCandidates?
+        var ranged: BuzzPushCandidates?
+        let repairOnceBothAnswered = { [self] in
+          guard let own, let ranged else { return }
+          repair(placeholders, delivered: delivered, own: own, ranged: ranged)
+        }
+        resolver.fetchRepairCandidates(covering: placeholders, from: eligible) { [self] fetched in
+          queue.async {
+            ranged = fetched
+            repairOnceBothAnswered()
+          }
+        }
+        resolver.fetchCandidates(from: eligible) { [self] fetched in
+          let ownContentReady: (BuzzPushResolveOutcome?) -> Void = { [self] outcome in
             queue.async { [self] in
-              repair(placeholders, delivered: delivered, fetched: fetched)
+              if let outcome { ownPush?(outcome) }
+              guard cache != nil, !placeholders.isEmpty, isActive else {
+                finish()
+                return
+              }
+              // The budget runs from here and ends the pass on `queue`, whatever the
+              // pass is still waiting for: the repair's request, which has its own,
+              // longer timeout, or the cache's lock.
+              schedule(budget) { [self] in queue.async { [self] in finish() } }
+              own = fetched
+              repairOnceBothAnswered()
             }
+          }
+          guard ownPush != nil else {
+            ownContentReady(nil)
             return
           }
-          resolver.claimNewest(from: fetched) { [self] outcome in
-            queue.async { [self] in
-              ownPush(outcome)
-              repair(placeholders, delivered: delivered, fetched: fetched)
-            }
-          }
+          resolver.claimNewest(from: fetched, completion: ownContentReady)
         }
       }
     }
@@ -331,32 +375,35 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   }
 
   /// Asks the cache which message each generic notification gets, then hands its
-  /// answer to `apply`.
+  /// answer to `apply`. `own` is what the push's own query returned, which says here
+  /// only which communities answered, and `ranged` what the repair's request did,
+  /// which is where every replacement comes from.
   ///
-  /// The budget starts here and ends the pass on `queue`. The claim waits for the
-  /// cache's lock on `claimQueue`, so a lock held past the budget does not hold the
-  /// pass, or the push's content, with it.
+  /// The budget is already running and ends the pass on `queue`. The claim waits for
+  /// the cache's lock on `claimQueue`, so a lock held past the budget does not hold
+  /// the pass, or the push's content, with it.
   private func repair(
     _ placeholders: [BuzzNotificationRepairPlaceholder],
     delivered: [BuzzDeliveredNotification],
-    fetched: BuzzPushCandidates
+    own: BuzzPushCandidates,
+    ranged: BuzzPushCandidates
   ) {
-    guard let cache, !placeholders.isEmpty, isActive else {
+    guard let cache, isActive else {
       finish()
       return
     }
-    schedule(budget) { [self] in queue.async { [self] in finish() } }
-    let answered = Set(fetched.eligibleCommunityIDs).subtracting(fetched.failedCommunityIDs)
-    let configured = Set(fetched.configuredCommunityIDs)
+    let failed = BuzzGenericRepairPlan.failed(own: own, ranged: ranged)
+    let answered = Set(own.eligibleCommunityIDs).subtracting(failed)
+    let configured = Set(own.configuredCommunityIDs)
     // The rest of the snapshot has no account, stored key or policy. No pass can ask
     // those, so nothing waits on them.
-    let unanswered = Set(fetched.failedCommunityIDs).union(fetched.deferredCommunityIDs)
+    let unanswered = failed.union(own.deferredCommunityIDs)
     let seen = foregroundSeen()
     let claimable = BuzzGenericRepairPlan.claimable(
       placeholders, answered: answered, configured: configured, seen: seen)
     // A message that was there to read when the app was last open and connected is
     // left to the app: it is not what a generic notification still stands for.
-    let candidates = fetched.newestFirst.filter {
+    let candidates = ranged.newestFirst.filter {
       !seen.hasSeen(messageCreatedAt: $0.event.createdAt, in: $0.community.id)
     }.compactMap { candidate in
       BuzzNotificationCacheScope(community: candidate.community).map {
@@ -391,10 +438,10 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
         claim = try cache.claimRepairs(
           for: claimable,
           from: candidates.map { (event: $0.candidate.event, scope: $0.scope) },
-          scopes: fetched.communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+          scopes: own.communities.compactMap(BuzzNotificationCacheScope.init(community:)),
           // A community whose key can't be read can't have its store read either,
           // so what it has paired is unknown.
-          unavailable: Set(fetched.deferredCommunityIDs),
+          unavailable: Set(own.deferredCommunityIDs),
           limit: Self.maximumReplacements + showable.filter { !$0 }.count)
       } catch {
         // The generic notifications stay; the next pass tries again.
