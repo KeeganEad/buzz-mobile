@@ -52,6 +52,18 @@ class _FakeVoiceNotePlayer extends VoiceNotePlayerController {
   }
 }
 
+final _pinnedChannel = Channel(
+  id: 'channel-1',
+  name: 'general',
+  channelType: 'stream',
+  visibility: 'open',
+  description: '',
+  createdBy: 'abc',
+  createdAt: DateTime(2025),
+  memberCount: 2,
+  isMember: true,
+);
+
 void voiceNotePreviewTests() {
   testWidgets(
     'retapping a pin preserves a thread voice note through keyboard dismissal and recording',
@@ -61,35 +73,43 @@ void voiceNotePreviewTests() {
       addTearDown(tester.view.reset);
       final pane = ConversationPaneController();
       addTearDown(pane.dispose);
+      Widget? threadReply;
+      // The chat is selected, so the pin returns to it as in production.
+      pane.open(
+        'channel-1',
+        (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => threadReply!)),
+            child: const Text('Open thread'),
+          ),
+        ),
+      );
       await tester.pumpWidget(
         _buildComposeBar(
           threadHeadId: 'thread',
           uploadService: _TrayPickerService(),
           voiceNoteRecorderFactory: _FakeVoiceNoteRecorder.new,
           onSend: (_, _, {mediaTags = const []}) async {},
-          wrapPage: (reply) => AdaptiveConversationPane(
-            controller: pane,
-            list: Builder(
-              builder: (context) => TextButton(
-                onPressed: () => openPinnedConversation(
-                  context,
-                  'channel-1',
-                  (context) => Scaffold(
-                    body: TextButton(
-                      onPressed: () => Navigator.of(
-                        context,
-                      ).push(MaterialPageRoute<void>(builder: (_) => reply)),
-                      child: const Text('Open thread'),
-                    ),
+          wrapPage: (reply) {
+            threadReply = reply;
+            return AdaptiveConversationPane(
+              controller: pane,
+              list: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(channel: _pinnedChannel),
+                    returnToChat: true,
                   ),
+                  child: const Text('Pin'),
                 ),
-                child: const Text('Pin'),
               ),
-            ),
-          ),
+            );
+          },
         ),
       );
-      await tester.tap(find.text('Pin'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Open thread'));
       await tester.pumpAndSettle();

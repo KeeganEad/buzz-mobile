@@ -273,6 +273,73 @@ void main() {
     );
   }
 
+  group('half-collapsed large title', () {
+    Widget page({required int rows}) => ProviderScope(
+      child: MaterialApp(
+        theme: AppTheme.light(),
+        home: FrostedScaffold(
+          appBar: const FrostedAppBar(
+            title: Text('Title'),
+            nativeLargeTitle: true,
+          ),
+          body: ListView.builder(
+            key: const ValueKey('page-scroll-view'),
+            physics: const BouncingScrollPhysics(),
+            itemCount: rows,
+            itemBuilder: (_, index) =>
+                SizedBox(height: 10, child: Text('Row $index')),
+          ),
+        ),
+      ),
+    );
+
+    ScrollPosition position(WidgetTester tester) => tester
+        .state<ScrollableState>(
+          find.descendant(
+            of: find.byKey(const ValueKey('page-scroll-view')),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position;
+
+    testWidgets('settles fully collapsed on a long list', (tester) async {
+      await tester.pumpWidget(page(rows: 200));
+      await tester.pumpAndSettle();
+      final range = IosNavigationMetrics.of(
+        tester.element(find.byType(FrostedScaffold)),
+      ).largeTitleHeight;
+      await tester.dragFrom(
+        tester.getCenter(find.byKey(const ValueKey('page-scroll-view'))),
+        Offset(0, -range * 0.75),
+        touchSlopY: 0,
+      );
+      expect(position(tester).pixels, greaterThan(range / 2));
+      await tester.pumpAndSettle();
+      expect(position(tester).pixels, moreOrLessEquals(range));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    testWidgets('leaves a list shorter than the collapse range at its end', (
+      tester,
+    ) async {
+      final viewport =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio;
+      // About 40pt of overflow: past half the default 52pt range, short of it.
+      await tester.pumpWidget(page(rows: (viewport + 40) ~/ 10));
+      await tester.pumpAndSettle();
+      final range = IosNavigationMetrics.of(
+        tester.element(find.byType(FrostedScaffold)),
+      ).largeTitleHeight;
+      final end = position(tester).maxScrollExtent;
+      expect(end, inExclusiveRange(range / 2, range));
+      await tester.dragFrom(
+        tester.getCenter(find.byKey(const ValueKey('page-scroll-view'))),
+        const Offset(0, -200),
+      );
+      await tester.pumpAndSettle();
+      expect(position(tester).pixels, moreOrLessEquals(end));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  });
+
   testWidgets('page frost follows scrolling without a dividing line', (
     tester,
   ) async {

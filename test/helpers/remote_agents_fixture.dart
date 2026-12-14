@@ -18,7 +18,8 @@ const fakeSubject = 'remote-owner';
 
 /// Fakes only the Builderlab network boundary.
 class FakeRegistry extends BuilderlabAccountClient {
-  FakeRegistry({this.bound, bool signedIn = true}) : _signedIn = signedIn {
+  FakeRegistry({this.bound, bool signedIn = true, super.accountOrigin})
+    : _signedIn = signedIn {
     _changes.value = signedIn ? fakeSubject : null;
   }
   String? bound;
@@ -56,6 +57,7 @@ class FakeRegistry extends BuilderlabAccountClient {
   ];
   Map<String, dynamic>? recommendedSelection;
   Completer<void>? catalogGate;
+  Completer<void>? registerGate;
   bool failCatalog = false;
   bool failListing = false;
   bool rejectRegistration = false;
@@ -108,6 +110,7 @@ class FakeRegistry extends BuilderlabAccountClient {
         if (failListing) throw StateError('Registry unavailable.');
         return {'status': 1, 'agents': listed};
       case '/v3/beekeeper/register-agent':
+        await registerGate?.future;
         if (refuseRegistration) throw AccountFailure.rejected;
         if (rejectRegistration) {
           return {'status': 'REGISTER_AGENT_STATUS_NAME_TAKEN'};

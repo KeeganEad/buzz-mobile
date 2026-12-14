@@ -826,6 +826,60 @@ void main() {
     expect(find.text('Start'), findsOneWidget);
   });
 
+  testWidgets('a link opens over a thread that took over its chat', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    open('$_messageLink&id=$_replyId&thread=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+    final timeline = find.byKey(const ValueKey('channel-message-list'));
+    expect(timeline, findsNothing);
+
+    // Only the thread is on screen, so a later message in the chat gets its
+    // own page rather than being handed to a timeline that is not mounted.
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(timeline, findsOneWidget);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+  });
+
+  testWidgets('a link to a buried chat opens over unsaved work', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    final channelPage = tester.element(find.byType(ChannelDetailPage));
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const PopScope(
+            canPop: false,
+            child: Scaffold(body: Text('Unsaved edit')),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved edit'), findsNothing);
+    expect(find.byType(ChannelDetailPage), findsOneWidget);
+    expect(
+      tester.element(find.byType(ChannelDetailPage)),
+      isNot(same(channelPage)),
+    );
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved edit'), findsOneWidget);
+  });
+
   testWidgets('a live post keeps a message link waiting on history', (
     tester,
   ) async {

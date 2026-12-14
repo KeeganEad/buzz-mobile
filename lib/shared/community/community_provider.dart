@@ -16,6 +16,7 @@ import '../auth/auth_provider.dart';
 import '../channels/channel_list_snapshot.dart';
 import '../channels/saved_message_store.dart';
 import '../diagnostics/diagnostic_reporter.dart';
+import '../home/home_feed_snapshot_storage.dart';
 import '../profile/profile_snapshot.dart';
 import '../outbox/text_outbox_store.dart';
 import '../push/dev_push_lease.dart';
@@ -560,6 +561,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
   Future<void> _removeChannelListSnapshot(Community community) async {
     final snapshots = ref.read(channelListSnapshotStorageProvider);
     final profiles = ref.read(profileSnapshotStorageProvider);
+    final home = ref.read(homeFeedSnapshotStorageProvider);
     final pubkey = _channelSnapshotPubkey(community);
     if (pubkey == null) return;
     try {
@@ -568,6 +570,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       await Future.wait([
         ?snapshots?.remove(pubkey, community.relayUrl),
         ?profiles?.remove(pubkey, community.relayUrl),
+        ?home?.remove(pubkey, community.relayUrl),
         ref.read(savedMessageStoreProvider).removeScope((
           communityId: community.id,
           pubkey: pubkey,
@@ -588,6 +591,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
   ) async {
     final snapshots = ref.read(channelListSnapshotStorageProvider);
     final profiles = ref.read(profileSnapshotStorageProvider);
+    final home = ref.read(homeFeedSnapshotStorageProvider);
     final scopes = [
       for (final community in communities)
         if (_channelSnapshotPubkey(community) case final pubkey?)
@@ -601,6 +605,10 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       ?profiles?.removeOrphans({
         for (final scope in scopes)
           ProfileSnapshotStorage.key(scope.pubkey, scope.relay),
+      }),
+      ?home?.removeOrphans({
+        for (final scope in scopes)
+          HomeFeedSnapshotStorage.key(scope.pubkey, scope.relay),
       }),
       ref.read(savedMessageStoreProvider).removeOrphans({
         for (final community in communities)

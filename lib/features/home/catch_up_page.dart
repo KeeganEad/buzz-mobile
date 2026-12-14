@@ -56,7 +56,7 @@ import '../../shared/widgets/progressive_animated_avatar.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'catch_up_feed.dart';
@@ -151,6 +151,10 @@ class CatchUpPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    useHomeFeedSnapshotWriter(
+      ref,
+      visible: visible && TickerMode.valuesOf(context).enabled,
+    );
     final viewer = ref.watch(myPubkeyProvider);
     final viewerName = ref.watch(
       userCacheProvider.select((profiles) => profiles[viewer]?.displayName),
@@ -166,17 +170,23 @@ class CatchUpPage extends HookConsumerWidget {
         : 'Hey, ${name.split(RegExp(r'\s+')).first}';
     // While hidden, hold what Home last showed instead of rebuilding for
     // each post that arrives, and catch up when it shows again.
-    final (digest, total, ready, incomplete) = _useWhileVisible(ref, visible, (
-      get,
-    ) {
-      final ready = get(catchUpCountReadyProvider);
-      return (
-        get(_feedLayoutProvider).rows,
-        get(catchUpCountProvider),
-        ready,
-        !ready && get(catchUpIncompleteProvider),
-      );
-    });
+    final (digest, total, ready, incomplete, cached) = _useWhileVisible(
+      ref,
+      visible,
+      (get) {
+        final ready = get(catchUpCountReadyProvider);
+        final cached = get(
+          homeCachedFeedProvider.select((entries) => entries != null),
+        );
+        return (
+          get(_feedLayoutProvider).rows,
+          get(catchUpCountProvider),
+          ready,
+          !ready && !cached && get(catchUpIncompleteProvider),
+          cached,
+        );
+      },
+    );
     // Hold the feed for the first load only. After that, a reconnect or
     // refresh keeps showing what Home already has.
     final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
@@ -186,6 +196,7 @@ class CatchUpPage extends HookConsumerWidget {
         viewer != null &&
         !ready &&
         !incomplete &&
+        !cached &&
         (settledScope.value != scope || digest.isEmpty);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final reveal = useAnimationController(
@@ -194,7 +205,7 @@ class CatchUpPage extends HookConsumerWidget {
     );
     final showLoadingHeader = useState(feedPending);
     useEffect(() {
-      if (feedPending || reducedMotion) {
+      if (feedPending || reducedMotion || cached) {
         showLoadingHeader.value = feedPending;
         reveal.value = feedPending ? 0 : 1;
         return null;
@@ -207,7 +218,7 @@ class CatchUpPage extends HookConsumerWidget {
         reveal.forward();
       });
       return () => active = false;
-    }, [feedPending, reducedMotion]);
+    }, [feedPending, reducedMotion, cached]);
     final cardsInteractive = useListenableSelector(
       reveal,
       () => reveal.value == 1,
@@ -215,22 +226,26 @@ class CatchUpPage extends HookConsumerWidget {
     final phraseIndex = useState(0);
     final hasShownLoader = useRef(false);
     if (feedPending && visible) hasShownLoader.value = true;
-    final sessionStatus = ref.watch(
-      relaySessionProvider.select((s) => s.status),
+    final (sessionStatus, retrying) = ref.watch(
+      relaySessionProvider.select((s) => (s.status, s.reconnectAttempt > 0)),
     );
     final offline =
         sessionStatus == SessionStatus.disconnected ||
         sessionStatus == SessionStatus.reconnecting;
+    final waiting = cached ? sessionStatus != SessionStatus.connected : offline;
     final waitingForConnection = useState(false);
     useEffect(() {
       waitingForConnection.value = false;
-      if (!offline || !visible) return null;
+      if (!waiting || !visible) return null;
       final timer = Timer(
         const Duration(seconds: 3),
         () => waitingForConnection.value = true,
       );
       return timer.cancel;
-    }, [offline, visible]);
+    }, [waiting, visible]);
+    // A retry may transition through connecting again before it succeeds.
+    final showStaleNotice =
+        cached && waiting && (retrying || waitingForConnection.value);
     useEffect(() {
       if (!feedPending || !visible || waitingForConnection.value) return null;
       final timer = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -532,7 +547,7 @@ class CatchUpPage extends HookConsumerWidget {
                   child: _ScrollFade(
                     offset: ordered.isEmpty ? 0 : constraints.scrollOffset,
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Semantics(
                           header: true,
@@ -581,6 +596,16 @@ class CatchUpPage extends HookConsumerWidget {
                                   ),
                           ),
                         ),
+                        if (showStaleNotice) ...[
+                          const SizedBox(height: Grid.xs),
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              'Showing saved updates. They may be out of date.',
+                              style: _catchUpEmptyBody(context),
+                            ),
+                          ),
+                        ],
                         if (!caughtUp) const SizedBox(height: Grid.md),
                         if (!showLoadingHeader.value)
                           for (final section in sections.entries)
@@ -797,6 +822,7 @@ class CatchUpPage extends HookConsumerWidget {
           : Theme(data: utilitySurfaceThemeData(theme), child: feed);
       return _HomeVisibility(
         visible: visible,
+        cached: cached,
         child: ColoredBox(
           color: colors.background,
           child: CenteredConversationColumn(
@@ -810,7 +836,11 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       );
     }
-    return _HomeVisibility(visible: visible, child: summaryScaffold(feed));
+    return _HomeVisibility(
+      visible: visible,
+      cached: cached,
+      child: summaryScaffold(feed),
+    );
   }
 }
 
@@ -831,14 +861,38 @@ T _useWhileVisible<T>(
   return held.value!.$1;
 }
 
-class _HomeVisibility extends InheritedWidget {
-  const _HomeVisibility({required this.visible, required super.child});
+enum _HomeAspect { visibility, cache }
+
+class _HomeVisibility extends InheritedModel<_HomeAspect> {
+  const _HomeVisibility({
+    required this.visible,
+    this.cached = false,
+    required super.child,
+  });
   final bool visible;
+  final bool cached;
   static bool of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_HomeVisibility>()!.visible;
+      InheritedModel.inheritFrom<_HomeVisibility>(
+        context,
+        aspect: _HomeAspect.visibility,
+      )!.visible;
+  static bool cachedOf(BuildContext context) =>
+      InheritedModel.inheritFrom<_HomeVisibility>(
+        context,
+        aspect: _HomeAspect.cache,
+      )!.cached;
   @override
   bool updateShouldNotify(_HomeVisibility oldWidget) =>
-      oldWidget.visible != visible;
+      oldWidget.visible != visible || oldWidget.cached != cached;
+
+  @override
+  bool updateShouldNotifyDependent(
+    _HomeVisibility oldWidget,
+    Set<_HomeAspect> aspects,
+  ) =>
+      (aspects.contains(_HomeAspect.visibility) &&
+          oldWidget.visible != visible) ||
+      (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached);
 }
 
 /// Only this leaf watches visibility. Preserve the rendered child when

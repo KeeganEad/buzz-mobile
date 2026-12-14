@@ -9,6 +9,7 @@ import 'package:duo_kit/duo_kit.dart';
 
 import '../diagnostics/diagnostic_navigation_observer.dart';
 import 'duo_toolbar.dart';
+import 'feedback_snackbar.dart';
 import 'app_route_observer.dart';
 import 'bottom_up_page_route.dart';
 import 'covered_route_keyboard_insets.dart';
@@ -133,6 +134,29 @@ bool _popToFirst(NavigatorState? navigator) {
   return cleared;
 }
 
+/// Whether closing [route] would lose work, such as staged attachments, an
+/// upload or a voice note being recorded, or the page refuses to close.
+bool routeHoldsWork(Route<dynamic> route) =>
+    (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
+    route.popDisposition == RoutePopDisposition.doNotPop;
+
+/// Said when covering a conversation would end the voice note being recorded.
+const voiceNoteHeldNotice = 'Finish or discard your voice note first';
+
+/// Whether a page may be pushed over [navigator]'s pages, which hides them.
+/// Covering ends a voice note being recorded, so it is refused with a notice
+/// the way the pane gate refuses it. Staged attachments survive being
+/// covered, so they don't count. [navigator] defaults to the one above
+/// [context].
+bool mayCoverConversation(BuildContext context, {NavigatorState? navigator}) {
+  if (!_losesWorkWhenHidden(navigator ?? Navigator.of(context))) return true;
+  ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+    const SnackBar(content: Text(voiceNoteHeldNotice)),
+    kind: ToastKind.error,
+  );
+  return false;
+}
+
 bool _holdsWork(NavigatorState navigator, {bool inSheet = false}) =>
     _pinPopGuards.entries.any(
       (entry) =>
@@ -211,10 +235,12 @@ class ConversationPaneController extends ChangeNotifier {
   WidgetBuilder? detailBuilder;
   bool animateSelection = true;
   int _request = 0;
-  // Deep-link requests may target the same item after its nested route popped.
-  // A fresh page identity reruns initialization without clearing the selection
-  // when Navigator removes the previous page.
-  LocalKey get selectionKey => ValueKey((selectedId, _request));
+  // Every open is a fresh page identity, so a deep-link request may target the
+  // same item after its nested route popped and rerun initialization without
+  // clearing the selection when Navigator removes the previous page. Renaming
+  // the selection keeps it, and so keeps its page.
+  LocalKey _selectionKey = const ValueKey(0);
+  LocalKey get selectionKey => _selectionKey;
 
   // Kept by the one pane hosting this controller.
   GlobalKey<NavigatorState>? _navigator;
@@ -254,6 +280,10 @@ class ConversationPaneController extends ChangeNotifier {
   /// over it first, then the conversation itself, honoring page vetoes.
   void maybePopConversation() => unawaited(_detail?.maybePop());
 
+  /// The navigator showing the selection and the pages over it, while a pane
+  /// hosts it and its conversation is in use.
+  NavigatorState? get detailNavigator => _detail;
+
   void open(
     String id,
     WidgetBuilder builder, {
@@ -262,11 +292,29 @@ class ConversationPaneController extends ChangeNotifier {
   }) {
     if (onOpen?.call(id, reopen) == false) return;
     if (id == selectedId && !reopen) return;
-    if (reopen) _request++;
+    // Keyed by controller too: two panes' first opens of a chat must differ.
+    _selectionKey = ValueKey((this, id, ++_request));
     selectedId = id;
     lastOpenedId = id;
     detailBuilder = builder;
     animateSelection = animate;
+    notifyListeners();
+  }
+
+  /// Reveals the selected conversation for an explicit open that keeps it.
+  /// False when the pane refuses, as [onOpen] may.
+  bool reveal() {
+    final id = selectedId;
+    return id == null || onOpen?.call(id, false) != false;
+  }
+
+  /// Names the selection [id] without replacing its page, for an open that
+  /// lands on the page already showing it, so the list highlights the row
+  /// that was tapped.
+  void reselect(String id) {
+    if (selectedId == null || selectedId == id) return;
+    selectedId = id;
+    lastOpenedId = id;
     notifyListeners();
   }
 
@@ -305,6 +353,11 @@ class ConversationPaneScope
         settings is Page &&
         settings.key == controller!.selectionKey;
   }
+
+  /// Whether a header on this page offers Back. The selected page of a split
+  /// view is the pane's content, so Back there would only empty it.
+  static bool showsBackOf(BuildContext context) =>
+      !isBaseRouteOf(context) || !_isWide(context);
 
   /// Keeps the native header surface alive across immediate sidebar selections.
   /// Conversation state still belongs to its separately keyed route.
@@ -541,6 +594,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                             child: DuoToolbarScope(
                               showsAdjacentConversation:
                                   wide && detailActive && selected != null,
+                              besideConversation: wide && !expandList,
                               strip: strip,
                               contentInsets: EdgeInsets.only(
                                 left: leftInset,
@@ -974,8 +1028,7 @@ void openPinnedConversation(
           route.settings is Page ||
           route.isFirst ||
           route is! PageRoute ||
-          (_pinPopGuards[route]?.any((guard) => guard()) ?? false) ||
-          route.popDisposition == RoutePopDisposition.doNotPop,
+          routeHoldsWork(route),
     );
     return;
   }

@@ -59,6 +59,7 @@ Future<void> showUserProfileSheet(
     ),
   );
   if (channel == null || !context.mounted) return;
+  if (!mayCoverConversation(context)) return;
   await Navigator.of(context).push(
     ConversationPageRoute<void>(
       builder: (_) => ChannelDetailPage(

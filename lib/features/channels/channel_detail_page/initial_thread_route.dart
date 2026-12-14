@@ -1,5 +1,18 @@
 part of '../channel_detail_page.dart';
 
+/// Controls how a hydrated initial thread is presented.
+enum InitialThreadRouteBehavior {
+  /// Keep the channel route beneath the thread, so Back lands on the channel.
+  /// For a reader who can't reply: the channel keeps its Join control.
+  push,
+
+  /// Show the thread as this page's own content. The channel is not left in
+  /// the stack, so one Back returns to wherever the page was opened from. A
+  /// thread that loads once the page holds work, such as staged attachments
+  /// or a recording, is dropped rather than take the page over.
+  inPlace,
+}
+
 extension on _MessageList {
   void _useInitialThreadRoute(BuildContext context, WidgetRef ref) {
     final opened = useRef(false);
@@ -46,8 +59,13 @@ extension on _MessageList {
         editAuthority.relayKey,
       ],
     );
+    final showInPlace = showThreadInPlace;
+    final inPlace =
+        showInPlace != null &&
+        initialThreadRouteBehavior == InitialThreadRouteBehavior.inPlace;
     // A head that loads while another screen covers the chat waits until
-    // the chat is shown again, so it never replaces the covering screen.
+    // the chat is shown again, so the thread never appears under, or over,
+    // the covering screen.
     final shown =
         (ModalRoute.isCurrentOf(context) ?? true) &&
         ConversationPaneScope.isActiveOf(context);
@@ -72,6 +90,12 @@ extension on _MessageList {
           if (current.isLoading || !identical(current.value, saved)) return;
         }
         opened.value = true;
+        pendingTarget?.placed = true;
+        // A thread that takes over the page would drop what its composer
+        // holds, and one that arrives late shouldn't pull the reader out of
+        // work they have started here: it is dropped, for good.
+        final route = ModalRoute.of(context);
+        if (inPlace && route != null && routeHoldsWork(route)) return;
         final thread = ThreadDetailPage(
           threadHead: head,
           headFromSavedPage: channelHead == null,
@@ -83,24 +107,10 @@ extension on _MessageList {
           initialMessageId: initialMessageId,
           focusComposer: focusComposer,
         );
-        final replace =
-            initialThreadRouteBehavior ==
-            InitialThreadRouteBehavior.replaceCurrentRoute;
-        // A centered conversation's first page is replaced with its whole
-        // route, so Back from the thread still returns to Home.
-        final column = replace
-            ? CenteredConversationRoute.ofFirstPage(context)
-            : null;
-        final route = column != null
-            ? CenteredConversationRoute(builder: (_) => thread)
-            : ConversationPageRoute<void>(builder: (_) => thread);
-        final navigator = column?.navigator ?? Navigator.of(context);
-        switch (initialThreadRouteBehavior) {
-          case InitialThreadRouteBehavior.push:
-            navigator.push(route);
-            pendingTarget?.placed = true;
-          case InitialThreadRouteBehavior.replaceCurrentRoute:
-            navigator.pushReplacement(route);
+        if (inPlace) {
+          showInPlace(thread);
+        } else {
+          pushThreadPage(context, thread);
         }
       });
       return () => cancelled = true;

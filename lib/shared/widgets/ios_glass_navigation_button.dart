@@ -36,6 +36,7 @@ enum IosGlassNavigationIcon {
   trash,
   bell,
   search,
+  filter,
 }
 
 const iosGlassNavigationButtonWidth = 48.0;
@@ -357,6 +358,7 @@ class IosGlassNavigationButton extends HookWidget {
                           IosGlassNavigationIcon.more => BuzzIcons.ellipsis,
                           IosGlassNavigationIcon.bell => BuzzIcons.bell,
                           IosGlassNavigationIcon.search => BuzzIcons.search300,
+                          IosGlassNavigationIcon.filter => BuzzIcons.filter2,
                           IosGlassNavigationIcon.trash => BuzzIcons.trash2,
                           IosGlassNavigationIcon.reply =>
                             BuzzIcons.cornerUpLeft,

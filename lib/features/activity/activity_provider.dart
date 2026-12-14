@@ -7,6 +7,7 @@ import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
+import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
@@ -165,6 +166,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // Hiding never drops membership, so `#h` authorization holds. The hidden
       // set is batched under the same cap and owned by this generation, so an
       // over-limit hidden set no longer silently disables resurfacing.
+      // Muted hidden DMs stay subscribed: a relay that sends no visibility
+      // snapshot for a new message resurfaces them only from here, and the
+      // handler acts on a muted one only for an event the unread rule admits.
       final hiddenDmIds = ref
           .read(channelsProvider.notifier)
           .hiddenDmIds
@@ -282,6 +286,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (generation != _subscriptionGeneration) return;
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null || !isIncomingChannelMessageFromOther(event, myPk)) return;
+    final channelId = event.channelId;
+    // Only a mute quiets a hidden DM: any message in an unmuted one
+    // resurfaces it, as on main. Hidden DMs are off the channel list, so the
+    // rule is told this one is a DM.
+    if (channelId != null &&
+        mutedChannelIdsOf(ref.read(channelMutesProvider)).contains(channelId) &&
+        !ref
+            .read(channelsProvider.notifier)
+            .admitsUnread(event, channelId, isDm: true)) {
+      return;
+    }
     _scheduleLiveRefresh(generation);
     if (!ref.read(channelsProvider.notifier).hasLoaded) {
       unawaited(
@@ -440,6 +455,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _unsubscribeHiddenDms.clear();
   }
 
+  /// Stable identity for the muted set.
+  static String _mutedKey(ChannelMutesState mutes) =>
+      (mutedChannelIdsOf(mutes).toList()..sort()).join(',');
+
   /// Stable identity for the joined DM channel set: null while channels are
   /// loading, otherwise the sorted member-DM ids. Keeps unrelated channel
   /// updates from refetching the feed.
@@ -469,6 +488,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // DM channels come from the channel list; while it is still loading the
     // DM source is skipped, and build() rebuilds when it resolves (see the
     // channelsProvider watch above).
+    // Muted DMs are read too, so a mute or unmute costs no request; their
+    // ordinary traffic is quieted where it is read (see [inboxItemsProvider]).
     final dmChannelIds = [
       for (final channel
           in ref.read(channelsProvider).asData?.value ?? const <Channel>[])
@@ -789,12 +810,40 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
 final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   final feed = ref.watch(activityProvider).value;
   final channelsNotifier = ref.read(channelsProvider.notifier);
+  // A mute applies to DM traffic the feed already read, as the channel list
+  // applies it to what it received; follows count only while it's muted, and
+  // a follow change rebuilds this through the channel list. Mentions still
+  // count.
+  ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
+  final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
+  bool quieted(FeedItem item) {
+    final channelId = item.channelId;
+    if (item.category != 'activity' || channelId == null) return false;
+    // Plain activity is DM traffic, and an unmuted DM is never filtered.
+    if (!muted.contains(channelId)) return false;
+    return !channelsNotifier.admitsUnread(
+      NostrEvent(
+        id: item.id,
+        pubkey: item.pubkey,
+        createdAt: item.createdAt,
+        kind: item.kind,
+        tags: item.tags,
+        content: item.content,
+        sig: '',
+      ),
+      channelId,
+      isDm: true,
+      muted: muted,
+    );
+  }
+
   final byId = <String, FeedItem>{
     for (final item in ref.watch(observedActivityItemsProvider)) item.id: item,
     // The addressed feed owns category precedence for overlapping events.
     // The channel list applies live deletions; the feed does not see them.
     for (final item in feed?.all ?? const <FeedItem>[])
-      if (!channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
+      if (!quieted(item) &&
+          !channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
         item.id: item,
   };
   return _inboxRows(ref, byId.values);

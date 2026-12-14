@@ -738,16 +738,15 @@ class _ThreadSummaryRow extends ConsumerWidget {
       ],
       hasReactions: message.reactions.isNotEmpty,
       onTap: () {
-        Navigator.of(context).push(
-          ConversationPageRoute<void>(
-            builder: (_) => ThreadDetailPage(
-              threadHead: message,
-              allMessages: readAllMessages(),
-              channelId: channelId,
-              currentPubkey: currentPubkey,
-              isMember: isMember,
-              isArchived: isArchived,
-            ),
+        pushThreadPage(
+          context,
+          ThreadDetailPage(
+            threadHead: message,
+            allMessages: readAllMessages(),
+            channelId: channelId,
+            currentPubkey: currentPubkey,
+            isMember: isMember,
+            isArchived: isArchived,
           ),
         );
       },

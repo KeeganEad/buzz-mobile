@@ -26,12 +26,9 @@ class _FeedCard extends HookConsumerWidget {
                       CenteredConversationColumn
                     >() !=
                 null);
-    void openDuoRoute(WidgetBuilder builder) {
-      Navigator.of(context).push(CenteredConversationRoute(builder: builder));
-    }
-
     final item = this.item;
     if (item == null) return const SizedBox.shrink();
+    final cached = _HomeVisibility.cachedOf(context);
     final community = ref.watch(relayConfigProvider);
     final viewer = ref.watch(myPubkeyProvider);
     const previewLimit = 3;
@@ -54,7 +51,9 @@ class _FeedCard extends HookConsumerWidget {
         context: context,
         message: message,
         onPicked: (emoji) {
-          if (!context.mounted || MediaQuery.disableAnimationsOf(context)) {
+          if (cached ||
+              !context.mounted ||
+              MediaQuery.disableAnimationsOf(context)) {
             return;
           }
           final existing = ref.read(
@@ -80,7 +79,7 @@ class _FeedCard extends HookConsumerWidget {
           }
         },
         onAdded: (emoji) {
-          if (!context.mounted) return;
+          if (cached || !context.mounted) return;
           ref.invalidate(
             catchUpReactionHistoryProvider((
               channelId: channelId,
@@ -131,7 +130,7 @@ class _FeedCard extends HookConsumerWidget {
       } else if (source) {
         frontier = item.channel.id;
       }
-      final current = ref.read(catchUpFeedProvider);
+      final current = ref.read(homeVisibleFeedProvider);
       final overlapping = current
           .where(
             (entry) =>
@@ -181,7 +180,6 @@ class _FeedCard extends HookConsumerWidget {
           ? threadRootId ?? item.threadId
           : reply.parentEventId;
       final messageId = reply?.id ?? selectedId ?? item.messageId;
-      final pane = ConversationPaneScope.maybeOf(context);
       final compactThread =
           thread != null &&
           !usesConversationPanes(
@@ -203,27 +201,22 @@ class _FeedCard extends HookConsumerWidget {
                 View.of(context).physicalSize /
                 View.of(context).devicePixelRatio,
           );
-      Widget destination(BuildContext _) => ChannelDetailPage(
-        channel: item.channel,
-        initialMessageId: messageId,
-        focusComposer: focusComposer || phoneThread,
-        initialThreadRootId: forumReply
-            ? threadRootId ?? item.replyRootId
-            : thread,
-        initialThreadRouteBehavior:
-            openOnStack || compactThread || duoRoute || pane == null
-            ? InitialThreadRouteBehavior.replaceCurrentRoute
-            : InitialThreadRouteBehavior.push,
+      final inCenteredRoute = duoRoute && !openOnStack;
+      openConversation(
+        context,
+        ConversationTarget(
+          channel: item.channel,
+          messageId: messageId,
+          focusComposer: focusComposer || phoneThread,
+          threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
+        ),
+        selectionId: messageId,
+        // Phone and Duo navigation stack above Home, not in its pane.
+        usePane: !(inCenteredRoute || openOnStack || compactThread),
+        routeBuilder: inCenteredRoute
+            ? (builder) => CenteredConversationRoute(builder: builder)
+            : null,
       );
-      if (duoRoute && !openOnStack) {
-        openDuoRoute(destination);
-      } else if (openOnStack || compactThread) {
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute<void>(builder: destination));
-      } else {
-        openConversationPane(context, messageId, destination, reopen: true);
-      }
     }
 
     final standaloneMention =
@@ -246,14 +239,16 @@ class _FeedCard extends HookConsumerWidget {
       key: ValueKey((channelId, event.id)),
       initial: const [],
       equals: listEquals,
-      read: (ref) => ref.watch(
-        (openOnStack
-            ? channelThreadPreviewAuxProvider
-            : catchUpMessageAuxProvider)((
-          channelId: channelId,
-          messageId: event.id,
-        )),
-      ),
+      read: (ref) => cached
+          ? const []
+          : ref.watch(
+              (openOnStack
+                  ? channelThreadPreviewAuxProvider
+                  : catchUpMessageAuxProvider)((
+                channelId: channelId,
+                messageId: event.id,
+              )),
+            ),
       builder: (aux) => HookConsumer(
         builder: (context, ref, _) {
           final hasEdit = aux.any((e) => e.kind == EventKind.streamMessageEdit);
@@ -320,12 +315,14 @@ class _FeedCard extends HookConsumerWidget {
                   .where((m) => m.id == message.id)
                   .firstOrNull;
               final selected = resolved ?? message;
-              final reactions = ref.read(
-                catchUpReactionsProvider((
-                  channelId: channelId,
-                  messageId: message.id,
-                )),
-              );
+              final reactions = cached
+                  ? null
+                  : ref.read(
+                      catchUpReactionsProvider((
+                        channelId: channelId,
+                        messageId: message.id,
+                      )),
+                    );
               showMessageActions(
                 context: context,
                 ref: ref,
@@ -348,7 +345,7 @@ class _FeedCard extends HookConsumerWidget {
                 currentPubkey: viewer,
                 isMember: channel?.isMember ?? false,
                 isArchived: channel?.isArchived ?? false,
-                reactions: reactions,
+                reactions: reactions ?? const [],
                 allMessages: [
                   ...timeline,
                   if (!timeline.any((m) => m.id == message.id)) selected,
@@ -571,11 +568,13 @@ class _FeedCard extends HookConsumerWidget {
 typedef _FeedRow = ({String id, String section});
 
 final _feedIndexProvider = Provider(
-  (ref) => {for (final item in ref.watch(catchUpFeedProvider)) item.id: item},
+  (ref) => {
+    for (final item in ref.watch(homeVisibleFeedProvider)) item.id: item,
+  },
 );
 final _feedLayoutProvider = Provider(
   (ref) => _FeedLayout([
-    for (final item in ref.watch(catchUpFeedProvider))
+    for (final item in ref.watch(homeVisibleFeedProvider))
       (id: item.id, section: item.section),
   ]),
 );

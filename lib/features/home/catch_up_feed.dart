@@ -8,11 +8,12 @@ import '../../shared/relay/channel_window.dart';
 import '../../shared/channels/thread_events.dart';
 import '../../shared/read_state/read_state_format.dart';
 
+import 'package:flutter/widgets.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/me/me_sync.dart';
-import '../../shared/theme/community_theme_preference.dart';
-import '../../shared/theme/theme_provider.dart';
+import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../activity/activity_provider.dart';
@@ -25,6 +26,8 @@ import '../channels/channels_page/messages_activity.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../channels/channels_provider.dart';
 import '../channels/unread_badge/observed_unread_event.dart';
+
+part 'catch_up_snapshot.dart';
 
 /// One recap and the message read markers it covers.
 typedef CatchUpEntry = ({
@@ -172,6 +175,7 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
         return const [];
       }
       final index = ref.watch(_homeAuxIndexProvider);
+      final snapshotScope = ref.read(homeFeedSnapshotScopeProvider);
       final keep = ref.keepAlive();
       index.reading++;
       try {
@@ -192,6 +196,14 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
         };
         for (final id in targeted.keys) {
           index.auxTargets[id] = target;
+        }
+        if (snapshotScope != null &&
+            ref.mounted &&
+            ref.read(homeFeedSnapshotScopeProvider) == snapshotScope &&
+            targeted.values.any(
+              (event) => event.kind == EventKind.streamMessageEdit,
+            )) {
+          pruneHomeFeedTargets(ref, {target.messageId});
         }
         return [
           ...targeted.values,
@@ -527,22 +539,8 @@ final catchUpCountReadyProvider = Provider<bool>((ref) {
 });
 
 final catchUpCountProvider = Provider<int?>((ref) {
-  final pubkey = ref.watch(myPubkeyProvider);
-  if (pubkey == null) return null;
-  final relay = normalizeCommunityRelayUrl(
-    ref.watch(relayConfigProvider).baseUrl,
-  );
-  final key =
-      'home_update_count:${pubkey.toLowerCase()}:${Uri.encodeComponent(relay)}';
-  final prefs = ref.watch(savedPrefsProvider);
-  final cached = prefs.getInt(key);
-  final ready = ref.watch(catchUpCountReadyProvider);
-  final count = ref.watch(
-    catchUpFeedProvider.select((entries) => entries.length),
-  );
-  if (!ready) return count > 0 ? count : cached;
-  if (count != cached) unawaited(prefs.setInt(key, count));
-  return count;
+  if (ref.watch(myPubkeyProvider) == null) return null;
+  return ref.watch(homeVisibleFeedProvider.select((entries) => entries.length));
 });
 
 final _homeInboxProvider = Provider(
@@ -600,15 +598,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
               !local.unreadBaselines.containsKey(e.id))) {
         continue;
       }
-      (dmInbox[channel.id] ??= {})[e.id] = NostrEvent(
-        id: e.id,
-        kind: e.kind,
-        pubkey: e.pubkey,
-        createdAt: e.createdAt,
-        content: e.displayContent,
-        tags: e.tags,
-        sig: '',
-      );
+      (dmInbox[channel.id] ??= {})[e.id] = _previewEvent(e);
     }
   }
   final windows = ref.watch(_unreadWindowsProvider);
@@ -723,13 +713,13 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
         .watch(_unreadConversationActivityProvider)
         .where((item) => !item.channel.isDm),
   );
-  result.sort(
-    (a, b) => a.section == b.section
-        ? b.at.compareTo(a.at)
-        : a.section.compareTo(b.section),
-  );
+  result.sort(_compareHomeCards);
   return result;
 });
+
+int _compareHomeCards(CatchUpEntry a, CatchUpEntry b) => a.section == b.section
+    ? b.at.compareTo(a.at)
+    : a.section.compareTo(b.section);
 
 /// Unread mentions and thread replies addressed to this account.
 final _unreadConversationActivityProvider = Provider<List<CatchUpEntry>>((ref) {
@@ -839,15 +829,7 @@ CatchUpEntry _unreadCard(
       [
         for (final reply in group)
           if (threadReferenceOf(reply.tags).parentId != null)
-            NostrEvent(
-              id: reply.id,
-              kind: reply.kind,
-              pubkey: reply.pubkey,
-              createdAt: reply.createdAt,
-              content: reply.displayContent,
-              tags: reply.tags,
-              sig: '',
-            ),
+            _previewEvent(reply),
       ]..sort((a, b) {
         final time = a.createdAt.compareTo(b.createdAt);
         return time != 0 ? time : a.id.compareTo(b.id);
@@ -878,3 +860,13 @@ CatchUpEntry _unreadCard(
     marks: {for (final item in group) item.id: item.createdAt},
   );
 }
+
+NostrEvent _previewEvent(FeedItem event) => NostrEvent(
+  id: event.id,
+  kind: event.kind,
+  pubkey: event.pubkey,
+  createdAt: event.createdAt,
+  content: event.displayContent,
+  tags: event.tags,
+  sig: '',
+);

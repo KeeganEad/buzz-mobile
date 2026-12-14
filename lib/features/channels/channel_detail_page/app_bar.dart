@@ -382,13 +382,7 @@ FrostedAppBar _useChannelAppBar(
   final androidHeader = Theme.of(context).platform == TargetPlatform.android;
   final headerBottom = conversationNavigationBottomPadding(context);
   final headerInsets = duoContentInsetsOf(context);
-  final implyLeading =
-      !ConversationPaneScope.isBaseRouteOf(context) ||
-      !usesConversationPanes(
-        context,
-        windowSize:
-            View.of(context).physicalSize / View.of(context).devicePixelRatio,
-      );
+  final implyLeading = ConversationPaneScope.showsBackOf(context);
   final headerTitleMaxWidth = conversationTitleMaxWidth(
     MediaQuery.sizeOf(context).width,
   );

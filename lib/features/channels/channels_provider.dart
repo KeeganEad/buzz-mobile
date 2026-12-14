@@ -12,6 +12,7 @@ import '../../shared/relay/relay.dart';
 import '../../shared/channels/channel_list_snapshot.dart';
 import '../../shared/channels/open_channel_directory_storage.dart';
 import '../../shared/channels/saved_message_store.dart';
+import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
@@ -132,6 +133,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   _observedUnreadEventsByChannel = {};
   // Touched wherever the two maps above change; highlights memoize on it.
   final _observedUnreadRevisions = ObservedUnreadRevisions();
+  final _admissionVersion = _AdmissionVersion();
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
   Set<String> _participatedRootIds = {};
@@ -231,13 +233,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool hasCompleteUnreadWindow(String id) => _windowStillCovers(id);
 
   Map<String, Map<String, ObservedUnreadEvent>>
-  get observedUnreadEventsByChannel => ObservedUnreadSnapshot({
-    for (final entry in _observedUnreadEventsByChannel.entries)
-      entry.key: UnmodifiableMapView(entry.value),
-  }, _observedUnreadRevisions.of);
+  get observedUnreadEventsByChannel {
+    // Judged under the current mutes and follows; see [_admittedObserved].
+    return _observedSnapshot();
+  }
 
   @override
-  Future<List<Channel>> build() async {
+  FutureOr<List<Channel>> build() {
     final buildGeneration = ++_buildGeneration;
     _huddleReceiptsReading = false;
     _pendingHuddleReceiptMetadata = null;
@@ -369,23 +371,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       return snapshot;
     }
 
-    if (sessionState.status != SessionStatus.connected) {
-      await connected.future;
-    }
-    if (!ref.mounted || buildGeneration != _buildGeneration) {
-      throw const StaleChannelRefresh();
-    }
-
-    final channels = await _fetch(subscribeLive: true);
-    if (ref.mounted) _listenThreadFollows();
-    // As on resume, a failed part of the cold read (such as hidden DMs) is
-    // retried.
-    if (ref.mounted &&
-        buildGeneration == _buildGeneration &&
-        _channelListChangesRead < _channelListChanges) {
-      _listReadRetry.schedule(_readListIfChanged);
-    }
-    return channels;
+    return _loadInitialChannels(
+      waitingForInitialConnection ? connected.future : null,
+      buildGeneration,
+    );
   }
 
   Future<List<Channel>> _fetch({
@@ -869,7 +858,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       return;
     }
     if (_applyUnreadDeletion(event)) {
-      _activity.forgetHeads(_deletionTargets(event));
+      final targets = _deletionTargets(event);
+      pruneHomeFeedTargets(_lifecycleRef, targets);
+      _activity.forgetHeads(targets);
       state = state.whenData((channels) => List<Channel>.of(channels));
       return;
     }
@@ -903,7 +894,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           participatedRootIds: _participatedRootIds,
           followedRootIds: _followedRootIds(),
           authoredRootIds: _authoredRootIds,
-          mutedRootIds: _unfollowedRootIds(channel),
+          mutedRootIds: _unfollowedRootIdsIn(
+            channel.isDm,
+            mutedChannelIds.contains(channel.id),
+            _unfollowedRootIds(),
+          ),
           mutedChannelIds: mutedChannelIds,
           channelId: channel.id,
         )) {
@@ -921,10 +916,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     state = AsyncData(updated);
   }
 
-  Set<String> _mutedChannelIds() => {
-    for (final entry in ref.read(channelMutesProvider).store.channels.entries)
-      if (entry.value.muted) entry.key,
-  };
+  Set<String> _mutedChannelIds() =>
+      mutedChannelIdsOf(ref.read(channelMutesProvider));
 
   void _loadThreadInterestStores(String pubkey) {
     final normalizedPubkey = pubkey.toLowerCase();

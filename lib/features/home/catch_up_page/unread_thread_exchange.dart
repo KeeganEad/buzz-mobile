@@ -20,6 +20,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final cached = _HomeVisibility.cachedOf(context);
     final avatarSize = _cardMessageAvatarSize(context);
     final openerAvatar = useMemoized(GlobalKey.new);
     final nextAvatar = useMemoized(GlobalKey.new);
@@ -143,6 +144,7 @@ class _UnreadThreadExchange extends HookConsumerWidget {
       initial: (parent: null, loading: false, deleted: false),
       requireCurrentRoute: true,
       read: (ref) {
+        if (cached) return (parent: null, loading: true, deleted: false);
         final deleted = ref.watch(catchUpParentDeletedProvider(target));
         if (cachedPreview || deleted) {
           return (
@@ -372,6 +374,7 @@ class _UnreadReplyCount extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cached = _HomeVisibility.cachedOf(context);
     final lastConfirmedHidden = useRef<int?>(null);
     return _VisibleHomeValue<AsyncValue<ThreadSummary?>?>(
       initial: null,
@@ -381,6 +384,7 @@ class _UnreadReplyCount extends HookWidget {
       // unread replies uses it too, so busy threads don't query the relay on
       // every live reply.
       read: (ref) {
+        if (cached) return null;
         final opener = this.opener;
         if (opener == null) {
           final watchCached = ref.watch(watchCachedThreadSummaryProvider);

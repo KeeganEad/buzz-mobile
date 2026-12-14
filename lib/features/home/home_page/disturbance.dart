@@ -76,7 +76,7 @@ bool _mayDisturb(
       SnackBar(
         content: Text(
           pane.losesWorkWhenHidden
-              ? 'Finish or discard your voice note first'
+              ? voiceNoteHeldNotice
               : pane.holdsWorkInSheet
               ? 'Finish or close what’s open first'
               : 'Send or remove your attachments first',

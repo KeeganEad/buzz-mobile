@@ -1,13 +1,43 @@
 part of 'catch_up_page_test.dart';
 
+class _HomeSnapshotWrites extends HomeFeedSnapshotStorage {
+  _HomeSnapshotWrites(super.root, this.io, {this.beforeLoad});
+
+  final Zone io;
+  final Future<void>? beforeLoad;
+  Future<void> written = Future.value();
+
+  @override
+  Future<void> load(HomeFeedSnapshotToken token) => io.run(() async {
+    if (beforeLoad case final pending?) await pending;
+    await super.load(token);
+  });
+
+  @override
+  Future<void> write(
+    HomeFeedSnapshotToken token,
+    List<HomeFeedSnapshotCard> cards,
+  ) => written = io.run(() => super.write(token, cards));
+
+  @override
+  Future<void> prune(HomeFeedSnapshotToken token, Set<String> targets) =>
+      written = io.run(() => super.prune(token, targets));
+}
+
 class _ReactionRelay extends RelaySessionNotifier {
-  _ReactionRelay({this.serveThreadWindow = false});
+  _ReactionRelay({
+    this.serveThreadWindow = false,
+    this.initialStatus = SessionStatus.connected,
+  });
   final bool serveThreadWindow;
+  final SessionStatus initialStatus;
   Future<int>? nextDescendantCount;
   Future<List<NostrEvent>>? parentResponse;
 
-  void setStatus(SessionStatus status) => state = SessionState(status: status);
+  void setStatus(SessionStatus status, {int reconnectAttempt = 0}) =>
+      state = SessionState(status: status, reconnectAttempt: reconnectAttempt);
   final parentEvents = <NostrEvent>[];
+  final auxHistory = <NostrEvent>[];
   final parents = <NostrFilter>[];
   final queries = <List<NostrFilter>>[];
   final observers = <void Function(NostrEvent)>[];
@@ -17,7 +47,14 @@ class _ReactionRelay extends RelaySessionNotifier {
   }
 
   @override
-  SessionState build() => const SessionState(status: SessionStatus.connected);
+  SessionState build() => SessionState(status: initialStatus);
+
+  @override
+  Future<void Function()> subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+  }) async => () {};
 
   @override
   Future<List<NostrEvent>> queryRelay(
@@ -63,7 +100,18 @@ class _ReactionRelay extends RelaySessionNotifier {
         ], '{"has_more":false,"next_cursor":null}'),
       ];
     }
-    return const [];
+    return [
+      for (final event in auxHistory)
+        if (filter.kinds.contains(event.kind) &&
+            (filter.tags['#h']?.contains(event.channelId) ?? false) &&
+            (filter.tags['#e']?.any(
+                  (id) => event.tags.any(
+                    (tag) => tag.length > 1 && tag[0] == 'e' && tag[1] == id,
+                  ),
+                ) ??
+                false))
+          event,
+    ];
   }
 
   @override
@@ -80,6 +128,58 @@ class _ReactionRelay extends RelaySessionNotifier {
       observer(event);
     }
   }
+}
+
+class _SnapshotDeletionRelay extends _ReactionRelay {
+  void Function(NostrEvent)? deliverChannelEvent;
+
+  @override
+  Future<void Function()> subscribeWithStatus(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+    required void Function(RelaySubscriptionStatus status) onStatusChanged,
+    bool resumeSince = true,
+  }) async {
+    if (filter.kinds.contains(EventKind.deletion) &&
+        filter.tags['#h']?.contains('mobile') == true) {
+      deliverChannelEvent = onEvent;
+    }
+    return () {};
+  }
+
+  @override
+  Future<List<NostrEvent>> queryRelay(
+    List<NostrFilter> filters, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [for (final filter in filters) ...await fetchHistory(filter)];
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [
+    for (final id in ['mobile', 'Walkthrough prep'])
+      for (final kind in [39000, 39002])
+        if (filter.kinds.contains(kind))
+          NostrEvent(
+            id: '$kind:$id',
+            pubkey: author,
+            kind: kind,
+            createdAt: 1,
+            tags: [
+              ['d', id],
+              if (kind == 39000) ...[
+                ['name', id],
+                ['t', 'stream'],
+                ['private'],
+              ] else
+                ['p', root],
+            ],
+            content: '',
+            sig: '',
+          ),
+  ];
 }
 
 class _Reactions extends Fake implements ChannelActions {
@@ -175,7 +275,8 @@ class _Channels extends ChannelsNotifier {
       name: {
         if (name == 'mobile')
           for (final id in ['mention', 'reply']) id: _addressed(id),
-        if (name == 'Walkthrough prep' && incoming != null)
+        if (incoming != null &&
+            name == (incoming!.recapEvent?.channelId ?? 'Walkthrough prep'))
           incoming!.id: incoming!,
         if (name == 'design' || name == 'Walkthrough prep' || name == 'DM')
           'earlier': ObservedUnreadEvent(
@@ -222,13 +323,20 @@ class _Channels extends ChannelsNotifier {
 }
 
 class _Reads extends ReadStateNotifier {
+  _Reads({this.initial});
+  final ReadStateState? initial;
+
   @override
-  ReadStateState build() => const ReadStateState(
-    isReady: true,
-    pubkey: 'reader',
-    contexts: {},
-    version: 0,
-  );
+  ReadStateState build() =>
+      initial ??
+      const ReadStateState(
+        isReady: true,
+        pubkey: 'reader',
+        contexts: {},
+        version: 0,
+      );
+
+  void apply(ReadStateState next) => state = next;
 
   @override
   void markContextRead(

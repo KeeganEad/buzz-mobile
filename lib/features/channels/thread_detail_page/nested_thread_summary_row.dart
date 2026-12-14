@@ -39,20 +39,17 @@ class _NestedThreadSummaryRow extends ConsumerWidget {
             summary: summary,
             mirrored: ownMessage,
             hasReactions: replyMessage.reactions.isNotEmpty,
-            onTap: () {
-              Navigator.of(context).push(
-                ConversationPageRoute<void>(
-                  builder: (_) => ThreadDetailPage(
-                    threadHead: replyMessage,
-                    allMessages: readAllMessages(),
-                    channelId: channelId,
-                    currentPubkey: currentPubkey,
-                    isMember: isMember,
-                    isArchived: isArchived,
-                  ),
-                ),
-              );
-            },
+            onTap: () => pushThreadPage(
+              context,
+              ThreadDetailPage(
+                threadHead: replyMessage,
+                allMessages: readAllMessages(),
+                channelId: channelId,
+                currentPubkey: currentPubkey,
+                isMember: isMember,
+                isArchived: isArchived,
+              ),
+            ),
           ),
         ),
       ),

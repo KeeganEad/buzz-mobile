@@ -185,8 +185,22 @@ class _MessageImageStack extends HookConsumerWidget {
                 if (!gallery || !context.mounted) return;
               }
               if (items[selected].isVideo) {
+                final indices = [
+                  for (var i = 0; i < items.length; i++)
+                    if (items[i].isVideo) i,
+                ];
                 openVideoViewer(
                   context,
+                  videos: [
+                    for (final i in indices)
+                      (url: items[i].url, poster: items[i].posterUrl),
+                  ],
+                  initialIndex: indices.indexOf(selected),
+                  onSelectionChanged: (index) {
+                    if (context.mounted) {
+                      settle(indices[index].toDouble(), instant: true);
+                    }
+                  },
                   videoUrl: items[selected].url,
                   posterUrl: items[selected].posterUrl,
                   onReply: onReply,
@@ -299,8 +313,10 @@ class _MessageImageStack extends HookConsumerWidget {
           }
 
           if (items.length == 1) {
-            const tilts = [1.0, 3.0, 5.58];
-            final degrees = tilts[items.single.url.hashCode % tilts.length];
+            const videoTilts = [1.0, 3.0, 5.58];
+            final degrees = items.single.isVideo
+                ? videoTilts[items.single.url.hashCode % videoTilts.length]
+                : 0.0;
             final angle = degrees * math.pi / 180;
             final extent = cardWidth * (math.cos(angle) + math.sin(angle));
             final alignment = mirrored
@@ -315,18 +331,20 @@ class _MessageImageStack extends HookConsumerWidget {
                   label: items.single.semanticLabel,
                   child: InkWell(
                     key: ValueKey(
-                      'message-media-image-preview:${items.single.url}',
+                      'message-media-${items.single.isVideo ? 'video' : 'image'}-preview:${items.single.url}',
                     ),
-                    onTap: () => openImageViewer(
-                      context,
-                      imageUrl: items.single.url,
-                      heroTag: tags.single,
-                      semanticLabel: items.single.semanticLabel,
-                      previewDecodeWidth: decodeWidth,
-                      aspectRatio: items.single.aspectRatio,
-                      onReply: onReply,
-                      onMore: onMore,
-                    ),
+                    onTap: items.single.isVideo
+                        ? open
+                        : () => openImageViewer(
+                            context,
+                            imageUrl: items.single.url,
+                            heroTag: tags.single,
+                            semanticLabel: items.single.semanticLabel,
+                            previewDecodeWidth: decodeWidth,
+                            aspectRatio: items.single.aspectRatio,
+                            onReply: onReply,
+                            onMore: onMore,
+                          ),
                     child: SizedBox(
                       width: extent,
                       height: extent + Grid.xxs,

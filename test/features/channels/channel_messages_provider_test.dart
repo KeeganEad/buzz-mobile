@@ -53,6 +53,64 @@ void test(String description, Future<void> Function() body) {
 void main() {
   group('coalesced live batches', () {
     test(
+      'a thread scan that confirms what is shown publishes nothing',
+      () async {
+        final relay = _RecordingRelaySessionNotifier();
+        final container = _buildContainer(relay);
+        addTearDown(container.dispose);
+        final provider = channelMessagesProvider(_channelId);
+        var messagePublishes = 0;
+        container.listen(provider, (_, _) => messagePublishes += 1);
+        await relay.subscribed;
+        relay.completeHistory([_event(id: threadIdRoot, createdAt: 10)]);
+        await _pumpEventQueue();
+        var summaryPublishes = 0;
+        container.listen(
+          channelThreadSummariesProvider((
+            channelId: _channelId,
+            personal: false,
+          )),
+          (_, _) => summaryPublishes += 1,
+        );
+        final notifier = container.read(provider.notifier);
+        final reply = _event(
+          id: threadIdReplyZero,
+          createdAt: 20,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        );
+        notifier.cacheCompleteThreadQuery(threadIdRoot, {}, [reply]);
+        await _pumpEventQueue();
+        expect(summaryPublishes, 1);
+        final shown = container.read(provider).value;
+
+        // Opening the thread again runs the same scan, and the relay answers
+        // with its own copy of the reply.
+        messagePublishes = 0;
+        notifier.cacheCompleteThreadQuery(
+          threadIdRoot,
+          {threadIdReplyZero},
+          [
+            _event(
+              id: threadIdReplyZero,
+              createdAt: 20,
+              extraTags: const [
+                ['e', threadIdRoot, '', 'reply'],
+              ],
+            ),
+          ],
+        );
+        await _pumpEventQueue();
+
+        expect(messagePublishes, 0);
+        expect(summaryPublishes, 1);
+        expect(container.read(provider).value, same(shown));
+        expect(notifier.threadSummaries[threadIdRoot]?.descendantCount, 1);
+      },
+    );
+
+    test(
       'WebSocket fallback deleting the only reply drops the footer',
       () async {
         final relay = _RecordingRelaySessionNotifier();

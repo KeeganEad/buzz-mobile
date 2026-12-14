@@ -59,16 +59,15 @@ class _ThreadMessage extends HookConsumerWidget {
         : onReply ??
               () {
                 if (!context.mounted) return;
-                Navigator.of(context).push(
-                  ConversationPageRoute<void>(
-                    builder: (_) => ThreadDetailPage(
-                      threadHead: message,
-                      allMessages: readReplyMessages(),
-                      channelId: channelId,
-                      currentPubkey: currentPubkey,
-                      isMember: isMember,
-                      isArchived: isArchived,
-                    ),
+                pushThreadPage(
+                  context,
+                  ThreadDetailPage(
+                    threadHead: message,
+                    allMessages: readReplyMessages(),
+                    channelId: channelId,
+                    currentPubkey: currentPubkey,
+                    isMember: isMember,
+                    isArchived: isArchived,
                   ),
                 );
               };

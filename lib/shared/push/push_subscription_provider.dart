@@ -34,10 +34,7 @@ final pushSubscriptionSyncProvider = FutureProvider.autoDispose<void>((
     final subscriptions = desiredBuzzPushSubscriptions(
       community: active,
       channels: channels,
-      mutedChannelIds: [
-        for (final entry in mutes.store.channels.entries)
-          if (entry.value.muted) entry.key,
-      ],
+      mutedChannelIds: mutedChannelIdsOf(mutes),
     );
     if (subscriptions == null) return;
     await ref

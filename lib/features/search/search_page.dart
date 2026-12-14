@@ -28,6 +28,7 @@ import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_link_navigation.dart';
 import '../channels/channel_management_provider.dart';
@@ -720,10 +721,9 @@ class _PeopleSection extends ConsumerWidget {
                 .read(channelActionsProvider)
                 .openDm(pubkeys: [user.pubkey], waitForChannelList: false);
             if (!context.mounted) return;
-            await openConversationPane(
+            await openConversation(
               context,
-              channel.id,
-              (_) => ChannelDetailPage(
+              ConversationTarget(
                 channel: channel,
                 placement: ChannelRoutePlacement.ordinary,
               ),
@@ -798,24 +798,15 @@ Future<void> _openSearchChannel(
 }) async {
   try {
     if (!context.mounted) return;
-    // The pane keeps this builder after the tapped tile unmounts. A
-    // non-member keeps the channel beneath the thread, since it has Join.
-    final threadRouteBehavior =
-        ConversationPaneScope.maybeOf(context) == null && channel.isMember
-        ? InitialThreadRouteBehavior.replaceCurrentRoute
-        : InitialThreadRouteBehavior.push;
-    await openConversationPane(
+    await openConversation(
       context,
-      messageId ?? channel.id,
-      (_) => ChannelDetailPage(
+      ConversationTarget(
         channel: channel,
-        initialMessageId: messageId,
-        initialThreadRootId: threadRootId,
+        messageId: messageId,
+        threadRootId: threadRootId,
         // A channel result's unread anchor reads at once, as on main.
-        targetsAwaitWindow: messageId != null,
-        initialThreadRouteBehavior: threadRouteBehavior,
+        awaitsWindow: messageId != null,
       ),
-      reopen: messageId != null,
     );
   } catch (_) {
     if (!context.mounted) return;

@@ -5,6 +5,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/community/community_provider.dart';
+import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/channel_event_order.dart';
 import 'channel_open_timing.dart';
@@ -140,12 +141,17 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   RelaySessionNotifier get _summarySession =>
       ref.read(relaySessionProvider.notifier);
 
+  // The channels notifier prunes Home itself, once per catch-up response.
   void _pruneSavedTargets(
     SavedMessageScope scope,
     Set<String> targets, {
     required bool edited,
-  }) =>
-      pruneSavedMessageTargets(ref, scope, channelId, targets, edited: edited);
+  }) {
+    if (scope == ref.read(savedMessageScopeProvider)) {
+      pruneHomeFeedTargets(ref, targets);
+    }
+    pruneSavedMessageTargets(ref, scope, channelId, targets, edited: edited);
+  }
 
   void _foldLiveThreadReplies(String root, List<NostrEvent> replies) {
     final args = ThreadRepliesArgs(channelId: channelId, rootId: root);
@@ -924,8 +930,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     final remaining = current
         .where((event) => !missing.contains(event.id))
         .toList();
-    _lastKnownMessages = remaining;
-    state = AsyncData(remaining);
+    _publishThreadScanMessages(remaining);
     final aggregate = {
       ...{for (final event in replies) event.id: event},
       ...{for (final event in later) event.id: event},
@@ -952,6 +957,26 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     return true;
   }
 
+  /// A thread scan usually confirms what the timeline already shows, and a
+  /// new list would rebuild every reader of this channel for nothing.
+  void _publishThreadScanMessages(List<NostrEvent> events) {
+    final current = state;
+    if (current is AsyncData<List<NostrEvent>> && !current.isLoading) {
+      final shown = current.value;
+      var unchanged = shown.length == events.length;
+      for (var index = 0; unchanged && index < events.length; index += 1) {
+        // Equal by id: a relay answer carries new copies of signed events.
+        unchanged = shown[index] == events[index];
+      }
+      if (unchanged) {
+        _lastKnownMessages = shown;
+        return;
+      }
+    }
+    _lastKnownMessages = events;
+    state = AsyncData(events);
+  }
+
   /// Caches confirmed thread replies before their optimistic overlay is cleared.
   /// Thread queries must not invalidate themselves as live relay events do.
   void cacheConfirmedThreadReplies(Iterable<NostrEvent> replies) {
@@ -974,9 +999,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     } else {
       events ??= state.value ?? _lastKnownMessages ?? const <NostrEvent>[];
     }
-    events = _boundEventReplies(events);
-    _lastKnownMessages = events;
-    state = AsyncData(events);
+    _publishThreadScanMessages(_boundEventReplies(events));
     _confirmIndexedLocalReplies(replies.map((event) => event.id));
     _notifySummaryListeners();
   }

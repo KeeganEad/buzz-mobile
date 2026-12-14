@@ -1,4 +1,5 @@
 import '../../shared/widgets/use_scroll_to_top_on.dart';
+import '../../shared/widgets/navigation_button_group.dart';
 import '../../shared/widgets/navigation_icon_button.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/android_page_header.dart';
@@ -26,8 +27,10 @@ import '../../shared/deeplink/deep_link.dart';
 import '../../shared/widgets/feedback_snackbar.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/default_agent.dart';
+import '../../shared/hosted/hosted_environment.dart';
 import '../../shared/hosted/hosted_flow.dart';
 import '../../shared/hosted/hosted_flow_provider.dart';
+import '../../shared/hosted/organization_sign_in.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
@@ -39,7 +42,7 @@ import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_welcome_storage.dart';
 import '../channels/channel.dart';
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_management_provider.dart';
 import '../profile/user_profile_sheet.dart';
 import 'agent_creation_draft.dart';
@@ -118,11 +121,15 @@ Future<void> showAgents(
   // The caller's context can be gone by now: iOS Home drops the Bestie
   // shortcut while another route covers it. The navigator outlives it.
   if (channel != null && navigator.mounted) {
-    await navigator.push<void>(
-      MaterialPageRoute(
+    await openConversation(
+      // The caller's context may be gone; the navigator is what opens it.
+      navigator.context,
+      ConversationTarget(channel: channel),
+      navigator: navigator,
+      routeBuilder: (builder) => MaterialPageRoute<void>(
         // Native glass and video layers must track the live route.
         allowSnapshotting: false,
-        builder: (_) => ChannelDetailPage(channel: channel),
+        builder: builder,
       ),
     );
   }
@@ -164,11 +171,14 @@ class AgentsTab extends HookConsumerWidget {
     }, [controller, shown]);
     return _AgentsNavigation(
       controller: controller,
-      onOpenChannel: (channel) => Navigator.of(context).push<void>(
-        MaterialPageRoute(
+      onOpenChannel: (channel) => openConversation(
+        context,
+        ConversationTarget(channel: channel),
+        usePane: false,
+        routeBuilder: (builder) => MaterialPageRoute<void>(
           // Native glass and video layers must track the live route.
           allowSnapshotting: false,
-          builder: (_) => ChannelDetailPage(channel: channel),
+          builder: builder,
         ),
       ),
       leading: leading,
@@ -385,6 +395,9 @@ class _AgentsNavigation extends HookConsumerWidget {
                         showRailCloseButton: true,
                         padHorizontal: false,
                         padBottom: false,
+                        // The artwork paints edge to edge; clip it to the
+                        // sheet's rounded top as the surface color would be.
+                        clipBehavior: Clip.antiAlias,
                         builder: (_) => profile(),
                       );
                       if (channel != null && context.mounted) {
@@ -448,17 +461,36 @@ class AgentsPage extends HookConsumerWidget {
     useScrollToTopOn(tabReselection, scrollController);
     final flow = ref.watch(hostedFlowProvider);
     useListenable(flow);
-    final signingIn =
-        flow.reconnecting &&
-        (flow.stage == HostedFlowStage.signIn ||
-            flow.stage == HostedFlowStage.working);
+    // An internal build's agents use its organization sign-in instead.
+    final organization = ref.watch(organizationSignInProvider);
+    useListenable(organization);
+    final signingIn = organization != null
+        ? organization.status == OrganizationSessionStatus.signingIn
+        : flow.reconnecting &&
+              (flow.stage == HostedFlowStage.signIn ||
+                  flow.stage == HostedFlowStage.working);
+    Future<void> signIn() =>
+        organization != null ? organization.signIn() : flow.reconnectAccount();
     // Account sign-in belongs to the shared hosted flow; reload once it lands.
     useEffect(() {
-      if (flow.reconnecting && flow.stage == HostedFlowStage.complete) {
+      if (organization == null &&
+          flow.reconnecting &&
+          flow.stage == HostedFlowStage.complete) {
         unawaited(controller.run(controller.refresh));
       }
       return null;
     }, [flow.stage]);
+    // Likewise once the organization sign-in started here completes.
+    final organizationStatus = useRef(organization?.status);
+    useEffect(() {
+      final previous = organizationStatus.value;
+      organizationStatus.value = organization?.status;
+      if (previous == OrganizationSessionStatus.signingIn &&
+          organization?.status == OrganizationSessionStatus.signedIn) {
+        unawaited(controller.run(controller.refresh));
+      }
+      return null;
+    }, [organization?.status]);
     final community = ref.watch(activeCommunityProvider).asData?.value;
     final bestie = ref.watch(defaultAgentProvider).asData?.value;
     final ownedDirectory = ref.watch(ownedAgentDirectoryProvider);
@@ -578,7 +610,7 @@ class AgentsPage extends HookConsumerWidget {
         ? null
         : () async {
             if (controller.account.account == null) {
-              await flow.reconnectAccount();
+              await signIn();
               return;
             }
             await openCreate();
@@ -634,21 +666,61 @@ class AgentsPage extends HookConsumerWidget {
           drop('Remote agents aren’t available in this community.');
           return null;
         }
+        // A build without agent cards can never open a card link, so it
+        // drops one before any sign-in.
+        if (link != null && HostedEnvironment.avatarsCdnOrigin == null) {
+          drop('Agent cards aren’t available in this build.');
+          return null;
+        }
         if (controller.account.account == null) {
+          String signedOut(String? code) => code == null
+              ? 'Sign in to Builderlab to create this agent. Reopen the link.'
+              : 'Builderlab sign-in failed ($code). Reopen the link.';
           if (draftStep.value == _DraftStep.wait) {
             draftStep.value = _DraftStep.signInRequested;
-            unawaited(
-              flow.reconnectAccount().catchError((Object error) {
-                debugPrint('agents: link sign-in failed: $error');
-                if (context.mounted) {
-                  drop('Couldn’t start Builderlab sign-in. Reopen the link.');
-                }
-              }),
+            void start() => unawaited(
+              signIn().then(
+                (_) {
+                  // The organization sign-in reports failure in its status
+                  // rather than by throwing, possibly before any frame sees
+                  // it running, so watch the status until it ends.
+                  final org = organization;
+                  if (org == null) return;
+                  void settled() {
+                    if (org.status == OrganizationSessionStatus.signingIn) {
+                      return;
+                    }
+                    org.removeListener(settled);
+                    if (!context.mounted ||
+                        draftStep.value == _DraftStep.done ||
+                        controller.account.account != null) {
+                      return;
+                    }
+                    drop(signedOut(org.failureCode));
+                  }
+
+                  org.addListener(settled);
+                  settled();
+                },
+                onError: (Object error) {
+                  debugPrint('agents: link sign-in failed: $error');
+                  if (context.mounted) {
+                    drop('Couldn’t start Builderlab sign-in. Reopen the link.');
+                  }
+                },
+              ),
             );
+            // The organization sign-in reports itself busy synchronously,
+            // which must not notify while this frame builds.
+            if (organization == null) {
+              start();
+            } else {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) start();
+              });
+            }
           } else if (draftStep.value == _DraftStep.signingIn) {
-            drop(
-              'Sign in to Builderlab to create this agent. Reopen the link.',
-            );
+            drop(signedOut(organization?.failureCode));
           }
           return null;
         }
@@ -792,7 +864,9 @@ class AgentsPage extends HookConsumerWidget {
                     actionLabel: signingIn ? 'Cancel' : 'Sign in',
                     destructiveAction: signingIn,
                     onSignIn: () => unawaited(
-                      signingIn ? flow.leave() : flow.reconnectAccount(),
+                      signingIn
+                          ? (organization?.cancel() ?? flow.leave())
+                          : signIn(),
                     ),
                   ),
                 ),
@@ -996,19 +1070,25 @@ class AgentsPage extends HookConsumerWidget {
 }
 
 /// The tab header's Add agent control, matching the header's other buttons.
-class _AddAgentButton extends StatelessWidget {
+class _AddAgentButton extends StatelessWidget implements NavigationGroupable {
   const _AddAgentButton({required this.onPressed});
 
   /// Null while the account or another creation is busy.
   final VoidCallback? onPressed;
 
-  @override
-  Widget build(BuildContext context) => NavigationIconButton(
+  NavigationIconButton get _button => NavigationIconButton(
     icon: IosGlassNavigationIcon.plus,
     materialIcon: BuzzIcons.plus,
     semanticLabel: 'Add agent',
     onPressed: onPressed,
   );
+
+  // Joins Search beside it in one pill.
+  @override
+  NavigationGroupItem get groupItem => _button.groupItem;
+
+  @override
+  Widget build(BuildContext context) => _button;
 }
 
 /// Progress of opening a link's draft: waiting on gates, sign-in requested,

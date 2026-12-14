@@ -338,6 +338,8 @@ extension _UnreadCatchUp on ChannelsNotifier {
       // [_deletionsSince], which asks for them to see whether the Active head
       // went. They are not new to the unread state, so they only reach it.
       final headDeletedIds = <String>{};
+      // Home's snapshot retires these once per response, not per deletion.
+      final homeTargets = <String>{};
       for (final event in events) {
         final channelId = event.channelId;
         if (channelId != null &&
@@ -351,6 +353,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
             (channelId == null && event.kind == EventKind.deletion)) {
           if (_applyUnreadDeletion(event)) {
             appliedDeletion = true;
+            homeTargets.addAll(_deletionTargets(event));
             batchDeletedIds.addAll(
               event.tags
                   .where((tag) => tag.length >= 2 && tag[0] == 'e')
@@ -359,6 +362,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
           }
         }
       }
+      pruneHomeFeedTargets(_lifecycleRef, {...headDeletedIds, ...homeTargets});
 
       // After the deletions above, which retire the saved pages they change.
       _extendSavedPages(
@@ -422,7 +426,11 @@ extension _UnreadCatchUp on ChannelsNotifier {
           participatedRootIds: _participatedRootIds,
           followedRootIds: follows.followedRootIds,
           authoredRootIds: _authoredRootIds,
-          mutedRootIds: channel.isDm ? const {} : follows.unfollowedRootIds,
+          mutedRootIds: _unfollowedRootIdsIn(
+            channel.isDm,
+            mutedChannelIds.contains(channel.id),
+            follows.unfollowedRootIds,
+          ),
           mutedChannelIds: mutedChannelIds,
           channelId: channel.id,
         )) {
@@ -716,7 +724,11 @@ extension _UnreadCatchUp on ChannelsNotifier {
               participatedRootIds: _participatedRootIds,
               followedRootIds: _followedRootIds(),
               authoredRootIds: _authoredRootIds,
-              mutedRootIds: _unfollowedRootIds(channel),
+              mutedRootIds: _unfollowedRootIdsIn(
+                channel.isDm,
+                _mutedChannelIds().contains(channel.id),
+                _unfollowedRootIds(),
+              ),
               mutedChannelIds: _mutedChannelIds(),
               channelId: channel.id,
             )) {

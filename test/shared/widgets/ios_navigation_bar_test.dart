@@ -679,6 +679,63 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  testWidgets('a screen without large titles keeps the header in place', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const channel = MethodChannel('buzz/ios_navigation_bar/844');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      _testApp(
+        home: FrostedScaffold(
+          appBar: const FrostedAppBar(
+            title: Text('Home'),
+            nativeLargeTitle: true,
+          ),
+          body: ListView(
+            children: [
+              for (var i = 0; i < 40; i++)
+                SizedBox(height: 60, child: Text('Row $i')),
+            ],
+          ),
+        ),
+      ),
+    );
+    tester.widget<UiKitView>(find.byType(UiKitView)).onPlatformViewCreated!(
+      844,
+    );
+    await tester.pump();
+    // iPhone landscape: UIKit shows no large title, so both heights match.
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        const MethodCall('metrics', {
+          'compactHeight': 32.0,
+          'expandedHeight': 32.0,
+        }),
+      ),
+      (_) {},
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final header = tester.getRect(find.byType(UiKitView));
+    expect(header.top.isFinite && header.height.isFinite, isTrue);
+    expect(tester.getTopLeft(find.byType(ListView)).dy.isFinite, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets(
     'iOS routes use UIKit and route native menus to current callbacks',
     (tester) async {
@@ -806,21 +863,42 @@ void main() {
         null,
       ),
     );
+    final suppressed = ValueNotifier(false);
+    addTearDown(suppressed.dispose);
+    final scrollOffset = ValueNotifier(0.0);
+    addTearDown(scrollOffset.dispose);
+    var bodyTaps = 0;
     await tester.pumpWidget(
       _testApp(
         home: Builder(
           builder: (context) => FrostedScaffold(
-            appBar: const FrostedAppBar(
-              title: Text('Home'),
+            navigationScrollOffset: scrollOffset,
+            appBar: FrostedAppBar(
+              title: const Text('Home'),
               nativeLargeTitle: true,
+              nativeViewSuppressed: suppressed,
+              seeThrough: true,
+              bottom: const Align(
+                key: Key('chips'),
+                alignment: AlignmentDirectional.centerStart,
+                child: SizedBox(width: 80, height: 32),
+              ),
+              bottomHeight: 48,
             ),
-            body: ListView(
-              children: [
-                SizedBox(
-                  key: const ValueKey('body-inset'),
-                  height: frostedAppBarHeight(context, nativeLargeTitle: true),
-                ),
-              ],
+            body: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => bodyTaps++,
+              child: ListView(
+                children: [
+                  SizedBox(
+                    key: const ValueKey('body-inset'),
+                    height: frostedAppBarHeight(
+                      context,
+                      nativeLargeTitle: true,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -845,6 +923,23 @@ void main() {
       tester.getSize(find.byKey(const ValueKey('body-inset'))).height,
       112,
     );
+    // While a route covers the page, Flutter's stand-in keeps the chips
+    // where the native bar put them, expanded or scrolled. Either way, a tap
+    // beside the chips stays in the header instead of reaching the list.
+    for (final offset in [0.0, 100.0]) {
+      scrollOffset.value = offset;
+      suppressed.value = false;
+      await tester.pump();
+      final chips = tester.getRect(find.byKey(const Key('chips')));
+      await tester.tapAt(chips.centerRight - const Offset(Grid.xs, 0));
+      suppressed.value = true;
+      await tester.pump();
+      expect(find.byType(UiKitView), findsNothing);
+      expect(tester.getRect(find.byKey(const Key('chips'))), chips);
+      await tester.tapAt(chips.centerRight - const Offset(Grid.xs, 0));
+      await tester.pump();
+      expect(bodyTaps, 0);
+    }
     await tester.pumpWidget(const SizedBox());
     debugDefaultTargetPlatformOverride = null;
   });

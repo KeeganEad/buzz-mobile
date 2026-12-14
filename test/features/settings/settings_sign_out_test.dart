@@ -9,6 +9,7 @@ import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/channels/saved_message_store.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
+import 'package:buzz/shared/home/home_feed_snapshot_storage.dart';
 import 'package:buzz/shared/hosted/account_identity_store.dart';
 import 'package:buzz/shared/hosted/hosted_environment.dart';
 import 'package:buzz/shared/hosted/hosted_flow_provider.dart';
@@ -94,7 +95,15 @@ void main() {
       ))!;
       addTearDown(() => savedRoot.delete(recursive: true));
       final savedMessages = Directory('${savedRoot.path}/saved_messages');
+      final home = HomeFeedSnapshotStorage(savedRoot);
+      final homeTokens = [
+        home.capture(activeKeys.public, active.relayUrl),
+        home.capture(otherKeys.public, other.relayUrl),
+      ];
       await tester.runAsync(() async {
+        for (final token in homeTokens) {
+          await home.write(token, []);
+        }
         final launch = SavedMessageStore(
           root: () async => savedRoot,
           diagnostics: const NoopDiagnosticReporter(),
@@ -153,6 +162,7 @@ void main() {
         ProviderScope(
           overrides: [
             savedPrefsProvider.overrideWithValue(prefs),
+            homeFeedSnapshotStorageProvider.overrideWithValue(home),
             communityStorageProvider.overrideWithValue(storage),
             communitySnapshotWriterProvider.overrideWithValue((_) async {}),
             communityPushLeaseRevocationEnqueuerProvider.overrideWithValue((
@@ -203,6 +213,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(await storage.loadAll(), hasLength(2));
       expect(savedMessages.listSync(), isNotEmpty);
+      for (final token in homeTokens) {
+        expect(home.read(token), isEmpty);
+      }
 
       Future<void> confirmSignOut() async {
         await tester.tap(find.byKey(const Key('settings-sign-out')));
@@ -292,6 +305,12 @@ void main() {
       );
       // Even a refresh started during sign-out cannot recreate the database.
       expect(savedMessages.listSync(), isEmpty);
+      await tester.runAsync(() async {
+        for (final token in homeTokens) {
+          await home.write(token, []);
+        }
+        expect(Directory('${savedRoot.path}/home-feed').listSync(), isEmpty);
+      });
       final saved = await AccountIdentityStore().identities();
       expect(
         saved.map((identity) => identity.pubkey),

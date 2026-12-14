@@ -21,6 +21,7 @@ import '../hosted/builderlab_account.dart';
 import '../hosted/device_identity_source.dart';
 import '../hosted/hosted_environment.dart';
 import '../hosted/hosted_relay_auth.dart';
+import '../hosted/organization_environment.dart';
 import '../relay/nostr_filters.dart';
 import '../relay/nostr_models.dart';
 import '../relay/relay_provider.dart';
@@ -28,10 +29,15 @@ import '../relay/relay_session.dart';
 import '../relay/signed_event_relay.dart';
 import '../storage/secure_storage.dart';
 
+/// The Builderlab that runs this build's remote agents: the organization's in
+/// an internal build, the public one otherwise.
+Uri get _remoteAgentOrigin =>
+    OrganizationEnvironment.origin ?? HostedEnvironment.origin;
+
 /// Last authoritative runtime availability, scoped to the Buzz owner rather
 /// than the Builderlab login so signing out cannot revive a deleted runtime.
 String _availabilityKey(String owner) =>
-    'remote-agent-availability:${HostedEnvironment.origin.host}:$owner';
+    'remote-agent-availability:${_remoteAgentOrigin.host}:$owner';
 
 final savedRemoteAvailabilityProvider = FutureProvider<Set<String>?>((
   ref,
@@ -49,10 +55,27 @@ final savedRemoteAvailabilityProvider = FutureProvider<Set<String>?>((
 /// Remote agents run on Builderlab, so they exist only in builds with
 /// Builderlab enabled and only in hosted communities this build supports.
 bool supportsRemoteAgents(Community? community) =>
-    HostedEnvironment.enabled &&
+    (HostedEnvironment.enabled || OrganizationEnvironment.enabled) &&
     community != null &&
     community.pubkey != null &&
-    HostedEnvironment.supportsRelay(Uri.parse(community.relayUrl));
+    _remoteAgentRelay(community.relayUrl);
+
+/// Hosted communities, or an internal build's organization community, whose
+/// agents run on this build's Builderlab.
+bool _remoteAgentRelay(String relayUrl) {
+  final relay = Uri.parse(relayUrl);
+  return OrganizationEnvironment.enabled
+      ? OrganizationEnvironment.protects(relay)
+      : HostedEnvironment.supportsRelay(relay);
+}
+
+/// The Builderlab session that manages remote agents: the organization's
+/// sign-in in an internal build, the hosted account otherwise.
+final remoteAgentAccountProvider = Provider<BuilderlabAccountClient>(
+  (ref) =>
+      ref.watch(organizationAccountProvider) ??
+      ref.watch(builderlabAccountProvider),
+);
 
 /// Whether a signed-out Builderlab account hides where this community's agents
 /// run: remote agents are unlistable until the user signs in, so an agent that
@@ -83,8 +106,9 @@ final builderlabRestoreProvider = FutureProvider<void>((ref) async {
 
 /// Whether a Builderlab account is signed in, updating on sign-in and out.
 final builderlabSignedInProvider = Provider<bool>((ref) {
+  // An internal build's organization sign-in restores its own session.
   if (HostedEnvironment.enabled) ref.watch(builderlabRestoreProvider);
-  final subject = ref.watch(builderlabAccountProvider).subjectChanges;
+  final subject = ref.watch(remoteAgentAccountProvider).subjectChanges;
   void changed() => ref.invalidateSelf();
   subject.addListener(changed);
   ref.onDispose(() => subject.removeListener(changed));
@@ -102,7 +126,7 @@ final remoteAgentsEnabledProvider = Provider<bool>(
 
 final remoteAgentControllerProvider = Provider<RemoteAgentController>((ref) {
   final controller = RemoteAgentController(
-    account: ref.watch(builderlabAccountProvider),
+    account: ref.watch(remoteAgentAccountProvider),
     keys: AccountIdentityStore(),
     onCreated: (community, pubkey) async {
       final sync = ref.read(meSyncProvider);
@@ -134,14 +158,37 @@ final remoteAgentRegistrationRevisionProvider = Provider<int>((ref) {
   return revision;
 });
 
+/// How many times the relay session has become connected, so work that needs
+/// a live connection runs once per connection rather than at every status step.
+final relayConnectionsProvider = NotifierProvider<RelayConnections, int>(
+  RelayConnections.new,
+);
+
+class RelayConnections extends Notifier<int> {
+  @override
+  int build() {
+    ref.listen(relaySessionProvider.select((session) => session.status), (
+      _,
+      status,
+    ) {
+      if (status == SessionStatus.connected) state++;
+    });
+    return ref.read(relaySessionProvider).status == SessionStatus.connected
+        ? 1
+        : 0;
+  }
+}
+
 /// The active community's remote agents that the signed-in owner's registry
 /// reports ACTIVE. Remote workers wake on messages, so this means available,
 /// not socket presence.
 final availableRemoteAgentsProvider = FutureProvider<Set<String>>((ref) async {
   final community = ref.watch(activeCommunityProvider).asData?.value;
   if (!supportsRemoteAgents(community)) return const {};
-  // A reconnect retries a registry load that failed.
-  ref.watch(relaySessionProvider.select((session) => session.status));
+  // Loads and reads once per relay connection, so they never wait on its
+  // sign-in, and each reconnect retries a registry load that failed. Between
+  // connections the last result stays.
+  if (ref.watch(relayConnectionsProvider) == 0) return const {};
   final controller = ref.watch(remoteAgentControllerProvider);
   final active = controller.activeAgents;
   final revision = controller.registrationRevision;
@@ -245,11 +292,19 @@ class RemoteAgentController extends ChangeNotifier {
   String? _loadedRelay;
   bool _disposed = false;
 
-  /// The current account's own identity slot.
+  /// The current account's own identity slot. Identity slots are keyed by
+  /// subject alone, so another Builderlab's account (an internal build's
+  /// organization) gets its origin in the slot too: the same subject on the
+  /// public Builderlab, left by an earlier public build, may hold another key.
   AccountIdentityStore get keys {
     final subject = account.account?.subject;
     if (subject == null) throw AccountFailure.signedOut;
-    return _keys.forSubject(subject);
+    final origin = account.accountOrigin;
+    return _keys.forSubject(
+      origin == HostedEnvironment.origin
+          ? subject
+          : '${origin.origin}\n$subject',
+    );
   }
 
   /// Whether the signed-in account's saved state (its binding and any
@@ -270,7 +325,7 @@ class RemoteAgentController extends ChangeNotifier {
     final subject = account.account?.subject;
     return subject == null
         ? null
-        : 'remote-agents:${HostedEnvironment.origin.host}:$subject';
+        : 'remote-agents:${account.accountOrigin.host}:$subject';
   }
 
   String get _storageScope => _currentScope ?? (throw AccountFailure.signedOut);
@@ -520,7 +575,7 @@ class RemoteAgentController extends ChangeNotifier {
     }
 
     check();
-    if (!HostedEnvironment.supportsRelay(Uri.parse(community.relayUrl))) {
+    if (!_remoteAgentRelay(community.relayUrl)) {
       throw StateError('This community does not support remote agents.');
     }
     await ensureBinding();
@@ -569,8 +624,10 @@ class RemoteAgentController extends ChangeNotifier {
     }
   });
 
-  Future<void> _savePending(Map<String, dynamic> value) async {
-    final scope = _storageScope;
+  /// Saves [value] as [scope]'s unfinished setup. A request that returns after
+  /// another account signed in still saves under the account that sent it, and
+  /// leaves the new account's setup alone.
+  Future<void> _savePending(String scope, Map<String, dynamic> value) async {
     final prefs = await SharedPreferences.getInstance();
     final persisted = Map<String, dynamic>.from(value)
       ..remove('instructions')
@@ -586,7 +643,12 @@ class RemoteAgentController extends ChangeNotifier {
     if (!await prefs.setString('$scope:pending', jsonEncode(persisted))) {
       throw StateError('Could not save unfinished setup.');
     }
-    pending = value;
+    if (_currentScope == scope) pending = value;
+  }
+
+  /// Stops a setup once its account is no longer the one signed in.
+  void _requireScope(String scope) {
+    if (_currentScope != scope) throw AccountFailure.signedOut;
   }
 
   /// Rejects selections absent from the current server catalog.
@@ -611,7 +673,7 @@ class RemoteAgentController extends ChangeNotifier {
     String? modelId,
     String? reasoningEffort,
   }) => run(() async {
-    if (!HostedEnvironment.supportsRelay(Uri.parse(community.relayUrl))) {
+    if (!_remoteAgentRelay(community.relayUrl)) {
       throw StateError('This community does not support remote agents.');
     }
     await ensureBinding();
@@ -621,6 +683,7 @@ class RemoteAgentController extends ChangeNotifier {
       );
     }
     final scope = _storageScope;
+    final subject = account.account!.subject;
     created = null;
     final resuming = pending != null;
     final selectedModel = modelId ?? pending?['model_id'] as String?;
@@ -643,7 +706,8 @@ class RemoteAgentController extends ChangeNotifier {
         throw StateError('Use at most 20,000 characters for instructions.');
       }
       await validateModel(selectedModel, selectedEffort);
-      await _savePending({
+      _requireScope(scope);
+      await _savePending(scope, {
         'name': trimmed,
         'instructions': instructions.trim(),
         'picture': ?pictureUrl,
@@ -667,24 +731,25 @@ class RemoteAgentController extends ChangeNotifier {
       throw StateError('Finish the pending setup in its original community.');
     }
     if (resuming) await validateModel(selectedModel, selectedEffort);
-    await _savePending(setup);
+    _requireScope(scope);
+    await _savePending(scope, setup);
     if (setup['instructionsMissing'] == true) {
       if (instructions.trim().length > 20000) {
         throw StateError('Use at most 20,000 characters for instructions.');
       }
       setup = {...setup, 'instructions': instructions.trim()}
         ..remove('instructionsMissing');
-      await _savePending(setup);
+      await _savePending(scope, setup);
     }
     if (setup['pubkey'] == null) {
       // Once sent, the server may allocate an identity even if the response is
       // lost. Only Resume, with the same idempotency key, can recover it.
       setup = {...setup, 'registering': true};
-      await _savePending(setup);
+      await _savePending(scope, setup);
       // An explicit rejection allocated nothing, so it can be discarded.
       Future<void> refused() async {
         setup = {...setup}..remove('registering');
-        await _savePending(setup);
+        await _savePending(scope, setup);
       }
 
       final Map<String, dynamic> result;
@@ -693,7 +758,7 @@ class RemoteAgentController extends ChangeNotifier {
           'agent_name': setup['name'],
           if (setup['picture'] != null) 'agent_picture_url': setup['picture'],
           'idempotency_key': setup['request'],
-        });
+        }, expectedSubject: subject);
       } on AccountFailure catch (failure) {
         if (failure == AccountFailure.rejected) await refused();
         rethrow;
@@ -711,7 +776,10 @@ class RemoteAgentController extends ChangeNotifier {
         throw StateError('Invalid registration response. Retry this setup.');
       }
       setup = {...setup, 'pubkey': pubkey, 'id': result['agent_id']};
-      await _savePending(setup);
+      // Saved before the account check, so the account that registered it can
+      // resume this identity.
+      await _savePending(scope, setup);
+      _requireScope(scope);
     }
     if (elsewhere) {
       throw StateError(
@@ -722,19 +790,23 @@ class RemoteAgentController extends ChangeNotifier {
     final auth = await keys.withKeys(
       (key) async => signOwnerAuthorization(key, pubkey),
     );
+    _requireScope(scope);
     final result = await account.post('/v3/beekeeper/attest-agent', {
       'agent_pubkey': pubkey,
       'owner_auth_tag_json': jsonEncode(auth),
       'community_url': RelayConfig(baseUrl: community.relayUrl).wsUrl,
-    });
+    }, expectedSubject: subject);
+    _requireScope(scope);
     requireStatus(result, 'ACTIVE', 1);
     await account.post('/v3/beekeeper/update-agent', {
       'agent_pubkey': pubkey,
       'agent_instructions': setup['instructions'] ?? '',
       'model_id': setup['model_id'],
       'reasoning_effort': setup['reasoning_effort'],
-    });
+    }, expectedSubject: subject);
+    _requireScope(scope);
     await publishPolicy(community.relayUrl, setup);
+    _requireScope(scope);
     _registrationsChanged();
     // Retain the completed registration if the listing refresh fails, so Retry
     // resumes the same identity instead of creating another agent.
@@ -844,7 +916,7 @@ class RemoteAgentController extends ChangeNotifier {
       }
     }
 
-    if (!HostedEnvironment.supportsRelay(Uri.parse(community.relayUrl))) {
+    if (!_remoteAgentRelay(community.relayUrl)) {
       throw StateError('This community does not support remote agents.');
     }
     check();

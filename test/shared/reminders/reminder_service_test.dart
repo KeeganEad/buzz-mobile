@@ -28,14 +28,23 @@ void main() {
       });
     });
 
-    test('omits note when absent or empty', () {
+    test('omits note and label when absent or empty', () {
       for (final note in [null, '']) {
         final decoded =
             jsonDecode(buildReminderPlaintext(target: target, note: note))
                 as Map<String, dynamic>;
         expect(decoded.containsKey('note'), isFalse);
+        expect(decoded.containsKey('label'), isFalse);
         expect(decoded['status'], 'pending');
       }
+    });
+
+    test('carries a label through unchanged', () {
+      final decoded =
+          jsonDecode(buildReminderPlaintext(target: target, label: 'bookmark'))
+              as Map<String, dynamic>;
+      expect(decoded['label'], 'bookmark');
+      expect(decoded['status'], 'pending');
     });
   });
 

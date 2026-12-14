@@ -17,6 +17,7 @@ import 'channel_detail_page.dart';
 import 'channels_provider.dart';
 import 'me/me_page.dart';
 import 'open_channel_routes.dart';
+import 'open_conversation.dart';
 
 /// Routes pending `buzz://message` deep links into the channel view.
 ///
@@ -461,17 +462,23 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
         return;
       }
     }
-    navigator.push(
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            widget.destinationBuilder?.call(channel, link) ??
-            ChannelDetailPage(
-              channel: channel,
-              initialMessageId: link is MessageDeepLink ? link.messageId : null,
-              initialThreadRootId: link is MessageDeepLink
-                  ? link.threadRootId
-                  : null,
-            ),
+    final destination = widget.destinationBuilder;
+    if (destination != null) {
+      navigator.push(
+        MaterialPageRoute<void>(builder: (_) => destination(channel, link)),
+      );
+      return;
+    }
+    // A link to a conversation that is already open returns to it.
+    unawaited(
+      openConversation(
+        context,
+        ConversationTarget(
+          channel: channel,
+          messageId: link is MessageDeepLink ? link.messageId : null,
+          threadRootId: link is MessageDeepLink ? link.threadRootId : null,
+        ),
+        usePane: false,
       ),
     );
     // A queued link can dispatch during consume(), before this route has

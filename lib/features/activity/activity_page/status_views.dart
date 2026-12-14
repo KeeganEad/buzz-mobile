@@ -1,68 +1,85 @@
 part of '../activity_page.dart';
 
-class _LoadingSkeleton extends StatelessWidget {
-  final ScrollController scrollController;
+/// A status message that fills what the filters leave of the scroll view, so
+/// the filters stay put above it and the page doesn't scroll.
+class _FillSurface extends StatelessWidget {
+  const _FillSurface({required this.child});
 
-  const _LoadingSkeleton({required this.scrollController});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      SliverFillRemaining(hasScrollBody: false, child: child);
+}
+
+class _LoadingSkeleton extends StatelessWidget {
+  const _LoadingSkeleton();
 
   @override
   Widget build(BuildContext context) {
-    return ListView.separated(
-      controller: scrollController,
+    return SliverPadding(
       padding: _activityScrollPadding(
         context,
         horizontal: Grid.gutter,
         top: Grid.gutter,
         bottom: Grid.gutter,
       ),
-      itemCount: 8,
-      separatorBuilder: (_, _) => const SizedBox(height: Grid.xs),
-      itemBuilder: (context, _) => Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: context.colors.outlineVariant.withValues(alpha: 0.4),
+      sliver: SliverList.separated(
+        itemCount: 8,
+        separatorBuilder: (_, _) => const SizedBox(height: Grid.xs),
+        itemBuilder: (context, _) => Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: context.colors.outlineVariant.withValues(alpha: 0.4),
+              ),
             ),
-          ),
-          const SizedBox(width: Grid.twelve),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 140,
-                  height: 12,
-                  decoration: BoxDecoration(
-                    color: context.colors.outlineVariant.withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(4),
+            const SizedBox(width: Grid.twelve),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 140,
+                    height: 12,
+                    decoration: BoxDecoration(
+                      color: context.colors.outlineVariant.withValues(
+                        alpha: 0.4,
+                      ),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
                   ),
-                ),
-                const SizedBox(height: Grid.xxs),
-                Container(
-                  width: double.infinity,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    color: context.colors.outlineVariant.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(4),
+                  const SizedBox(height: Grid.xxs),
+                  Container(
+                    width: double.infinity,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      color: context.colors.outlineVariant.withValues(
+                        alpha: 0.3,
+                      ),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
                   ),
-                ),
-                const SizedBox(height: Grid.half),
-                Container(
-                  width: 220,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    color: context.colors.outlineVariant.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(4),
+                  const SizedBox(height: Grid.half),
+                  Container(
+                    width: 220,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      color: context.colors.outlineVariant.withValues(
+                        alpha: 0.2,
+                      ),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

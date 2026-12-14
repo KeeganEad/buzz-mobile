@@ -8,6 +8,8 @@ import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/modal_presentation.dart';
+import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -181,10 +183,22 @@ void main() {
               builder: (context) => Column(
                 children: [
                   TextButton(
-                    onPressed: () => openPinnedConversation(
+                    onPressed: () => openConversation(
                       context,
-                      'activity-item',
-                      (_) => const SizedBox(),
+                      ConversationTarget(
+                        channel: Channel(
+                          id: 'activity-item',
+                          name: 'activity',
+                          channelType: 'stream',
+                          visibility: 'open',
+                          description: '',
+                          createdBy: 'abc',
+                          createdAt: DateTime(2025),
+                          memberCount: 2,
+                          isMember: true,
+                        ),
+                      ),
+                      returnToChat: true,
                     ),
                     child: const Text('Pin'),
                   ),

@@ -1256,14 +1256,12 @@ void main() {
         expect(page.initialMessageId, messageId);
         expect(page.initialThreadRootId, threadRootId);
         expect(page.targetsAwaitWindow, messageId != null);
-        // On a phone the thread replaces the channel, except for a
-        // non-member, whose channel keeps Join beneath the thread.
-        expect(
-          page.initialThreadRouteBehavior,
-          wide || !member
-              ? InitialThreadRouteBehavior.push
-              : InitialThreadRouteBehavior.replaceCurrentRoute,
-        );
+        // A member's thread is the page itself. A non-member's opens over
+        // the channel, which keeps Join beneath it.
+        final threadBehavior = member
+            ? InitialThreadRouteBehavior.inPlace
+            : InitialThreadRouteBehavior.push;
+        expect(page.initialThreadRouteBehavior, threadBehavior);
         if (wide) {
           // The pane rebuilds its detail after a new query unmounts the tile.
           ProviderScope.containerOf(
@@ -1280,7 +1278,7 @@ void main() {
             tester
                 .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
                 .initialThreadRouteBehavior,
-            InitialThreadRouteBehavior.push,
+            threadBehavior,
           );
         }
         if (messageId != null && !wide && member) {

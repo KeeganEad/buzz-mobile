@@ -9,7 +9,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/theme/buzz_icons.dart';
 import '../../shared/theme/theme.dart';
-import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'channels_provider.dart';
 import 'thread_detail_page.dart';
 import 'message_reply_drag_target.dart';
@@ -96,16 +95,15 @@ class MessageSwipeReply extends HookConsumerWidget {
       }
       final messages = readAllMessages?.call() ?? allMessages;
       if (messages == null) return;
-      Navigator.of(context).push(
-        ConversationPageRoute<void>(
-          builder: (_) => ThreadDetailPage(
-            threadHead: message,
-            allMessages: messages,
-            channelId: channelId,
-            currentPubkey: currentPubkey,
-            isMember: isMember,
-            isArchived: isArchived,
-          ),
+      pushThreadPage(
+        context,
+        ThreadDetailPage(
+          threadHead: message,
+          allMessages: messages,
+          channelId: channelId,
+          currentPubkey: currentPubkey,
+          isMember: isMember,
+          isArchived: isArchived,
         ),
       );
     }

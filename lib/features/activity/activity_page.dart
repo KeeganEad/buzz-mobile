@@ -38,7 +38,7 @@ import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/use_clock.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../channels/channel.dart';
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
@@ -133,9 +133,7 @@ class ActivityPage extends HookConsumerWidget {
       fontWeight: FontWeight.w600,
       color: navigationPrimaryForeground(context),
     );
-    final filterHeight =
-        max(48.0, MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16) +
-        Grid.xxs;
+    final filterHeight = topLevelFilterRowHeight(context);
 
     final readState = ref.watch(readStateProvider);
     final localState = ref.watch(inboxLocalStateProvider);
@@ -439,19 +437,13 @@ class ActivityPage extends HookConsumerWidget {
           : thread.parentId;
 
       if (!context.mounted) return;
-      openConversationPane(
+      openConversation(
         context,
-        target.id,
-        (_) => ChannelDetailPage(
+        ConversationTarget(
           channel: resolvedChannel,
-          initialMessageId: target.id,
-          initialThreadRootId: threadRootId,
-          initialThreadRouteBehavior:
-              ConversationPaneScope.maybeOf(context) == null
-              ? InitialThreadRouteBehavior.replaceCurrentRoute
-              : InitialThreadRouteBehavior.push,
+          messageId: target.id,
+          threadRootId: threadRootId,
         ),
-        reopen: true,
       );
     }
 
@@ -464,18 +456,10 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      openConversationPane(
+      openConversation(
         context,
-        'draft:${draft.channelId}:${draft.threadHeadId}',
-        (_) => ChannelDetailPage(
-          channel: channel,
-          initialThreadRootId: draft.threadHeadId,
-          initialThreadRouteBehavior:
-              ConversationPaneScope.maybeOf(context) == null
-              ? InitialThreadRouteBehavior.replaceCurrentRoute
-              : InitialThreadRouteBehavior.push,
-        ),
-        reopen: true,
+        ConversationTarget(channel: channel, threadRootId: draft.threadHeadId),
+        selectionId: 'draft:${draft.channelId}:${draft.threadHeadId}',
       );
     }
 
@@ -496,13 +480,9 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
-      openConversationPane(
+      openConversation(
         context,
-        target.eventId,
-        (_) => ChannelDetailPage(
-          channel: channel,
-          initialMessageId: target.eventId,
-        ),
+        ConversationTarget(channel: channel, messageId: target.eventId),
       );
     }
 
@@ -513,17 +493,14 @@ class ActivityPage extends HookConsumerWidget {
       ]);
     }
 
-    late final Widget body;
+    // Every state is a sliver of one scroll view, so the filters stay in it
+    // and stay usable whether the page has rows or a status message.
+    late final Widget bodySliver;
     if (filter.value == InboxFilter.reminders) {
-      body = _RemindersList(
-        scrollController: scrollController,
-        onOpen: openReminder,
-        onRefresh: refresh,
-      );
+      bodySliver = _RemindersList(onOpen: openReminder);
     } else if (filter.value == InboxFilter.drafts) {
-      body = _DraftsList(
+      bodySliver = _DraftsList(
         drafts: drafts,
-        scrollController: scrollController,
         channelById: channelById,
         myPubkey: myPk,
         onOpen: openDraft,
@@ -531,59 +508,70 @@ class ActivityPage extends HookConsumerWidget {
             ref.read(composeDraftsProvider.notifier).remove(draft.key),
       );
     } else if (feedAsync.hasError && allItems.isEmpty) {
-      body = _ErrorView(onRetry: refresh);
+      bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
     } else if (!hasLoadedOnce.value && allItems.isEmpty) {
-      body = _LoadingSkeleton(scrollController: scrollController);
+      bodySliver = const _LoadingSkeleton();
     } else if (visibleItems.isEmpty) {
-      body = _EmptyFilterState(
-        filter: filter.value,
-        unreadOnly: unreadOnly.value,
+      bodySliver = _FillSurface(
+        child: _EmptyFilterState(
+          filter: filter.value,
+          unreadOnly: unreadOnly.value,
+        ),
       );
     } else {
-      body = BeeRefreshIndicator(
-        onRefresh: refresh,
-        child: CustomScrollView(
-          controller: scrollController,
-          slivers: [
-            DecoratedSliver(
-              decoration: BoxDecoration(
-                color: context.colors.surface,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(Radii.dialog),
-                ),
-              ),
-              sliver: SliverPadding(
-                padding: _activityScrollPadding(context),
-                sliver: SliverList.builder(
-                  itemCount: visibleItems.length,
-                  itemBuilder: (context, index) {
-                    final item = visibleItems[index];
-                    final channel = item.item.channelId != null
-                        ? channelById[item.item.channelId]
-                        : null;
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _InboxRow(
-                          key: ValueKey(item.id),
-                          item: item,
-                          channel: channel,
-                          currentPubkey: myPk,
-                          isDone: isDone(item),
-                          onTap: () => unawaited(openItem(item)),
-                          onMarkRead: () => markItemRead(item),
-                          onMarkUnread: () => markItemUnread(item),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            ),
-          ],
+      bodySliver = DecoratedSliver(
+        decoration: BoxDecoration(
+          color: context.colors.surface,
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(Radii.dialog),
+          ),
+        ),
+        sliver: SliverPadding(
+          padding: _activityScrollPadding(context),
+          sliver: SliverList.builder(
+            itemCount: visibleItems.length,
+            itemBuilder: (context, index) {
+              final item = visibleItems[index];
+              final channel = item.item.channelId != null
+                  ? channelById[item.item.channelId]
+                  : null;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _InboxRow(
+                    key: ValueKey(item.id),
+                    item: item,
+                    channel: channel,
+                    currentPubkey: myPk,
+                    isDone: isDone(item),
+                    onTap: () => unawaited(openItem(item)),
+                    onMarkRead: () => markItemRead(item),
+                    onMarkUnread: () => markItemUnread(item),
+                  ),
+                ],
+              );
+            },
+          ),
         ),
       );
     }
+    Widget scrollView({
+      List<Widget> header = const [],
+      double edgeOffset = 0,
+    }) => BeeRefreshIndicator(
+      edgeOffset: edgeOffset,
+      onRefresh: refresh,
+      child: CustomScrollView(
+        // Reminders, Drafts and the feed are different lists, so each opens
+        // at its top instead of at the last list's offset.
+        key: ValueKey(switch (filter.value) {
+          InboxFilter.reminders || InboxFilter.drafts => filter.value,
+          _ => InboxFilter.all,
+        }),
+        controller: scrollController,
+        slivers: [...header, bodySliver],
+      ),
+    );
 
     final view = View.of(context);
     final windowSize = view.physicalSize / view.devicePixelRatio;
@@ -659,23 +647,18 @@ class ActivityPage extends HookConsumerWidget {
       return IosScrollToTop(
         child: TopLevelPageScaffold(
           title: 'Activity',
-          pinLargeTitle: true,
           leading: leading,
           actions: actions,
-          body: Padding(
-            padding: EdgeInsets.only(top: topLevelPageContentTop(context)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                filters,
-                Expanded(
-                  child: TopEdgeFade(
-                    key: const ValueKey('activity-content-viewport'),
-                    child: body,
-                  ),
+          filters: filters,
+          body: scrollView(
+            header: [
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: topLevelPageContentTop(context, filters: true),
                 ),
-              ],
-            ),
+              ),
+            ],
+            edgeOffset: topLevelPageContentTop(context, filters: true),
           ),
         ),
       );
@@ -790,7 +773,7 @@ class ActivityPage extends HookConsumerWidget {
               Expanded(
                 child: TopEdgeFade(
                   key: const ValueKey('activity-content-viewport'),
-                  child: body,
+                  child: scrollView(),
                 ),
               ),
             ],

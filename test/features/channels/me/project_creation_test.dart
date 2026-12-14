@@ -89,13 +89,12 @@ class _WorkspaceHeader extends HookConsumerWidget {
             await createMeProject(
               context,
               ref,
-              workspace: true,
               channelId: '10000000-0000-4000-8000-000000000001',
             );
           } on StateError catch (error) {
             expect(
               error.message,
-              contains('Project setup saved on this phone'),
+              contains('Workspace setup saved on this phone'),
             );
           } on MeFilingClosed catch (error) {
             _closed = error;
@@ -318,11 +317,11 @@ void main() {
         tester
             .widget<FrostedAppBar>(find.byType(FrostedAppBar))
             .nativeActions!
-            .firstWhere((a) => a.label == 'New project')
+            .firstWhere((a) => a.label == 'New workspace')
             .onPressed!();
         await tester.pumpAndSettle();
-        expect(find.text('Project was not saved'), findsOneWidget);
-        expect(find.textContaining('Project setup saved'), findsNothing);
+        expect(find.text('Workspace was not saved'), findsOneWidget);
+        expect(find.textContaining('Workspace setup saved'), findsNothing);
         expect(MeProjectCreation.pending(sync), isNull);
         expect(relay.writes, 0);
         await tester.tap(find.text('Try again'));
@@ -384,7 +383,7 @@ void main() {
             tester
                 .widget<FrostedAppBar>(find.byType(FrostedAppBar))
                 .nativeActions!
-                .firstWhere((a) => a.label == 'New project')
+                .firstWhere((a) => a.label == 'New workspace')
                 .onPressed!();
             await tester.pumpAndSettle();
           }

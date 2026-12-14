@@ -19,6 +19,9 @@ import 'package:buzz/shared/widgets/page_indicator.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'package:url_launcher_platform_interface/link.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
@@ -38,6 +41,7 @@ import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/emoji/emoji_only.dart';
+import 'package:buzz/shared/hosted/browser_auth.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -806,14 +810,12 @@ void main() {
     ) async {
       await tester.pumpWidget(
         _testable(
-          const MessageContent(
-            content: 'Write to [support](mailto:support@example.com)',
-          ),
+          const MessageContent(content: 'Write to [support](support-page)'),
         ),
       );
       await tester.longPressAt(linkCenter(tester, 'support'));
       await tester.pumpAndSettle();
-      expect(find.text('mailto:support@example.com'), findsOneWidget);
+      expect(find.text('support-page'), findsOneWidget);
       expect(find.text('Copy link'), findsOneWidget);
       expect(find.text('Share link'), findsOneWidget);
       expect(find.text('Open link'), findsNothing);
@@ -825,9 +827,7 @@ void main() {
       final semantics = tester.ensureSemantics();
       await tester.pumpWidget(
         _testable(
-          const MessageContent(
-            content: 'Write to [support](mailto:support@example.com)',
-          ),
+          const MessageContent(content: 'Write to [support](support-page)'),
         ),
       );
       await tester.tapAt(linkCenter(tester, 'support'));
@@ -845,6 +845,95 @@ void main() {
       expect(find.text('Copy link'), findsOneWidget);
       semantics.dispose();
     });
+    for (final url in [
+      'mailto:support@example.com',
+      'itms-services://?action=download-manifest&url=https%3A%2F%2Fexample.com%2Fmanifest.plist',
+    ]) {
+      testWidgets(
+        'a tap on $url shows it first, then Open hands it to the OS',
+        (tester) async {
+          final semantics = tester.ensureSemantics();
+          final launcher = _FakeUrlLauncher();
+          await tester.pumpWidget(
+            _testable(MessageContent(content: 'Get it [here]($url)')),
+          );
+          await tester.tapAt(linkCenter(tester, 'here'));
+          await tester.pumpAndSettle();
+          expect(launcher.launched, isEmpty);
+          expect(find.text(url), findsOneWidget);
+          expect(find.text('Copy link'), findsOneWidget);
+          expect(find.text('Share link'), findsOneWidget);
+          await tester.tap(find.text('Open link'));
+          await tester.pumpAndSettle();
+          expect(launcher.launched, [url]);
+
+          // A screen reader's activate reaches the same sheet.
+          tester.semantics.tap(find.semantics.byLabel('here'));
+          await tester.pumpAndSettle();
+          expect(find.text('Open link'), findsOneWidget);
+          expect(launcher.launched, [url]);
+          semantics.dispose();
+        },
+      );
+    }
+
+    testWidgets('Open still works after the message goes away', (tester) async {
+      final launcher = _FakeUrlLauncher();
+      await tester.pumpWidget(
+        _testable(
+          const MessageContent(
+            content: 'Write to [support](mailto:support@example.com)',
+          ),
+        ),
+      );
+      await tester.tapAt(linkCenter(tester, 'support'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(_testable(const SizedBox()));
+      await tester.pumpAndSettle();
+      expect(find.byType(MessageContent), findsNothing);
+      await tester.tap(find.text('Open link'));
+      await tester.pumpAndSettle();
+      expect(launcher.launched, ['mailto:support@example.com']);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a link to the app\'s own sign-in callback has no Open', (
+      tester,
+    ) async {
+      final launcher = _FakeUrlLauncher();
+      const url = '${BrowserAuth.callback}?state=abc&code=def';
+      await tester.pumpWidget(
+        _testable(const MessageContent(content: 'Sign in [here]($url)')),
+      );
+      await tester.tapAt(linkCenter(tester, 'here'));
+      await tester.pumpAndSettle();
+      expect(find.text(url), findsOneWidget);
+      expect(find.text('Copy link'), findsOneWidget);
+      expect(find.text('Share link'), findsOneWidget);
+      expect(find.text('Open link'), findsNothing);
+      expect(launcher.launched, isEmpty);
+    });
+
+    for (final throws in [false, true]) {
+      testWidgets('Open on a link no app takes shows a toast'
+          '${throws ? ' when the launch throws' : ''}', (tester) async {
+        final launcher = _FakeUrlLauncher()
+          ..result = false
+          ..throws = throws;
+        await tester.pumpWidget(
+          _testable(
+            const MessageContent(content: 'Call [us](tel:+15555550100)'),
+          ),
+        );
+        await tester.longPressAt(linkCenter(tester, 'us'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Open link'));
+        await tester.pumpAndSettle();
+        expect(launcher.launched, ['tel:+15555550100']);
+        expect(find.text('Could not open link'), findsOneWidget);
+        expect(find.text('Copy link'), findsNothing);
+      });
+    }
 
     for (final (platform, label) in [
       (TargetPlatform.iOS, 'report'),
@@ -4261,4 +4350,28 @@ Photos
       });
     });
   });
+}
+
+/// Records the links handed to the OS and answers whether an app took them.
+class _FakeUrlLauncher extends UrlLauncherPlatform
+    with MockPlatformInterfaceMixin {
+  _FakeUrlLauncher() {
+    final previous = UrlLauncherPlatform.instance;
+    UrlLauncherPlatform.instance = this;
+    addTearDown(() => UrlLauncherPlatform.instance = previous);
+  }
+
+  final launched = <String>[];
+  bool result = true;
+  bool throws = false;
+
+  @override
+  LinkDelegate? get linkDelegate => null;
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    launched.add(url);
+    if (throws) throw PlatformException(code: 'ACTIVITY_NOT_FOUND');
+    return result;
+  }
 }

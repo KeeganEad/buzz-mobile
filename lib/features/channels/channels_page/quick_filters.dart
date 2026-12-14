@@ -4,10 +4,46 @@ enum _QuickFilter {
   all('All'),
   unreads('Unreads'),
   favorites('Favorites'),
-  project('Project');
+  project('Workspace');
 
   const _QuickFilter(this.label);
   final String label;
+}
+
+/// Messages' quick filters in the page header, over [quick] and [project],
+/// which the list below reads.
+class _MessagesQuickFilters extends HookConsumerWidget {
+  const _MessagesQuickFilters({required this.quick, required this.project});
+
+  final ValueNotifier<_QuickFilter> quick;
+  final ValueNotifier<String?> project;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final layout = ref.watch(sidebarLayoutProvider);
+    final orderKey = ref.watch(mobileSectionOrderKeyProvider);
+    final saved = orderKey == null
+        ? const <String>[]
+        : ref.watch(mobileSectionOrderProvider(orderKey)).value ??
+              const <String>[];
+    final selected = useValueListenable(quick);
+    final projectKey = useValueListenable(project);
+    return _QuickFilterBar(
+      selected: selected,
+      // The list's saved section order.
+      projects: {
+        for (final key in resolveMobileSectionOrder(layout.sectionKeys, saved))
+          if (key.startsWith('group:'))
+            if (layout.section(key.substring(6)) case final section?)
+              key: section.name,
+      },
+      project: projectKey,
+      onSelected: (filter, key) {
+        quick.value = filter;
+        if (key != null) project.value = key;
+      },
+    );
+  }
 }
 
 /// Messages' quick filters.
