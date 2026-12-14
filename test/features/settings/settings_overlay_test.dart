@@ -229,6 +229,106 @@ void main() {
       },
     );
   }
+  _closingSettingsKeepsHomeNativeViews();
+}
+
+void _closingSettingsKeepsHomeNativeViews() {
+  // Re-creating Home's native controls as Settings pops left iOS's
+  // accessibility tree empty until relaunch, so they stay alive offstage.
+  testWidgets(
+    'closing Settings brings back Home\'s native views, not new ones',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      PackageInfo.setMockInitialValues(
+        appName: 'Buzz',
+        packageName: 'xyz.block.buzz',
+        version: '0.16.0',
+        buildNumber: '432',
+        buildSignature: '',
+      );
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final created = <int, String>{};
+      final disposed = <int>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final args = call.arguments as Map;
+          final id = args['id'] as int;
+          created[id] = args['viewType'] as String;
+          final channel = MethodChannel('${args['viewType']}/$id');
+          messenger.setMockMethodCallHandler(channel, (_) async => null);
+          addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        } else if (call.method == 'dispose') {
+          disposed.add(call.arguments as int);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            relayConfigProvider.overrideWith(_Config.new),
+            appLifecycleProvider.overrideWith(_Lifecycle.new),
+            profileProvider.overrideWith(_Profile.new),
+            presenceProvider.overrideWith(_Presence.new),
+            userStatusProvider.overrideWith(_Status.new),
+            customEmojiListProvider.overrideWithValue(const []),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: HomePage(
+              onAgents: showAgents,
+              openBestieConversation: (_, _, _) async {},
+              settingsPageBuilder: (_) => SettingsPage(
+                profileHeader: const SettingsProfileHeader(),
+                identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final home = {...created.keys};
+      expect(home, isNotEmpty);
+      final shown = find.byType(UiKitView).evaluate().length;
+      tester
+          .widget<IosMessageCreateButton>(
+            find.byWidgetPredicate(
+              (w) =>
+                  w is IosMessageCreateButton &&
+                  w.accessibilityLabel == 'Community menu',
+            ),
+          )
+          .actions
+          .firstWhere((action) => action.label == 'Settings')
+          .onPressed!();
+      await tester.pumpAndSettle();
+      final settings = find.byType(SettingsPage);
+      expect(settings, findsOneWidget);
+      Navigator.of(tester.element(settings)).pop();
+      await tester.pumpAndSettle();
+      expect(settings, findsNothing);
+      expect(disposed.where(home.contains), isEmpty);
+      final live = {...created.keys}..removeAll(disposed);
+      expect(live, home, reason: 'Home shows the native views it started with');
+      expect(find.byType(UiKitView), findsNWidgets(shown));
+      await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
 }
 
 class _Presence extends PresenceNotifier {

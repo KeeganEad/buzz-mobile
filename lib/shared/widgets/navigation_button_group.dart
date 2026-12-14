@@ -143,44 +143,45 @@ class NavigationButtonGroup extends HookWidget {
   Widget _buildIos(BuildContext context) {
     const size = buzzNavigationActionSize;
     final width = size * items.length;
-    // Native glass can't sit under a covering route, so hold its place. The
-    // native view and its channel go with it, and come back new.
-    if (!useNativeRouteControlsVisible(context)) {
-      return SizedBox(width: width, height: size);
-    }
+    // Native glass can't show under a covering route, so it goes offstage
+    // there: unpainted, the native view leaves the screen but stays alive.
+    // Re-creating it as the route pops can empty iOS's accessibility tree.
     return SizedBox(
       width: width,
       height: size,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: _IosGlassGroup(
-              // New icons or labels need a new native view.
-              key: ValueKey(
-                [
-                  for (final item in items) (item.icon, item.semanticLabel),
-                ].join(),
+      child: Offstage(
+        offstage: !useNativeRouteControlsVisible(context),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: _IosGlassGroup(
+                // New icons or labels need a new native view.
+                key: ValueKey(
+                  [
+                    for (final item in items) (item.icon, item.semanticLabel),
+                  ].join(),
+                ),
+                items: items,
               ),
-              items: items,
             ),
-          ),
-          for (final (index, item) in items.indexed)
-            if (item.overlay case final overlay?)
-              Positioned(
-                left: index * size,
-                top: 0,
-                width: size,
-                height: size,
-                child: IgnorePointer(child: overlay),
-              ),
-        ],
+            for (final (index, item) in items.indexed)
+              if (item.overlay case final overlay?)
+                Positioned(
+                  left: index * size,
+                  top: 0,
+                  width: size,
+                  height: size,
+                  child: IgnorePointer(child: overlay),
+                ),
+          ],
+        ),
       ),
     );
   }
 }
 
-/// The native glass group and its channel, mounted only while the header's
-/// native controls are visible.
+/// The native glass group and its channel. They stay mounted while a route
+/// covers the header, offstage.
 class _IosGlassGroup extends HookWidget {
   const _IosGlassGroup({required this.items, super.key});
 

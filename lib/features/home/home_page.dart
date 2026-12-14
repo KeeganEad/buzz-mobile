@@ -869,7 +869,6 @@ class HomePage extends HookConsumerWidget {
         builder: (railContext, visible) {
           if (!hasRail ||
               !showWorkspaceNavigation ||
-              !visible ||
               communitySurfaceProgress.value != 0) {
             return const SizedBox.shrink();
           }
@@ -878,67 +877,71 @@ class HomePage extends HookConsumerWidget {
             strip,
             IosNavigationMetrics.of(context),
           );
-          return Transform.translate(
-            offset: Offset(anchor.dx - strip.rect.center.dx, 0),
-            child: Padding(
-              padding: EdgeInsets.only(
-                top: anchor.dy - strip.rect.top,
-                // The workspace gives the rail the home indicator's inset too.
-                bottom: MediaQuery.paddingOf(railContext).bottom + Grid.xs,
-              ),
-              // A short window scrolls the rail rather than clipping its tabs.
-              child: CustomScrollView(
-                primary: false,
-                physics: const ClampingScrollPhysics(),
-                slivers: [
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Column(
-                      children: [
-                        // Activity is its own tab here, so the rail has no
-                        // bell. The slot stays, so New holds its place as the
-                        // tabs change.
-                        if (homeSelected)
-                          SizedBox(
-                            key: homeCommunityAvatar,
-                            child: communityMenuButton(),
-                          )
-                        else
-                          const SizedBox.square(
-                            dimension: buzzNavigationActionSize,
-                          ),
-                        const SizedBox(height: Grid.xs),
-                        IosMessageCreateButton(
-                          key: const ValueKey('home-rail-new'),
-                          actions: creationActions,
-                          dividerBefore: const {3},
-                          accessibilityLabel: 'New',
-                          width: buzzNavigationActionSize,
-                          height: buzzNavigationActionSize,
-                          plain: false,
-                        ),
-                        ExtensionDestinationStrip(
-                          destinations: railDestinations,
-                          axis: Axis.vertical,
-                          size: buzzNavigationActionSize,
-                          canOpen: mayCover,
-                        ),
-                        // Home here has no header, so the rail carries its
-                        // Search as it does its community menu. Folded, the
-                        // rail carries Messages' Search too: its header keeps
-                        // the room beside the rising title.
-                        if (homeSelected ||
-                            (!wide &&
-                                selectedTab.value == MobileTab.messages)) ...[
+          // Offstage under a covering route, like the tab bar.
+          return Offstage(
+            offstage: !visible,
+            child: Transform.translate(
+              offset: Offset(anchor.dx - strip.rect.center.dx, 0),
+              child: Padding(
+                padding: EdgeInsets.only(
+                  top: anchor.dy - strip.rect.top,
+                  // The workspace gives the rail the home indicator's inset too.
+                  bottom: MediaQuery.paddingOf(railContext).bottom + Grid.xs,
+                ),
+                // A short window scrolls the rail rather than clipping its tabs.
+                child: CustomScrollView(
+                  primary: false,
+                  physics: const ClampingScrollPhysics(),
+                  slivers: [
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Column(
+                        children: [
+                          // Activity is its own tab here, so the rail has no
+                          // bell. The slot stays, so New holds its place as the
+                          // tabs change.
+                          if (homeSelected)
+                            SizedBox(
+                              key: homeCommunityAvatar,
+                              child: communityMenuButton(),
+                            )
+                          else
+                            const SizedBox.square(
+                              dimension: buzzNavigationActionSize,
+                            ),
                           const SizedBox(height: Grid.xs),
-                          searchButton(),
+                          IosMessageCreateButton(
+                            key: const ValueKey('home-rail-new'),
+                            actions: creationActions,
+                            dividerBefore: const {3},
+                            accessibilityLabel: 'New',
+                            width: buzzNavigationActionSize,
+                            height: buzzNavigationActionSize,
+                            plain: false,
+                          ),
+                          ExtensionDestinationStrip(
+                            destinations: railDestinations,
+                            axis: Axis.vertical,
+                            size: buzzNavigationActionSize,
+                            canOpen: mayCover,
+                          ),
+                          // Home here has no header, so the rail carries its
+                          // Search as it does its community menu. Folded, the
+                          // rail carries Messages' Search too: its header keeps
+                          // the room beside the rising title.
+                          if (homeSelected ||
+                              (!wide &&
+                                  selectedTab.value == MobileTab.messages)) ...[
+                            const SizedBox(height: Grid.xs),
+                            searchButton(),
+                          ],
+                          const Spacer(),
+                          navigationBar(railContext, Axis.vertical),
                         ],
-                        const Spacer(),
-                        navigationBar(railContext, Axis.vertical),
-                      ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           );
@@ -962,13 +965,8 @@ class HomePage extends HookConsumerWidget {
                         detailCovered && (chatShown || activityChatShown)
                         ? const SizedBox.shrink()
                         : _HiddenUnderKeyboard(
-                            child: _NativeControlsGate(
-                              builder: (gateContext, nativeControlsVisible) =>
-                                  (defaultTargetPlatform !=
-                                          TargetPlatform.iOS ||
-                                      nativeControlsVisible)
-                                  ? tabBarWithNew(gateContext)
-                                  : const SizedBox.shrink(),
+                            child: _NativeControlsOffstage(
+                              builder: tabBarWithNew,
                             ),
                           ),
                   ),
@@ -1109,16 +1107,8 @@ class HomePage extends HookConsumerWidget {
                                   : barWidth - insets.left,
                               bottom: mobileTabBarBottom(paneContext),
                               height: mobileTabBarHeight,
-                              child: _NativeControlsGate(
-                                // Only iOS hides its native controls under a
-                                // covering route; Android's New menu opens
-                                // from this button.
-                                builder: (gateContext, nativeControlsVisible) =>
-                                    defaultTargetPlatform !=
-                                            TargetPlatform.iOS ||
-                                        nativeControlsVisible
-                                    ? tabBarWithNew(gateContext)
-                                    : const SizedBox.shrink(),
+                              child: _NativeControlsOffstage(
+                                builder: tabBarWithNew,
                               ),
                             ),
                           ],

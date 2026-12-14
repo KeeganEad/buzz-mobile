@@ -181,8 +181,8 @@ void main() {
         );
 
     testWidgets(
-      'a covering route drops the native view and its channel, and nothing '
-      'is sent to it while covered',
+      'a covering route keeps the native view offstage and alive, so it '
+      'comes back as the same view',
       (tester) async {
         mockPlatformViews(tester);
         final presses = <String>[];
@@ -222,22 +222,21 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        // Offstage: not painted, so the native view leaves the screen.
         expect(find.byType(UiKitView), findsNothing);
-        // A theme change while covered sends nothing to the old view.
+        expect(find.byType(UiKitView, skipOffstage: false), findsOneWidget);
+        // It stays alive and keeps up with the theme while covered.
         dark.value = true;
         await tester.pumpAndSettle();
-        expect(sent[first], ['setAppearance']);
-        // Its channel no longer answers presses.
-        await nativePress(tester, first, 1);
-        expect(presses, ['search']);
+        expect(sent[first]!.length, greaterThan(1));
+        expect(sent[first]!.toSet(), {'setAppearance'});
 
         navigator.currentState!.pop();
         await tester.pumpAndSettle();
-        expect(created, hasLength(2));
-        final second = created.last;
-        expect(second, isNot(first));
-        expect(sent[second], ['setAppearance']);
-        await nativePress(tester, second, 0);
+        // Re-creating native views as a route pops can empty iOS's
+        // accessibility tree, so the same view comes back.
+        expect(created, [first]);
+        await nativePress(tester, first, 0);
         expect(presses, ['search', 'options']);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),

@@ -147,10 +147,17 @@ class IosMessageCreateButton extends HookConsumerWidget {
       ],
     );
     final avatar = useFuture(avatarFuture, preserveState: false).data;
-    if (!nativeControlsVisible && !keepVisibleBehindSheet) {
-      return SizedBox(width: width, height: height);
-    }
-    return HookBuilder(builder: (context) => _buildNative(context, avatar));
+    // Under a covering route the native control goes offstage, holding its
+    // place: unpainted, its view leaves the screen but stays alive.
+    // Re-creating it as the route pops can empty iOS's accessibility tree.
+    return SizedBox(
+      width: width,
+      height: height,
+      child: Offstage(
+        offstage: !nativeControlsVisible && !keepVisibleBehindSheet,
+        child: HookBuilder(builder: (context) => _buildNative(context, avatar)),
+      ),
+    );
   }
 
   Widget _buildNative(BuildContext context, Uint8List? avatar) {

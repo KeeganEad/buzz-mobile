@@ -33,7 +33,7 @@ void main() {
   });
 
   testWidgets(
-    'covered glass controls stay mounted; create control releases its channel',
+    'covered glass and create controls stay mounted and keep updating',
     (tester) async {
       final messenger = binding.defaultBinaryMessenger;
       final navigator = GlobalKey<NavigatorState>();
@@ -141,8 +141,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // The create control goes offstage, so it isn't painted under the
+      // dialog, but its native view stays alive.
       expect(find.byType(UiKitView), findsNWidgets(2));
-      expect(disposed, [int.parse(create.name.split('/').last)]);
+      expect(find.byType(UiKitView, skipOffstage: false), findsNWidgets(3));
+      expect(disposed, isEmpty);
       calls.clear();
       dispatcher.platformBrightnessTestValue = Brightness.dark;
       label.value = 'Updated';
@@ -156,19 +159,21 @@ void main() {
           .map((entry) => entry.channel);
       expect(
         darkUpdates,
-        unorderedEquals([button, action]),
-        reason: 'covered glass controls stay mounted and keep updating',
+        unorderedEquals([button, action, create]),
+        reason: 'covered controls stay mounted and keep updating',
       );
       expect(
         calls.where((entry) => entry.channel == create),
-        isEmpty,
-        reason: 'the unmounted create control must not receive updates',
+        isNotEmpty,
+        reason: 'the offstage create control keeps updating',
       );
 
       navigator.currentState!.pop();
       await tester.pumpAndSettle();
-      expect(channels, hasLength(4));
-      expect(disposed, hasLength(1));
+      // Re-creating native views as a route pops can empty iOS's
+      // accessibility tree, so the same views come back.
+      expect(channels, hasLength(3));
+      expect(disposed, isEmpty);
       expect(find.byType(UiKitView), findsNWidgets(3));
       for (final channel in [button, action]) {
         await messenger.handlePlatformMessage(
@@ -180,7 +185,7 @@ void main() {
         );
       }
       await messenger.handlePlatformMessage(
-        channels['Create Updated']!.name,
+        create.name,
         const StandardMethodCodec().encodeMethodCall(
           const MethodCall('menuAction', 0),
         ),

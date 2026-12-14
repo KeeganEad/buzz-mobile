@@ -17,6 +17,27 @@ class _NativeControlsGate extends HookWidget {
   }
 }
 
+/// Builds Home's tab bar, offstage on iOS while a route covers Home.
+///
+/// Only iOS hides its native controls under a covering route; Android's New
+/// menu opens from this bar. Offstage, the native views leave the screen but
+/// stay alive: re-creating them all as the route pops can empty iOS's
+/// accessibility tree.
+class _NativeControlsOffstage extends HookWidget {
+  const _NativeControlsOffstage({required this.builder});
+
+  final WidgetBuilder builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = useNativeRouteControlsVisible(context);
+    return Offstage(
+      offstage: defaultTargetPlatform == TargetPlatform.iOS && !visible,
+      child: builder(context),
+    );
+  }
+}
+
 /// Keeps a bar the keyboard covers out of screen reader and keyboard focus
 /// traversal. Only this leaf rebuilds as the keyboard moves.
 class _HiddenUnderKeyboard extends StatelessWidget {

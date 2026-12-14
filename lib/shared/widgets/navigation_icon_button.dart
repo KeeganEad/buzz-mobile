@@ -45,22 +45,28 @@ class NavigationIconButton extends HookWidget implements NavigationGroupable {
 
   @override
   Widget build(BuildContext context) {
-    // Native glass can't sit under a covering route, so hold its place.
-    final hidden =
-        defaultTargetPlatform == TargetPlatform.iOS &&
-        !useNativeRouteControlsVisible(context);
-    if (hidden) {
-      return const SizedBox.square(dimension: buzzNavigationActionSize);
-    }
     final overlay = this.overlay;
     final button = _buildButton(context);
-    if (overlay == null) return button;
-    return Stack(
-      alignment: Alignment.center,
-      children: [
-        button,
-        Positioned.fill(child: IgnorePointer(child: overlay)),
-      ],
+    final content = overlay == null
+        ? button
+        : Stack(
+            alignment: Alignment.center,
+            children: [
+              button,
+              Positioned.fill(child: IgnorePointer(child: overlay)),
+            ],
+          );
+    if (defaultTargetPlatform != TargetPlatform.iOS) return content;
+    // Native glass can't show under a covering route, so it goes offstage
+    // there, holding its place: unpainted, the native view leaves the screen
+    // but stays alive. Re-creating it as the route pops can empty iOS's
+    // accessibility tree.
+    return SizedBox.square(
+      dimension: buzzNavigationActionSize,
+      child: Offstage(
+        offstage: !useNativeRouteControlsVisible(context),
+        child: content,
+      ),
     );
   }
 
