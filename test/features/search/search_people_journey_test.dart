@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -27,7 +28,8 @@ import '../../helpers/widget_helpers.dart';
 
 // Main Search lists the people the relay returns for the query together with
 // the people this device already knows, so a coworker the relay's page misses
-// is still found, and the people the viewer already talks to lead. The page,
+// is still found, the people the viewer already talks to lead, and the people
+// who still match stay listed while the next query loads. The page,
 // the search notifier, the channel actions, the channel list and the profile
 // cache are real; only the relay session and stored state are faked.
 
@@ -53,9 +55,10 @@ final _ace = 'c1' * 32;
 final _zed = 'c2' * 32;
 
 // The relay's full page for "sam", in the order it ranked them. One is named
-// exactly "Sam", and one shares a channel with the viewer.
+// exactly "Sam", one is Sam Reyes, and one shares a channel with the viewer.
 final _sams = [for (var i = 0; i < 24; i++) (0x40 + i).toRadixString(16) * 32];
 const _exactSam = 12;
+const _reyes = 15;
 const _teammate = 20;
 const _newTeammate = 7;
 
@@ -142,13 +145,34 @@ void main() {
       );
 
     final spinner = find.byType(BuzzLoadingIndicator);
-    Future<void> search(String query) async {
+    // The keystroke's frame: nothing has been asked of the relay yet.
+    Future<void> type(String query) async {
       await tester.enterText(find.byType(TextField), query);
-      // The keystroke's frame, then the debounce.
       await tester.pump();
+    }
+
+    // The debounce, then the relay's answer.
+    Future<void> settle() async {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
       expect(spinner, findsNothing);
+    }
+
+    Future<void> search(String query) async {
+      await type(query);
+      await settle();
+    }
+
+    void expectListed(
+      Iterable<String> listed, {
+      Iterable<String> gone = const [],
+    }) {
+      for (final key in listed) {
+        expect(_row(key), findsOneWidget);
+      }
+      for (final key in gone) {
+        expect(_row(key), findsNothing);
+      }
     }
 
     // The relay finds nobody for "rivera", but Sam Rivera is cached.
@@ -195,7 +219,11 @@ void main() {
     session.answers['sam'] = [
       for (final (i, key) in _sams.indexed)
         _profile(key, {
-          'display_name': i == _exactSam ? 'Sam' : 'Sam Person $i',
+          'display_name': switch (i) {
+            _exactSam => 'Sam',
+            _reyes => 'Sam Reyes',
+            _ => 'Sam Person $i',
+          },
         }),
     ];
     await search('sam');
@@ -217,20 +245,65 @@ void main() {
     // channels and rosters.
     expect(debugPeopleBandsBuilt, 1);
 
+    // Typing on keeps the people the new text still matches, in place of an
+    // empty list, before the relay is asked again: Sam Rivera, the relay's
+    // Sam Reyes, who was below the fold, and the Sam whose verified surname
+    // is Rao. Everyone else goes at once, the exact "Sam" included: only the
+    // current query's answer keeps a row no name matches.
+    final held = session.holds['sam r'] = Completer<void>();
+    final kept = [_sam, _sams[_reyes], _verifiedSam];
+    final dropped = [_sams[_exactSam], _sams[_teammate], ..._sams.take(4)];
+    await type('sam r');
+    expect(session.searches.last, 'sam');
+    expectListed(kept, gone: dropped);
+    expect([for (final key in kept) top(key)], isSorted<num>());
+    expect(spinner, findsOneWidget);
+    // The read for the new text is in flight, and they are still listed.
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches.last, 'sam r');
+    expectListed(kept, gone: dropped);
+    expect(spinner, findsOneWidget);
+    // That read fails. The rows stay where they were, Sam Reyes too, whom
+    // only the relay's last page knows, and the spinner settles.
+    session.failures['sam r'] = 503;
+    held.complete();
+    await tester.pumpAndSettle();
+    expect(spinner, findsNothing);
+    expectListed(kept, gone: dropped);
+    expect([for (final key in kept) top(key)], isSorted<num>());
+    expect(find.text("No results for 'sam r'"), findsNothing);
+
+    // Clearing the field forgets the last page: text it matches lists nobody
+    // until the relay answers.
+    await type('');
+    await type('sam');
+    expectListed(const [], gone: [..._sams, _sam, _verifiedSam]);
+
     // One of those strangers joins the shared channel, and the channel list
     // reloads, as it does on resume. The next search lists both channel
     // co-members first, as the relay ranked them, and reads the
-    // relationships again, since a roster changed.
+    // relationships again, since a roster changed. The keystroke does not:
+    // it ranks by the relationships already read.
     session.join(_teamId, _sams[_newTeammate]);
     await container.read(channelsProvider.notifier).refresh();
     session.answers['sam p'] = session.answers['sam']!;
-    await search('sam p');
+    await type('sam p');
+    expect(debugPeopleBandsBuilt, 1);
+    await settle();
     final related = [_sams[_newTeammate], _sams[_teammate], ..._sams.take(6)];
     for (final key in related) {
       expect(_row(key), findsOneWidget);
     }
     expect([for (final key in related) top(key)], isSorted<num>());
     expect(debugPeopleBandsBuilt, 2);
+
+    // The relay's answer replaces the kept rows. The Sam Persons stay while
+    // "sam pe" loads, and go when the relay finds nobody for it.
+    await type('sam pe');
+    expectListed(related);
+    await settle();
+    expectListed(const [], gone: _sams);
+    expect(find.text("No results for 'sam pe'"), findsOneWidget);
 
     // The relay fails: the cached match still shows, with no error and no
     // endless spinner.
@@ -244,7 +317,9 @@ void main() {
       'sriv',
       'sam r',
       'sam',
+      'sam r',
       'sam p',
+      'sam pe',
       'river',
     ]);
 
@@ -261,6 +336,29 @@ void main() {
     expect(published, 0);
     expect(session.requests, requests);
     expect(_row('d1' * 32), findsNothing);
+
+    // Another community has its own people. After a switch, text the last
+    // community's page matches lists nobody.
+    await search('sam');
+    expectListed([_sam, _sams[_teammate], _sams[_newTeammate]]);
+    final community =
+        container.read(relayConfigProvider.notifier) as _Community;
+    community.switchTo('https://other.test');
+    await tester.pump();
+    await type('sam p');
+    expectListed(const [], gone: [..._sams, _sam, _verifiedSam]);
+    // Back in the first community, the profile cache starts again.
+    community.switchTo('https://relay.test');
+    await tester.pump();
+    cache.put(
+      UserProfile(
+        pubkey: _sam,
+        displayName: 'Sam Rivera',
+        nip05Handle: 'sam@example.org',
+      ),
+    );
+    await search('river');
+    expect(_row(_sam), findsOneWidget);
 
     // Tapping the cached row opens that person's DM, as a relay row does.
     await tester.tap(_row(_sam));
@@ -298,6 +396,9 @@ class _Community extends RelayConfigNotifier {
 
   @override
   RelayConfig build() => RelayConfig(baseUrl: 'https://relay.test', nsec: nsec);
+
+  void switchTo(String baseUrl) =>
+      state = RelayConfig(baseUrl: baseUrl, nsec: nsec);
 }
 
 /// The relay: a people directory that finds nobody unless the test says so,

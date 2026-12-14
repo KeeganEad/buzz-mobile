@@ -11,6 +11,9 @@
 /// An exact name leads. Every other match is ordered by relationship band
 /// ([PeopleBands]) first, then tier: the person the viewer DMs comes before
 /// a stranger with the same name.
+///
+/// While the next query loads, the rows an earlier query listed are ranked
+/// against the new text and stay where a name still matches it.
 library;
 
 import 'dart:isolate';
@@ -241,22 +244,27 @@ Future<List<CachedPersonMatch>> findCachedPeople(
 }
 
 /// The first [limit] people for [query]: this query's [relay] rows, then the
-/// [cached] matches the relay did not return. A person whose name equals the
-/// query leads; the rest are ordered by their band in [bands], then by tier.
-/// Ties keep the given order, so equal matches stay as the relay ranked them.
+/// [stale] rows an earlier query listed, then the [cached] matches not among
+/// either. A person whose name equals the query leads; the rest are ordered
+/// by their band in [bands], then by tier. Ties keep the given order, so
+/// equal matches stay as the relay ranked them.
 ///
 /// A relay row keeps its own facts and is never dropped: one that no name
-/// matches goes last. [verified] names the relay rows' verified profiles.
+/// matches goes last. That keep is for this query's answer only: a [stale]
+/// row stays while a shown or hidden name of it matches [query], and is
+/// dropped otherwise. [verified] names the rows' verified profiles.
 List<DirectoryUser> rankSearchPeople(
   String query, {
   required int limit,
   List<DirectoryUser> relay = const [],
+  List<DirectoryUser> stale = const [],
   List<CachedPersonMatch> cached = const [],
   Map<String, VerifiedProfile> verified = const {},
   PeopleBands bands = PeopleBands.none,
 }) {
   final needle = _needle(query);
-  // Text that folds to nothing matches every name alike: keep relay order.
+  // Text that folds to nothing matches every name alike: keep relay order,
+  // and no earlier row, since none can be said to match.
   if (needle.isEmpty) return relay.take(limit).toList();
   // One list per order key, filled in candidate order: a stable order with
   // no sort, however many cached people match.
@@ -270,6 +278,12 @@ List<DirectoryUser> rankSearchPeople(
     final pubkey = user.pubkey.toLowerCase();
     if (!seen.add(pubkey)) continue;
     place(user, pubkey, _relayTier(user, verified[pubkey], needle));
+  }
+  for (final user in stale) {
+    final pubkey = user.pubkey.toLowerCase();
+    if (!seen.add(pubkey)) continue;
+    final tier = _relayTier(user, verified[pubkey], needle);
+    if (tier != _unmatchedTier) place(user, pubkey, tier);
   }
   for (final (:user, :tier) in cached) {
     final pubkey = user.pubkey.toLowerCase();

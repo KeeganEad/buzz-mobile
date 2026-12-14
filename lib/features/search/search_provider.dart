@@ -186,6 +186,11 @@ class SearchNotifier extends Notifier<SearchState> {
   List<Channel>? _bandChannels;
   Map<String, List<ChannelMember>>? _bandRosters;
 
+  // The relay's page for the last people search it answered. While the next
+  // read runs, and after one fails, the people on it whom the typed text
+  // still matches stay listed.
+  List<DirectoryUser> _peoplePage = const [];
+
   // Bumped by every new query, clear and rebuild. A lookup writes its result
   // only while its generation is current, so a late reply to an earlier query,
   // even one with the same text, cannot settle the current spinner.
@@ -205,6 +210,8 @@ class SearchNotifier extends Notifier<SearchState> {
     _bands = PeopleBands.none;
     _bandChannels = null;
     _bandRosters = null;
+    // And its people must not be listed here.
+    _peoplePage = const [];
     // Channel rows are ranked once per query, so live channel events never
     // reorder rows under a finger: they only update the shown rows' content.
     // Rows are ranked again when the set of channels or their names change
@@ -253,7 +260,23 @@ class SearchNotifier extends Notifier<SearchState> {
     // debounce cannot show "No results" before the lookups start.
     _messagesPending = true;
     _usersPending = true;
-    state = SearchState(query: trimmed, isLoading: true);
+    // The people an earlier query listed stay while this text matches them,
+    // so People does not empty between keystrokes. Still loading, so "No
+    // results" waits for the relay as before.
+    state = SearchState(
+      query: trimmed,
+      isLoading: true,
+      userResults: _unchangedPeople(
+        rankSearchPeople(
+          trimmed,
+          limit: _peopleSearchLimit,
+          stale: _earlierPeople,
+          verified: ref.read(verifiedProfilesProvider),
+          // As the last search ranked them: a keystroke reads no roster.
+          bands: _bands,
+        ),
+      ),
+    );
 
     _debounce = Timer(const Duration(milliseconds: 300), () {
       _executeSearch(trimmed, generation);
@@ -399,6 +422,20 @@ class SearchNotifier extends Notifier<SearchState> {
   /// leave it short.
   static const _peopleSearchLimit = 3 * searchPeopleShown;
 
+  /// The people an earlier query listed, for [rankSearchPeople] to keep
+  /// where the typed text still matches: the last answered relay page in
+  /// relay order, then the rows now shown, which add the cached people. At
+  /// most twice [_peopleSearchLimit] rows.
+  List<DirectoryUser> get _earlierPeople => [
+    ..._peoplePage,
+    ...state.userResults,
+  ];
+
+  /// [people], or the rows already published when they would render the
+  /// same: unchanged rows are never republished.
+  List<DirectoryUser> _unchangedPeople(List<DirectoryUser> people) =>
+      _samePeople(state.userResults, people) ? state.userResults : people;
+
   /// Lists the relay's people for [query] with the cached people it did not
   /// return, best name match first ([rankSearchPeople]).
   ///
@@ -409,28 +446,34 @@ class SearchNotifier extends Notifier<SearchState> {
     // Started before the relay read and awaited after it, so matching a
     // large cache never delays the request.
     final cachedLookup = _cachedPeople(query);
-    var relay = const <DirectoryUser>[];
+    List<DirectoryUser>? relay;
     try {
       relay = await ref
           .read(channelActionsProvider)
           .searchUsers(query, limit: _peopleSearchLimit);
     } catch (_) {
-      // User search failure is non-critical: the cached matches still show.
+      // User search failure is non-critical: the people listed while it ran
+      // stay, and the cached matches still show.
     }
     final cached = await cachedLookup;
     if (!ref.mounted || generation != _generation) return;
     _usersPending = false;
-    var people = rankSearchPeople(
-      query,
-      limit: _peopleSearchLimit,
-      relay: relay,
-      cached: cached,
-      // The search has just named any verified people it found.
-      verified: ref.read(verifiedProfilesProvider),
-      bands: _peopleBands(),
+    // An answer replaces the earlier rows, whoever is on it. A failed read
+    // keeps them, and the page they came from.
+    final earlier = relay == null ? _earlierPeople : const <DirectoryUser>[];
+    if (relay != null) _peoplePage = relay;
+    final people = _unchangedPeople(
+      rankSearchPeople(
+        query,
+        limit: _peopleSearchLimit,
+        relay: relay ?? const [],
+        stale: earlier,
+        cached: cached,
+        // The search has just named any verified people it found.
+        verified: ref.read(verifiedProfilesProvider),
+        bands: _peopleBands(),
+      ),
     );
-    // Never republish unchanged rows.
-    if (_samePeople(state.userResults, people)) people = state.userResults;
     final isLoading = _isLoading;
     if (identical(people, state.userResults) && isLoading == state.isLoading) {
       return;
@@ -550,6 +593,7 @@ class SearchNotifier extends Notifier<SearchState> {
     _generation++;
     _messagesPending = false;
     _usersPending = false;
+    _peoplePage = const [];
     state = const SearchState.initial();
   }
 }

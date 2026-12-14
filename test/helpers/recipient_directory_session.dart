@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/shared/relay/relay.dart';
@@ -5,7 +6,8 @@ import 'package:buzz/shared/relay/relay.dart';
 /// A connected relay whose profile search finds [people] by name, as the
 /// New DM and Add members pickers search. Keys in [agents] are relay
 /// directory agents (kind:10100) that answer anyone. A query in [answers]
-/// or [failures] gets that answer or failure instead.
+/// or [failures] gets that answer or failure instead, and one in [holds]
+/// waits for the test first.
 class RecipientDirectorySession extends RelaySessionNotifier {
   RecipientDirectorySession(
     this.people, {
@@ -28,6 +30,10 @@ class RecipientDirectorySession extends RelaySessionNotifier {
   /// The HTTP status a query's search fails with.
   final failures = <String, int>{};
 
+  /// A query's search stays in flight until the test completes this. It then
+  /// answers or fails as it would have.
+  final holds = <String, Completer<void>>{};
+
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
 
@@ -38,6 +44,7 @@ class RecipientDirectorySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     searches.add(query);
+    await holds[query]?.future;
     if (failures[query] case final status?) throw RelayException(status, '');
     if (answers[query] case final answer?) return answer;
     final needle = query.trim().toLowerCase();

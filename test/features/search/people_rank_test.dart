@@ -79,6 +79,7 @@ void main() {
           String name,
           String query,
           List<DirectoryUser> relay,
+          List<DirectoryUser> stale,
           List<CachedPersonMatch> cached,
           Map<String, VerifiedProfile> verified,
           List<String> expected,
@@ -93,6 +94,7 @@ void main() {
             _relay('prefix', shown: 'Samir'),
             _relay('exact', shown: 'Sam'),
           ],
+          stale: const [],
           cached: const [],
           verified: const {},
           expected: ['exact', 'prefix', 'later-word', 'later-prefix'],
@@ -104,6 +106,7 @@ void main() {
             _relay('prefix', shown: 'Josefa'),
             _relay('exact', shown: 'José'),
           ],
+          stale: const [],
           cached: const [],
           verified: const {},
           expected: ['exact', 'prefix'],
@@ -116,6 +119,7 @@ void main() {
             _relay('hidden-exact', shown: 'Ace', hidden: 'sriv'),
             _relay('shown-later', shown: 'Cy Srivas'),
           ],
+          stale: const [],
           cached: const [],
           verified: const {},
           expected: ['shown-later', 'hidden-exact', 'hidden-prefix'],
@@ -128,6 +132,7 @@ void main() {
             _relay('nameless'),
             _relay('hidden', shown: 'Ace', hidden: 'sam'),
           ],
+          stale: const [],
           cached: [_cached('cached', 'Ana Samson', 3)],
           verified: const {},
           expected: ['cached', 'hidden', 'unmatched', 'nameless'],
@@ -139,6 +144,7 @@ void main() {
             _relay('relay-a', shown: 'Sam Lee'),
             _relay('relay-b', shown: 'Sam Okafor'),
           ],
+          stale: const [],
           cached: [
             _cached('cached-a', 'Sam Rivera', 1),
             _cached('cached-exact', 'Sam', 0),
@@ -165,6 +171,7 @@ void main() {
               displayName: 'Sam Again',
             ),
           ],
+          stale: const [],
           cached: [
             _cached('both', 'Sam Cached', 1),
             _cached('other', 'Sam', 0),
@@ -180,6 +187,7 @@ void main() {
             _relay('verified', shown: 'Sammy'),
             _relay('exact', shown: 'S'),
           ],
+          stale: const [],
           cached: const [],
           verified: {
             _key('verified'): _verified('Sam', full: 'Sam Rivera'),
@@ -191,9 +199,68 @@ void main() {
           name: 'a query with a space matches only from the start of a name',
           query: 'sam r',
           relay: [_relay('later', shown: 'Ana Sam Rivera')],
+          stale: const [],
           cached: [_cached('start', 'Sam Rivera', 1)],
           verified: const {},
           expected: ['start', 'later'],
+        ),
+        (
+          name:
+              "an earlier query's row stays only while a shown or hidden "
+              'name matches',
+          query: 'sam r',
+          relay: const [],
+          stale: [
+            _relay('gone', shown: 'Sam Lee'),
+            _relay('hidden', shown: 'Ace', hidden: 'sam rao'),
+            _relay('nameless'),
+            _relay('shown', shown: 'Sam Rivera'),
+            _relay('verified', shown: 'Sammy'),
+          ],
+          cached: const [],
+          verified: {_key('verified'): _verified('Sam', full: 'Sam Reyes')},
+          expected: ['shown', 'verified', 'hidden'],
+        ),
+        (
+          name:
+              'after a failed read, earlier rows come before cached '
+              'people, and each person shows once',
+          query: 'sam',
+          relay: const [],
+          stale: [
+            _relay('page-a', shown: 'Sam Lee'),
+            _relay('page-b', shown: 'Sam Okafor'),
+            // A shown row that was on the page, and one from the cache.
+            DirectoryUser(
+              pubkey: _key('page-a').toUpperCase(),
+              displayName: 'Sam Again',
+            ),
+            _relay('was-cached', shown: 'Sam Rivera'),
+          ],
+          cached: [
+            _cached('new', 'Sam Patel', 1),
+            _cached('was-cached', 'Sam Cached', 1),
+            _cached('exact', 'Sam', 0),
+          ],
+          verified: const {},
+          expected: ['exact', 'page-a', 'page-b', 'was-cached', 'new'],
+        ),
+        (
+          name:
+              "this query's answer keeps a row no name matches; an earlier "
+              'row of the same person does not stand in for it',
+          query: 'sam',
+          relay: [
+            _relay('unmatched', shown: 'Zed'),
+            _relay('answer', shown: 'Sam Lee'),
+          ],
+          stale: [
+            _relay('unmatched', shown: 'Sam Zed'),
+            _relay('earlier', shown: 'Sam Okafor'),
+          ],
+          cached: const [],
+          verified: const {},
+          expected: ['answer', 'earlier', 'unmatched'],
         ),
       ];
 
@@ -203,6 +270,7 @@ void main() {
         row.query,
         limit: 24,
         relay: row.relay,
+        stale: row.stale,
         cached: row.cached,
         verified: row.verified,
       );
@@ -474,12 +542,14 @@ void main() {
     expect(people.first.pubkey, _key('cached'));
     // The same objects, in relay order: nothing about a relay row changes.
     expect(people.skip(1), relay.take(23));
-    // Text that folds to nothing ranks nobody: the relay's order stands.
+    // Text that folds to nothing ranks nobody: the relay's order stands,
+    // and no earlier row is kept.
     expect(
       rankSearchPeople(
         '́',
         limit: 24,
         relay: relay,
+        stale: [_relay('earlier', shown: 'Sam')],
         cached: [_cached('cached', 'Sam', 0)],
       ),
       relay.take(24),
