@@ -62,6 +62,9 @@ void main() {
         ..put(threadRow(hex('a'), 'general', at: 5, unread: true));
 
       final first = open();
+      // A load still pending never shows as an empty list.
+      expect(first.state.status, ActivityStatus.loading);
+      await first.loaded;
       expect(first.state.status, ActivityStatus.empty);
       await first.sync();
 
@@ -89,7 +92,7 @@ void main() {
       final second = open();
       // The saved list loads off the UI isolate, then shows before any
       // request.
-      expect(second.state.status, ActivityStatus.empty);
+      expect(second.state.status, ActivityStatus.loading);
       await second.loaded;
       expect(second.state.status, ActivityStatus.ready);
       expect(second.state.rows, hasLength(4));
@@ -523,6 +526,74 @@ void main() {
         'channel:random',
         'dm:dm1',
       });
+    });
+  });
+
+  test('a fill stopped more than ten minutes ago starts over from page '
+      'one', () {
+    fakeAsync((async) {
+      // The device clock moves on while the retry's timer waits, as when
+      // the app sat suspended.
+      var now = DateTime.utc(2026, 12, 14);
+      withClock(Clock(() => now), () {
+        relay
+          ..pageSize = 1
+          ..put(channelRow('general', at: 2))
+          ..put(channelRow('random', at: 1));
+        final store = open(random: _TopRandom());
+        relay.failAfter(1, http.Response('', 503));
+        store.sync();
+        async.flushMicrotasks();
+        relay.requests.clear();
+        now = now.add(const Duration(minutes: 11));
+        async.elapse(const Duration(seconds: 1));
+        expect(relay.requests.first.url.query, 'limit=500');
+        expect(store.state.rows, hasLength(2));
+      });
+    });
+  });
+
+  test('a resumed page the relay refuses for good starts over from page one '
+      'in the same read', () {
+    fakeAsync((async) {
+      relay
+        ..pageSize = 1
+        ..put(channelRow('general', at: 2))
+        ..put(channelRow('random', at: 1));
+      final store = open(random: _TopRandom());
+      relay.failAfter(1, http.Response('', 503));
+      store.sync();
+      async.flushMicrotasks();
+      relay
+        ..requests.clear()
+        ..failAfter(0, http.Response('', 400));
+      async.elapse(store.retryAt!.difference(clock.now()));
+      expect(relay.requests.map((r) => r.url.query), [
+        'limit=500&before=1',
+        'limit=500',
+        'limit=500&before=1',
+      ]);
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows, hasLength(2));
+    });
+  });
+
+  test('a resumed page refused for another reason fails without starting '
+      'over', () {
+    fakeAsync((async) {
+      relay
+        ..pageSize = 1
+        ..put(channelRow('general', at: 2))
+        ..put(channelRow('random', at: 1));
+      final store = open(random: _TopRandom());
+      relay.failAfter(1, http.Response('', 503));
+      store.sync();
+      async.flushMicrotasks();
+      relay
+        ..requests.clear()
+        ..failAfter(0, http.Response('', 401));
+      async.elapse(store.retryAt!.difference(clock.now()));
+      expect(relay.requests.map((r) => r.url.query), ['limit=500&before=1']);
     });
   });
 

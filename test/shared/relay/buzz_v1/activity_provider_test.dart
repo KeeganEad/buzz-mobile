@@ -394,6 +394,110 @@ void main() {
     });
   });
 
+  test('a relay that refuses its NIP-11 document to this account waits for '
+      'the next trigger, not a reconnect', () {
+    fakeAsync((async) {
+      advertised = Nip11StatusException(
+        401,
+        Uri.parse('https://relay.example.org/'),
+      );
+      final container = start();
+      async.flushMicrotasks();
+      async.elapse(const Duration(minutes: 30));
+      expect(discovered, hasLength(1));
+
+      advertised = true;
+      container.read(buzzV1ActivityProvider.notifier).syncActivity();
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+      expect(queries(), ['limit=500']);
+    });
+  });
+
+  test('a connection made in the background reads nothing until the '
+      'resume', () {
+    fakeAsync((async) {
+      start();
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.paused);
+      session.set(SessionStatus.disconnected);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 10));
+      expect(queries(), hasLength(1));
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(queries(), hasLength(2));
+    });
+  });
+
+  test('a first connection made in the background waits for the '
+      'resume', () {
+    fakeAsync((async) {
+      session.status = SessionStatus.disconnected;
+      advertised = AccountFailure.signedOut;
+      start();
+      async.flushMicrotasks();
+      expect(discovered, hasLength(1));
+
+      advertised = true;
+      lifecycle.set(AppLifecycleState.paused);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 10));
+      expect(discovered, hasLength(1));
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+      expect(queries(), ['limit=500']);
+    });
+  });
+
+  test('an app started in the background reads nothing until it comes to '
+      'the foreground', () {
+    fakeAsync((async) {
+      lifecycle.initial = AppLifecycleState.paused;
+      start();
+      async.elapse(const Duration(minutes: 1));
+      expect(discovered, isEmpty);
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(discovered, hasLength(1));
+      expect(queries(), ['limit=500']);
+    });
+  });
+
+  test('a discovery retry waiting when the app backgrounds runs on the '
+      'resume instead', () {
+    fakeAsync((async) {
+      advertised = Nip11StatusException(
+        503,
+        Uri.parse('https://relay.example.org/'),
+      );
+      start();
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.paused);
+      async.elapse(const Duration(minutes: 10));
+      expect(discovered, hasLength(1));
+
+      advertised = true;
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+    });
+  });
+
+  test('a NIP-11 document that isn\'t JSON waits for the next trigger', () {
+    fakeAsync((async) {
+      advertised = const FormatException('not JSON');
+      start();
+      async.flushMicrotasks();
+      async.elapse(const Duration(minutes: 30));
+      expect(discovered, hasLength(1));
+    });
+  });
+
   test('a NIP-11 status that may clear by itself is asked again by '
       'itself', () {
     fakeAsync((async) {
@@ -451,8 +555,10 @@ class _SharedStorage implements ActivityStorage {
 }
 
 class _Lifecycle extends AppLifecycleNotifier {
+  AppLifecycleState initial = AppLifecycleState.resumed;
+
   @override
-  AppLifecycleState build() => AppLifecycleState.resumed;
+  AppLifecycleState build() => initial;
 
   void set(AppLifecycleState next) => state = next;
 }

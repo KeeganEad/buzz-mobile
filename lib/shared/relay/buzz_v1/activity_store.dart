@@ -57,8 +57,8 @@ abstract interface class ActivityStorage {
   /// Deletes the saved list, after every save asked before it.
   void clear();
 
-  /// Stops every later load, save and clear, as when the person or relay
-  /// changes: a save in flight then leaves no file behind.
+  /// Stops every later load and save, as when the person or relay changes:
+  /// a save in flight then leaves no file behind. A [clear] still runs.
   void close();
 }
 
@@ -109,10 +109,13 @@ Future<void> removeOrphanActivityLists(
   final keep = {
     for (final key in retained) activityStorageFile(root, key).path,
   };
+  // A kept list's file, or a save of it still being written beside it.
+  bool kept(String path) =>
+      keep.contains(path) || keep.any((file) => path.startsWith('$file.'));
   try {
     if (!await directory.exists()) return;
     await for (final entry in directory.list(followLinks: false)) {
-      if (keep.contains(entry.path)) continue;
+      if (kept(entry.path)) continue;
       try {
         await entry.delete(recursive: true);
       } on FileSystemException catch (error) {
@@ -125,23 +128,29 @@ Future<void> removeOrphanActivityLists(
 }
 
 /// A saved list in a file, read, encoded and decoded off the UI isolate as
-/// `OpenChannelDirectoryStorage` does. A file that can't be found in time
-/// reads as no saved list and is never written.
+/// `OpenChannelDirectoryStorage` does. While the file's place isn't known in
+/// time, each load reads as no saved list and each save is skipped; later
+/// ones still use it once it is.
 class FileActivityStorage implements ActivityStorage {
   FileActivityStorage(
     Future<File?> file, {
     this.maxRows = maxActivitySavedRows,
     this.maxBytes = maxActivitySavedBytes,
-  }) : _file = file.timeout(_openTimeout, onTimeout: () => null).catchError((
-         Object error,
-       ) {
+    @visibleForTesting this.openTimeout = const Duration(seconds: 3),
+  }) : _place = file.catchError((Object error) {
          debugPrint('buzz_v1 activity storage has no file: $error');
          return null;
        });
 
-  static const _openTimeout = Duration(seconds: 3);
+  final Future<File?> _place;
 
-  final Future<File?> _file;
+  /// How long each operation waits for the caches directory.
+  final Duration openTimeout;
+
+  /// Never waits long: a caches directory slow to answer skips this
+  /// operation, and the next one waits again.
+  Future<File?> get _file => _place.timeout(openTimeout, onTimeout: () => null);
+
   final int maxRows;
   final int maxBytes;
   Future<void> _ops = Future.value();
@@ -150,6 +159,10 @@ class FileActivityStorage implements ActivityStorage {
   /// Bumped by every [save] and [clear]: a save whose number is no longer
   /// the latest was replaced before it started, and is skipped.
   int _ticket = 0;
+
+  /// Names each write's temporary file, so two stores for one list (one
+  /// closing as the next opens) never write or delete the other's.
+  static int _writes = 0;
 
   Future<T> _then<T>(Future<T> Function() op) {
     final result = _ops.then((_) => op());
@@ -178,7 +191,7 @@ class FileActivityStorage implements ActivityStorage {
       debugPrint('buzz_v1 activity storage read failed: $error');
       return null;
     }
-    final saved = await runBuzzV1OffIsolate(() => _decodeSaved(raw));
+    final saved = await _decodeOffIsolate(raw);
     if (saved == null) await _discard(file);
     return _closed ? null : saved;
   }).catchError((Object _) => null);
@@ -197,9 +210,10 @@ class FileActivityStorage implements ActivityStorage {
   void clear() {
     _ticket++;
     unawaited(
+      // Runs even once closed: forgetting the list must outlast the store.
       _then(() async {
         final file = await _file;
-        if (file != null && !_closed) await _discard(file);
+        if (file != null) await _discard(file);
       }).catchError((Object _) {}),
     );
   }
@@ -210,10 +224,10 @@ class FileActivityStorage implements ActivityStorage {
   Future<void> _write(SavedActivity saved) async {
     final file = await _file;
     if (file == null || _closed) return;
-    final maxRows = this.maxRows;
-    final maxBytes = this.maxBytes;
-    final raw = await runBuzzV1OffIsolate(
-      () => _encodeSaved(saved, maxRows: maxRows, maxBytes: maxBytes),
+    final raw = await _encodeOffIsolate(
+      saved,
+      maxRows: maxRows,
+      maxBytes: maxBytes,
     );
     if (_closed) return;
     if (raw == null) {
@@ -224,13 +238,13 @@ class FileActivityStorage implements ActivityStorage {
     await file.parent.create(recursive: true);
     // Written beside the file and renamed over it, so a crash mid-write
     // leaves the previous copy rather than a torn one.
-    final pending = File('${file.path}.pending');
-    await pending.writeAsBytes(raw, flush: true);
-    if (_closed) {
-      await pending.delete();
-      return;
+    final pending = File('${file.path}.${_writes++}.pending');
+    try {
+      await pending.writeAsBytes(raw, flush: true);
+      if (!_closed) await pending.rename(file.path);
+    } finally {
+      await _discard(pending);
     }
-    await pending.rename(file.path);
   }
 
   Future<void> _discard(File file) async {
@@ -241,6 +255,20 @@ class FileActivityStorage implements ActivityStorage {
     }
   }
 }
+
+// Top level, so the closure sent to the other isolate holds only its
+// arguments: one made inside a [FileActivityStorage] method would carry the
+// storage, whose futures can't be sent.
+Future<SavedActivity?> _decodeOffIsolate(Uint8List raw) =>
+    runBuzzV1OffIsolate(() => _decodeSaved(raw));
+
+Future<Uint8List?> _encodeOffIsolate(
+  SavedActivity saved, {
+  required int maxRows,
+  required int maxBytes,
+}) => runBuzzV1OffIsolate(
+  () => _encodeSaved(saved, maxRows: maxRows, maxBytes: maxBytes),
+);
 
 /// The file's UTF-8 JSON, keeping the [maxRows] most recent rows, or null
 /// when even that exceeds [maxBytes].
@@ -298,6 +326,10 @@ const _backoffMax = Duration(minutes: 5);
 /// The longest `Retry-After` honoured, so a huge one can't overflow a timer.
 const _retryAfterMax = Duration(hours: 1);
 const _markerSaveInterval = Duration(days: 1);
+
+/// How long a fill stopped part way may be resumed; an older one starts
+/// over from page one.
+const _resumeMaxAge = Duration(minutes: 10);
 
 /// The rows, marker and totals as the relay last sent them.
 class _ActivityList {
@@ -385,15 +417,19 @@ class ActivityStore extends ChangeNotifier {
   final ActivityStorage _storage;
   final math.Random _random;
   _ActivityList _list = _ActivityList();
-  ActivityStatus _status = ActivityStatus.empty;
+
+  /// Loading until the saved copy has loaded: a pending load never shows
+  /// as an empty list.
+  ActivityStatus _status = ActivityStatus.loading;
 
   /// Completes once the saved copy has loaded, or proved missing or
   /// unusable. Reads wait for it.
   late final Future<void> loaded;
 
-  /// A fill a transient failure stopped part way: the rows staged so far and
-  /// the cursor of the page that failed, where the next read resumes.
-  ({_ActivityList list, String cursor, int pages})? _resume;
+  /// A fill a transient failure stopped part way: the rows staged so far,
+  /// the cursor of the page that failed, where the next read resumes, and
+  /// when it stopped.
+  ({_ActivityList list, String cursor, int pages, DateTime at})? _resume;
   ActivityState? _state;
   int _failures = 0;
   DateTime? _retryAt;
@@ -426,14 +462,17 @@ class ActivityStore extends ChangeNotifier {
 
   Future<void> _load() async {
     final epoch = _epoch;
-    final SavedActivity? saved;
+    SavedActivity? saved;
     try {
       saved = await _storage.load();
     } on Object catch (error) {
       debugPrint('buzz_v1 activity saved list failed to load: $error');
-      return;
     }
-    if (saved == null || _closed || epoch != _epoch) return;
+    if (_closed || epoch != _epoch) return;
+    if (saved == null) {
+      _status = ActivityStatus.empty;
+      return _emit();
+    }
     _list = _ActivityList()
       ..rows.addAll({for (final row in saved.rows) row.key: row})
       ..totals = saved.totals
@@ -468,8 +507,12 @@ class ActivityStore extends ChangeNotifier {
   /// pages read so far for the next read to resume from, rather than reading
   /// them again.
   Future<_ActivityList> _fill(bool Function() dropped) async {
-    final resume = _resume;
+    final stopped = _resume;
     _resume = null;
+    final resume =
+        stopped != null && clock.now().difference(stopped.at) < _resumeMaxAge
+        ? stopped
+        : null;
     final _ActivityList list;
     String? next;
     int pages;
@@ -488,8 +531,12 @@ class ActivityStore extends ChangeNotifier {
       try {
         page = await _read(before: next);
       } on Object catch (error) {
-        if (!dropped() && _transient(error)) {
-          _resume = (list: list, cursor: next, pages: pages);
+        if (dropped()) rethrow;
+        if (_transient(error)) {
+          _resume = (list: list, cursor: next, pages: pages, at: clock.now());
+        } else if (resume != null && _refusedCursor(error)) {
+          // The relay no longer takes the cursor: start over now.
+          return _fill(dropped);
         }
         rethrow;
       }
@@ -499,6 +546,10 @@ class ActivityStore extends ChangeNotifier {
     }
     return list;
   }
+
+  /// The relay refused a cursor it no longer takes, rather than the request.
+  static bool _refusedCursor(Object error) =>
+      error is BuzzV1Exception && (error.status == 400 || error.status == 410);
 
   /// The list after one read, and whether its rows or totals changed:
   /// [list] with a `since` page applied, or a fresh one from page one.

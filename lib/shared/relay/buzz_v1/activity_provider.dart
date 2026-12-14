@@ -132,6 +132,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     _binding = binding;
     ref.onDispose(binding.dispose);
 
+    if (!ref.read(appForegroundProvider)) binding.backgrounded();
     bool connectedNow() =>
         ref.read(relaySessionProvider).status == SessionStatus.connected;
     var connections = 0;
@@ -163,7 +164,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         hadConnected = true;
       },
     );
-    Future.microtask(binding.sync);
+    Future.microtask(binding.start);
     return null;
   }
 
@@ -198,6 +199,9 @@ class _ActivityBinding {
   /// The app came back to the foreground and hasn't read since: the next
   /// connection, or the session found still connected, reads once.
   bool _resuming = false;
+
+  /// In the background a connection reads nothing; the next resume does.
+  bool _background = false;
   bool _closed = false;
   Timer? _jitter;
   Timer? _rediscover;
@@ -205,9 +209,9 @@ class _ActivityBinding {
 
   /// Discovers once. A discovery that failed in a way that may clear by
   /// itself runs again after about 5 s, doubling to about 5 min, or sooner
-  /// on the next trigger. A NIP-11 status that won't (404, say) counts as
-  /// the relay not offering `buzz_v1`, and an account signed out or denied
-  /// waits for the next trigger.
+  /// on the next trigger. A relay with no NIP-11 document (404, 410) counts
+  /// as not offering `buzz_v1`; any other refusal, or an account signed out
+  /// or denied, waits for the next trigger.
   Future<ActivityStore?> _open() => _opening ??= () async {
     final bool advertised;
     try {
@@ -216,14 +220,17 @@ class _ActivityBinding {
       debugPrint('buzz_v1 discovery failed: $error');
       _opening = null;
       switch (error) {
+        case Nip11StatusException(statusCode: 404 || 410):
+          _waitForTrigger();
+          _absent = true;
         case Nip11StatusException(:final statusCode)
             when statusCode != 408 && statusCode != 429 && statusCode < 500:
-          _rediscover?.cancel();
-          _discoveryFailures = 0;
-          _absent = true;
+          _waitForTrigger();
         case AccountFailure() when error != AccountFailure.unavailable:
-          _rediscover?.cancel();
-          _discoveryFailures = 0;
+          _waitForTrigger();
+        case FormatException():
+          // A document that isn't NIP-11 JSON won't fix itself.
+          _waitForTrigger();
         default:
           _retryDiscovery();
       }
@@ -253,11 +260,22 @@ class _ActivityBinding {
     return store;
   }();
 
+  /// The first read, unless the app started in the background: then the
+  /// first resume reads.
+  void start() {
+    if (!_background) unawaited(sync());
+  }
+
   Future<void> sync() async {
     if (_closed || _absent) return;
     final store = _store ?? await _open();
     if (_closed) return;
     await store?.sync();
+  }
+
+  void _waitForTrigger() {
+    _rediscover?.cancel();
+    _discoveryFailures = 0;
   }
 
   void _retryDiscovery() {
@@ -277,6 +295,7 @@ class _ActivityBinding {
   /// the read of a resume that waited for it. Once the store exists, it
   /// retries its own failed reads.
   void connected() {
+    if (_background) return;
     if (_resuming || (_store == null && _opening == null)) {
       _resuming = false;
       unawaited(sync());
@@ -293,6 +312,7 @@ class _ActivityBinding {
       _opening = null;
     }
     _jitter?.cancel();
+    if (_background) return;
     if (_resuming) {
       _resuming = false;
       unawaited(sync());
@@ -306,7 +326,10 @@ class _ActivityBinding {
 
   /// Back in the foreground: one read, by [resumedConnected] or the next
   /// connection, whichever comes first.
-  void resuming() => _resuming = true;
+  void resuming() {
+    _background = false;
+    _resuming = true;
+  }
 
   /// The session was still connected after a resume: read now, unless a
   /// connection already did.
@@ -316,11 +339,14 @@ class _ActivityBinding {
     unawaited(sync());
   }
 
-  /// In the background nothing reads: a reconnect wait still running is
-  /// dropped, and the next resume reads instead.
+  /// In the background no trigger reads: a reconnect wait or discovery
+  /// retry still running is dropped, a connection made meanwhile reads
+  /// nothing, and the next resume reads instead.
   void backgrounded() {
+    _background = true;
     _resuming = false;
     _jitter?.cancel();
+    _rediscover?.cancel();
   }
 
   void dispose() {

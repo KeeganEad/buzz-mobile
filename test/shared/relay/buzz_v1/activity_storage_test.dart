@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_buzz_v1_relay.dart';
@@ -176,6 +179,87 @@ void main() {
     expect(file().existsSync(), isFalse);
   });
 
+  test('a clear asked before close still deletes the list', () async {
+    final storage = open()..save(SavedActivity(rows: const [], marker: '1.0'));
+    await settle(storage);
+    storage
+      ..clear()
+      ..close();
+    await open().load();
+    expect(file().existsSync(), isFalse);
+  });
+
+  test('two stores for one list never touch each other\'s write', () async {
+    final closing = open();
+    final next = open();
+    closing.save(SavedActivity(rows: const [], marker: '1.0'));
+    next.save(SavedActivity(rows: const [], marker: '2.0'));
+    closing.close();
+    await settle(next);
+    await settle(closing);
+    expect((await open().load())!.marker, '2.0');
+  });
+
+  test('a caches directory slow to answer skips only what asks meanwhile', () {
+    fakeAsync((async) {
+      final place = Completer<File?>();
+      final storage = FileActivityStorage(place.future);
+      SavedActivity? loaded = SavedActivity(rows: const [], marker: 'x');
+      storage.load().then((value) => loaded = value);
+      async.elapse(const Duration(seconds: 3));
+      expect(loaded, isNull);
+      place.complete(null);
+      async.flushMicrotasks();
+    });
+  });
+
+  test('an operation that gave up on a slow caches directory leaves the '
+      'next one free to use it', () async {
+    final place = Completer<File?>();
+    final storage = FileActivityStorage(
+      place.future,
+      openTimeout: const Duration(milliseconds: 20),
+    );
+    storage.save(SavedActivity(rows: const [], marker: '1.0'));
+    await settle(storage);
+    place.complete(file());
+    storage.save(SavedActivity(rows: const [], marker: '2.0'));
+    await settle(storage);
+    expect((await open().load())!.marker, '2.0');
+  });
+
+  test('a write never takes over another store\'s pending file', () async {
+    final other = File('${file().path}.pending');
+    await other.parent.create(recursive: true);
+    await other.writeAsString('half written');
+    final storage = open();
+    storage.save(SavedActivity(rows: const [], marker: '1.0'));
+    await settle(storage);
+    expect(await other.readAsString(), 'half written');
+    expect((await open().load())!.marker, '1.0');
+  });
+
+  test('saves and loads cross to another isolate', () async {
+    final inPlace = debugRunBuzzV1Decode;
+    debugRunBuzzV1Decode = Isolate.run;
+    addTearDown(() => debugRunBuzzV1Decode = inPlace);
+    final storage = open();
+    storage.save(SavedActivity(rows: [_row('general', at: 2)], marker: '1.0'));
+    await settle(storage);
+    final loaded = await open().load();
+    expect(loaded!.marker, '1.0');
+    expect(loaded.rows.single.at, 2);
+  });
+
+  test('a write that fails leaves no pending file behind', () async {
+    // A directory where the file goes: the rename over it fails.
+    await Directory(file().path).create(recursive: true);
+    final storage = open();
+    storage.save(SavedActivity(rows: const [], marker: '1.0'));
+    await settle(storage);
+    expect(file().parent.listSync().map((entry) => entry.path), [file().path]);
+  });
+
   test('with no file, nothing is read or written', () async {
     final storage = FileActivityStorage(Future.value(null))
       ..save(SavedActivity(rows: const [], marker: '1.0'));
@@ -197,8 +281,13 @@ void main() {
     await Process.run('chmod', ['555', locked.path]);
     addTearDown(() => Process.run('chmod', ['755', locked.path]));
 
+    // A kept list's save still being written beside it stays.
+    final writing = File('${activityStorageFile(root, kept).path}.0.pending');
+    await writing.writeAsString('{}');
+
     await removeOrphanActivityLists(root, {kept});
     expect(locked.existsSync(), isTrue);
+    expect(writing.existsSync(), isTrue);
 
     expect(activityStorageFile(root, key).existsSync(), isFalse);
     expect(activityStorageFile(root, other).existsSync(), isFalse);
