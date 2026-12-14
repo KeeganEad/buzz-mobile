@@ -7,6 +7,7 @@ import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_client.dart' show BuzzV1Exception;
 import '../../hosted/builderlab_account.dart' show AccountFailure;
+import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 
 /// One `POST /me/read-state` of at most [activityMaxIntents] intents.
 typedef ActivityWrite =
@@ -189,6 +190,8 @@ class ActivityIntentQueue {
       final attempt = await _attempt([for (final at in owed) job.intents[at]]);
       if (_stale(epoch)) return _Step.dropped;
       final failure = attempt.failure;
+      // Dropped unsent at a pause: nothing went out, so nothing counts.
+      if (failure is HostedRequestExpired) return _Step.paused;
       if (attempt.answer case final answer? when _settle(job, owed, answer)) {
         failures = 0;
         resends = 0;

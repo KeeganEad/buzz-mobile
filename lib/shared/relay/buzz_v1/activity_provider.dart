@@ -64,7 +64,7 @@ final buzzV1DiscoveryProvider = Provider<BuzzV1Discovery>(
 final buzzV1ActivityStorageProvider =
     Provider<ActivityStorage Function(String key)>(
       (ref) =>
-          (key) => FileActivityStorage(
+          (key) => SqliteActivityStorage(
             ref
                 .read(mediaCacheRootProvider.future)
                 .then(
@@ -114,15 +114,19 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       random: random,
       discover: () => ref.read(buzzV1DiscoveryProvider)(origin),
       connect: (onRefused) {
+        late final ActivityStore store;
         final client = BuzzV1Client(
           relayOrigin: origin,
           nsec: nsec,
           pubkey: pubkey,
           http: RelayHttpQueryClient(
-            client: ref.read(hostedHttpClientFactoryProvider)(),
+            // A request waiting on sign-in when the app leaves isn't sent.
+            client: ref.read(hostedHttpClientFactoryProvider)(
+              canSend: () => !store.paused,
+            ),
           ),
         );
-        final store = ActivityStore(
+        store = ActivityStore(
           read: client.activity,
           write: client.readState,
           gates: [settled],

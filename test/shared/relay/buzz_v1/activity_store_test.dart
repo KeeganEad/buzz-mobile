@@ -6,8 +6,12 @@ import 'dart:math' as math;
 import 'package:clock/clock.dart';
 
 import 'package:buzz/shared/hosted/builderlab_account.dart';
+import 'package:buzz/shared/hosted/hosted_relay_auth.dart'
+    show HostedRequestExpired;
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_intent_queue.dart'
+    show ActivityWrite;
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
 import 'package:fake_async/fake_async.dart';
@@ -48,10 +52,11 @@ void main() {
     List<ValueListenable<bool>> gates = const [],
     VoidCallback? onRefused,
     ActivityRead? read,
+    ActivityWrite? write,
   }) {
     final store = ActivityStore(
       read: read ?? client().activity,
-      write: client().readState,
+      write: write ?? client().readState,
       storage: storage,
       gates: gates,
       onRefused: onRefused,
@@ -1148,6 +1153,43 @@ void main() {
       });
     });
 
+    test('a mark dropped unsent at a pause goes out at once on unpause, '
+        'with no backoff', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1, unread: true));
+        final send = client().readState;
+        late final ActivityStore store;
+        Completer<void>? headers;
+        store = open(
+          // A hosted client waits for sign-in headers, then sends only if
+          // the store is not paused.
+          write: (intents) async {
+            if (headers case final gate?) await gate.future;
+            if (store.paused) throw HostedRequestExpired();
+            return send(intents);
+          },
+        );
+        store.sync();
+        async.flushMicrotasks();
+
+        headers = Completer();
+        List<IntentOutcome>? outcomes;
+        store.send([mark(1)]).then((o) => outcomes = o);
+        async.flushMicrotasks();
+        store.pause();
+        headers!.complete();
+        headers = null;
+        async.flushMicrotasks();
+        expect(posts(), isEmpty);
+        expect(outcomes, isNull);
+
+        store.unpause();
+        async.flushMicrotasks();
+        expect(posts(), hasLength(1));
+        expect(outcomes, [IntentOutcome.applied]);
+      });
+    });
+
     test('an echo that lands while a list read is out survives that read', () {
       fakeAsync((async) {
         relay.put(channelRow('general', at: 1, unread: true));
@@ -1733,6 +1775,42 @@ void main() {
         ..sync();
       async.flushMicrotasks();
       expect(relay.requests, hasLength(2));
+    });
+  });
+
+  test('a hosted request dropped unsent at pause counts as paused: the list '
+      'keeps its status and reads again on unpause, with no backoff', () {
+    fakeAsync((async) {
+      relay.put(channelRow('general', at: 1));
+      final activity = client().activity;
+      var expire = true;
+      late final ActivityStore store;
+      store = open(
+        read: ({since, before}) async {
+          if (expire) {
+            expire = false;
+            store.pause();
+            throw HostedRequestExpired();
+          }
+          return activity(since: since, before: before);
+        },
+      );
+      var notified = 0;
+      store
+        ..addListener(() => notified++)
+        ..sync();
+      async.flushMicrotasks();
+      expect(store.state.status, ActivityStatus.loading);
+      expect(store.retryAt, isNull);
+      expect(async.pendingTimers, isEmpty);
+
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows.keys, ['channel:general']);
+      expect(notified, greaterThan(0));
     });
   });
 

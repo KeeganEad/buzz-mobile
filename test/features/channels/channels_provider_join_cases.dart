@@ -219,7 +219,10 @@ void _confirmedJoinCases() {
             buzzV1DiscoveryProvider.overrideWithValue((_) async => true),
             nipRsSettledProvider.overrideWithValue(true),
             hostedHttpClientFactoryProvider.overrideWithValue(
-              ({HttpTraffic traffic = HttpTraffic.api}) => unreads.client,
+              ({
+                HttpTraffic traffic = HttpTraffic.api,
+                bool Function()? canSend,
+              }) => unreads.client,
             ),
           ],
         );

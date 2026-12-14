@@ -1,21 +1,18 @@
 import 'dart:async';
 import 'dart:collection' show UnmodifiableMapView;
-import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
-import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
 
-import '../../theme/community_theme_preference.dart'
-    show normalizeCommunityRelayUrl;
-import '../relay_provider.dart' show RelayConfig;
+import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_client.dart';
 import 'activity_intent_queue.dart';
+import 'activity_storage.dart';
+
+export 'activity_storage.dart';
 
 /// `empty`: never loaded. `stale`: the last read failed; the rows held are
 /// the last good ones.
@@ -34,417 +31,6 @@ class ActivityState {
   /// Rows by [ActivityRow.key].
   final Map<String, ActivityRow> rows;
   final ActivityTotals? totals;
-}
-
-/// One community's list and marker as saved: rows without preview text,
-/// which this client never parses.
-@immutable
-class SavedActivity {
-  SavedActivity({
-    required Iterable<ActivityRow> rows,
-    required String marker,
-    ActivityTotals? totals,
-  }) : this.keyed(
-         {for (final row in rows) row.key: row},
-         marker: marker,
-         totals: totals,
-       );
-
-  /// Holds [byKey] itself rather than a copy; nothing changes it after.
-  const SavedActivity.keyed(this.byKey, {required this.marker, this.totals});
-
-  /// Rows by [ActivityRow.key].
-  final Map<String, ActivityRow> byKey;
-  final String marker;
-  final ActivityTotals? totals;
-
-  Iterable<ActivityRow> get rows => byKey.values;
-}
-
-/// What one `since` read changed: rows added or replaced, and keys removed,
-/// including the threads of a removed conversation.
-@immutable
-class ActivityChanges {
-  const ActivityChanges({this.upserts = const [], this.removed = const []});
-
-  static const none = ActivityChanges();
-
-  final List<ActivityRow> upserts;
-  final List<String> removed;
-}
-
-/// Where one community's list and marker survive restarts.
-abstract interface class ActivityStorage {
-  /// The saved list, or null when there is none or it is unusable.
-  Future<SavedActivity?> load();
-
-  /// Replaces the saved list with [saved]. [changes] says what changed
-  /// since the previous save, so the file can be updated with only those
-  /// rows; without it the whole list is written. Saves run in call order,
-  /// after any [load] or [clear] asked before them; ones still waiting when
-  /// a newer one arrives are folded into it.
-  void save(SavedActivity saved, {ActivityChanges? changes});
-
-  /// Deletes the saved list, after every save asked before it.
-  void clear();
-
-  /// Stops every later load and save, as when the person or relay changes:
-  /// a save in flight then leaves no file behind. A [clear] still runs.
-  void close();
-}
-
-/// The most rows a saved list keeps: a full first-page fill. A longer list
-/// keeps its most recent rows; the ones left out come back when they change
-/// or the next fill reads them.
-const maxActivitySavedRows = activityFillPages * activityPageLimit;
-
-/// The most a saved list's file may take. Above it nothing is kept, and the
-/// next start reads page one.
-const maxActivitySavedBytes = 8 * 1024 * 1024;
-
-const _savedVersion = 1;
-
-/// The saved list's key: one per person per relay, as the relay keeps one
-/// list per person. `wss://` folds to `https://` as in [RelayConfig.baseUrl],
-/// so a community stored either way has one key.
-String activityStorageKey(String pubkey, String relayUrl) {
-  final relay = normalizeCommunityRelayUrl(
-    RelayConfig(baseUrl: normalizeCommunityRelayUrl(relayUrl)).baseUrl,
-  );
-  return '$_keyPrefix:${pubkey.toLowerCase()}:${Uri.encodeComponent(relay)}';
-}
-
-const _keyPrefix = 'buzz.activity.v2';
-
-/// The directory under the caches root that holds every saved list.
-Directory activityStorageDirectory(Directory root) =>
-    Directory(p.join(root.path, 'buzz-v1-activity'));
-
-/// The file [key]'s list is saved in under [root], named by a fixed-length
-/// digest of the key, as `HomeFeedSnapshotStorage.key` is: a long relay
-/// address would otherwise push the name past the 255 bytes a file name may
-/// take.
-File activityStorageFile(Directory root, String key) => File(
-  p.join(
-    activityStorageDirectory(root).path,
-    '${sha256.convert(utf8.encode(key))}.json',
-  ),
-);
-
-/// Deletes every saved list whose key isn't in [retained]: those of
-/// communities removed and accounts signed out. A file that can't be deleted
-/// is logged and left for the next sweep, so cleanup never interrupts the
-/// rest of sign-out.
-Future<void> removeOrphanActivityLists(
-  Directory root,
-  Set<String> retained,
-) async {
-  final directory = activityStorageDirectory(root);
-  final keep = {
-    for (final key in retained) activityStorageFile(root, key).path,
-  };
-  // A kept list's file, or a save of it still being written beside it.
-  bool kept(String path) =>
-      keep.contains(path) || keep.any((file) => path.startsWith('$file.'));
-  try {
-    if (!await directory.exists()) return;
-    await for (final entry in directory.list(followLinks: false)) {
-      if (kept(entry.path)) continue;
-      try {
-        await entry.delete(recursive: true);
-      } on FileSystemException catch (error) {
-        debugPrint('buzz_v1 activity cleanup failed: $error');
-      }
-    }
-  } on FileSystemException catch (error) {
-    debugPrint('buzz_v1 activity cleanup failed: $error');
-  }
-}
-
-/// A saved list in a file, read, encoded and decoded off the UI isolate as
-/// `OpenChannelDirectoryStorage` does. Only a path and the rows a read
-/// changed cross to the other isolate: a load returns the decoded list, and
-/// a save with [ActivityChanges] merges them into the file there. The whole
-/// list crosses only when the file doesn't hold the previous save (the
-/// first save, after a fill, a failed write or a [clear]). While the file's
-/// place isn't known in time, each load reads as no saved list and each
-/// save is skipped; later ones still use it once it is.
-class FileActivityStorage implements ActivityStorage {
-  FileActivityStorage(
-    Future<File?> file, {
-    this.maxRows = maxActivitySavedRows,
-    this.maxBytes = maxActivitySavedBytes,
-    @visibleForTesting this.openTimeout = const Duration(seconds: 3),
-  }) : _place = file.catchError((Object error) {
-         debugPrint('buzz_v1 activity storage has no file: $error');
-         return null;
-       });
-
-  final Future<File?> _place;
-
-  /// How long each operation waits for the caches directory.
-  final Duration openTimeout;
-
-  /// Never waits long: a caches directory slow to answer skips this
-  /// operation, and the next one waits again.
-  Future<File?> get _file => _place.timeout(openTimeout, onTimeout: () => null);
-
-  final int maxRows;
-  final int maxBytes;
-  Future<void> _ops = Future.value();
-  bool _closed = false;
-
-  /// The newest list asked to be saved and what changed since the last
-  /// write, until the next write takes them. Saves asked while one waits
-  /// fold into it.
-  SavedActivity? _latest;
-  bool _whole = false;
-  final _upserts = <String, ActivityRow>{};
-  final _removed = <String>{};
-
-  /// Bumped by [clear]: a write queued before it writes nothing, so a save
-  /// asked after it can't be written and then deleted.
-  int _generation = 0;
-
-  /// Whether the file holds the list as of the last load or write, so the
-  /// next write may merge only what changed.
-  bool _inSync = false;
-
-  /// Names each write's temporary file, so two stores for one list (one
-  /// closing as the next opens) never write or delete the other's.
-  static int _writes = 0;
-
-  Future<T> _then<T>(Future<T> Function() op) {
-    final result = _ops.then((_) => op());
-    _ops = result.then(
-      (_) {},
-      onError: (Object error) {
-        debugPrint('buzz_v1 activity storage failed: $error');
-      },
-    );
-    return result;
-  }
-
-  @override
-  Future<SavedActivity?> load() => _then(() async {
-    final file = await _file;
-    if (file == null || _closed) return null;
-    final (:saved, :discard) = await _readOffIsolate(file.path, maxBytes);
-    if (discard) await _discard(file);
-    _inSync = saved != null;
-    return _closed ? null : saved;
-  }).catchError((Object _) => null);
-
-  @override
-  void save(SavedActivity saved, {ActivityChanges? changes}) {
-    _latest = saved;
-    if (changes == null) {
-      _whole = true;
-      _upserts.clear();
-      _removed.clear();
-    } else if (!_whole) {
-      for (final row in changes.upserts) {
-        _removed.remove(row.key);
-        _upserts[row.key] = row;
-      }
-      for (final key in changes.removed) {
-        _upserts.remove(key);
-        _removed.add(key);
-      }
-    }
-    final generation = _generation;
-    unawaited(
-      // A write that finds nothing left was folded into an earlier one.
-      _then(() async {
-        if (generation == _generation) await _writeLatest();
-      }).catchError((Object _) {}),
-    );
-  }
-
-  Future<void> _writeLatest() async {
-    final saved = _latest;
-    if (saved == null) return;
-    final changes = _whole || !_inSync
-        ? null
-        : ActivityChanges(
-            upserts: List.of(_upserts.values),
-            removed: List.of(_removed),
-          );
-    _latest = null;
-    _whole = false;
-    _upserts.clear();
-    _removed.clear();
-    // Until this write lands, the file holds no known list.
-    _inSync = false;
-    await _write(saved, changes);
-  }
-
-  @override
-  void clear() {
-    _generation++;
-    _latest = null;
-    _whole = false;
-    _upserts.clear();
-    _removed.clear();
-    _inSync = false;
-    unawaited(
-      // Runs even once closed: forgetting the list must outlast the store.
-      _then(() async {
-        final file = await _file;
-        if (file != null) await _discard(file);
-      }).catchError((Object _) {}),
-    );
-  }
-
-  @override
-  void close() => _closed = true;
-
-  Future<void> _write(SavedActivity saved, ActivityChanges? changes) async {
-    final file = await _file;
-    if (file == null || _closed) return;
-    final limits = (maxRows: maxRows, maxBytes: maxBytes);
-    var merged = changes == null
-        ? null
-        : await _mergeOffIsolate(file.path, (
-            changes: changes,
-            marker: saved.marker,
-            totals: saved.totals,
-          ), limits);
-    // The file no longer holds the previous save: write the whole list.
-    merged ??= (bytes: await _encodeOffIsolate(saved, limits));
-    final raw = merged.bytes;
-    if (_closed) return;
-    if (raw == null) {
-      // An older, smaller copy no longer describes the list.
-      await _discard(file);
-      return;
-    }
-    await file.parent.create(recursive: true);
-    // Written beside the file and renamed over it, so a crash mid-write
-    // leaves the previous copy rather than a torn one.
-    final pending = File('${file.path}.${_writes++}.pending');
-    try {
-      await pending.writeAsBytes(raw, flush: true);
-      if (_closed) return;
-      await pending.rename(file.path);
-      _inSync = true;
-    } finally {
-      await _discard(pending);
-    }
-  }
-
-  Future<void> _discard(File file) async {
-    try {
-      if (await file.exists()) await file.delete();
-    } on FileSystemException catch (error) {
-      debugPrint('buzz_v1 activity storage discard failed: $error');
-    }
-  }
-}
-
-typedef _SaveLimits = ({int maxRows, int maxBytes});
-
-/// A save's changes, with the marker and totals they bring.
-typedef _SaveChanges = ({
-  ActivityChanges changes,
-  String marker,
-  ActivityTotals? totals,
-});
-
-// Top level, so the closure sent to the other isolate holds only its
-// arguments: one made inside a [FileActivityStorage] method would carry the
-// storage, whose futures can't be sent. Results come back without a copy, as
-// `Isolate.run` hands them over when its isolate exits.
-
-/// The list saved at [path], or null; [discard] when the file is too large
-/// or unreadable, so the next start reads page one.
-Future<({SavedActivity? saved, bool discard})> _readOffIsolate(
-  String path,
-  int maxBytes,
-) => runBuzzV1OffIsolate(() => _readSaved(path, maxBytes));
-
-Future<Uint8List?> _encodeOffIsolate(SavedActivity saved, _SaveLimits limits) =>
-    runBuzzV1OffIsolate(() => _encodeSaved(saved, limits));
-
-/// The file at [path] with [save]'s changes merged in, or null when it holds
-/// no usable list to merge them into.
-Future<({Uint8List? bytes})?> _mergeOffIsolate(
-  String path,
-  _SaveChanges save,
-  _SaveLimits limits,
-) => runBuzzV1OffIsolate(() => _mergeSaved(path, save, limits));
-
-({SavedActivity? saved, bool discard}) _readSaved(String path, int maxBytes) {
-  final file = File(path);
-  try {
-    if (!file.existsSync()) return (saved: null, discard: false);
-    if (file.lengthSync() > maxBytes) return (saved: null, discard: true);
-    final saved = _decodeSaved(file.readAsBytesSync());
-    return (saved: saved, discard: saved == null);
-  } on FileSystemException catch (error) {
-    debugPrint('buzz_v1 activity storage read failed: $error');
-    return (saved: null, discard: false);
-  }
-}
-
-({Uint8List? bytes})? _mergeSaved(
-  String path,
-  _SaveChanges save,
-  _SaveLimits limits,
-) {
-  final (:saved, discard: _) = _readSaved(path, limits.maxBytes);
-  if (saved == null) return null;
-  final rows = Map.of(saved.byKey);
-  save.changes.removed.forEach(rows.remove);
-  for (final row in save.changes.upserts) {
-    rows[row.key] = row;
-  }
-  final merged = SavedActivity.keyed(
-    rows,
-    marker: save.marker,
-    totals: save.totals,
-  );
-  return (bytes: _encodeSaved(merged, limits));
-}
-
-/// The file's UTF-8 JSON, keeping the most recent rows up to the limit, or
-/// null when even that exceeds the byte limit.
-Uint8List? _encodeSaved(SavedActivity saved, _SaveLimits limits) {
-  final (:maxRows, :maxBytes) = limits;
-  Iterable<ActivityRow> rows = saved.rows;
-  if (rows.length > maxRows) {
-    rows = (List.of(
-      rows,
-    )..sort((a, b) => b.at.compareTo(a.at))).sublist(0, maxRows);
-  }
-  final bytes = utf8.encode(
-    jsonEncode({
-      'v': _savedVersion,
-      'marker': saved.marker,
-      'rows': [for (final row in rows) row.toWire()],
-      'totals': saved.totals?.toWire(),
-    }),
-  );
-  return bytes.length > maxBytes ? null : bytes;
-}
-
-/// The saved list parsed again exactly as a relay page is, or null when it
-/// is from another version or unreadable: the next read is page one.
-SavedActivity? _decodeSaved(Uint8List raw) {
-  try {
-    final json = jsonDecode(utf8.decode(raw));
-    if (json is! Map || json['v'] != _savedVersion) return null;
-    final page = parseActivityPage({
-      'rows': json['rows'],
-      'totals': json['totals'],
-      'marker': json['marker'],
-    });
-    final marker = page.marker;
-    if (marker == null) return null;
-    return SavedActivity(rows: page.rows, marker: marker, totals: page.totals);
-  } on Object {
-    return null;
-  }
 }
 
 /// The list read: page one, the page after `before`, or changes `since`.
@@ -683,6 +269,9 @@ class ActivityStore extends ChangeNotifier {
   /// A read owed after a write, or a retry, came due while paused.
   bool _readAfterPause = false;
 
+  /// [pause]d and not yet [unpause]d.
+  bool get paused => _paused;
+
   /// When this run last saved the list; null before its first save.
   DateTime? _savedAt;
 
@@ -803,9 +392,16 @@ class ActivityStore extends ChangeNotifier {
 
   /// One request, unless paused: a read stops before its next request, and
   /// a fill keeps its place for the next resume.
-  Future<ActivityPage> _request({String? since, String? before}) {
-    if (_paused) return Future.error(const _Paused());
-    return _read(since: since, before: before);
+  /// A hosted request still waiting for its sign-in headers when the store
+  /// paused is dropped unsent ([HostedRequestExpired]), and counts as paused
+  /// too.
+  Future<ActivityPage> _request({String? since, String? before}) async {
+    if (_paused) throw const _Paused();
+    try {
+      return await _read(since: since, before: before);
+    } on HostedRequestExpired {
+      throw const _Paused();
+    }
   }
 
   /// Page one and its followers into a fresh list, or the rest of a fill a
