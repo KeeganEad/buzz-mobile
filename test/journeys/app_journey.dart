@@ -74,8 +74,9 @@ class AppJourney {
     return journey;
   }
 
-  /// Cold-starts the app.
-  Future<void> launch() async {
+  /// Cold-starts the app. With [firstFrameOnly], stops at the app's first
+  /// frame, to follow the launch a frame at a time.
+  Future<void> launch({bool firstFrameOnly = false}) async {
     _semantics ??= tester.ensureSemantics();
     await tester.pumpWidget(
       ProviderScope(
@@ -88,7 +89,7 @@ class AppJourney {
         child: const App(),
       ),
     );
-    await settle();
+    if (!firstFrameOnly) await settle();
   }
 
   /// Kills the app. The relay keeps everything it stored and the phone keeps

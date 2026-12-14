@@ -34,6 +34,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
@@ -74,6 +75,7 @@ part 'catch_up_page/feed_card.dart';
 part 'catch_up_page/channel_unreads.dart';
 part 'catch_up_page/unread_thread_exchange.dart';
 part 'catch_up_page/motion.dart';
+part 'catch_up_page/mount_turns.dart';
 
 final _recapSpacing = TextStyle(
   letterSpacing: messageBodyTextStyle.letterSpacing,
@@ -279,9 +281,12 @@ class CatchUpPage extends HookConsumerWidget {
       cardKeys.putIfAbsent(id, GlobalKey.new);
     }
     final jumpGeneration = useRef(0);
+    final mountTurns = useMemoized(_MountTurns.new);
     Future<void> jumpToSection(List<_FeedRow> items) async {
       final generation = ++jumpGeneration.value;
       final id = items.first.id;
+      // A section still waiting to mount has no card to jump to yet.
+      await mountTurns.settled;
       double? lastOffset;
       while (context.mounted && generation == jumpGeneration.value) {
         final target = cardKeys[id]?.currentContext;
@@ -774,24 +779,30 @@ class CatchUpPage extends HookConsumerWidget {
       ),
       for (final section in sections.values) ...[
         if (!identical(section, firstSection))
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Grid.half),
-              child: buildCard(section.first),
+          _SliverInTurn(
+            turns: mountTurns,
+            sliver: SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Grid.half),
+                child: buildCard(section.first),
+              ),
             ),
           ),
         if (section.length > 1)
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: Grid.half),
-            sliver: SliverList.builder(
-              itemCount: section.length - 1,
-              findChildIndexCallback: (key) {
-                final index = section.indexWhere(
-                  (entry) => ValueKey(('card', entry.id)) == key,
-                );
-                return index < 1 ? null : index - 1;
-              },
-              itemBuilder: (_, index) => buildCard(section[index + 1]),
+          _SliverInTurn(
+            turns: mountTurns,
+            sliver: SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: Grid.half),
+              sliver: SliverList.builder(
+                itemCount: section.length - 1,
+                findChildIndexCallback: (key) {
+                  final index = section.indexWhere(
+                    (entry) => ValueKey(('card', entry.id)) == key,
+                  );
+                  return index < 1 ? null : index - 1;
+                },
+                itemBuilder: (_, index) => buildCard(section[index + 1]),
+              ),
             ),
           ),
       ],
