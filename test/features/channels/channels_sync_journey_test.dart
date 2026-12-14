@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_unread.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/background_refresh/background_refresh.dart';
 import 'package:buzz/shared/background_refresh/background_refresh_provider.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
@@ -1308,6 +1311,98 @@ void main() {
       async.elapse(const Duration(milliseconds: 300));
       expect(channels.read().value?.map((c) => c.name), ['general']);
     });
+  });
+
+  // Real time, not fake: the outbox reads and writes its database on another
+  // isolate.
+  test('a background refresh sends what was queued while the app was away '
+      'before it reports success', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final directory = await Directory.systemTemp.createTemp('bg-refresh');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = TextOutboxStore(directory: () async => directory);
+    final relay = FakeRelay();
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        tags: [
+          ['d', _channel],
+          ['p', relay.pubkey],
+        ],
+      ),
+      relay.sign(
+        kind: 39000,
+        tags: [
+          ['d', _channel],
+          ['name', 'general'],
+          ['t', 'stream'],
+          ['public'],
+        ],
+      ),
+    ]);
+    final scope = (communityId: 'test-community', pubkey: relay.pubkey);
+    final container = ProviderContainer(
+      overrides: [
+        ...relay.overrides,
+        savedPrefsProvider.overrideWithValue(prefs),
+        ageSignalProvider.overrideWith(_AgeSignal.new),
+        activeCommunityProvider.overrideWith((ref) async => null),
+        textOutboxSupportedProvider.overrideWithValue(true),
+        textOutboxScopeProvider.overrideWithValue(scope),
+        textOutboxStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(container.dispose);
+    Future<void> until(bool Function() done) async {
+      for (var i = 0; i < 100 && !done(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(done(), isTrue);
+    }
+
+    final channels = container.listen(channelsProvider, (_, _) {});
+    container.listen(readStateProvider, (_, _) {});
+    await until(() => channels.read().value?.length == 1);
+    await until(() => container.read(readStateProvider).isReady);
+
+    // The app left with a message it couldn't send and a channel it read.
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await store.enqueue(scope, 'queued', (
+      channelId: _channel,
+      parentId: null,
+      rootId: null,
+      text: 'sent from the background',
+      content: 'sent from the background',
+      recipients: const [],
+      tags: const [],
+      implicitSoloAgent: null,
+      personal: false,
+    ));
+    container
+        .read(readStateProvider.notifier)
+        .markContextRead(
+          _channel,
+          DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          explicit: true,
+        );
+    final publishedBefore = relay.published.length;
+
+    final outcome = await container.read(backgroundRefreshRunProvider).run();
+    expect(outcome, BackgroundRefreshOutcome.completed);
+    final sent = relay.published.skip(publishedBefore);
+    expect(
+      sent
+          .where((e) => e.kind == EventKind.streamMessage)
+          .map((e) => e.content),
+      ['sent from the background'],
+    );
+    expect(sent.where((e) => e.kind == EventKind.readState), isNotEmpty);
+    expect(await store.list(scope), isEmpty);
+    // Presence stays off: the user isn't active.
+    expect(sent.where((e) => e.kind == EventKind.presenceUpdate), isEmpty);
   });
 }
 

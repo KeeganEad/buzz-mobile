@@ -9,9 +9,14 @@ import '../../features/channels/channel_mutes/channel_mutes_provider.dart';
 import '../../features/channels/channel_sections/channel_sections_provider.dart';
 import '../../features/channels/channel_sort/channel_sort_provider.dart';
 import '../../features/channels/channel_stars/channel_stars_provider.dart';
+import '../../features/channels/agent_activity/observer_subscription.dart';
 import '../../features/channels/channels_provider.dart';
+import '../../features/channels/me/me_unread_provider.dart';
+import '../../features/channels/text_outbox_provider.dart';
 import '../auth/auth.dart';
 import '../channels/channel_list_snapshot.dart';
+import '../outbox/text_outbox_store.dart';
+import '../read_state/read_state_provider.dart';
 import '../relay/relay.dart';
 import 'background_refresh.dart';
 
@@ -19,10 +24,10 @@ import 'background_refresh.dart';
 /// iOS may launch the app in the background just for a refresh, and no later
 /// frame may come to rebuild the widget that listens.
 ///
-/// Runs only the refresh the app already does when its session connects. A
+/// Runs the refresh the app already does when its session connects, and sends
+/// what is queued: unsent messages, pending sidebar edits and read marks. A
 /// background launch has no screen to start the providers that do it, so this
-/// starts them. It leaves out everything that publishes or marks something
-/// read: presence, the observer, the outbox and the Solo unread seeding.
+/// starts them. It leaves out presence, which would show the user as active.
 final backgroundRefreshProvider = Provider<void>((ref) {
   if (defaultTargetPlatform != TargetPlatform.iOS) return;
   final refresh = ref.read(backgroundRefreshRunProvider);
@@ -65,6 +70,11 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       ref.read(channelSectionsProvider);
       ref.read(channelStarsProvider);
       ref.read(channelSortProvider);
+      if (ref.read(textOutboxSupportedProvider)) {
+        ref.read(textOutboxRunnerProvider);
+      }
+      ref.read(observerRelayProvider);
+      ref.read(meUnreadChannelIdsProvider);
       return true;
     },
     connect: (timeout) {
@@ -74,18 +84,10 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
           .connectForBackgroundWork(timeout: timeout);
     },
     refresh: (stopped) async {
-      await ref.read(channelsProvider.future);
-      if (stopped()) return false;
-      final channels = ref.read(channelsProvider.notifier);
-      // The cached list and the last connection's settled unread history are
-      // already there, so wait for this connection's read and its catch-up.
-      final listed = await channels.readListForBackgroundWork(
-        connectionsBefore,
-        stopped: stopped,
-      );
-      if (!listed || stopped()) return false;
-      await channels.waitForUnreadCatchUp();
-      return !ref.read(unreadHistoryIncompleteProvider);
+      // Started first so the writes go out while the list is read.
+      final sent = _sendQueuedWrites(ref, stopped);
+      final refreshed = await _refreshList(ref, connectionsBefore, stopped);
+      return await sent && refreshed;
     },
   );
 });
@@ -100,4 +102,67 @@ bool _hasList(Ref ref) {
   if (pubkey == null) return false;
   final storage = ref.read(channelListSnapshotStorageProvider);
   return storage?.read(pubkey, ref.read(relayConfigProvider).baseUrl) != null;
+}
+
+/// Waits for this connection's list read and its unread catch-up, and returns
+/// whether both succeeded. The cached list and the last connection's settled
+/// unread history are already there.
+Future<bool> _refreshList(
+  Ref ref,
+  int connectionsBefore,
+  bool Function() stopped,
+) async {
+  await ref.read(channelsProvider.future);
+  if (stopped()) return false;
+  final channels = ref.read(channelsProvider.notifier);
+  final listed = await channels.readListForBackgroundWork(
+    connectionsBefore,
+    stopped: stopped,
+  );
+  if (!listed || stopped()) return false;
+  await channels.waitForUnreadCatchUp();
+  return !ref.read(unreadHistoryIncompleteProvider);
+}
+
+/// Publishes pending read marks now, since read state otherwise waits a few
+/// seconds after a connect, and waits until the outbox has no unsent message.
+/// Returns false only when the run stopped first. A message the outbox gave
+/// up on counts as sent: no later grant would send it either.
+Future<bool> _sendQueuedWrites(Ref ref, bool Function() stopped) async {
+  Future<void> sendMarks() async {
+    try {
+      await ref.read(readStateProvider.notifier).flush();
+    } catch (error) {
+      debugPrint('[BackgroundRefresh] read marks unsent: ${error.runtimeType}');
+    }
+  }
+
+  final marks = sendMarks();
+  final scope = ref.read(textOutboxSupportedProvider)
+      ? ref.read(textOutboxScopeProvider)
+      : null;
+  if (scope != null) {
+    final store = ref.read(textOutboxStoreProvider);
+    var changed = Completer<void>();
+    final changes = store.changes.listen((_) {
+      if (!changed.isCompleted) changed.complete();
+    });
+    try {
+      while (true) {
+        if (stopped()) return false;
+        changed = Completer<void>();
+        final messages = await store.list(scope);
+        if (!messages.any((m) => m.status == TextOutboxStatus.pending)) break;
+        // The outbox's retry may not report a change, so look again anyway.
+        await Future.any([
+          changed.future,
+          Future<void>.delayed(const Duration(seconds: 1)),
+        ]);
+      }
+    } finally {
+      unawaited(changes.cancel());
+    }
+  }
+  await marks;
+  return !stopped();
 }

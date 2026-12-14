@@ -16,7 +16,8 @@ const backgroundRefreshSoftDeadline = Duration(seconds: 25);
 
 /// How a background refresh ended.
 enum BackgroundRefreshOutcome {
-  /// The channel list and unread history are current.
+  /// The channel list and unread history are current, and queued writes are
+  /// sent.
   completed,
 
   /// Both settled, but reading unread history failed for some channels.
@@ -39,7 +40,8 @@ enum BackgroundRefreshOutcome {
 
 /// Runs the app's ordinary refresh while iOS grants background time: connects
 /// the relay session and keeps it connected until the channel list and unread
-/// history, which the app loads itself on every connect, are current.
+/// history, which the app loads itself on every connect, are current, and
+/// what the app queued to send has gone out.
 ///
 /// It adds no fetching of its own. Its parts are passed in so the deadline
 /// and expiry rules can be tested apart from the app's providers.
@@ -64,8 +66,9 @@ class BackgroundRefresh {
   /// Connects the relay session, and returns whether it did within the time.
   final Future<bool> Function(Duration timeout) connect;
 
-  /// Completes when the channel list and unread history have settled, and
-  /// returns whether reading the history succeeded throughout. Once
+  /// Completes when the channel list and unread history have settled and
+  /// queued writes are sent, and returns whether reading the history
+  /// succeeded throughout. Once
   /// `stopped` returns true the run has ended, and the refresh starts no
   /// further read.
   final Future<bool> Function(bool Function() stopped) refresh;
