@@ -147,8 +147,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _backgroundRefreshQueued = false;
   // Counts the session's connections, which background reads key on.
   int _connections = 0;
-  // Completes when a background list read ends, then is replaced.
-  var _backgroundReadEnded = Completer<void>();
+  // The newest fetchFresh read in flight, and the connection it started on.
+  Object? _freshRead;
+  int? _freshReadConnection;
+  // Completes when a background or fetchFresh list read ends, then is
+  // replaced.
+  var _listReadEnded = Completer<void>();
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -245,7 +249,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _pendingHuddleReceiptMetadata = null;
     _backgroundRefreshConnection = null;
     _backgroundRefreshQueued = false;
-    _endBackgroundRead();
+    _freshRead = null;
+    _endListRead();
     _refreshCoordinator.retireInFlight();
     final relayBaseUrl = ref.watch(relayConfigProvider).baseUrl;
     final pubkey = ref.watch(myPubkeyProvider)?.toLowerCase();
@@ -1021,13 +1026,31 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
       throw StateError('Connect to the community before refreshing channels.');
     }
-    final channels = await _fetch(
-      subscribeLive: true,
-      fetchLastMessage: fetchLastMessage,
-      fetchDirectory: fetchDirectory,
-    );
-    state = AsyncData(channels);
-    return channels;
+    // Background work on this connection waits for this read rather than
+    // start one that would retire it.
+    final read = _freshRead = Object();
+    _freshReadConnection = _connections;
+    try {
+      final channels = await _fetch(
+        subscribeLive: true,
+        fetchLastMessage: fetchLastMessage,
+        fetchDirectory: fetchDirectory,
+      );
+      state = AsyncData(channels);
+      return channels;
+    } on StaleChannelRefresh {
+      rethrow;
+    } catch (_) {
+      // As for a background read: the list may have changed since the last
+      // good read, so background work joining this one doesn't call it current.
+      _channelListChanges++;
+      rethrow;
+    } finally {
+      if (identical(_freshRead, read)) {
+        _freshRead = null;
+        _endListRead();
+      }
+    }
   }
 
   /// Best-effort refresh of memberships and, optionally, the open directory.

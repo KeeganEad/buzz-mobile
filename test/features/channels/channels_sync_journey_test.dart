@@ -28,6 +28,7 @@ const _fourth = '55555555-5555-4555-8555-555555555555';
 const _dm = '44444444-4444-4444-8444-444444444444';
 const _fifth = '66666666-6666-4666-8666-666666666666';
 const _sixth = '77777777-7777-4777-8777-777777777777';
+const _seventh = '88888888-8888-4888-8888-888888888888';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -1246,6 +1247,71 @@ void main() {
           reason: 'A third read retired the open\'s',
         );
         expect(names(), contains('sixth'));
+
+        // Quick Send reopens the socket in the background and, opening the
+        // DM, starts a full read of the list. A refresh on that socket joins
+        // that read rather than start one that would retire it, and settles
+        // on its result.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final session = container.read(relaySessionProvider.notifier);
+        session.onAppResumed();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        addChannel(_seventh, 'seventh');
+        final readsBeforeQuickSend = membershipReads();
+        var quickSendReadHeld = false;
+        final quickSendRead = relay.holdQuery(
+          match: (f) {
+            if (quickSendReadHeld || !isMembershipRead(f)) return false;
+            return quickSendReadHeld = true;
+          },
+        );
+        unawaited(container.read(channelsProvider.notifier).refresh());
+        settle();
+        expect(quickSendReadHeld, isTrue);
+        session.onAppPaused();
+        runRefresh();
+        connectWait();
+        expect(outcome, isNull);
+        expect(membershipReads(), readsBeforeQuickSend + 1);
+        quickSendRead.complete();
+        connectWait();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(
+          membershipReads(),
+          readsBeforeQuickSend + 1,
+          reason: 'The refresh started a second full read',
+        );
+        // Quick Send's read was not retired: it installed the list.
+        expect(names(), contains('seventh'));
+
+        // When the joined read fails, the refresh fails with it.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        session.onAppResumed();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        var failingReadHeld = false;
+        final failingRead = relay.holdQuery(
+          match: (f) {
+            if (failingReadHeld || !isMembershipRead(f)) return false;
+            return failingReadHeld = true;
+          },
+        );
+        relay.failQuery(isMembershipRead);
+        unawaited(container.read(channelsProvider.notifier).refresh());
+        settle();
+        expect(failingReadHeld, isTrue);
+        session.onAppPaused();
+        runRefresh();
+        connectWait();
+        expect(outcome, isNull);
+        failingRead.complete();
+        connectWait();
+        expect(outcome, BackgroundRefreshOutcome.incomplete);
 
         // An age-restricted device never connects, so there is nothing to
         // refresh, and the run ends at once rather than at its deadline.

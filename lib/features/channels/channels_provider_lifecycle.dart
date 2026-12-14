@@ -287,12 +287,16 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
       !_needsSnapshotRevalidation &&
       _channelListChangesRead >= _channelListChanges;
 
-  /// Tells background work waiting on a background list read that it ended.
-  void _endBackgroundRead() {
-    final ended = _backgroundReadEnded;
-    _backgroundReadEnded = Completer<void>();
+  /// Tells background work waiting on a list read that it ended.
+  void _endListRead() {
+    final ended = _listReadEnded;
+    _listReadEnded = Completer<void>();
     ended.complete();
   }
+
+  /// Whether a fetchFresh read is in flight on the current connection.
+  bool get _freshReadRunning =>
+      _freshRead != null && _freshReadConnection == _connections;
 
   Future<void> _refreshInBackground({bool queueIfBusy = false}) async {
     if (_lifecycleRef.read(relaySessionProvider).status !=
@@ -338,7 +342,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
           // before the next change, resume or reconnect.
           _listReadRetry.schedule(_readListIfChanged);
         }
-        _endBackgroundRead();
+        _endListRead();
       }
     }
   }
@@ -619,12 +623,14 @@ extension ChannelsNotifierBackgroundWork on ChannelsNotifier {
 
   /// Reads the list once over a socket that stayed open since background work
   /// noted [connectionsBefore]: what that connection settled may be out of
-  /// date. A new connection read it on connect.
+  /// date. A new connection read it on connect. A fetchFresh read already
+  /// running on the socket, as Quick Send's DM open starts, is joined instead:
+  /// a new read would retire it.
   ///
-  /// Then waits for the background reads to end, and returns whether the
-  /// list is current: every change read and no revalidation pending. Returns
-  /// false once one ends with changes unread, since a background read is
-  /// retried only once the app opens, and when [stopped] is true.
+  /// Then waits for the running list reads to end, and returns whether the
+  /// list is current: every change read and no revalidation pending. A read
+  /// that ends with changes unread is not retried until the app opens, so the
+  /// result is then false. Also returns false once [stopped] is true.
   ///
   /// Once this returns true, [waitForUnreadCatchUp] waits for the catch-up
   /// that read started.
@@ -637,13 +643,13 @@ extension ChannelsNotifierBackgroundWork on ChannelsNotifier {
         ref.read(relaySessionProvider).status != SessionStatus.connected) {
       return false;
     }
-    if (_connections <= connectionsBefore) {
+    if (_connections <= connectionsBefore && !_freshReadRunning) {
       _channelListChanges++;
       unawaited(_refreshInBackground(queueIfBusy: true));
     }
-    while (_backgroundRefreshConnection != null) {
-      await _backgroundReadEnded.future;
-      if (stopped() || !ref.mounted || !_listCurrent) return false;
+    while (_backgroundRefreshConnection != null || _freshReadRunning) {
+      await _listReadEnded.future;
+      if (stopped() || !ref.mounted) return false;
     }
     return _listCurrent;
   }
