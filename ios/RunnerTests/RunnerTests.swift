@@ -204,6 +204,35 @@ class RunnerTests: XCTestCase {
   }
 
   @MainActor
+  func testFullHeightButtonFollowsItsContainerWhenResized() throws {
+    func button(in view: UIView) throws -> NavigationGlassButton {
+      try XCTUnwrap(descendants(of: view).compactMap { $0 as? NavigationGlassButton }.first)
+    }
+    let factory = NavigationGlassButtonFactory(messenger: NavigationTestMessenger())
+    // A kept-alive menu row is created at one size and later laid out at another.
+    let row = factory.create(
+      withFrame: CGRect(x: 0, y: 0, width: 300, height: 44), viewIdentifier: 999987,
+      arguments: ["label": "", "plain": true, "fillWidth": true, "controlSize": 44,
+                  "hitTargetWidth": 300, "hitTargetHeight": 44, "buttonCenterX": 150]
+    ).view()
+    row.frame = CGRect(x: 0, y: 0, width: 320, height: 80)
+    row.setNeedsLayout()
+    row.layoutIfNeeded()
+    XCTAssertEqual(try button(in: row).frame, CGRect(x: 0, y: 0, width: 320, height: 80))
+
+    // A control shorter than its hit target keeps its own height.
+    let icon = factory.create(
+      withFrame: CGRect(x: 0, y: 0, width: 48, height: 48), viewIdentifier: 999986,
+      arguments: ["icon": "more", "plain": true, "controlSize": 40, "controlWidth": 40,
+                  "hitTargetWidth": 48, "hitTargetHeight": 48, "buttonCenterX": 24]
+    ).view()
+    icon.frame = CGRect(x: 0, y: 0, width: 48, height: 64)
+    icon.setNeedsLayout()
+    icon.layoutIfNeeded()
+    XCTAssertEqual(try button(in: icon).frame.height, 40)
+  }
+
+  @MainActor
   func testStaticPaneTitleKeepsLargeTypeAndWrapsWithinPane() throws {
     let messenger = NavigationTestMessenger()
     let parent = UIViewController()

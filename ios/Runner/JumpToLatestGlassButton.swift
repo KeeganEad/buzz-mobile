@@ -435,9 +435,15 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
       return
     }
     containerView.addSubview(button)
+    // A control as tall as its hit target fills its container, so it follows
+    // Flutter's layout when a kept-alive view is resized instead of keeping
+    // the height it was created with.
+    let fillsHeight = controlSize == hitTargetHeight
     NSLayoutConstraint.activate([
       button.centerYAnchor.constraint(equalTo: containerView.centerYAnchor),
-      button.heightAnchor.constraint(equalToConstant: controlSize),
+      fillsHeight
+        ? button.heightAnchor.constraint(equalTo: containerView.heightAnchor)
+        : button.heightAnchor.constraint(equalToConstant: controlSize),
     ])
     if fillWidth {
       button.centerXAnchor.constraint(equalTo: containerView.centerXAnchor).isActive = true
