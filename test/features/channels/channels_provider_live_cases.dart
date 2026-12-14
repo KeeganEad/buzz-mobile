@@ -67,6 +67,29 @@ void _liveSubscriptionTests() {
       channelIds.toSet(),
     );
   });
+  test(
+    'live chunks are requested concurrently, without a resume bound',
+    () async {
+      final channelIds = [for (var i = 0; i < 257; i++) _generatedChannelId(i)];
+      final session = _FakeRelaySession(
+        memberships: [for (final id in channelIds) _membership(id, myPk)],
+        metadata: [for (final id in channelIds) _meta(id: id, name: id)],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+
+      session.pauseNextSubscribe();
+      await container.read(channelsProvider.future);
+      await session.nextSubscribeStarted;
+      try {
+        await _waitUntil(() => session.totalSubscribeCount == 3);
+      } finally {
+        session.resumePausedSubscribe();
+      }
+      await _waitUntil(() => session.activeSubscriptionCount == 3);
+      expect(session.liveResumeSince, [false, false, false]);
+    },
+  );
 
   test(
     'refreshing an unchanged channel set issues zero new live REQs',

@@ -1,8 +1,13 @@
 part of 'channels_provider.dart';
 
-// Mirrors MAX_EXPLICIT_CHANNEL_VALUES in the relay REQ handler. A larger live
-// set must use multiple subscriptions or the relay rejects the whole REQ.
+// Kept well below the relay's explicit-channel cap: the relay matches each
+// delivered event against every channel in a subscription, and a membership
+// change resends the whole chunk it falls in.
 const _maxLiveChannelsPerSubscription = 128;
+
+// Live chunk REQs in flight at once, as in the desktop app. More would make
+// the relay's `too many concurrent requests` refusal likelier under load.
+const _liveSubscribeConcurrency = 4;
 
 /// Owns live channel subscription reconciliation and teardown.
 ///
@@ -84,23 +89,42 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     );
     // Keep existing coverage while replacements are installed. Cleanup runs
     // when this generation settles, and retains old coverage on failures.
-
-    for (final chunk in desiredChunks) {
-      final chunkKey = _liveChunkKey(chunk);
-      if (_liveSubscriptionsByChunk.containsKey(chunkKey) ||
-          _terminallyClosedLiveChunks.contains(chunkKey) ||
-          _refusedLiveChunks.contains(chunkKey)) {
-        continue;
-      }
-      if (!await _subscribeLiveChunk(
-        chunk,
-        relayBaseUrl,
-        subscriptionVersion,
-        fence,
-      )) {
-        return;
+    // Missing chunks are requested a few at a time rather than one after
+    // another, so a member of many channels waits for fewer relay answers.
+    // Unread catch-up below still starts only once every chunk has answered.
+    final missing = [
+      for (final chunk in desiredChunks)
+        if (!_liveSubscriptionsByChunk.containsKey(_liveChunkKey(chunk)) &&
+            !_terminallyClosedLiveChunks.contains(_liveChunkKey(chunk)) &&
+            !_refusedLiveChunks.contains(_liveChunkKey(chunk)))
+          chunk,
+    ];
+    var next = 0;
+    var proceed = true;
+    Future<void> subscribeMissing() async {
+      while (proceed && next < missing.length) {
+        final chunk = missing[next++];
+        try {
+          if (!await _subscribeLiveChunk(
+            chunk,
+            relayBaseUrl,
+            subscriptionVersion,
+            fence,
+          )) {
+            proceed = false;
+          }
+        } catch (_) {
+          proceed = false;
+          rethrow;
+        }
       }
     }
+
+    await Future.wait([
+      for (var i = 0; i < min(_liveSubscribeConcurrency, missing.length); i++)
+        subscribeMissing(),
+    ]);
+    if (!proceed) return;
 
     if (!_lifecycleRef.mounted ||
         _lifecycleRef.read(relaySessionProvider).status !=
@@ -139,6 +163,9 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
           tags: {'#h': chunk},
           limit: 0,
         ),
+        // A resume bound from one channel's newest event would drop another
+        // channel's live events signed earlier. Unread catch-up covers the gap.
+        resumeSince: false,
         (event) {
           // Superseded chunks can overlap during replacement or recovery.
           // Deliver only the current scope's still-desired channels; duplicate
