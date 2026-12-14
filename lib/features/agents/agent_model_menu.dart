@@ -22,6 +22,7 @@ class AgentModelMenu extends StatelessWidget {
           showIconWithLabel: false,
           accessibilityLabel: label,
           plain: false,
+          fillWidth: true,
           width: width,
           height: 44,
           actions: actions,
