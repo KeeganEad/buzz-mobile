@@ -1,0 +1,253 @@
+/// People ranking for main Search: the relay's page for a query, then the
+/// people already cached on this device, ordered by how well a name matches.
+///
+/// The match is the shared name rule ([foldedNameMatchTier]), as desktop
+/// search ranks people (buzz-app `src/features/search/people-rank.ts`). A
+/// shown name scores its tier, 0 to 3. A relay row that only a hidden profile
+/// name matches scores 5 plus that tier, after every shown name. Tier 4 is
+/// left for a name's words in any order.
+library;
+
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+
+import '../../shared/mentions/name_match.dart';
+import '../../shared/profile/user_profile.dart';
+import '../../shared/verified_profiles/verified_profile.dart';
+import '../channels/channel_management_provider.dart';
+
+/// The score of a hidden name that equals the query.
+const _hiddenTier = 5;
+
+/// The score of a relay row that no name matches. A relay on the NIP-50
+/// fallback matches other profile fields, so the row is kept, last.
+const _unmatchedTier = 9;
+
+/// A cached person whose shown name matches the query at [tier].
+typedef CachedPersonMatch = ({DirectoryUser user, int tier});
+
+List<int> _needle(String query) => normalizeName(query).runes.toList();
+
+int? _better(int? best, String? name, List<int> needle) {
+  if (name == null || best == 0) return best;
+  final tier = foldedNameMatchTier(name, needle);
+  return tier != null && (best == null || tier < best) ? tier : best;
+}
+
+/// The best tier over the names a row shows: its display name and its
+/// verified display name, full name and username.
+int? _shownTier(
+  String? displayName,
+  VerifiedProfile? verified,
+  List<int> needle,
+) {
+  var best = _better(null, displayName, needle);
+  if (verified != null) {
+    best = _better(best, verified.displayName, needle);
+    best = _better(best, verified.fullName, needle);
+    best = _better(best, verified.username, needle);
+  }
+  return best;
+}
+
+int _relayTier(
+  DirectoryUser user,
+  VerifiedProfile? verified,
+  List<int> needle,
+) {
+  final shown = _shownTier(user.displayName, verified, needle);
+  if (shown != null) return shown;
+  int? hidden;
+  for (final name in user.searchNames) {
+    hidden = _better(hidden, name, needle);
+  }
+  return hidden == null ? _unmatchedTier : _hiddenTier + hidden;
+}
+
+/// Runs the cached-name match off the UI isolate. Tests run it in place,
+/// since fake time never delivers another isolate's result.
+@visibleForTesting
+Future<Int8List> Function(Int8List Function() match) debugRunCachedPeopleMatch =
+    Isolate.run;
+
+/// Most cached names [findCachedPeople] matches on the calling isolate.
+/// Folding and matching cost a few microseconds a name, so this many stay
+/// within a few milliseconds; a larger cache is matched off the UI isolate.
+const cachedPeopleInlineNames = 1000;
+
+/// The names matched per cached person: the display name and the verified
+/// display name, full name and username.
+const _namesPerPerson = 4;
+
+/// The cached people a search may list, and [_namesPerPerson] names for each.
+typedef _Candidates = ({List<String> pubkeys, List<String?> names});
+
+/// The cached people a search may list, in cache order: [profiles] with a
+/// display name, then [verified] people with no profile. Leaves out [self],
+/// [archived] identities and agents. Folds and matches nothing, so it is
+/// cheap enough for the UI isolate at any cache size.
+_Candidates _candidates({
+  required Map<String, UserProfile> profiles,
+  required Map<String, VerifiedProfile> verified,
+  required String? self,
+  required Set<String> archived,
+}) {
+  final pubkeys = <String>[];
+  final names = <String?>[];
+  void add(String pubkey, String? displayName, VerifiedProfile? verified) {
+    pubkeys.add(pubkey);
+    names
+      ..add(displayName)
+      ..add(verified?.displayName)
+      ..add(verified?.fullName)
+      ..add(verified?.username);
+  }
+
+  bool hidden(String pubkey) => pubkey == self || archived.contains(pubkey);
+  for (final MapEntry(key: pubkey, value: profile) in profiles.entries) {
+    if (profile.isAgent || hidden(pubkey)) continue;
+    final name = profile.displayName;
+    final named = name != null && name.trim().isNotEmpty;
+    final names = verified[pubkey];
+    if (named || names != null) add(pubkey, named ? name : null, names);
+  }
+  for (final MapEntry(key: pubkey, value: names) in verified.entries) {
+    if (!profiles.containsKey(pubkey) && !hidden(pubkey)) {
+      add(pubkey, null, names);
+    }
+  }
+  return (pubkeys: pubkeys, names: names);
+}
+
+/// Each person's best tier for [query] over their [names], or -1 for no
+/// match. Linear in [names]. Top-level, taking only strings, so it can run
+/// on another isolate.
+Int8List _matchTiers(String query, List<String?> names) {
+  final needle = _needle(query);
+  final tiers = Int8List(names.length ~/ _namesPerPerson);
+  for (var person = 0; person < tiers.length; person++) {
+    int? best;
+    final first = person * _namesPerPerson;
+    for (var at = first; at < first + _namesPerPerson; at++) {
+      best = _better(best, names[at], needle);
+    }
+    tiers[person] = best ?? -1;
+  }
+  return tiers;
+}
+
+Future<Int8List> _matchTiersOffIsolate(String query, List<String?> names) =>
+    debugRunCachedPeopleMatch(() => _matchTiers(query, names));
+
+/// The matched [candidates] as rows, in cache order.
+List<CachedPersonMatch> _matches(
+  _Candidates candidates,
+  Int8List tiers,
+  Map<String, UserProfile> profiles,
+) {
+  final matches = <CachedPersonMatch>[];
+  for (var person = 0; person < tiers.length; person++) {
+    final tier = tiers[person];
+    if (tier < 0) continue;
+    final pubkey = candidates.pubkeys[person];
+    final profile = profiles[pubkey];
+    final first = person * _namesPerPerson;
+    matches.add((
+      user: DirectoryUser(
+        pubkey: pubkey,
+        // The profile's name, or the verified display name without one.
+        displayName: candidates.names[first] ?? candidates.names[first + 1],
+        avatarUrl: profile?.avatarUrl,
+        nip05Handle: profile?.nip05Handle,
+      ),
+      tier: tier,
+    ));
+  }
+  return matches;
+}
+
+/// The cached people whose shown name matches [query], in cache order:
+/// [profiles] with a display name, then [verified] people with no profile.
+/// Leaves out [self], [archived] identities and agents. Both maps are keyed
+/// by lowercase public key, as [self] and [archived] are.
+///
+/// One pass over both maps, with at most four names matched per person. It
+/// runs on the calling isolate whatever the cache size: search uses
+/// [findCachedPeople].
+List<CachedPersonMatch> cachedPeopleMatches(
+  String query, {
+  required Map<String, UserProfile> profiles,
+  required Map<String, VerifiedProfile> verified,
+  String? self,
+  Set<String> archived = const {},
+}) {
+  // An empty query matches every name, which would list the whole cache.
+  if (_needle(query).isEmpty) return const [];
+  final candidates = _candidates(
+    profiles: profiles,
+    verified: verified,
+    self: self,
+    archived: archived,
+  );
+  return _matches(candidates, _matchTiers(query, candidates.names), profiles);
+}
+
+/// [cachedPeopleMatches], with the matching off the UI isolate when the
+/// cache holds more than [cachedPeopleInlineNames] names: at 10,000 profiles
+/// folding and matching every name takes tens of milliseconds. Only the name
+/// strings go to the other isolate, and its result is not copied back.
+Future<List<CachedPersonMatch>> findCachedPeople(
+  String query, {
+  required Map<String, UserProfile> profiles,
+  required Map<String, VerifiedProfile> verified,
+  String? self,
+  Set<String> archived = const {},
+}) async {
+  if (_needle(query).isEmpty) return const [];
+  final candidates = _candidates(
+    profiles: profiles,
+    verified: verified,
+    self: self,
+    archived: archived,
+  );
+  final names = candidates.names;
+  final tiers = names.length <= cachedPeopleInlineNames
+      ? _matchTiers(query, names)
+      : await _matchTiersOffIsolate(query, names);
+  return _matches(candidates, tiers, profiles);
+}
+
+/// The first [limit] people for [query]: this query's [relay] rows, then the
+/// [cached] matches the relay did not return, best tier first. Ties keep
+/// that order, so equal matches stay as the relay ranked them.
+///
+/// A relay row keeps its own facts and is never dropped: one that no name
+/// matches goes last. [verified] names the relay rows' verified profiles.
+List<DirectoryUser> rankSearchPeople(
+  String query, {
+  required int limit,
+  List<DirectoryUser> relay = const [],
+  List<CachedPersonMatch> cached = const [],
+  Map<String, VerifiedProfile> verified = const {},
+}) {
+  final needle = _needle(query);
+  // Text that folds to nothing matches every name alike: keep relay order.
+  if (needle.isEmpty) return relay.take(limit).toList();
+  // One list per tier, filled in candidate order: a stable order with no
+  // sort, however many cached people match.
+  final tiers = [
+    for (var tier = 0; tier <= _unmatchedTier; tier++) <DirectoryUser>[],
+  ];
+  final seen = <String>{};
+  for (final user in relay) {
+    final pubkey = user.pubkey.toLowerCase();
+    if (!seen.add(pubkey)) continue;
+    tiers[_relayTier(user, verified[pubkey], needle)].add(user);
+  }
+  for (final (:user, :tier) in cached) {
+    if (seen.add(user.pubkey.toLowerCase())) tiers[tier].add(user);
+  }
+  return [for (final tier in tiers) ...tier].take(limit).toList();
+}

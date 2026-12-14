@@ -4,7 +4,8 @@ import 'package:buzz/shared/relay/relay.dart';
 
 /// A connected relay whose profile search finds [people] by name, as the
 /// New DM and Add members pickers search. Keys in [agents] are relay
-/// directory agents (kind:10100) that answer anyone.
+/// directory agents (kind:10100) that answer anyone. A query in [answers]
+/// or [failures] gets that answer or failure instead.
 class RecipientDirectorySession extends RelaySessionNotifier {
   RecipientDirectorySession(
     this.people, {
@@ -20,6 +21,13 @@ class RecipientDirectorySession extends RelaySessionNotifier {
   final Map<String, String> pictures;
   final searches = <String>[];
 
+  /// The whole answer to a query, returned as given: the relay matches more
+  /// than a display name (the kind:0 `name`, or any field on NIP-50).
+  final answers = <String, List<NostrEvent>>{};
+
+  /// The HTTP status a query's search fails with.
+  final failures = <String, int>{};
+
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
 
@@ -30,6 +38,8 @@ class RecipientDirectorySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     searches.add(query);
+    if (failures[query] case final status?) throw RelayException(status, '');
+    if (answers[query] case final answer?) return answer;
     final needle = query.trim().toLowerCase();
     return [
       for (final MapEntry(:key, :value) in people.entries)

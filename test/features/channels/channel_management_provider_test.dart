@@ -286,7 +286,8 @@ void main() {
           createdAt: 20,
           kind: 0,
           tags: const [],
-          content: '{"display_name":"Bob"}',
+          // A malformed `name` is ignored, not a reason to lose the row.
+          content: '{"display_name":"Bob","name":7}',
           sig: 'sig',
         ),
         NostrEvent(
@@ -296,7 +297,7 @@ void main() {
           kind: 0,
           tags: const [],
           content:
-              '{"display_name":"Alice","picture":"https://example.com/alice.png"}',
+              '{"display_name":"Alice","name":"ali","picture":"https://example.com/alice.png"}',
           sig: 'sig',
         ),
         NostrEvent(
@@ -324,6 +325,12 @@ void main() {
     ]);
     expect(users.first.pubkey, 'alice');
     expect(users.first.avatarUrl, 'https://example.com/alice.png');
+    // Each row keeps the names the search matched, shown or not.
+    expect(users.map((user) => user.searchNames), [
+      ['Alice', 'ali'],
+      ['Bob'],
+      ['Gabi Lilienfeld', 'ada'],
+    ]);
   });
 
   group('identity labels', () {

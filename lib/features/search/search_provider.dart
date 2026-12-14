@@ -3,11 +3,15 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/identity_archives/identity_archives.dart';
+import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
 import 'name_match.dart';
+import 'people_rank.dart';
 
 @immutable
 class SearchHit {
@@ -378,22 +382,83 @@ class SearchNotifier extends Notifier<SearchState> {
     }
   }
 
-  /// People asked of the directory search: more than [searchPeopleShown],
-  /// so archived people the page leaves out do not leave it short.
+  /// People asked of the directory search, and kept for the page: more than
+  /// [searchPeopleShown], so archived people the page leaves out do not
+  /// leave it short.
   static const _peopleSearchLimit = 3 * searchPeopleShown;
 
+  /// Lists the relay's people for [query] with the cached people it did not
+  /// return, best name match first ([rankSearchPeople]).
+  ///
+  /// The profile caches are read here, once per settled query, and never
+  /// watched: people rows are a snapshot per query, as channel rows are, so a
+  /// profile arriving later costs nothing and joins on the next keystroke.
   Future<void> _searchUsers(String query, int generation) async {
-    List<DirectoryUser>? users;
+    // Started before the relay read and awaited after it, so matching a
+    // large cache never delays the request.
+    final cachedLookup = _cachedPeople(query);
+    var relay = const <DirectoryUser>[];
     try {
-      users = await ref
+      relay = await ref
           .read(channelActionsProvider)
           .searchUsers(query, limit: _peopleSearchLimit);
     } catch (_) {
-      // User search failure is non-critical — keep existing results.
+      // User search failure is non-critical: the cached matches still show.
     }
+    final cached = await cachedLookup;
     if (!ref.mounted || generation != _generation) return;
     _usersPending = false;
-    state = state.copyWith(userResults: users, isLoading: _isLoading);
+    var people = rankSearchPeople(
+      query,
+      limit: _peopleSearchLimit,
+      relay: relay,
+      cached: cached,
+      // The search has just named any verified people it found.
+      verified: ref.read(verifiedProfilesProvider),
+    );
+    // Never republish unchanged rows.
+    if (_samePeople(state.userResults, people)) people = state.userResults;
+    final isLoading = _isLoading;
+    if (identical(people, state.userResults) && isLoading == state.isLoading) {
+      return;
+    }
+    state = state.copyWith(userResults: people, isLoading: isLoading);
+  }
+
+  /// The cached people [query] matches: one linear pass over the profile
+  /// caches ([findCachedPeople]). A cache that cannot be read or matched
+  /// finds nobody, and the relay's rows still show.
+  Future<List<CachedPersonMatch>> _cachedPeople(String query) async {
+    try {
+      return await findCachedPeople(
+        query,
+        profiles: ref.read(userCacheProvider),
+        verified: ref.read(verifiedProfilesProvider),
+        self: ref.read(currentPubkeyProvider),
+        archived: ref.read(hiddenArchivedIdentitiesProvider),
+      );
+    } catch (error) {
+      debugPrint('[SearchNotifier] cached people lookup failed: $error');
+      return const [];
+    }
+  }
+
+  /// Whether [a] and [b] would render the same people rows in the same order.
+  static bool _samePeople(List<DirectoryUser> a, List<DirectoryUser> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final before = a[i];
+      final after = b[i];
+      if (identical(before, after)) continue;
+      if (before.pubkey != after.pubkey ||
+          before.displayName != after.displayName ||
+          before.avatarUrl != after.avatarUrl ||
+          before.nip05Handle != after.nip05Handle ||
+          before.isAgent != after.isAgent) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Whether [a] and [b] hold the same channels under the same names, so a
