@@ -472,7 +472,7 @@ class MeSync {
           }
           await _clearConfirmedPending(pending);
           throw StateError(
-            'Your previous Solo save is confirmed. Review your projects before making another change.',
+            'Your previous Solo save is confirmed. Review your workspaces before making another change.',
           );
         }
       }
@@ -533,13 +533,13 @@ class MeSync {
       check();
       if ((await head())?.id != signed.id) {
         throw StateError(
-          'Another Solo change is selected. Refresh to see the latest projects.',
+          'Another Solo change is selected. Refresh to see the latest workspaces.',
         );
       }
       await _clearConfirmedPending(pendingRecord);
       if (recovered != null && !unfiled) {
         throw StateError(
-          'Your previous Solo save was recovered alongside the desktop changes. Review your projects before making another change.',
+          'Your previous Solo save was recovered alongside the desktop changes. Review your workspaces before making another change.',
         );
       }
     } finally {

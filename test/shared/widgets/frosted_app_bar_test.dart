@@ -504,6 +504,231 @@ void main() {
     );
   });
 
+  group('a centered title between uneven controls', () {
+    const leadingKey = ValueKey('uneven-leading');
+    const actionsKey = ValueKey('uneven-actions');
+    const titleKey = ValueKey('uneven-title');
+
+    Future<void> pumpUnevenBar(
+      WidgetTester tester, {
+      required double width,
+      double textScale = 1,
+      // Test glyphs are square, so each letter is as wide as the font size.
+      String title = 'Chats',
+      bool fillWidth = false,
+    }) async {
+      tester.view.physicalSize =
+          Size(width, 800) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: Size(width, 800),
+              textScaler: TextScaler.linear(textScale),
+            ),
+            child: Stack(
+              children: [
+                FrostedAppBar(
+                  centerTitle: true,
+                  leading: const SizedBox(
+                    key: leadingKey,
+                    width: 48,
+                    height: 48,
+                  ),
+                  title: fillWidth
+                      ? SizedBox(
+                          key: titleKey,
+                          width: double.infinity,
+                          child: Center(child: Text(title)),
+                        )
+                      : Text(title, key: titleKey),
+                  actions: const [
+                    SizedBox(key: actionsKey, width: 104, height: 48),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    bool clipped(WidgetTester tester) => tester
+        .renderObject<RenderParagraph>(
+          find.descendant(
+            of: find.byKey(titleKey),
+            matching: find.byType(RichText),
+          ),
+        )
+        .didExceedMaxLines;
+
+    void expectClearOfControls(WidgetTester tester) {
+      final title = tester.getRect(find.byKey(titleKey));
+      expect(
+        title.left,
+        greaterThanOrEqualTo(
+          tester.getRect(find.byKey(leadingKey)).right + Grid.xs - 0.01,
+        ),
+      );
+      expect(
+        title.right,
+        lessThanOrEqualTo(
+          tester.getRect(find.byKey(actionsKey)).left - Grid.xs + 0.01,
+        ),
+      );
+    }
+
+    testWidgets('stays exactly centered when it fits', (tester) async {
+      await pumpUnevenBar(tester, width: 402, title: 'Chat');
+
+      expect(
+        tester.getRect(find.byKey(titleKey)).center.dx,
+        closeTo(201, 0.01),
+      );
+      expect(clipped(tester), isFalse);
+    });
+
+    testWidgets('keeps a width-filling title centered', (tester) async {
+      // Like a conversation title that centers its own content: it fills the
+      // room it's given, so it keeps equal margins rather than shifting
+      // toward the narrower side.
+      await pumpUnevenBar(tester, width: 402, title: 'Chat', fillWidth: true);
+
+      expect(tester.takeException(), isNull);
+      final title = tester.getRect(find.byKey(titleKey));
+      expect(title.center.dx, closeTo(201, 0.01));
+      // Equal margins: as far from the actions as from the bar's left edge.
+      expect(
+        tester.getRect(find.byKey(actionsKey)).left - title.right,
+        closeTo(Grid.xs, 0.01),
+      );
+      expectClearOfControls(tester);
+      expect(tester.getRect(find.text('Chat')).center.dx, closeTo(201, 0.01));
+    });
+
+    group('when only its controls change width', () {
+      // The controls rebuild on their own, so only the title row lays out
+      // again, and the titles have to hear about the new room from it.
+      Widget control(ValueListenable<double> width, Key key) =>
+          ValueListenableBuilder<double>(
+            valueListenable: width,
+            builder: (_, width, _) =>
+                SizedBox(key: key, width: width, height: 48),
+          );
+
+      Future<void> pumpBar(
+        WidgetTester tester, {
+        required ValueListenable<double> leading,
+        required ValueListenable<double> actions,
+        Widget? title,
+        FrostedCollapsingTitle? collapsingTitle,
+      }) async {
+        tester.view.physicalSize =
+            Size(400, 800) * tester.view.devicePixelRatio;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light(),
+            home: MediaQuery(
+              data: const MediaQueryData(size: Size(400, 800)),
+              child: Stack(
+                children: [
+                  FrostedAppBar(
+                    centerTitle: true,
+                    leading: control(leading, leadingKey),
+                    title: title,
+                    collapsingTitle: collapsingTitle,
+                    bottomHeight: 56,
+                    actions: [control(actions, actionsKey)],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('a width-filling title stays centered', (tester) async {
+        final leading = ValueNotifier(80.0);
+        final actions = ValueNotifier(80.0);
+        await pumpBar(
+          tester,
+          leading: leading,
+          actions: actions,
+          title: const SizedBox(
+            key: titleKey,
+            width: double.infinity,
+            child: Center(child: Text('Chat')),
+          ),
+        );
+        expect(
+          tester.getRect(find.byKey(titleKey)).center.dx,
+          closeTo(200, 0.01),
+        );
+        // The same total width, split unevenly: the free room is unchanged,
+        // but the equal margins aren't.
+        leading.value = 20;
+        actions.value = 140;
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(find.byKey(titleKey)).center.dx,
+          closeTo(200, 0.01),
+        );
+        expectClearOfControls(tester);
+      });
+
+      testWidgets('a collapsing title keeps clear of them', (tester) async {
+        final leading = ValueNotifier(48.0);
+        final actions = ValueNotifier(48.0);
+        await pumpBar(
+          tester,
+          leading: leading,
+          actions: actions,
+          collapsingTitle: const FrostedCollapsingTitle(
+            progress: 0.9,
+            restHeight: 56,
+            child: Text('A long collapsing title', key: titleKey),
+          ),
+        );
+        expectClearOfControls(tester);
+        actions.value = 160;
+        await tester.pumpAndSettle();
+        expectClearOfControls(tester);
+        leading.value = 120;
+        await tester.pumpAndSettle();
+        expectClearOfControls(tester);
+      });
+    });
+
+    testWidgets('shows in full on a narrow phone', (tester) async {
+      await pumpUnevenBar(tester, width: 320);
+
+      expect(clipped(tester), isFalse);
+      expectClearOfControls(tester);
+    });
+
+    testWidgets('shows in full at large text', (tester) async {
+      await pumpUnevenBar(tester, width: 402, textScale: 1.6);
+
+      expect(clipped(tester), isFalse);
+      expectClearOfControls(tester);
+    });
+
+    testWidgets('truncates but never disappears when space runs out', (
+      tester,
+    ) async {
+      await pumpUnevenBar(tester, width: 320, textScale: 3, title: 'Messages');
+
+      expect(clipped(tester), isTrue);
+      expect(tester.getSize(find.byKey(titleKey)).width, greaterThan(40));
+      expectClearOfControls(tester);
+    });
+  });
+
   testWidgets('uses the UIKit navigation bar back action on iOS', (
     tester,
   ) async {

@@ -133,6 +133,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   _observedUnreadEventsByChannel = {};
   // Touched wherever the two maps above change; highlights memoize on it.
   final _observedUnreadRevisions = ObservedUnreadRevisions();
+  final _admissionVersion = _AdmissionVersion();
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
   Set<String> _participatedRootIds = {};
@@ -227,10 +228,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool hasCompleteUnreadWindow(String id) => _windowStillCovers(id);
 
   Map<String, Map<String, ObservedUnreadEvent>>
-  get observedUnreadEventsByChannel => ObservedUnreadSnapshot({
-    for (final entry in _observedUnreadEventsByChannel.entries)
-      entry.key: UnmodifiableMapView(entry.value),
-  }, _observedUnreadRevisions.of);
+  get observedUnreadEventsByChannel {
+    // Judged under the current mutes and follows; see [_admittedObserved].
+    return _observedSnapshot();
+  }
 
   @override
   FutureOr<List<Channel>> build() {
@@ -921,7 +922,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           participatedRootIds: _participatedRootIds,
           followedRootIds: _followedRootIds(),
           authoredRootIds: _authoredRootIds,
-          mutedRootIds: _unfollowedRootIds(channel),
+          mutedRootIds: _unfollowedRootIdsIn(
+            channel.isDm,
+            mutedChannelIds.contains(channel.id),
+            _unfollowedRootIds(),
+          ),
           mutedChannelIds: mutedChannelIds,
           channelId: channel.id,
         )) {
@@ -939,10 +944,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     state = AsyncData(updated);
   }
 
-  Set<String> _mutedChannelIds() => {
-    for (final entry in ref.read(channelMutesProvider).store.channels.entries)
-      if (entry.value.muted) entry.key,
-  };
+  Set<String> _mutedChannelIds() =>
+      mutedChannelIdsOf(ref.read(channelMutesProvider));
 
   void _loadThreadInterestStores(String pubkey) {
     final normalizedPubkey = pubkey.toLowerCase();

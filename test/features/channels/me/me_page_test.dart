@@ -1169,7 +1169,7 @@ void main() {
       expect(find.text('Normal team conversation'), findsOneWidget);
       expect(find.text('Shared Solo conversation'), findsOneWidget);
       expect(
-        find.text('Couldn’t load your chats and projects.'),
+        find.text('Couldn’t load your chats and workspaces.'),
         failed ? findsOneWidget : findsNothing,
       );
       expect(

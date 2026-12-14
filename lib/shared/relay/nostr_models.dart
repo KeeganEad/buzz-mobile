@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'relay_reconnect_policy.dart';
 import 'thread_reference.dart';
 
 // The latest Unix second DateTime can represent.
@@ -235,6 +236,26 @@ class NostrFilter {
     tags: tags,
     extensions: extensions,
   );
+
+  /// This filter for a replay after a reconnect, from where
+  /// [relayResumeSince] resumes given [lastSeenCreatedAt] and [liveUntil].
+  /// A subclass that keeps its own record of what it saw can pass that on.
+  NostrFilter resumedFrom({
+    required int? lastSeenCreatedAt,
+    required int? liveUntil,
+  }) {
+    final since = relayResumeSince(
+      originalSince: this.since,
+      until: until,
+      lastSeenCreatedAt: lastSeenCreatedAt,
+      liveUntil: liveUntil,
+    );
+    return since == null || since == this.since ? this : copyWithSince(since);
+  }
+
+  /// The filters a REQ for this filter carries: just this one, unless a
+  /// subclass stands for several sent together.
+  List<Map<String, dynamic>> toReqFilters() => [toJson()];
 
   Map<String, dynamic> toJson() {
     final json = <String, dynamic>{'kinds': kinds, 'limit': limit};

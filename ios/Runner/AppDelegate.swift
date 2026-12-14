@@ -394,6 +394,11 @@ import os.log
       )
     }
 
+    engine.registrar(forPlugin: "BuzzNavigationGlassGroup")?.register(
+      NavigationGlassGroupFactory(messenger: messenger),
+      withId: "buzz/navigation_glass_group"
+    )
+
     engine.registrar(forPlugin: "BuzzHomeTabs")?.register(
       NativeHomeTabsFactory(messenger: messenger), withId: "buzz/home_tabs"
     )

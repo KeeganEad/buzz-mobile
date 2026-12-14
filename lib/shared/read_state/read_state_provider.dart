@@ -497,6 +497,24 @@ final readStateProvider = NotifierProvider<ReadStateNotifier, ReadStateState>(
   ReadStateNotifier.new,
 );
 
+/// The channels the reader marked unread themselves. Read state publishes a
+/// new value on every read-marker advance; this one notifies only when the
+/// set of marked channels changes.
+final forcedUnreadChannelIdsProvider =
+    NotifierProvider<_ForcedUnreadChannelIds, Set<String>>(
+      _ForcedUnreadChannelIds.new,
+    );
+
+class _ForcedUnreadChannelIds extends Notifier<Set<String>> {
+  @override
+  bool updateShouldNotify(Set<String> previous, Set<String> next) =>
+      !setEquals(previous, next);
+
+  @override
+  Set<String> build() =>
+      ref.watch(readStateProvider.select((r) => r.locallyForcedChannelIds));
+}
+
 String? _normalizePubkey(String? value) {
   final normalized = value?.trim().toLowerCase();
   if (normalized == null || normalized.isEmpty) {

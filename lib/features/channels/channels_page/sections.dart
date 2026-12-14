@@ -618,24 +618,22 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-class _MessagesOptionsButton extends StatelessWidget {
+class _MessagesOptionsButton extends StatelessWidget
+    implements NavigationGroupable {
   const _MessagesOptionsButton({required this.onPressed});
   final VoidCallback onPressed;
 
+  NavigationIconButton get _button => NavigationIconButton(
+    icon: IosGlassNavigationIcon.filter,
+    materialIcon: BuzzIcons.filter2,
+    semanticLabel: 'Messages options',
+    onPressed: onPressed,
+  );
+
+  // Joins Search beside it in one pill.
   @override
-  Widget build(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      return IosGlassNavigationButton(
-        icon: IosGlassNavigationIcon.more,
-        semanticLabel: 'Messages options',
-        controlSize: buzzNavigationActionSize,
-        onPressed: onPressed,
-      );
-    }
-    return IconButton(
-      tooltip: 'Messages options',
-      icon: const Icon(BuzzIcons.ellipsis),
-      onPressed: onPressed,
-    );
-  }
+  NavigationGroupItem get groupItem => _button.groupItem;
+
+  @override
+  Widget build(BuildContext context) => _button;
 }

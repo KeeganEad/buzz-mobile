@@ -6,6 +6,7 @@ import 'package:buzz/shared/widgets/ios_avatar_video.dart';
 import 'package:buzz/shared/relay/media_disk_cache.dart';
 import 'package:buzz/shared/relay/media_image.dart';
 import 'package:buzz/shared/widgets/preset_agent_avatar.dart';
+import 'package:buzz/shared/widgets/preset_clip_cache.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -128,12 +129,19 @@ class _ClipHarness {
   /// lookup joins one the widget has in flight for the same URL, which
   /// finishes only when fake time pumps, so runAsync alone could wait on it
   /// forever. The lookup is bounded instead.
-  Future<bool?> saved(String clip) => tester.runAsync<bool?>(
-    () => disk
-        .contains(clip)
-        .then<bool?>((saved) => saved)
-        .timeout(const Duration(milliseconds: 20), onTimeout: () => null),
-  );
+  ///
+  /// Also null while a download is still saving. The index shows a clip
+  /// well before its fill finishes recording it, and the next open's fill
+  /// would join that one instead of downloading again.
+  Future<bool?> saved(String clip) async {
+    if (PresetClipCache.isFilling) return null;
+    return tester.runAsync<bool?>(
+      () => disk
+          .contains(clip)
+          .then<bool?>((saved) => saved)
+          .timeout(const Duration(milliseconds: 20), onTimeout: () => null),
+    );
+  }
 
   /// Real disk I/O runs only in runAsync. Each round gives it a moment,
   /// then runs microtasks without advancing fake time past the lookup

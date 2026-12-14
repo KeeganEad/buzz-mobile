@@ -154,7 +154,9 @@ class IosNavigationBar extends HookConsumerWidget {
     this.alignCollapsedTitleToLeading = false,
     this.prefersSoftTopEdge = false,
     this.leadingTitleRowTop,
+    this.leadingTitleRowLift = 0,
     this.compactTitleClearance,
+    this.compactTitleLeadingClearance,
     this.leadingTitleTopPadding = 24,
     this.leading,
     this.actions = const [],
@@ -204,8 +206,17 @@ class IosNavigationBar extends HookConsumerWidget {
   final bool prefersSoftTopEdge;
   final double? leadingTitleRowTop;
 
+  /// How far Flutter shifts this view while the large title is expanded,
+  /// easing to zero as it collapses. The leading compact title cancels it.
+  final double leadingTitleRowLift;
+
   /// Space Flutter's controls take at each side of the compact title row.
   final double? compactTitleClearance;
+
+  /// Space Flutter's leading control takes, when narrower than
+  /// [compactTitleClearance]. A compact title that can't center between
+  /// equal clearances slides toward this side instead of truncating.
+  final double? compactTitleLeadingClearance;
   final double leadingTitleTopPadding;
   final IosNavigationAction? leading;
   final List<IosNavigationAction> actions;
@@ -420,7 +431,9 @@ class IosNavigationBar extends HookConsumerWidget {
       'alignCollapsedTitleToLeading': alignCollapsedTitleToLeading,
       'prefersSoftTopEdge': prefersSoftTopEdge,
       'leadingTitleRowTop': leadingTitleRowTop,
+      'leadingTitleRowLift': leadingTitleRowLift,
       'compactTitleClearance': compactTitleClearance,
+      'compactTitleLeadingClearance': compactTitleLeadingClearance,
       'leadingTitleTopPadding': leadingTitleTopPadding,
       'back': onBack != null,
       'leading': leading == null ? null : encodeAction(leading!, 'leading'),

@@ -11,7 +11,7 @@ Future<void> offerMeRecovery(BuildContext context, MeSync sync) async {
     builder: (context) => AlertDialog(
       title: const Text('Conflicting Solo changes'),
       content: const Text(
-        'Desktop and this phone changed the same project or chat. Keep the pending phone change to retry later, or discard it and use the current desktop organization. Your chat messages will be kept.',
+        'Desktop and this phone changed the same workspace or chat. Keep the pending phone change to retry later, or discard it and use the current desktop organization. Your chat messages will be kept.',
       ),
       actions: [
         TextButton(

@@ -58,6 +58,7 @@ class _HiddenTab extends StatelessWidget {
                 strip: pane.strip,
                 active: pane.active && !hidden,
                 showsAdjacentConversation: pane.showsAdjacentConversation,
+                besideConversation: pane.besideConversation,
                 contentInsets: pane.contentInsets,
                 leadingSlots: pane.leadingSlots,
                 child: shown,

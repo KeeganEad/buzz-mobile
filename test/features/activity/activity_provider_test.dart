@@ -11,7 +11,10 @@ import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
+import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -28,6 +31,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   bool failNextQueryRelay = false;
   // Both history transports fail while set, as when the relay is unreachable.
   bool failHistory = false;
+
+  /// Fails only DM (`#h`) reads, so a refresh loads everything else.
+  bool failDmHistory = false;
   int mentionFetchCount = 0;
   int activeMentionFetches = 0;
   int maxActiveMentionFetches = 0;
@@ -51,6 +57,7 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     if (failHistory) throw StateError('relay unavailable');
     final h = filter.tags['#h'];
+    if (h != null && failDmHistory) throw StateError('DM read failed');
     if (h != null) dmQueries.add(h);
     final isMentionFetch =
         filter.tags.containsKey('#p') && filter.kinds.contains(40002);
@@ -81,6 +88,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     queryFilterCounts.add(filters.length);
     if (failHistory) throw StateError('relay unavailable');
+    if (failDmHistory && filters.any((f) => f.tags.containsKey('#h'))) {
+      throw StateError('DM read failed');
+    }
     if (failNextQueryRelay) {
       failNextQueryRelay = false;
       throw StateError('transient HTTP query failure');
@@ -174,6 +184,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
 
   void seed(NostrEvent event) => _history.add(event);
 
+  /// The relay stops returning [id], as after an approval is acted on.
+  void unseed(String id) => _history.removeWhere((event) => event.id == id);
+
   /// The newest [NostrFilter.limit] matches, as a relay returns them.
   List<NostrEvent> _window(NostrFilter filter) =>
       (_history.where((event) => _matches(filter, event)).toList()
@@ -224,6 +237,11 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
   RelayConfig build() =>
       const RelayConfig(baseUrl: 'https://relay.example', nsec: null);
 }
+
+const _hexMe =
+    '1111111111111111111111111111111111111111111111111111111111111111';
+const _hexAlice =
+    '2222222222222222222222222222222222222222222222222222222222222222';
 
 Channel _dmChannel(String id) => Channel(
   id: id,
@@ -1249,6 +1267,322 @@ void main() {
     );
   });
 
+  test('a muted DM stays in the DM history read and live feeds', () async {
+    final session = _RecordingSessionNotifier();
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(
+            [_dmChannel('dm-open'), _dmChannel('dm-muted')],
+            hiddenDmIds: const {'hidden-open', 'hidden-muted'},
+          ),
+        ),
+        channelMutesProvider.overrideWith(
+          () => _MutedDms(const {'dm-muted', 'hidden-muted'}),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await _waitFor(() => session.hiddenDmSubscriptionBatches.isNotEmpty);
+
+    // Muting is judged where Activity is read, so the feed keeps holding a
+    // muted DM's messages and unmuting needs no new read.
+    expect(session.dmQueries, [
+      ['dm-open', 'dm-muted'],
+    ]);
+    expect(session.visibleDmSubscriptionBatches, [
+      ['dm-open', 'dm-muted'],
+    ]);
+    // A muted hidden DM stays subscribed, so a mention can still resurface it
+    // on a relay that sends no visibility snapshot for a new message.
+    expect(session.hiddenDmSubscriptionBatches, [
+      ['hidden-open', 'hidden-muted'],
+    ]);
+  });
+
+  test(
+    'a muted hidden DM resurfaces only for a message that tags you',
+    () async {
+      final session = _RecordingSessionNotifier();
+      final reopened = <List<String>>[];
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue(_hexMe),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier(
+              const <Channel>[],
+              hiddenDmIds: const {'hidden-muted'},
+            ),
+          ),
+          channelMutesProvider.overrideWith(
+            () => _MutedDms(const {'hidden-muted'}),
+          ),
+          channelMembersProvider('hidden-muted').overrideWith(
+            (ref) async => [
+              ChannelMember(
+                pubkey: _hexMe,
+                role: 'member',
+                joinedAt: DateTime(2026),
+              ),
+              ChannelMember(
+                pubkey: _hexAlice,
+                role: 'member',
+                joinedAt: DateTime(2026),
+              ),
+            ],
+          ),
+          dmResurfaceActionProvider.overrideWithValue((pubkeys) async {
+            reopened.add(pubkeys);
+            return 'hidden-muted';
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container.read(channelsProvider.future);
+      await container.read(activityProvider.future);
+      await _waitFor(() => session.hiddenDmSubscriptionBatches.isNotEmpty);
+
+      NostrEvent message(String id, {bool tagged = false}) => NostrEvent(
+        id: id,
+        pubkey: _hexAlice,
+        createdAt: 1_700_000_000,
+        kind: EventKind.streamMessageV2,
+        tags: [
+          if (tagged) ['p', _hexMe],
+          ['h', 'hidden-muted'],
+        ],
+        content: 'hi',
+        sig: '',
+      );
+
+      session.emit(message('plain'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(reopened, isEmpty);
+
+      session.emit(message('mention', tagged: true));
+      await _waitFor(() => reopened.isNotEmpty);
+      expect(reopened.single, [_hexAlice]);
+    },
+  );
+
+  test('an unmuted hidden DM resurfaces for a reply in a thread you '
+      'unfollowed, as on main', () async {
+    final root = 'f' * 64;
+    final session = _RecordingSessionNotifier();
+    final reopened = <List<String>>[];
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue(_hexMe),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(
+            const <Channel>[],
+            hiddenDmIds: const {'hidden-open'},
+          ),
+        ),
+        channelMutesProvider.overrideWith(() => _MutedDms(const {})),
+        threadFollowsProvider.overrideWith(() => _UnfollowedRoots({root})),
+        channelMembersProvider('hidden-open').overrideWith(
+          (ref) async => [
+            ChannelMember(
+              pubkey: _hexMe,
+              role: 'member',
+              joinedAt: DateTime(2026),
+            ),
+            ChannelMember(
+              pubkey: _hexAlice,
+              role: 'member',
+              joinedAt: DateTime(2026),
+            ),
+          ],
+        ),
+        dmResurfaceActionProvider.overrideWithValue((pubkeys) async {
+          reopened.add(pubkeys);
+          return 'hidden-open';
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await _waitFor(() => session.hiddenDmSubscriptionBatches.isNotEmpty);
+
+    session.emit(
+      NostrEvent(
+        id: 'unfollowed-reply',
+        pubkey: _hexAlice,
+        createdAt: 1_700_000_000,
+        kind: EventKind.streamMessageV2,
+        tags: [
+          ['h', 'hidden-open'],
+          ['e', root, '', 'root'],
+          ['e', root, '', 'reply'],
+        ],
+        content: 'hi',
+        sig: '',
+      ),
+    );
+    await _waitFor(() => reopened.isNotEmpty);
+    expect(reopened.single, [_hexAlice]);
+  });
+
+  test('a mute quiets Activity without reading it again, and unmuting brings '
+      'it back', () async {
+    final session = _RecordingSessionNotifier();
+    final mutes = _MutedDms(const {});
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
+        ),
+        channelMutesProvider.overrideWith(() => mutes),
+      ],
+    );
+    addTearDown(container.dispose);
+    session
+      ..seed(_mentionEvent('kept', 1_700_000_000))
+      ..seed(
+        NostrEvent(
+          id: 'dm-plain',
+          pubkey: 'other_pk',
+          createdAt: 1_700_000_001,
+          kind: 9,
+          tags: const [
+            ['h', 'dm-1'],
+          ],
+          content: 'plain DM',
+          sig: '',
+        ),
+      );
+
+    await container.read(channelsProvider.future);
+    container.listen(activityProvider, (_, _) {});
+    container.listen(inboxItemsProvider, (_, _) {});
+    await container.read(activityProvider.future);
+    Set<String> inbox() =>
+        container.read(inboxItemsProvider).map((item) => item.id).toSet();
+    expect(inbox(), {'kept', 'dm-plain'});
+    final reads = session.mentionFetchCount;
+    final dmReads = session.dmQueries.length;
+
+    mutes.set(const {'dm-1'});
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(inbox(), {'kept'});
+
+    mutes.set(const {});
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(inbox(), {'kept', 'dm-plain'});
+    expect(session.mentionFetchCount, reads);
+    expect(session.dmQueries, hasLength(dmReads));
+
+    // A read that fails in part publishes what it returned, as main does,
+    // marked incomplete. An approval you acted on (the relay no longer
+    // returns it) does not come back, and nothing accumulates.
+    session.seed(
+      NostrEvent(
+        id: 'approval',
+        pubkey: 'other_pk',
+        createdAt: 1_700_000_002,
+        kind: 46010,
+        tags: const [
+          ['p', 'me_pk'],
+        ],
+        content: 'approve?',
+        sig: '',
+      ),
+    );
+    await container.read(activityProvider.notifier).refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(inbox(), {'approval', 'kept', 'dm-plain'});
+
+    session
+      ..unseed('approval')
+      ..failDmHistory = true;
+    for (var i = 0; i < 3; i++) {
+      await container.read(activityProvider.notifier).refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(inbox(), {'kept'});
+      final feed = container.read(activityProvider).requireValue;
+      expect(feed.complete, isFalse);
+      expect(feed.needsAction, isEmpty);
+      expect(feed.mentions, hasLength(1));
+    }
+
+    // The next full read is complete again.
+    session.failDmHistory = false;
+    await container.read(activityProvider.notifier).refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(inbox(), {'kept', 'dm-plain'});
+    expect(container.read(activityProvider).value?.complete, isTrue);
+  });
+
+  test(
+    'following a thread in a muted DM lets its reply into Activity',
+    () async {
+      final root = 'f' * 64;
+      final session = _RecordingSessionNotifier();
+      final follows = _SettableFollows();
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
+          ),
+          channelMutesProvider.overrideWith(() => _MutedDms(const {'dm-1'})),
+          threadFollowsProvider.overrideWith(() => follows),
+        ],
+      );
+      addTearDown(container.dispose);
+      session.seed(
+        NostrEvent(
+          id: 'thread-reply',
+          pubkey: 'other_pk',
+          createdAt: 1_700_000_001,
+          kind: 9,
+          tags: [
+            ['h', 'dm-1'],
+            ['e', root, '', 'root'],
+            ['e', root, '', 'reply'],
+          ],
+          content: 'reply',
+          sig: '',
+        ),
+      );
+
+      await container.read(channelsProvider.future);
+      container.listen(activityProvider, (_, _) {});
+      container.listen(inboxItemsProvider, (_, _) {});
+      await container.read(activityProvider.future);
+      Set<String> inbox() =>
+          container.read(inboxItemsProvider).map((item) => item.id).toSet();
+      expect(inbox(), isEmpty);
+
+      // The real channel list republishes on a follow change (see
+      // channels_provider_follow_cases); this fixed list does it by hand.
+      follows.follow(root);
+      (container.read(channelsProvider.notifier) as _FixedChannelsNotifier)
+          .republish();
+      await Future<void>.delayed(Duration.zero);
+      expect(inbox(), {'thread-reply'});
+    },
+  );
+
   group('hidden-DM subscription batching', () {
     const self =
         '1111111111111111111111111111111111111111111111111111111111111111';
@@ -1532,6 +1866,9 @@ class _FixedChannelsNotifier extends ChannelsNotifier {
 
   @override
   Future<List<Channel>> build() async => channels;
+
+  /// Publishes the same list again, as a follow change does.
+  void republish() => state = state.whenData(List<Channel>.of);
 }
 
 class _DeferredChannelsNotifier extends ChannelsNotifier {
@@ -1568,4 +1905,40 @@ class _ShellAge extends AgeSignalNotifier {
   AgeSignalState build() => AgeSignalState.allowed;
   @override
   Future<void> request() async {}
+}
+
+class _MutedDms extends ChannelMutesNotifier {
+  _MutedDms(this.muted);
+  final Set<String> muted;
+
+  @override
+  ChannelMutesState build() => _state(muted);
+
+  void set(Set<String> next) => state = _state(next);
+
+  static ChannelMutesState _state(Set<String> muted) => ChannelMutesState(
+    isReady: true,
+    store: ChannelMuteStore(
+      channels: {
+        for (final id in muted) id: ChannelMuteEntry(muted: true, updatedAt: 1),
+      },
+    ),
+  );
+}
+
+class _SettableFollows extends ThreadFollowsNotifier {
+  @override
+  ThreadFollowsState build() => const ThreadFollowsState(incomplete: false);
+
+  void follow(String root) =>
+      state = ThreadFollowsState(followedRootIds: {root}, incomplete: false);
+}
+
+class _UnfollowedRoots extends ThreadFollowsNotifier {
+  _UnfollowedRoots(this.rootIds);
+  final Set<String> rootIds;
+
+  @override
+  ThreadFollowsState build() =>
+      ThreadFollowsState(unfollowedRootIds: rootIds, incomplete: false);
 }

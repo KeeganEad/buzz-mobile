@@ -48,6 +48,7 @@ TrailingImageGallery? extractTrailingImageGallery(
   Map<String, ImetaEntry> imetaByUrl, {
   bool includeVideos = false,
   bool includeSinglePhoto = false,
+  bool includeSingleVideo = false,
 }) {
   if (!content.contains('![')) return null;
   final lines = content.split('\n');
@@ -92,7 +93,9 @@ TrailingImageGallery? extractTrailingImageGallery(
 
   if (items.isEmpty) return null;
   if (items.length == 1) {
-    if (!includeSinglePhoto || items.single.isVideo) return null;
+    if (items.single.isVideo ? !includeSingleVideo : !includeSinglePhoto) {
+      return null;
+    }
     final item = items.single;
     final isGif =
         item.mimeType == 'image/gif' ||
