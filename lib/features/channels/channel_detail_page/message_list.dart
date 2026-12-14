@@ -184,7 +184,7 @@ class _MessageList extends HookConsumerWidget {
         useListenable(composerDockHeight);
         final child = builder(timelineBottomInset());
         if (concealed == null) return child;
-        return Opacity(opacity: concealed ? 0 : 1, child: child);
+        return _Concealed(concealed: concealed, child: child);
       },
     );
     // A landscape keyboard can hide the header, leaving only the status bar.

@@ -10814,6 +10814,118 @@ void main() {
       });
     }
 
+    testWidgets('deleting a linked message before it lands shows the rest', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final messages = [
+        for (var i = 0; i < 40; i++)
+          _textMsg(
+            id: 'msg$i',
+            pubkey: i.isEven ? 'alice' : 'bob',
+            content: 'Message $i',
+            createdAt: 1000 + i * 60,
+          ),
+      ];
+      final messagesNotifier = _FakeMessagesNotifier(messages);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: messages,
+          messagesNotifier: messagesNotifier,
+          initialMessageId: 'msg5',
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+        ),
+      );
+      final list = find.ancestor(
+        of: find.byKey(const ValueKey('channel-message-list')),
+        matching: find.byType(Opacity),
+      );
+      // The first frame hides the timeline until the target is measured.
+      expect(tester.widget<Opacity>(list.first).opacity, 0);
+      expect(
+        find.ancestor(of: list.first, matching: find.byType(IgnorePointer)),
+        findsWidgets,
+      );
+      expect(
+        tester
+            .widgetList<IgnorePointer>(
+              find.ancestor(
+                of: list.first,
+                matching: find.byType(IgnorePointer),
+              ),
+            )
+            .first
+            .ignoring,
+        isTrue,
+      );
+
+      messagesNotifier.setMessages([
+        ...messages,
+        _deletion(id: 'delete-msg5', targetIds: ['msg5'], createdAt: 4000),
+      ]);
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<Opacity>(list.first).opacity, 1);
+      expect(find.text('Message 5'), findsNothing);
+      expect(find.textContaining('Message '), findsWidgets);
+    });
+
+    testWidgets('a linked message that arrives as the newest lands in view', (
+      tester,
+    ) async {
+      final messages = [
+        for (var i = 0; i < 10; i++)
+          _textMsg(
+            id: 'msg$i',
+            pubkey: 'alice',
+            content: 'Message $i',
+            createdAt: 1000 + i,
+          ),
+        _textMsg(
+          id: 'tall',
+          pubkey: 'alice',
+          content: List.filled(120, 'A long answer line.').join('\n\n'),
+          createdAt: 1100,
+        ),
+      ];
+      final messagesNotifier = _FakeMessagesNotifier(messages);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: messages,
+          messagesNotifier: messagesNotifier,
+          initialMessageId: 'late',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // The tall row was index 0 when positions were last published.
+      messagesNotifier.setMessages([
+        ...messages,
+        _textMsg(
+          id: 'late',
+          pubkey: 'bob',
+          content: 'The linked message',
+          createdAt: 1200,
+        ),
+      ]);
+      await tester.pumpAndSettle();
+
+      final row = tester.getRect(find.text('The linked message'));
+      final headerBottom = tester
+          .getRect(find.byType(FrostedAppBar).first)
+          .bottom;
+      final composerTop = tester
+          .getRect(find.byKey(const ValueKey('channel-composer-dock')))
+          .top;
+      expect(row.top, greaterThanOrEqualTo(headerBottom));
+      expect(row.bottom, lessThanOrEqualTo(composerTop));
+    });
+
     testWidgets('a tall newest message lands with its top under the header', (
       tester,
     ) async {

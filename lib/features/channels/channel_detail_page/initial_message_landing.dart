@@ -31,8 +31,9 @@ _useInitialMessageRefs(Object? messageTarget) {
 /// A row already laid out is measured and placed in one jump. Otherwise the
 /// first jump lays it out before its height is known, and the measured jump
 /// follows in the next frame, with the timeline hidden until then so the
-/// reader never sees the row move; keep the timeline under an [Opacity]
-/// either way, so hiding never remounts it. Pages and live posts move the
+/// reader never sees the row move; keep the timeline under a [_Concealed]
+/// either way, so hiding never remounts it. A placement that can no longer
+/// finish, because the target moved or went away first, stops hiding it. Pages and live posts move the
 /// target's [index], so it is re-placed at the same spot until [anchor] is
 /// released. [onPlaced] runs with each placement.
 ({String? highlightedMessageId, bool concealed}) _useInitialMessageLanding(
@@ -60,7 +61,8 @@ _useInitialMessageRefs(Object? messageTarget) {
   // bottom. The list pads item 0 by [bottom], so its alignment differs.
   final landedAt = useRef<double?>(null);
   final landed = useState<Object?>(null);
-  final measuring = useState<Object?>(null);
+  // The placement whose measured jump is pending, keeping the timeline hidden.
+  final measuring = useState<int?>(null);
   useEffect(() {
     landedAt.value = null;
     return null;
@@ -84,6 +86,12 @@ _useInitialMessageRefs(Object? messageTarget) {
         generation != placement.value ||
         !context.mounted ||
         !controller.isAttached;
+    void release() {
+      if (context.mounted && measuring.value == generation) {
+        measuring.value = null;
+      }
+    }
+
     // Jumps to the measured spot; false while the row isn't laid out.
     bool placeMeasured() {
       final alignment = landingAlignment(
@@ -106,38 +114,50 @@ _useInitialMessageRefs(Object? messageTarget) {
     }
 
     VoidCallback? measure;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (superseded() || (didJump.value && anchor.value == null)) return;
-      didJump.value = true;
-      anchor.value = index;
-      if (landedAt.value case final at?) {
-        controller.jumpTo(index: index, alignment: alignmentFor(index, at));
+    // The list publishes this frame's positions in a post-frame callback
+    // added after this one, and until then an index can still describe the
+    // row that held it before, so read them once those callbacks are done.
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => scheduleMicrotask(() {
+        if (superseded() || (didJump.value && anchor.value == null)) return;
+        didJump.value = true;
+        anchor.value = index;
+        if (landedAt.value case final at?) {
+          controller.jumpTo(index: index, alignment: alignmentFor(index, at));
+          onPlaced();
+          return;
+        }
+        if (placeMeasured()) {
+          onPlaced();
+          return;
+        }
+        controller.jumpTo(
+          index: index,
+          alignment: _provisionalLandingAlignment,
+        );
         onPlaced();
-        return;
-      }
-      if (placeMeasured()) {
-        onPlaced();
-        return;
-      }
-      controller.jumpTo(index: index, alignment: _provisionalLandingAlignment);
-      onPlaced();
-      measuring.value = target;
-      // Positions arrive in a post-frame callback, so it can jump right away.
-      measure = () {
-        debugOnLandingMeasure?.call();
-        if (!laidOut(index)) return;
-        positions.itemPositions.removeListener(measure!);
-        if (superseded()) return;
-        measuring.value = null;
-        // A reader who scrolled meanwhile released the target.
-        if (anchor.value == index && !placeMeasured()) landed.value = target;
-      };
-      positions.itemPositions.addListener(measure!);
-    });
+        measuring.value = generation;
+        // Positions arrive in a post-frame callback, so it can jump right away.
+        measure = () {
+          debugOnLandingMeasure?.call();
+          if (!laidOut(index)) return;
+          positions.itemPositions.removeListener(measure!);
+          measure = null;
+          release();
+          if (superseded()) return;
+          // A reader who scrolled meanwhile released the target.
+          if (anchor.value == index && !placeMeasured()) landed.value = target;
+        };
+        positions.itemPositions.addListener(measure!);
+      }),
+    );
     return () {
-      if (measure case final listener?) {
-        positions.itemPositions.removeListener(listener);
-      }
+      final listener = measure;
+      if (listener == null) return;
+      positions.itemPositions.removeListener(listener);
+      // The target moved or went away before it was measured, so stop hiding
+      // the timeline; a placement that follows hides it again in that frame.
+      WidgetsBinding.instance.addPostFrameCallback((_) => release());
     };
   }, [target, index]);
   // A row not yet laid out first shows at the provisional spot, so hide it.
@@ -153,6 +173,24 @@ _useInitialMessageRefs(Object? messageTarget) {
       messageId,
       ready: landed.value == target,
     ),
-    concealed: messageId != null && (unplaced || measuring.value == target),
+    concealed: messageId != null && (unplaced || measuring.value != null),
+  );
+}
+
+/// Hides the timeline while the landing places its initial message, from
+/// touch and screen readers too.
+class _Concealed extends StatelessWidget {
+  const _Concealed({required this.concealed, required this.child});
+
+  final bool concealed;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+    excluding: concealed,
+    child: IgnorePointer(
+      ignoring: concealed,
+      child: Opacity(opacity: concealed ? 0 : 1, child: child),
+    ),
   );
 }
