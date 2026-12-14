@@ -213,7 +213,9 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   private let foregroundSeen: () -> BuzzForegroundSeen
   private let budget: TimeInterval
   private let schedule: Schedule
-  private let queue = DispatchQueue(label: "buzz.notification.repair")
+  /// Everything the pass does runs here, one step at a time. Not private, so a test
+  /// can wait for what was still queued when the pass ended.
+  let queue = DispatchQueue(label: "buzz.notification.repair")
   private let stopLock = NSLock()
   private var stopped = false
   // Read and written on `queue` only.
@@ -425,15 +427,13 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
       return
     }
     let addition = additions[index]
-    // The same checks the push's own content passes before it is handed back.
-    guard let resolution = addition.resolution, resolver.isStillAuthorized(addition.candidate)
-    else {
+    guard let resolution = addition.resolution else {
       post(additions, from: index + 1)
       return
     }
     let replacement = BuzzGenericRepairReplacement(
       identifier: addition.replacement.identifier, resolution: resolution)
-    add(replacement, communicationStyle: true) { [self] added in
+    add(replacement, for: addition.candidate, communicationStyle: true) { [self] added in
       guard isActive else { return }
       if added {
         report.posted.append(replacement.identifier)
@@ -444,11 +444,16 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   }
 
   /// Completes on `queue` with whether the replacement is in Notification Center.
+  ///
+  /// Every add is checked here, the retry with ordinary styling included, because
+  /// iOS takes time to refuse the first: the pass must not have ended, and the
+  /// message's account and organization session must still stand. Those are the
+  /// checks the push's own content passes before it is handed back.
   private func add(
-    _ replacement: BuzzGenericRepairReplacement, communicationStyle: Bool,
-    completion: @escaping (Bool) -> Void
+    _ replacement: BuzzGenericRepairReplacement, for candidate: BuzzPushCandidate,
+    communicationStyle: Bool, completion: @escaping (Bool) -> Void
   ) {
-    guard let center else {
+    guard let center, isActive, resolver.isStillAuthorized(candidate) else {
       completion(false)
       return
     }
@@ -464,7 +469,7 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
             completion(false)
             return
           }
-          add(replacement, communicationStyle: false, completion: completion)
+          add(replacement, for: candidate, communicationStyle: false, completion: completion)
         }
       }
     }

@@ -38,6 +38,9 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     /// Adds that iOS refuses.
     var refusesAdds = false
     var refusesStyledAdds = false
+    /// Runs while iOS is still answering an add it refuses, before the error comes
+    /// back to the pass.
+    var beforeRefusalReturns: (() -> Void)?
     /// Notifications whose removal doesn't take effect, as when the process is
     /// suspended first.
     var keepsDespiteRemoval: Set<String> = []
@@ -98,6 +101,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
         added.append((replacement, communicationStyle))
         return true
       }
+      if !accepted { beforeRefusalReturns?() }
       completion(accepted ? nil : URLError(.unknown))
     }
 
@@ -231,21 +235,27 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     }
     var pushes = 0
     var budgetRunsOutAtOnce = false
+    /// Ends the current pass's budget, for a step that picks the moment itself.
+    var runOutOfBudget: (() -> Void)?
     /// A push arrives. The extension runs a pass and iOS shows what it hands back.
     /// Returns the message the push itself showed, or nil when it stayed generic.
     func push(file: StaticString = #filePath, line: UInt = #line) -> String? {
       pushes += 1
+      runOutOfBudget = nil
       let receivedAt = Date(timeIntervalSince1970: TimeInterval(clock))
       let repair = environment.makeRepair(
         resolver: environment.makeResolver(session: URLSession(configuration: configuration)),
         center: center,
         schedule: { delay, action in
           // Removal checks run at once. Of the two timeouts, only the budget ever
-          // fires, and only when a step says so.
+          // fires, and only when a step says so: at once, or at a moment the step
+          // picks.
           if delay == BuzzGenericRepairPlatform.removalCheckInterval
             || (budgetRunsOutAtOnce && delay == BuzzGenericNotificationRepair.defaultBudget)
           {
             action()
+          } else if delay == BuzzGenericNotificationRepair.defaultBudget {
+            runOutOfBudget = action
           }
         })
       let attemptsBefore = center.addAttempts
@@ -260,6 +270,8 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
         },
         completion: { _ in finished.fulfill() })
       wait(for: [finished], timeout: 10)
+      // Whatever the pass had queued when it ended has run before the step looks.
+      repair.queue.sync {}
       guard let outcome = own else {
         XCTFail("the pass finished without resolving its push", file: file, line: line)
         return nil
@@ -434,6 +446,41 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(push(), "Plain")
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Slow to post")
     XCTAssertEqual(center.replacements.last?.communicationStyle, false)
+    XCTAssertEqual(center.generics, [])
+    // The second try is checked like the first, since iOS takes time to refuse the
+    // first. Here A's key is removed before the refusal comes back, as when its
+    // account is signed out: the message is not added and its generic notification
+    // stays.
+    relays.setUnreachable(["a.example"])
+    _ = try send("Between the two tries")
+    XCTAssertNil(push())
+    let betweenTries = center.generics
+    XCTAssertEqual(betweenTries.count, 1)
+    relays.setUnreachable([])
+    var tries = center.addAttempts
+    center.beforeRefusalReturns = { keyReads["community-a"] = .missing }
+    _ = try send("While signing out")
+    XCTAssertEqual(push(), "While signing out")
+    XCTAssertEqual(center.addAttempts, tries + 1, "no second try for an account that is gone")
+    XCTAssertFalse(center.messages.contains("Between the two tries"))
+    XCTAssertEqual(center.generics, betweenTries)
+    keyReads["community-a"] = nil
+    // Here the pass runs out of time before the refusal comes back. Its push has been
+    // handed back by then, so the second try is not made either.
+    tries = center.addAttempts
+    center.beforeRefusalReturns = { runOutOfBudget?() }
+    _ = try send("While time runs out")
+    XCTAssertEqual(push(), "While time runs out")
+    XCTAssertEqual(center.addAttempts, tries + 1, "no second try once the pass has ended")
+    XCTAssertFalse(center.messages.contains("Between the two tries"))
+    XCTAssertEqual(center.generics, betweenTries)
+    // The next pass makes both tries, and the message is added once.
+    center.beforeRefusalReturns = nil
+    _ = try send("Both tries")
+    XCTAssertEqual(push(), "Both tries")
+    XCTAssertEqual(center.addAttempts, tries + 3)
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Between the two tries")
+    XCTAssertEqual(center.messages.filter { $0 == "Between the two tries" }.count, 1)
     XCTAssertEqual(center.generics, [])
     center.refusesStyledAdds = false
 

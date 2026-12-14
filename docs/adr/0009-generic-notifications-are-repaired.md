@@ -61,7 +61,7 @@ The iOS repair on a later push relies on notification service extension behaviou
 - **A delivered push keeps the same request identifier each time it is listed.** The pairing record names a generic notification by it.
 - **Adding a local notification under an identifier one already has replaces it**, so a message posted by two passes shows once. The app relies on this for its own notifications. The pass does not rely on replacing a delivered push by adding under its identifier.
 - **A removal requested shortly before the extension hands its content back still happens.** A pass reads the delivered list again, up to ten times 0.1 seconds apart, until the removals show.
-- **A local notification added by the extension can carry Communication Notification styling**, though only the app has that entitlement. An add that fails is tried once more with ordinary styling.
+- **A local notification added by the extension can carry Communication Notification styling**, though only the app has that entitlement. An add that fails is tried once more with ordinary styling, and that second try passes the same checks as the first: the pass has not ended, and the message's account and organization session still stand.
 - **A replacement shows the time it was added, and notifications keep the order they were added in.** Replacements are added oldest first, before the push is handed back.
 
 The same test should measure two delays the pass adds to a push's own notification. Both are bounded:
