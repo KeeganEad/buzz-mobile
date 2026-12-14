@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
 
@@ -18,6 +20,7 @@ import '../relay/relay_session.dart' show buildNip98AuthHeader;
 import '../relay/thread_reference.dart' show isBroadcastReply;
 import '../utils/string_utils.dart';
 import 'notification_body.dart';
+import 'push_subscription.dart';
 import 'push_wake_avatars.dart';
 import 'push_wake_eligibility.dart';
 import 'shown_message_store.dart';
@@ -317,6 +320,14 @@ const pushWakeAnswerMargin = Duration(milliseconds: 100);
 /// dropped. A community it had not finished is reported as failed. A claim
 /// already started is not undone.
 ///
+/// With [offload], the work whose cost grows with a relay's answer runs
+/// through it: inflating and parsing each response, and choosing the fetched
+/// messages a wake notifies for, with their signature checks. Each is handed
+/// over as a function that holds plain data only, so it can run on another
+/// isolate. Requests, their signatures and claims stay with the caller.
+/// Without it everything runs in line, as a wake's background engine wants,
+/// having no frame to hold up.
+///
 /// It runs headless, with no UI and no Riverpod state, so it is safe to run
 /// in a background engine. Callers run it one at a time per process; see
 /// `PushWakeRunner`.
@@ -332,6 +343,7 @@ Future<PushWakeResult> resolvePushWake({
   bool claimOnly = false,
   PushWakeDismissal? dismissed,
   bool Function()? cancelled,
+  PushWakeOffload? offload,
 }) async {
   final clock = now ?? DateTime.now;
   // The budget starts here, so reading the community list spends it too.
@@ -369,6 +381,7 @@ Future<PushWakeResult> resolvePushWake({
           clock: clock,
           claimOnly: claimOnly,
           dismissed: dismissed,
+          offload: offload,
         ).catchError((Object error) {
           run.failed.add(community.id);
           if (error is RelayException && error.statusCode == 503) {
@@ -432,6 +445,16 @@ const pushWakeCatchUpTimeouts = PushWakeTimeouts(
   total: Duration(seconds: 20),
 );
 
+/// Runs a step of work for [resolvePushWake] and answers with its result.
+/// The step holds plain data only, so it may run on another isolate.
+typedef PushWakeOffload = Future<T> Function<T>(T Function() work);
+
+/// Runs the parsing and signature checks of [claimUnshownPushMessages] off
+/// the UI isolate. Tests run them in place, since fake time never delivers
+/// another isolate's result.
+@visibleForTesting
+PushWakeOffload debugRunPushCatchUpWork = Isolate.run;
+
 /// Records every message of [community] a wake would notify for as shown,
 /// and notifies for none.
 ///
@@ -448,6 +471,14 @@ const pushWakeCatchUpTimeouts = PushWakeTimeouts(
 /// and from then on nothing more is asked of the relay or recorded: a
 /// message that arrives after the app was left still has a wake to notify
 /// for it. A request already sent ends when the caller closes [httpClient].
+///
+/// It runs on the UI isolate, as the user opens the app. So each response
+/// is inflated and parsed on another isolate, and so are the choice of the
+/// fetched messages and their signature checks: at most
+/// [pushWakeMaxMessagePages] responses of [pushWakeMaxResponseBytes] each,
+/// holding [pushWakeMessagePageSize] messages for each subscription. What
+/// stays on the UI isolate is one request signature for each page and one
+/// file for each message recorded.
 ///
 /// Returns whether the community was read to the end. False leaves the
 /// messages it did not reach unclaimed, for a later call or wake. A community
@@ -469,6 +500,7 @@ Future<bool> claimUnshownPushMessages({
     now: now,
     claimOnly: true,
     cancelled: cancelled,
+    offload: debugRunPushCatchUpWork,
   );
   return !result.incomplete;
 }
@@ -548,6 +580,7 @@ Future<void> _resolveCommunity(
   required DateTime Function() clock,
   required bool claimOnly,
   required PushWakeDismissal? dismissed,
+  required PushWakeOffload? offload,
 }) async {
   final nsec = community.nsec!;
   final mine = (community.pubkey ?? pubkeyFromNsec(nsec))?.toLowerCase();
@@ -595,11 +628,14 @@ Future<void> _resolveCommunity(
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw RelayException(response.statusCode, '');
     }
-    final events = parseRelayQueryEvents(
+    // An answer to a run that was called off meanwhile is dropped as it
+    // is, so nothing is spent on parsing it.
+    if (run.cancelled) throw TimeoutException('The wake has ended');
+    final parse = _parseResponse(
       response.bodyBytes,
       response.headers['content-type'],
-      maxInflatedBytes: pushWakeMaxResponseBytes,
     );
+    final events = offload == null ? parse() : await offload(parse);
     // A relay answers each filter's `limit` at most. More is not a relay to
     // spend signature checks on.
     if (events.length > filters.fold(0, (n, f) => n + (f['limit'] as int))) {
@@ -727,35 +763,12 @@ Future<void> _resolveCommunity(
   // A run called off while the relay answered records none of the answer,
   // so no signature in it is checked.
   if (run.cancelled) throw TimeoutException('The wake has ended');
-  final selected = <({NostrEvent event, PushWakeCategory category})>[];
-  for (final event in fetch.events) {
-    if (event.pubkey.toLowerCase() == mine) continue;
-    final matching = [
-      for (final subscription in subscriptions)
-        if (pushSubscriptionMatches(subscription, event)) subscription,
-    ];
-    // Verify last, so events this wake discards cost no signature check.
-    if (matching.isEmpty ||
-        event.channelId == null ||
-        !_hasValidIdAndSignature(event)) {
-      continue;
-    }
-    selected.add((
-      event: event,
-      category: matching.any((s) => s.filter.hTags != null)
-          ? PushWakeCategory.directMessage
-          : PushWakeCategory.mention,
-    ));
-  }
-  // Claim oldest first. Each claim can advance the store's watermark, and a
-  // claim below the watermark's reorder window is rejected, so claiming a
-  // newer message first would reject older unshown ones fetched in the same
-  // wake.
-  selected.sort(
-    (a, b) => a.event.createdAt != b.event.createdAt
-        ? a.event.createdAt.compareTo(b.event.createdAt)
-        : a.event.id.compareTo(b.event.id),
-  );
+  final select = _selectMessages(fetch.events, subscriptions, mine);
+  final selected = offload == null ? select() : await offload(select);
+  // Called off while the signatures were checked: nothing is recorded, and
+  // the community is not read, even when nothing in the answer would have
+  // been recorded.
+  if (run.cancelled) throw TimeoutException('The wake has ended');
 
   if (run.closed) return;
   final work = () async {
@@ -935,6 +948,64 @@ Future<void> _resolveCommunity(
 
 DateTime _createdAt(NostrEvent event) =>
     DateTime.fromMillisecondsSinceEpoch(event.createdAt * 1000, isUtc: true);
+
+// The two steps below are built here, each in a scope that holds its
+// arguments and nothing else. A closure made inside [_resolveCommunity]
+// would carry that function's variables with it, among them the client and
+// the store, which can't be sent to another isolate.
+
+/// Inflates and parses a relay's answer to a query, within
+/// [pushWakeMaxResponseBytes].
+List<NostrEvent> Function() _parseResponse(
+  Uint8List bytes,
+  String? contentType,
+) =>
+    () => parseRelayQueryEvents(
+      bytes,
+      contentType,
+      maxInflatedBytes: pushWakeMaxResponseBytes,
+    );
+
+/// Chooses the fetched [events] a wake notifies for: not sent by [mine],
+/// selected by one of [subscriptions], in a channel, and carrying a valid id
+/// and signature. They come oldest first, the order they are claimed in.
+List<({NostrEvent event, PushWakeCategory category})> Function()
+_selectMessages(
+  List<NostrEvent> events,
+  List<BuzzPushSubscription> subscriptions,
+  String mine,
+) => () {
+  final selected = <({NostrEvent event, PushWakeCategory category})>[];
+  for (final event in events) {
+    if (event.pubkey.toLowerCase() == mine) continue;
+    final matching = [
+      for (final subscription in subscriptions)
+        if (pushSubscriptionMatches(subscription, event)) subscription,
+    ];
+    // Verify last, so events this wake discards cost no signature check.
+    if (matching.isEmpty ||
+        event.channelId == null ||
+        !_hasValidIdAndSignature(event)) {
+      continue;
+    }
+    selected.add((
+      event: event,
+      category: matching.any((s) => s.filter.hTags != null)
+          ? PushWakeCategory.directMessage
+          : PushWakeCategory.mention,
+    ));
+  }
+  // Claim oldest first. Each claim can advance the store's watermark, and a
+  // claim below the watermark's reorder window is rejected, so claiming a
+  // newer message first would reject older unshown ones fetched in the same
+  // wake.
+  selected.sort(
+    (a, b) => a.event.createdAt != b.event.createdAt
+        ? a.event.createdAt.compareTo(b.event.createdAt)
+        : a.event.id.compareTo(b.event.id),
+  );
+  return selected;
+};
 
 bool _hasValidIdAndSignature(NostrEvent event) {
   try {

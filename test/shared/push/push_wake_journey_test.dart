@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:buzz/shared/community/community.dart';
@@ -158,11 +159,34 @@ void main() {
       // recorded, and the app is told the community was not read.
       expect(await fixture.catchUp(relay, timeouts: timeouts), isFalse);
 
+      // The app catches up on its UI isolate, so it hands the parsing of
+      // each answer, and the choice of its messages with their signature
+      // checks, to another. For the rest of this test that is a real
+      // isolate, which takes only what can be sent to one.
+      final inPlace = debugRunPushCatchUpWork;
+      addTearDown(() => debugRunPushCatchUpWork = inPlace);
+      var handedOver = 0;
+      void Function()? whileHandedOver;
+      debugRunPushCatchUpWork = <T>(work) {
+        handedOver++;
+        whileHandedOver?.call();
+        return Isolate.run(work);
+      };
+
       // It connects. Everything unshown in that community is recorded, with
-      // no lookup of the names only a notification needs.
+      // no lookup of the names only a notification needs: one answer to
+      // parse, and one set of messages to check. In the app the catch-up
+      // holds a client and a callback that can't be sent to an isolate. The
+      // fakes here can, so the callback reads a completer, which can't.
       relay.unreachable = false;
-      expect(await fixture.catchUp(relay), isTrue);
+      final left = Completer<void>();
+      expect(
+        await fixture.catchUp(relay, cancelled: () => left.isCompleted),
+        isTrue,
+      );
       expect(messageQueries(relay), hasLength(relay.queries.length));
+      expect(relay.queries, hasLength(1));
+      expect(handedOver, 2);
       expect(other.queries, isEmpty);
 
       // A message that arrives after the app is closed notifies. The ones
@@ -175,6 +199,8 @@ void main() {
         later.id,
         elsewhere.id,
       });
+      // A wake has no frame to hold up, and hands nothing over.
+      expect(handedOver, 2);
       for (final message in missed) {
         expect(
           await fixture.openStore().claim(
@@ -235,9 +261,11 @@ void main() {
       expect(await leftRecording, isFalse);
 
       // It is opened again and left while the relay answers the first page.
-      // The answer is dropped and the second page is not asked for.
+      // The answer is dropped as it is, with nothing handed over, and the
+      // second page is not asked for.
       showing = true;
       final sent = relay.queries.length + 1;
+      final before = handedOver;
       final answering = relay.hold = Completer<void>();
       final leftReading = fixture.catchUp(relay, cancelled: () => !showing);
       while (relay.queries.length < sent) {
@@ -248,6 +276,34 @@ void main() {
       relay.hold = null;
       expect(await leftReading, isFalse);
       expect(relay.queries, hasLength(sent));
+      expect(handedOver, before);
+
+      // It is left while the other isolate works: on the first page's
+      // answer, and on the messages of both pages. Then in a community with
+      // no message at all, while its empty answer is checked. Each time
+      // nothing more is asked, nothing is recorded and the app is told the
+      // community was not read.
+      final quiet = fixture.addCommunity();
+      for (final (community, step, pages) in [
+        (relay, 1, 1),
+        (relay, 3, 2),
+        (quiet, 2, 1),
+      ]) {
+        showing = true;
+        final asked = community.queries.length;
+        final from = handedOver;
+        whileHandedOver = () {
+          if (handedOver - from == step) showing = false;
+        };
+        expect(
+          await fixture.catchUp(community, cancelled: () => !showing),
+          isFalse,
+          reason: 'left during step $step',
+        );
+        expect(handedOver - from, step);
+        expect(community.queries, hasLength(asked + pages));
+      }
+      whileHandedOver = null;
 
       // So the next wake notifies for the message the app never recorded,
       // and not for the one it did.
