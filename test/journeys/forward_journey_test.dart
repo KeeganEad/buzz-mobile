@@ -6,6 +6,8 @@ import 'package:buzz/shared/me/me_assistants.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -254,6 +256,61 @@ void main() {
     app.expectSees(['Forwarded to New Solo chat']);
     await app.quit();
   });
+
+  testWidgets('a forward in flight holds the sheet open, so a failure keeps '
+      'the note for another try', (tester) async {
+    final sender = _HeldSender();
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general', _random: 'random'},
+      overrides: [forwardSenderProvider.overrideWithValue((_) => sender)],
+    );
+    app.teammatePosts(_general, 'keep this one');
+    await app.openTab('Messages');
+    await app.tapText('general');
+    await tester.longPress(find.text('keep this one'));
+    await app.settle();
+    await app.tapText('Forward');
+    await app.tapText('random');
+    await app.tapText('Add a note (optional)');
+    await tester.enterText(find.byType(TextField), 'do not lose me');
+    await app.settle(const Duration(seconds: 1));
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await app.settle();
+    expect(sender.pending, isNotNull);
+
+    // Close, Change and a drag down all leave the sheet where it is.
+    await tester.tap(find.byTooltip('Close sheet'));
+    await app.settle();
+    await tester.tap(find.byKey(const Key('forward-change-destination')));
+    await app.settle();
+    await tester.fling(
+      find.byKey(const Key('forward-destination')),
+      const Offset(0, 600),
+      2000,
+    );
+    await app.settle();
+    expect(find.byKey(const Key('forward-destination')), findsOneWidget);
+
+    sender.pending!.completeError(Exception('relay unreachable'));
+    await app.settle();
+    expect(find.byKey(const Key('forward-destination')), findsOneWidget);
+    expect(find.text('do not lose me'), findsWidgets);
+
+    // Once the send has ended, Close works again.
+    await tester.tap(find.byTooltip('Close sheet'));
+    await app.settle();
+    expect(find.byKey(const Key('forward-destination')), findsNothing);
+    await app.quit();
+  });
+}
+
+class _HeldSender implements ForwardSender {
+  Completer<ForwardDelivery>? pending;
+
+  @override
+  Future<ForwardDelivery> send(ForwardRequest request) =>
+      (pending = Completer<ForwardDelivery>()).future;
 }
 
 class _RecordingSender implements ForwardSender {

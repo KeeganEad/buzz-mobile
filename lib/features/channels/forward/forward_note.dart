@@ -93,7 +93,9 @@ class ForwardNote extends HookConsumerWidget {
   final String? disclosure;
   final String? error;
   final ComposeBarOnSend onSend;
-  final VoidCallback onChangeTarget;
+
+  /// Null while a send is in flight.
+  final VoidCallback? onChangeTarget;
   final String? me;
 
   @override

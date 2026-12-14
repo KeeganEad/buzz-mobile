@@ -165,10 +165,13 @@ class ForwardSheet extends HookConsumerWidget {
             error.value = null;
           }
         : close;
-    return PopScope(
+    final sheet = PopScope(
       canPop: !sending.value,
       child: BuzzTitledSheetLayout(
         title: chosen == null ? 'Forward to' : 'Forward',
+        // Close asks the route, so the PopScope above holds the sheet open
+        // while a send is in flight and the note can't be lost to a failure.
+        onClose: () => Navigator.of(context).maybePop(),
         // The header supplies Close on the trailing side; the note step adds
         // Back, so the picker never shows two close buttons.
         leading: chosen == null
@@ -233,9 +236,17 @@ class ForwardSheet extends HookConsumerWidget {
                 ),
                 error: error.value,
                 onSend: send,
-                onChangeTarget: () => target.value = null,
+                onChangeTarget: sending.value
+                    ? null
+                    : () => target.value = null,
               ),
       ),
+    );
+    // A drag down dismisses a bottom sheet without asking the route, so a
+    // send in flight claims vertical drags inside the sheet first.
+    return GestureDetector(
+      onVerticalDragStart: sending.value ? (_) {} : null,
+      child: sheet,
     );
   }
 }
