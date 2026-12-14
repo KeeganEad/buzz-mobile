@@ -1,6 +1,44 @@
 part of 'relay_session.dart';
 
 extension _RelaySessionBackgroundWork on RelaySessionNotifier {
+  /// Starts the grace period after which the session disconnects in the
+  /// background.
+  void _pauseForBackground() {
+    _backgroundedAt = _now();
+    _pauses++;
+    _keptConnectCheck?.cancel();
+    _backgroundGraceTimer?.cancel();
+    _backgroundGraceTimer = Timer(
+      RelaySessionNotifier._backgroundGraceDuration,
+      () => unawaited(_pauseAfterCallbacks()),
+    );
+  }
+
+  /// A launch with no scene (a notification reply while terminated) starts
+  /// in the background, and no lifecycle event says so. Without this the
+  /// socket would stay open after the work and the first open would skip its
+  /// reconnect. Only these two states are background: a foreground launch
+  /// can build the session while still `inactive`.
+  void _noteBackgroundLaunch() {
+    if (_backgroundedAt == null &&
+        switch (_lifecycleState()) {
+          AppLifecycleState.detached || AppLifecycleState.paused => true,
+          _ => false,
+        }) {
+      _pauseForBackground();
+    }
+  }
+
+  Future<void> _pauseAfterCallbacks() async {
+    final callbacks = _beforePauseCallbacks.values.toList();
+    try {
+      await Future.wait(callbacks.map((callback) => callback()));
+    } catch (error) {
+      debugPrint('Background cleanup failed: $error');
+    }
+    if (_backgroundedAt != null && _backgroundWorkHolds == 0) _pauseNow();
+  }
+
   /// Reconnects on returning to the foreground, unless the socket stayed open
   /// through a short absence or for background work.
   void _resumeFromBackground(SessionStatus status, Ref ref) {
@@ -22,10 +60,21 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
     }
     // Keep a connect background work started that is still handshaking.
     // Replacing it would cost a second handshake, and the session reconciles
-    // as usual when it connects.
+    // as usual when it connects. One that stalls is replaced soon after.
     if (_backgroundWorkHolds > 0 &&
         _connectStartedAt != null &&
         _backgroundWorkConnection == _connectionGeneration) {
+      final generation = _connectionGeneration;
+      _keptConnectCheck?.cancel();
+      _keptConnectCheck = Timer(RelaySessionNotifier._keptConnectWait, () {
+        if (_disposed ||
+            _backgroundedAt != null ||
+            _connectStartedAt == null ||
+            generation != _connectionGeneration) {
+          return;
+        }
+        _reconnectNow(ref);
+      });
       return;
     }
     // A return from a brief inactive spell (Control Center) keeps an attempt
@@ -35,6 +84,10 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
       return;
     }
 
+    _reconnectNow(ref);
+  }
+
+  void _reconnectNow(Ref ref) {
     // Cancel any in-flight reconnect backoff timer so we reconnect immediately
     // instead of waiting for the (possibly large) exponential delay. This
     // attempt replaces any a network change started.

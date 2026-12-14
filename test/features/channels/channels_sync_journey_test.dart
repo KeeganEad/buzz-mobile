@@ -1082,6 +1082,25 @@ void main() {
           unorderedEquals(['general', 'added', 'third', 'fourth']),
         );
 
+        // When that handshake stalls, the open replaces it soon after rather
+        // than wait out the socket's timeout.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final stalledAuth = relay.holdAuth();
+        runRefresh();
+        final socketsBeforeStall = relay.sockets.length;
+        final readsBeforeStall = membershipReads();
+        open();
+        async.elapse(const Duration(milliseconds: 1900));
+        expect(relay.sockets, hasLength(socketsBeforeStall));
+        async.elapse(const Duration(milliseconds: 300));
+        expect(relay.sockets, hasLength(socketsBeforeStall + 1));
+        expect(status(), SessionStatus.connected);
+        expect(membershipReads(), readsBeforeStall + 1);
+        stalledAuth.complete();
+        settle();
+
         // A refresh after a disconnect waits for the read the new connection
         // starts, and ends once that read is in.
         leave();
