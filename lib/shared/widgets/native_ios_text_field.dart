@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +7,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../theme/theme.dart';
+
+/// Whether the composer uses [NativeIosTextField] on iOS.
+///
+/// Off under `flutter test`, where platform views can't run, so widget tests
+/// keep exercising the Flutter `TextField`.
+final bool nativeIosComposerEnabled =
+    defaultTargetPlatform == TargetPlatform.iOS &&
+    !Platform.environment.containsKey('FLUTTER_TEST');
 
 /// A multiline text field backed by a native iOS `UITextView`.
 ///

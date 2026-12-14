@@ -490,7 +490,7 @@ class _ComposeBarLayout extends HookWidget {
   }
 
   Widget _buildEditableField(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
+    if (nativeIosComposerEnabled) {
       return NativeIosTextField(
         controller: controller,
         focusNode: focusNode,
