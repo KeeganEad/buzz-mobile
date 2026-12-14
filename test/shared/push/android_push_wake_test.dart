@@ -206,6 +206,56 @@ void main() {
 
         expect((payloads[0]['notifications'] as List), hasLength(1));
         expect(payloads[1], joinedWake);
+
+        // The first pass reads one community and not another, and a second
+        // wake joins the run. What the run can say then depends on whether
+        // that wake was looked up.
+        final down = fixture.addCommunity()..unreachable = true;
+        final partial = PushWakeResult(
+          notifications: const [],
+          failedCommunityIds: [down.communityId],
+        );
+        for (final (name, minimumPass, rerun, passes, named) in [
+          // The rerun reads the same community and fails on the same one, so
+          // the run still names it.
+          (
+            'a rerun that completes',
+            Duration.zero,
+            () => fixture.wake(),
+            2,
+            [down.communityId],
+          ),
+          // Too little of the budget is left for a rerun, so the second wake
+          // was never looked up. Its message may be in the community the
+          // first pass read: naming only the other would say that one was.
+          ('no rerun', const Duration(minutes: 1), null, 1, const <String>[]),
+          // The rerun fails before it looks anywhere.
+          (
+            'a rerun that throws',
+            Duration.zero,
+            () => Future<PushWakeResult>.error(StateError('no storage')),
+            2,
+            const <String>[],
+          ),
+        ]) {
+          final firstPass = Completer<PushWakeResult>();
+          var pass = 0;
+          final cutShort = PushWakeChannelHandler(
+            PushWakeRunner(
+              (_, _) => pass++ == 0 ? firstPass.future : rerun!(),
+              minimumPass: minimumPass,
+            ),
+          );
+          final started = cutShort.wake();
+          final joined = cutShort.wake();
+          firstPass.complete(partial);
+          final payload = await started;
+
+          expect(pass, passes, reason: name);
+          expect(await joined, joinedWake, reason: name);
+          expect(payload['incomplete'], isTrue, reason: name);
+          expect(payload['failedCommunityIds'], named, reason: name);
+        }
       },
     );
 

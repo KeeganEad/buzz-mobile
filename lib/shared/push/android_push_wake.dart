@@ -75,6 +75,10 @@ const joinedWake = <String, Object?>{'joined': true};
 /// `failedCommunityIds` names the communities the wake could not read, which
 /// the handler's generic notification then waits on. It is empty beside a
 /// true `incomplete` when the wake can't say which communities it missed.
+/// That includes a run that was cut short ([PushWakeResult.interrupted])
+/// after a pass that named some: a wake that joined it was never looked up,
+/// and its message may be in a community that pass read, so the names would
+/// stand for less than the run missed.
 Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
   final avatars = <String, Uint8List>{};
   String? senderKey(PushWakeNotification notification) {
@@ -104,7 +108,9 @@ Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
     'notifications': notifications,
     if (avatars.isNotEmpty) 'avatars': avatars,
     'incomplete': result.incomplete,
-    'failedCommunityIds': result.failedCommunityIds,
+    'failedCommunityIds': result.interrupted
+        ? const <String>[]
+        : result.failedCommunityIds,
     'unreported': result.unreported,
     'relayBusy': result.relayBusy,
   };
