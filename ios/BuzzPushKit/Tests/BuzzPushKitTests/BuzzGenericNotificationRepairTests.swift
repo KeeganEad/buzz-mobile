@@ -337,6 +337,9 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     /// Set for a step in which the pass's time runs out the moment its push's own
     /// content is ready.
     var timeRunsOutAtOnce = false
+    /// Runs once, when the next push's own content is ready and before the pass
+    /// pairs anything.
+    var whenOwnContentIsReady: (() -> Void)?
     var lastSession: URLSession?
     /// The other run lets go of the cache's lock. The claim that waited for it
     /// returns, and whatever that leads the pass to do has been done.
@@ -387,6 +390,8 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
           XCTAssertEqual(
             center.addAttempts, attemptsBefore,
             "the push's own content is ready before anything is repaired", file: file, line: line)
+          whenOwnContentIsReady?()
+          whenOwnContentIsReady = nil
           if cacheLockIsTaken {
             let descriptor = open(
               root.appendingPathComponent("cache", isDirectory: true)
@@ -970,6 +975,45 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     relays.setFailing(nil)
     XCTAssertEqual(push(), "Repair's request answered")
     XCTAssertEqual(center.generics, [])
+
+    // A generic notification waits on A, and the message it stood for is deleted
+    // before A's relay is back, so the oldest unshown message in its time range is
+    // the one the next push is for.
+    relays.setUnreachable(["a.example"])
+    let deletedBeforeTheWrite = try send("Deleted before the write failed")
+    XCTAssertNil(push())
+    XCTAssertEqual(center.generics.count, 1)
+    relays.setUnreachable([])
+    relays.delete(deletedBeforeTheWrite, from: "a.example")
+    // A's store can't be written when that push claims its message, and can again
+    // by the time the pass pairs. The push shows the message all the same, and the
+    // cache has no record that it did. The pass keeps it from the generic
+    // notification itself: the message shows once, and the generic notification,
+    // with nothing else to stand for, goes.
+    let storeA = root.appendingPathComponent("cache", isDirectory: true)
+      .appendingPathComponent(scopeA.directoryName, isDirectory: true)
+    let makeStoreAWritable = {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: storeA.path)
+    }
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: storeA.path)
+    addTeardownBlock { makeStoreAWritable() }
+    whenOwnContentIsReady = {
+      XCTAssertFalse(
+        FileManager.default.isWritableFile(atPath: storeA.path),
+        "the store was read-only for the push's claim")
+      makeStoreAWritable()
+    }
+    let unrecorded = try send("Claim not recorded")
+    XCTAssertEqual(push(), "Claim not recorded")
+    XCTAssertNil(whenOwnContentIsReady)
+    XCTAssertTrue(FileManager.default.isWritableFile(atPath: storeA.path))
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 7, "the push's own message replaces nothing")
+    XCTAssertEqual(center.messages.filter { $0 == "Claim not recorded" }.count, 1)
+    // The claim is still not on record, so a later push or pass could take the
+    // message again, as before repairs existed. It is deleted here so that the
+    // steps below are not offered it.
+    relays.delete(unrecorded, from: "a.example")
 
     // A generic notification waits on A, and A is then signed out, so no push can
     // ask it. B is sent the push's own query alone, since the notification can't be

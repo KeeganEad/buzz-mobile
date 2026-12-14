@@ -208,7 +208,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
 
   public func resolveOutcome(completion: @escaping (BuzzPushResolveOutcome) -> Void) {
     fetchCandidates(from: eligibleCommunities()) {
-      self.claimNewest(from: $0, completion: completion)
+      self.claimNewest(from: $0) { outcome, _ in completion(outcome) }
     }
   }
 
@@ -341,13 +341,19 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// Claims the newest of `fetched` not yet shown, for a push, and resolves how to
   /// present it. `fetched` is what the push's own query returned: a message only the
   /// repair's request returned is never a push's own.
+  ///
+  /// `completion` also gets the message that was claimed, if one was, whether or not
+  /// it could be presented. The cache may not have recorded the claim, since storage
+  /// that can't be written must not hide a message, so a repair in the same pass
+  /// can't rely on the record to keep that message from a generic notification.
   func claimNewest(
-    from fetched: BuzzPushCandidates, completion: @escaping (BuzzPushResolveOutcome) -> Void
+    from fetched: BuzzPushCandidates,
+    completion: @escaping (BuzzPushResolveOutcome, BuzzPushCandidate?) -> Void
   ) {
     guard !fetched.communities.isEmpty else {
       // Nothing was queried, so the outcome names no community: the notification
       // stands for all of them, and a repair works out which may still answer.
-      completion(BuzzPushResolveOutcome(resolution: nil))
+      completion(BuzzPushResolveOutcome(resolution: nil), nil)
       return
     }
     let eligible = fetched.eligibleCommunityIDs
@@ -358,7 +364,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       completion(
         BuzzPushResolveOutcome(
           resolution: nil, eligibleCommunityIDs: eligible, failedCommunityIDs: failed,
-          deferredCommunityIDs: deferred))
+          deferredCommunityIDs: deferred), nil)
       return
     }
     assertionLock.lock()
@@ -368,7 +374,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       completion(
         BuzzPushResolveOutcome(
           resolution: resolution, eligibleCommunityIDs: eligible, failedCommunityIDs: failed,
-          deferredCommunityIDs: deferred, claimedMessage: true))
+          deferredCommunityIDs: deferred, claimedMessage: true), newest)
     }
   }
 

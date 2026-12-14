@@ -24,6 +24,8 @@ The two requests are separate so that a push is resolved from the same query whe
 
 Pairings are recorded in the extension's cache, under its file lock, before anything is added, and a paired notification is never given a different message. Two pushes handled at once therefore agree, and the push's own claim skips a paired message. A pass that was cut short is finished by the next pass the message is offered to.
 
+A pass never pairs the message it claimed for its own push. The cache keeps a shown message from being paired, but it shows a push's message even when the claim can't be recorded, since storage that can't be written must not hide a message. So the pass leaves that message out itself. A later pass has no such knowledge: while the claim stays unrecorded, a later push can show the message again, as before, and a later pass can pair it.
+
 Because no push shows a paired message, its generic notification waits on the message's community until then, whatever its marker waits on. It stays while that community's relay fails. It goes without the message once that community answers without it, because the message was deleted or falls outside what the relay returns for that time range, once the community can no longer be asked, or once the app has been open there since the message was sent.
 
 Pairings are kept in each community's store, and a store can't be read while its community's key can't be. A generic notification that no readable store has paired is left as it is while a store it may be paired in can't be read. It is not given another community's message, which could be its second, and it is not removed. That covers every generic notification that may be replaced from that community.
