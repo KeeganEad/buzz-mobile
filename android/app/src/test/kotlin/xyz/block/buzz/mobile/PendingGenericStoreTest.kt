@@ -161,7 +161,7 @@ class PendingGenericStoreTest {
 
         // A wake that can't say what it missed posts a notification, and
         // the user opens the app by tapping it, so none is showing when the
-        // app asks. The app takes over from it once, and the dismissal
+        // app reports. The app takes over from it once, and the dismissal
         // stays.
         val postedSince = dismissed.copy(firstPostedAtMillis = clock)
         assertEquals(postedSince, store.recordFailure(null, newNotification = true))

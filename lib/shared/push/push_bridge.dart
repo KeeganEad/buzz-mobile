@@ -262,7 +262,11 @@ Future<void> shareSelectedCommunityWithNotifications(
 ///   that community, and its notification extension stops replacing them
 ///   with messages the app has already shown.
 /// - Android stops its "New activity" notification waiting on that
-///   community, and removes it once it waits on no other.
+///   community, and removes it once it waits on no other. When something
+///   was waiting there it keeps the time of the report, and no later wake
+///   notifies for a message of that community created by then.
+///
+/// The app reads nothing from the relay for this, on either platform.
 ///
 /// Returns false when the platform did nothing because the app is not on
 /// screen. The platform decides that itself: after a launch in the
@@ -280,30 +284,6 @@ Future<bool> reportCommunitySeenInForeground(String communityId) async {
   } on MissingPluginException {
     // Flutter tests and non-Runner embeddings do not install the native bridge.
     return true;
-  }
-}
-
-/// Whether Android has anything to hand over to the app once it is on screen
-/// with [communityId]'s relay connected: its "New activity" notification, or
-/// the record one left behind, waits on that community or can't say which it
-/// waits on. When it has not, [reportCommunitySeenInForeground] would change
-/// nothing.
-///
-/// Returns null when Android finds the app is not on screen, whatever is
-/// waiting. It decides that itself, as it does for the report, and the app
-/// has then nothing to take over yet.
-///
-/// Android only. iOS is not asked: it takes every report, since it compares
-/// each message with the time of the last one.
-Future<bool?> genericNotificationPending(String communityId) async {
-  if (defaultTargetPlatform != TargetPlatform.android) return false;
-  try {
-    return await _channel.invokeMethod<bool>('genericNotificationPending', {
-      'communityId': communityId,
-    });
-  } on MissingPluginException {
-    // Flutter tests and non-Runner embeddings do not install the native bridge.
-    return false;
   }
 }
 

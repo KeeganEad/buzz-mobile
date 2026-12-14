@@ -20,16 +20,16 @@ import io.flutter.plugin.common.MethodChannel
  * (`communitySeenInForeground`), which hands the generic notification over to
  * the app and saves the time for later wakes (see
  * [WakeNotifier.seenInForeground]), and which a wake still
- * running hears of too (see [PushWake.seenInForeground]). Dart asks first
- * whether there is anything to hand over for that community
- * (`genericNotificationPending`, see [WakeNotifier.handsOverIn]), and when
- * there is not it neither reads the relay nor reports.
+ * running hears of too (see [PushWake.seenInForeground]). Dart reports on
+ * every connection and reads nothing from the relay for it. Whether there
+ * is anything to hand over for that community is decided here, and a report
+ * with nothing to hand over saves nothing.
  *
  * [isForeground] says whether the app is on screen. Dart can't be trusted to
  * know: its lifecycle state reads as resumed until the platform says
  * otherwise, as it does on iOS after a launch in the background. While the
- * app is not on screen the question is answered with null and the report with
- * false, and Dart repeats both once the app is resumed.
+ * app is not on screen the report is answered with false, having done
+ * nothing, and Dart repeats it once the app is resumed.
  */
 internal class PushNotificationOpenPlugin(
     context: Context,
@@ -63,21 +63,6 @@ internal class PushNotificationOpenPlugin(
                 "restoreAgeRestrictedNotifications" -> {
                     AgeRestriction.release()
                     result.success(null)
-                }
-                "genericNotificationPending" -> {
-                    val communityId = (call.arguments as? Map<*, *>)?.get("communityId") as? String
-                    when {
-                        communityId.isNullOrEmpty() -> result.error(
-                            "invalid_arguments",
-                            "genericNotificationPending requires a communityId.",
-                            null,
-                        )
-                        // Answers null, whatever is waiting: the app is
-                        // showing nothing, so Dart must not record messages
-                        // as shown. It asks again once the app is resumed.
-                        !isForeground() -> result.success(null)
-                        else -> result.success(wakeNotifier.handsOverIn(communityId))
-                    }
                 }
                 "communitySeenInForeground" -> {
                     val communityId = (call.arguments as? Map<*, *>)?.get("communityId") as? String

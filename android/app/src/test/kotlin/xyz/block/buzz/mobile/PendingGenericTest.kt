@@ -392,7 +392,8 @@ class PendingGenericTest {
         )
         for (row in rows) {
             assertEquals(row.expected, row.current.afterSeenInForeground(row.communityId), row.why)
-            // Asked beforehand, with no notification showing.
+            // Whether that report takes something over, with no
+            // notification showing.
             assertEquals(
                 row.handsOver,
                 PendingGeneric.handsOverIn(row.current, row.communityId, showing = false),

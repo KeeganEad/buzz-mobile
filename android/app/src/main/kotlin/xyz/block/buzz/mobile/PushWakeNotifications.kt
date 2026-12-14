@@ -512,31 +512,15 @@ internal class WakeNotifier(
     }
 
     /**
-     * Whether the app has anything to take over once it is on screen and
-     * connected to [communityId]: the record waits on that community or
-     * can't say which it waits on, or a generic notification is showing
-     * with no record, kept for a lost message. Otherwise
-     * [seenInForeground] would change nothing.
+     * The app is on screen and connected to [communityId], where it shows
+     * what is unread, so the generic notification no longer waits on that
+     * community. Removes the notification once it waits on no other
+     * community, and with it one that waits on nothing or stands in for a
+     * lost message. Returns whether it still waits.
      *
-     * A dismissal that covers every community is not ended by
-     * [seenInForeground], so the app would be told yes on every connection
-     * until a wake ended it. The answer for one is yes only when a generic
-     * notification has been posted since, which the record says and
-     * [seenInForeground] settles, so the app takes over from that
-     * notification once, though a tap has already removed it. The
-     * dismissal is kept, and wakes go on being told of it (see
-     * [PendingGeneric.handsOverIn]).
-     */
-    fun handsOverIn(communityId: String): Boolean =
-        pending.handsOverIn(communityId, showing = activeGeneric() != null)
-
-    /**
-     * The app is on screen and connected to [communityId], and has recorded
-     * that community's unshown messages as shown, so the generic notification
-     * no longer waits on it. Removes the notification once it waits on no
-     * other community, and with it one that waits on nothing or stands in
-     * for a lost message: the app is showing what is unread. Returns whether
-     * it still waits.
+     * The app makes this report on every connection and has read nothing
+     * from the relay for it, so nothing is recorded as shown here. A wake
+     * does that, from the time saved below.
      *
      * The record goes with the notification, except for a dismissal that
      * covers every community: this is one community, so the dismissal still
@@ -544,10 +528,13 @@ internal class WakeNotifier(
      * posted since that dismissal has been handed over (see
      * [PendingGeneric.afterSeenInForeground]).
      *
-     * When the app had something to take over there ([handsOverIn]), the
-     * time of this call is saved for the community first, and every later
-     * wake is told it ([seenWakeArguments]), so no wake notifies for a
-     * message the app was showing. Otherwise nothing is saved.
+     * When the app had something to take over there
+     * ([PendingGeneric.handsOverIn]: the record waits on that community or
+     * can't say which it waits on, or a generic notification is showing
+     * with no record, kept for a lost message), the time of this call is
+     * saved for the community first, and every later wake is told it
+     * ([seenWakeArguments]), so no wake notifies for a message the app was
+     * showing. Otherwise nothing is saved.
      */
     fun seenInForeground(communityId: String): Boolean {
         val record = pending.recordSeenInForeground(communityId, showing = activeGeneric() != null)

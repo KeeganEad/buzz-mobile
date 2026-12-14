@@ -120,11 +120,12 @@ internal data class PendingGeneric(
     /**
      * The record once the app has been on screen and connected to
      * [communityId], or null once it has nothing left to wait for. The app
-     * shows what is unread there and has recorded it as shown, so no wake
-     * has anything left to read for it.
+     * shows what is unread there, and the time of its report is saved for
+     * later wakes ([SeenThrough]), so the notification has nothing left to
+     * stand for in that community.
      *
-     * A dismissal that covers every community is kept: the app has caught
-     * up with this community alone, and the record can't name the others.
+     * A dismissal that covers every community is kept: the app has been
+     * open in this community alone, and the record can't name the others.
      * A notification posted since the dismissal has now been handed over,
      * so the first post time goes back to the dismissed notification's,
      * which is how the record says that nothing has been posted since. The
@@ -221,11 +222,12 @@ internal data class PendingGeneric(
 
         /**
          * Whether the app, on screen and connected to [communityId], has
-         * anything to take over, which is what it asks before it reads the
-         * relay.
+         * anything to take over. The app reports every connection, and
+         * only a report that takes something over saves its time for later
+         * wakes (see [PendingGenericStore.recordSeenInForeground]).
          *
          * - A [record] that names communities: when [communityId] is one of
-         *   them. One read of each ends it.
+         *   them. One report for each ends it.
          * - One that names none and was not dismissed: always. The first
          *   community the app is open in takes it over, which ends it.
          * - A dismissal that covers every community: only when a
@@ -235,18 +237,18 @@ internal data class PendingGeneric(
          *   notification ([afterDismissal]), so the app takes over once
          *   from each notification. The record answers, and not what is
          *   showing: a tap removes the notification before the app can
-         *   ask.
+         *   report.
          * - No record: while a notification is [showing], kept for a lost
          *   message. [showing] is not read otherwise.
          *
          * The dismissed notification itself leaves nothing to take over.
          * It is not showing, and every wake is told of the dismissal
          * ([wakeArguments]), so the messages it covers are withheld
-         * whenever a wake reads them, whether or not the app recorded them
-         * as shown. The app's report does not end such a record, and no
-         * wake ends it while wakes are ignored, as they are with
-         * notifications turned off. A yes would have the app read the relay
-         * on every connection for as long as that lasted.
+         * whenever a wake reads them, with no time saved for the app's
+         * report. The app's report does not end such a record, and no wake
+         * ends it while wakes are ignored, as they are with notifications
+         * turned off. A yes would save a time on every connection for as
+         * long as that lasted.
          */
         fun handsOverIn(record: PendingGeneric?, communityId: String, showing: Boolean): Boolean {
             if (record == null) return showing
@@ -613,7 +615,8 @@ internal class PendingGenericStore(
      * Whether the app has anything to take over once it is on screen and
      * connected to [communityId], given whether a generic notification is
      * [showing] (see [PendingGeneric.handsOverIn]). It reads the record and
-     * changes nothing.
+     * changes nothing. [recordSeenInForeground] saves a time only when
+     * this is true.
      */
     fun handsOverIn(communityId: String, showing: Boolean): Boolean =
         PendingGeneric.handsOverIn(read(), communityId, showing)
@@ -664,13 +667,13 @@ internal class PendingGenericStore(
      * the record that is left, or null when there is none.
      *
      * When the app has something to take over there, given whether a
-     * generic notification is [showing] ([PendingGeneric.handsOverIn]), the
-     * current time is saved first as the time that community was seen
-     * through ([SeenThrough.after]). Otherwise no time is saved, so an
-     * ordinary connection writes nothing and changes nothing for a wake.
+     * generic notification is [showing] ([handsOverIn]), the current time
+     * is saved first as the time that community was seen through
+     * ([SeenThrough.after]). Otherwise no time is saved, so an ordinary
+     * connection writes nothing and changes nothing for a wake.
      */
     fun recordSeenInForeground(communityId: String, showing: Boolean): PendingGeneric? = synchronized(lock) {
-        if (PendingGeneric.handsOverIn(read(), communityId, showing)) {
+        if (handsOverIn(communityId, showing)) {
             val seen = readSeenThrough()
             val next = seen.after(communityId, now())
             if (next != seen) writeSeenThrough(next)

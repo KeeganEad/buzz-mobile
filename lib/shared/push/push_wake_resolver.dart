@@ -1,9 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
 
@@ -20,7 +18,6 @@ import '../relay/relay_session.dart' show buildNip98AuthHeader;
 import '../relay/thread_reference.dart' show isBroadcastReply;
 import '../utils/string_utils.dart';
 import 'notification_body.dart';
-import 'push_subscription.dart';
 import 'push_wake_avatars.dart';
 import 'push_wake_eligibility.dart';
 import 'shown_message_store.dart';
@@ -334,27 +331,11 @@ const pushWakeAnswerMargin = Duration(milliseconds: 100);
 /// that has none) gets no titles. With [avatars], each notification also gets
 /// its sender's profile picture when the open app has saved it.
 ///
-/// With [claimOnly] it claims the same messages and returns none of them, so
-/// it looks up no names or avatars: see [claimUnshownPushMessages].
-///
 /// With [withheld] it claims the messages a dismissed generic notification
 /// stood for, and those the open app was showing when it took one over
 /// (see [PushWakeWithheld.covers]), and does not return them, so the user
 /// is not notified for what they dismissed or saw in the app. The rest are
 /// returned as usual.
-///
-/// Once [cancelled] answers true the run sends no further request and
-/// claims no further message, so an answer that arrives afterwards is
-/// dropped. A community it had not finished is reported as failed. A claim
-/// already started is not undone.
-///
-/// With [offload], the work whose cost grows with a relay's answer runs
-/// through it: inflating and parsing each response, and choosing the fetched
-/// messages a wake notifies for, with their signature checks. Each is handed
-/// over as a function that holds plain data only, so it can run on another
-/// isolate. Requests, their signatures and claims stay with the caller.
-/// Without it everything runs in line, as a wake's background engine wants,
-/// having no frame to hold up.
 ///
 /// It runs headless, with no UI and no Riverpod state, so it is safe to run
 /// in a background engine. Callers run it one at a time per process; see
@@ -368,14 +349,11 @@ Future<PushWakeResult> resolvePushWake({
   PushWakeAvatars? avatars,
   PushWakeTimeouts timeouts = const PushWakeTimeouts(),
   DateTime Function()? now,
-  bool claimOnly = false,
   PushWakeWithheld? withheld,
-  bool Function()? cancelled,
-  PushWakeOffload? offload,
 }) async {
   final clock = now ?? DateTime.now;
   // The budget starts here, so reading the community list spends it too.
-  final run = _WakeRun(cancelled);
+  final run = _WakeRun();
   final deadline = Completer<void>();
   final timer = Timer(timeouts.total, deadline.complete);
   final client = RelayHttpQueryClient(client: httpClient);
@@ -407,9 +385,7 @@ Future<PushWakeResult> resolvePushWake({
           avatars: avatars,
           timeouts: timeouts,
           clock: clock,
-          claimOnly: claimOnly,
           withheld: withheld,
-          offload: offload,
         ).catchError((Object error) {
           run.failed.add(community.id);
           if (error is RelayException && error.statusCode == 503) {
@@ -429,16 +405,12 @@ Future<PushWakeResult> resolvePushWake({
     // that finishes after this point is not returned, so it is unreported.
     // A message with nothing to show would not be returned anyway. Its body
     // is formatted only here, so claims that answer in time never pay for it.
-    // A run that returns nothing by design has nothing to lose track of,
-    // and neither has a message that is withheld.
-    final unreported =
-        !claimOnly &&
-        run.claiming.entries.any(
-          (claim) =>
-              !(withheld?.covers(claim.key, _createdAt(claim.value)) ??
-                  false) &&
-              notificationBody(claim.value.content).isNotEmpty,
-        );
+    // A message that is withheld would not be returned either.
+    final unreported = run.claiming.entries.any(
+      (claim) =>
+          !(withheld?.covers(claim.key, _createdAt(claim.value)) ?? false) &&
+          notificationBody(claim.value.content).isNotEmpty,
+    );
     for (final community in eligible) {
       if (!run.done.contains(community.id)) run.failed.add(community.id);
     }
@@ -465,80 +437,7 @@ Future<PushWakeResult> resolvePushWake({
 /// spent. Bounded, so a claim that never answers can't hold the wake.
 const _claimGrace = Duration(milliseconds: 250);
 
-/// Time limits of [claimUnshownPushMessages]. The app runs it while it is
-/// open, where the limit a push handler works within does not apply, so a
-/// slow network gets longer than a wake would give it.
-const pushWakeCatchUpTimeouts = PushWakeTimeouts(
-  request: Duration(seconds: 8),
-  total: Duration(seconds: 20),
-);
-
-/// Runs a step of work for [resolvePushWake] and answers with its result.
-/// The step holds plain data only, so it may run on another isolate.
-typedef PushWakeOffload = Future<T> Function<T>(T Function() work);
-
-/// Runs the parsing and signature checks of [claimUnshownPushMessages] off
-/// the UI isolate. Tests run them in place, since fake time never delivers
-/// another isolate's result.
-@visibleForTesting
-PushWakeOffload debugRunPushCatchUpWork = Isolate.run;
-
-/// Records every message of [community] a wake would notify for as shown,
-/// and notifies for none.
-///
-/// The open app runs it once it is on screen and connected to the
-/// community's relay. From then on it shows what is unread there, so the
-/// messages an earlier wake could not read must not notify later. It claims
-/// exactly what [resolvePushWake] would for this community alone, from the
-/// same record, and skips what only a notification needs: names and avatars.
-/// [httpClient] carries whatever the relay needs beyond the request
-/// signature, and is closed when the run ends.
-///
-/// The app is showing the community only while it stays on screen and
-/// connected to it. The caller makes [cancelled] answer true once that ends,
-/// and from then on nothing more is asked of the relay or recorded: a
-/// message that arrives after the app was left still has a wake to notify
-/// for it. A request already sent ends when the caller closes [httpClient].
-///
-/// It runs on the UI isolate, as the user opens the app. So each response
-/// is inflated and parsed on another isolate, and so are the choice of the
-/// fetched messages and their signature checks: at most
-/// [pushWakeMaxMessagePages] responses of [pushWakeMaxResponseBytes] each,
-/// holding [pushWakeMessagePageSize] messages for each subscription. What
-/// stays on the UI isolate is one request signature for each page and one
-/// file for each message recorded.
-///
-/// Returns whether the community was read to the end. False leaves the
-/// messages it did not reach unclaimed, for a later call or wake. A community
-/// no wake reads (push off, or nothing subscribed) has nothing to claim and
-/// counts as read.
-Future<bool> claimUnshownPushMessages({
-  required Community community,
-  required ShownMessageStore store,
-  http.Client? httpClient,
-  PushWakeTimeouts timeouts = pushWakeCatchUpTimeouts,
-  DateTime Function()? now,
-  bool Function()? cancelled,
-}) async {
-  final result = await resolvePushWake(
-    store: store,
-    loadCommunities: () async => [community],
-    httpClient: httpClient,
-    timeouts: timeouts,
-    now: now,
-    claimOnly: true,
-    cancelled: cancelled,
-    offload: debugRunPushCatchUpWork,
-  );
-  return !result.incomplete;
-}
-
 class _WakeRun {
-  _WakeRun(this._cancelled);
-
-  /// Answers true once the caller has called the run off.
-  final bool Function()? _cancelled;
-
   final notifications = <PushWakeNotification>[];
   final failed = <String>[];
   final done = <String>{};
@@ -555,15 +454,10 @@ class _WakeRun {
   bool relayBusy = false;
   final _clock = Stopwatch()..start();
 
-  /// Whether the caller called the run off. It then asks and records
-  /// nothing more.
-  bool get cancelled => _cancelled?.call() ?? false;
-
   /// Whether the wake's budget is spent, by [PushWakeTimeouts.total] or
-  /// because the wake already stopped waiting for its tasks, or the run was
-  /// called off.
+  /// because the wake already stopped waiting for its tasks.
   bool expired(PushWakeTimeouts timeouts) =>
-      closed || cancelled || _clock.elapsed >= timeouts.total;
+      closed || _clock.elapsed >= timeouts.total;
 
   /// What is left of the budget, never negative.
   Duration remaining(PushWakeTimeouts timeouts) {
@@ -606,9 +500,7 @@ Future<void> _resolveCommunity(
   required PushWakeAvatars? avatars,
   required PushWakeTimeouts timeouts,
   required DateTime Function() clock,
-  required bool claimOnly,
   required PushWakeWithheld? withheld,
-  required PushWakeOffload? offload,
 }) async {
   final nsec = community.nsec!;
   final mine = (community.pubkey ?? pubkeyFromNsec(nsec))?.toLowerCase();
@@ -625,10 +517,10 @@ Future<void> _resolveCommunity(
     required Duration timeout,
   }) async {
     // Whatever a request is allowed, it ends with the wake: once the budget
-    // is spent, or the run is called off, nothing is sent.
+    // is spent nothing is sent.
     final left = run.remaining(timeouts);
     if (run.expired(timeouts) || left == Duration.zero) {
-      throw TimeoutException('The wake has ended');
+      throw TimeoutException('The wake has no time left');
     }
     final body = utf8.encode(jsonEncode(filters));
     final request = http.Request('POST', url)
@@ -656,14 +548,11 @@ Future<void> _resolveCommunity(
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw RelayException(response.statusCode, '');
     }
-    // An answer to a run that was called off meanwhile is dropped as it
-    // is, so nothing is spent on parsing it.
-    if (run.cancelled) throw TimeoutException('The wake has ended');
-    final parse = _parseResponse(
+    final events = parseRelayQueryEvents(
       response.bodyBytes,
       response.headers['content-type'],
+      maxInflatedBytes: pushWakeMaxResponseBytes,
     );
-    final events = offload == null ? parse() : await offload(parse);
     // A relay answers each filter's `limit` at most. More is not a relay to
     // spend signature checks on.
     if (events.length > filters.fold(0, (n, f) => n + (f['limit'] as int))) {
@@ -788,15 +677,35 @@ Future<void> _resolveCommunity(
     );
   }
   final fetch = await fetchMessages();
-  // A run called off while the relay answered records none of the answer,
-  // so no signature in it is checked.
-  if (run.cancelled) throw TimeoutException('The wake has ended');
-  final select = _selectMessages(fetch.events, subscriptions, mine);
-  final selected = offload == null ? select() : await offload(select);
-  // Called off while the signatures were checked: nothing is recorded, and
-  // the community is not read, even when nothing in the answer would have
-  // been recorded.
-  if (run.cancelled) throw TimeoutException('The wake has ended');
+  final selected = <({NostrEvent event, PushWakeCategory category})>[];
+  for (final event in fetch.events) {
+    if (event.pubkey.toLowerCase() == mine) continue;
+    final matching = [
+      for (final subscription in subscriptions)
+        if (pushSubscriptionMatches(subscription, event)) subscription,
+    ];
+    // Verify last, so events this wake discards cost no signature check.
+    if (matching.isEmpty ||
+        event.channelId == null ||
+        !_hasValidIdAndSignature(event)) {
+      continue;
+    }
+    selected.add((
+      event: event,
+      category: matching.any((s) => s.filter.hTags != null)
+          ? PushWakeCategory.directMessage
+          : PushWakeCategory.mention,
+    ));
+  }
+  // Claim oldest first. Each claim can advance the store's watermark, and a
+  // claim below the watermark's reorder window is rejected, so claiming a
+  // newer message first would reject older unshown ones fetched in the same
+  // wake.
+  selected.sort(
+    (a, b) => a.event.createdAt != b.event.createdAt
+        ? a.event.createdAt.compareTo(b.event.createdAt)
+        : a.event.id.compareTo(b.event.id),
+  );
 
   if (run.closed) return;
   final work = () async {
@@ -829,9 +738,7 @@ Future<void> _resolveCommunity(
         // so a claim the wake has stopped waiting for is still counted.
         run.claiming.remove(community.id);
       }
-      // A claim-only run returns nothing, so with no notification to name
-      // the steps below ask the relay for nothing more.
-      if (!won || claimOnly) continue;
+      if (!won) continue;
       // A message the user dismissed with the generic notification, or
       // that the app was showing when it took one over, is recorded like
       // any other, and not returned.
@@ -977,64 +884,6 @@ Future<void> _resolveCommunity(
 
 DateTime _createdAt(NostrEvent event) =>
     DateTime.fromMillisecondsSinceEpoch(event.createdAt * 1000, isUtc: true);
-
-// The two steps below are built here, each in a scope that holds its
-// arguments and nothing else. A closure made inside [_resolveCommunity]
-// would carry that function's variables with it, among them the client and
-// the store, which can't be sent to another isolate.
-
-/// Inflates and parses a relay's answer to a query, within
-/// [pushWakeMaxResponseBytes].
-List<NostrEvent> Function() _parseResponse(
-  Uint8List bytes,
-  String? contentType,
-) =>
-    () => parseRelayQueryEvents(
-      bytes,
-      contentType,
-      maxInflatedBytes: pushWakeMaxResponseBytes,
-    );
-
-/// Chooses the fetched [events] a wake notifies for: not sent by [mine],
-/// selected by one of [subscriptions], in a channel, and carrying a valid id
-/// and signature. They come oldest first, the order they are claimed in.
-List<({NostrEvent event, PushWakeCategory category})> Function()
-_selectMessages(
-  List<NostrEvent> events,
-  List<BuzzPushSubscription> subscriptions,
-  String mine,
-) => () {
-  final selected = <({NostrEvent event, PushWakeCategory category})>[];
-  for (final event in events) {
-    if (event.pubkey.toLowerCase() == mine) continue;
-    final matching = [
-      for (final subscription in subscriptions)
-        if (pushSubscriptionMatches(subscription, event)) subscription,
-    ];
-    // Verify last, so events this wake discards cost no signature check.
-    if (matching.isEmpty ||
-        event.channelId == null ||
-        !_hasValidIdAndSignature(event)) {
-      continue;
-    }
-    selected.add((
-      event: event,
-      category: matching.any((s) => s.filter.hTags != null)
-          ? PushWakeCategory.directMessage
-          : PushWakeCategory.mention,
-    ));
-  }
-  // Claim oldest first. Each claim can advance the store's watermark, and a
-  // claim below the watermark's reorder window is rejected, so claiming a
-  // newer message first would reject older unshown ones fetched in the same
-  // wake.
-  selected.sort(
-    (a, b) => a.event.createdAt != b.event.createdAt
-        ? a.event.createdAt.compareTo(b.event.createdAt)
-        : a.event.id.compareTo(b.event.id),
-  );
-  return selected;
-};
 
 bool _hasValidIdAndSignature(NostrEvent event) {
   try {

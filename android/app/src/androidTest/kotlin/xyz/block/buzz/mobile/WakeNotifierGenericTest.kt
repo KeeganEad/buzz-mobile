@@ -69,7 +69,7 @@ class WakeNotifierGenericTest {
         notifier.cancelGeneric()
         awaitGeneric(Generic.NONE)
         assertNull(pending.read())
-        assertFalse(notifier.handsOverIn(FIRST))
+        assertFalse(handsOverIn(FIRST))
 
         // A wake that could read neither of two communities leaves the card
         // waiting on both.
@@ -135,11 +135,12 @@ class WakeNotifierGenericTest {
         awaitGeneric(Generic.SHOWING)
         // The app took nothing over so far, so a wake is told of no visit.
         assertEquals(emptyMap(), notifier.seenWakeArguments())
-        // The app asks first whether it has anything to take over there.
-        assertTrue(notifier.handsOverIn(FIRST))
-        assertFalse(notifier.handsOverIn(THIRD))
+        // The app has something to take over there, and nothing in a
+        // community the card does not wait on.
+        assertTrue(handsOverIn(FIRST))
+        assertFalse(handsOverIn(THIRD))
         assertTrue(notifier.seenInForeground(FIRST))
-        assertFalse(notifier.handsOverIn(FIRST))
+        assertFalse(handsOverIn(FIRST))
         assertTrue(notifier.seenInForeground(THIRD))
         drain()
         assertEquals(Generic.SHOWING, generic())
@@ -163,7 +164,7 @@ class WakeNotifierGenericTest {
         // open and connected to any community.
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
-        assertTrue(notifier.handsOverIn(FIRST))
+        assertTrue(handsOverIn(FIRST))
         assertFalse(notifier.seenInForeground(FIRST))
         awaitGeneric(Generic.NONE)
         assertNull(pending.read())
@@ -195,8 +196,8 @@ class WakeNotifierGenericTest {
             NotificationCompat.getGroupAlertBehavior(postedAgain.notification),
         )
         assertEquals(PendingGeneric(4_600, setOf(SECOND)), pending.read())
-        assertFalse(notifier.handsOverIn(FIRST))
-        assertTrue(notifier.handsOverIn(SECOND))
+        assertFalse(handsOverIn(FIRST))
+        assertTrue(handsOverIn(SECOND))
 
         // The app connects to the second community as well while a wake is
         // running, and that wake can read neither again. The app has taken
@@ -328,7 +329,7 @@ class WakeNotifierGenericTest {
         assertEquals(Generic.LOST, generic())
         assertNull(pending.read())
         // It has no record, and the open app still takes it over.
-        assertTrue(notifier.handsOverIn(FIRST))
+        assertTrue(handsOverIn(FIRST))
 
         // A later wake's 2-second card re-posts it and keeps the mark.
         val kept = activeGeneric()!!
@@ -510,11 +511,11 @@ class WakeNotifierGenericTest {
 
         // The app is opened and connects to one community. It has nothing
         // to take over: no card is showing, and a wake withholds what was
-        // dismissed. A report made all the same, as by an app that asked
-        // before the dismissal, is for one community and not every one, so
+        // dismissed. Its report, which it makes on every connection, is
+        // for one community and not every one, so
         // the next wake is still told of the dismissal. So is the wake
         // after one that can't say which communities it missed.
-        assertFalse(notifier.handsOverIn(FIRST))
+        assertFalse(handsOverIn(FIRST))
         assertFalse(notifier.seenInForeground(FIRST))
         assertEquals(dismissedThrough(7_000), notifier.dismissedWakeArguments())
         assertTrue(notifier.cancelGeneric(null))
@@ -527,28 +528,28 @@ class WakeNotifierGenericTest {
         drain()
         assertEquals(Generic.NONE, generic())
         assertEquals(dismissedThrough(7_000, SECOND), notifier.dismissedWakeArguments())
-        assertFalse(notifier.handsOverIn(FIRST))
+        assertFalse(handsOverIn(FIRST))
 
         // A wake that reads the second community forgets it.
         assertFalse(notifier.cancelGeneric())
         assertNull(pending.read())
-        assertFalse(notifier.handsOverIn(SECOND))
+        assertFalse(handsOverIn(SECOND))
 
         // A dismissal that covers every community waits for a wake however
         // long that takes, and with notifications turned off none is
         // handled. The app has nothing to take over for it meanwhile, at
-        // once or long after, so it does not read the relay on each
+        // once or long after, so no time is saved on each
         // connection. The record is kept, and a wake is still told of the
         // dismissal.
         clock = 8_000
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
-        assertTrue(notifier.handsOverIn(FIRST))
+        assertTrue(handsOverIn(FIRST))
         dismissGeneric()
-        assertFalse(notifier.handsOverIn(FIRST))
+        assertFalse(handsOverIn(FIRST))
         val later = 8_000 + 90 * 24 * 60 * 60 * 1000L
         clock = later
-        assertFalse(notifier.handsOverIn(FIRST))
+        assertFalse(handsOverIn(FIRST))
         assertEquals(
             PendingGeneric(8_000, emptySet(), dismissedThroughMillis = 8_000, alertedAtMillis = 8_000),
             pending.read(),
@@ -567,9 +568,9 @@ class WakeNotifierGenericTest {
         )
         clearGeneric()
         awaitGeneric(Generic.NONE)
-        assertTrue(notifier.handsOverIn(FIRST))
+        assertTrue(handsOverIn(FIRST))
         assertFalse(notifier.seenInForeground(FIRST))
-        assertFalse(notifier.handsOverIn(FIRST))
+        assertFalse(handsOverIn(FIRST))
         assertEquals(
             PendingGeneric(8_000, emptySet(), dismissedThroughMillis = 8_000, alertedAtMillis = 8_000),
             pending.read(),
@@ -582,10 +583,10 @@ class WakeNotifierGenericTest {
         clock = later + 1_000
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
-        assertTrue(notifier.handsOverIn(FIRST))
+        assertTrue(handsOverIn(FIRST))
         assertFalse(notifier.seenInForeground(FIRST))
         awaitGeneric(Generic.NONE)
-        assertFalse(notifier.handsOverIn(FIRST))
+        assertFalse(handsOverIn(FIRST))
         assertEquals(dismissedThrough(8_000), notifier.dismissedWakeArguments())
 
         // One the user dismisses, long after it was posted, is not taken
@@ -596,9 +597,9 @@ class WakeNotifierGenericTest {
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
         clock = posted + 90 * 24 * 60 * 60 * 1000L
-        assertTrue(notifier.handsOverIn(FIRST))
+        assertTrue(handsOverIn(FIRST))
         dismissGeneric()
-        assertFalse(notifier.handsOverIn(FIRST))
+        assertFalse(handsOverIn(FIRST))
         assertEquals(dismissedThrough(posted), notifier.dismissedWakeArguments())
 
         // A wake that reads every community forgets it.
@@ -718,6 +719,13 @@ class WakeNotifierGenericTest {
             Thread.sleep(20)
         }
     }
+
+    /**
+     * Whether the app's report for [communityId] would take something over
+     * now, which is when its time is saved for later wakes.
+     */
+    private fun handsOverIn(communityId: String): Boolean =
+        pending.handsOverIn(communityId, showing = activeGeneric() != null)
 
     private fun activeGeneric(): StatusBarNotification? {
         val active = manager.activeNotifications.filter { it.tag == "generic" && it.id == 2 }
