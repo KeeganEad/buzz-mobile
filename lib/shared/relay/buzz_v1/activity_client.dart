@@ -107,10 +107,15 @@ Object? _decodeJson(Uint8List bytes, String? contentType) {
   }
 }
 
-/// Runs a response decode off the calling isolate. Tests run it in place,
-/// since fake time never delivers another isolate's result.
+/// Runs a response decode, or a saved list's encode or decode, off the
+/// calling isolate. Tests run it in place, since fake time never delivers
+/// another isolate's result.
 @visibleForTesting
 Future<T> Function<T>(T Function() decode) debugRunBuzzV1Decode = Isolate.run;
+
+/// Runs [work] off the calling isolate, as [debugRunBuzzV1Decode] does.
+Future<T> runBuzzV1OffIsolate<T>(T Function() work) =>
+    debugRunBuzzV1Decode(work);
 
 // A page is up to 1 MiB and 500 rows, read on start, reconnect and
 // foreground, so inflating, UTF-8 decoding, JSON parsing and row checks run

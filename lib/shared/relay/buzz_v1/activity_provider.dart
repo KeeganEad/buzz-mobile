@@ -4,10 +4,11 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../hosted/builderlab_account.dart' show AccountFailure;
 import '../../hosted/hosted_relay_auth.dart'
     show hostedHttpClientFactoryProvider;
-import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import '../app_lifecycle_provider.dart';
+import '../media_disk_cache.dart' show mediaCacheRootProvider;
 import '../nip11_document.dart';
 import '../relay_http_query_client.dart';
 import '../relay_provider.dart';
@@ -33,7 +34,8 @@ class BuzzV1ActivitySwitch {
 }
 
 /// Whether the relay at [origin] advertises `buzz_v1` version 2 in its
-/// NIP-11 document. Throws when the document can't be read.
+/// NIP-11 document. Throws when the document can't be read: a
+/// [Nip11StatusException] when the relay answered with another status.
 typedef BuzzV1Discovery = Future<bool> Function(Uri origin);
 
 /// Read as the relay session reads NIP-11 for its snapshot: through the
@@ -55,6 +57,21 @@ final buzzV1DiscoveryProvider = Provider<BuzzV1Discovery>(
     }
   },
 );
+
+/// Where the list for a [activityStorageKey] is saved: a file under the
+/// caches root, or nowhere when there is none (isolated tests).
+final buzzV1ActivityStorageProvider =
+    Provider<ActivityStorage Function(String key)>(
+      (ref) =>
+          (key) => FileActivityStorage(
+            ref
+                .read(mediaCacheRootProvider.future)
+                .then(
+                  (root) =>
+                      root == null ? null : activityStorageFile(root, key),
+                ),
+          ),
+    );
 
 /// Jitter for reconnect waits and read backoff.
 final buzzV1RandomProvider = Provider<math.Random>((ref) => math.Random());
@@ -101,8 +118,7 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
         );
         final store = ActivityStore(
           read: client.activity,
-          storage: PrefsActivityStorage(
-            ref.read(savedPrefsProvider),
+          storage: ref.read(buzzV1ActivityStorageProvider)(
             activityStorageKey(pubkey, config.baseUrl),
           ),
           random: random,
@@ -116,19 +132,33 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     _binding = binding;
     ref.onDispose(binding.dispose);
 
+    bool connectedNow() =>
+        ref.read(relaySessionProvider).status == SessionStatus.connected;
+    var connections = 0;
     // Foreground, not every `resumed`: Control Center, a system alert or the
     // app switcher pass through `inactive` without leaving the app.
     ref.listen(appForegroundProvider, (was, foreground) {
-      if (foreground && was == false) unawaited(binding.sync());
+      if (!foreground) return binding.backgrounded();
+      if (was != false) return;
+      binding.resuming();
+      // Resume is published before the session hears it, as the channel
+      // list finds. Let the session decide first: one that reconnects reads
+      // when it connects, so reading here too would read twice.
+      final before = connections;
+      scheduleMicrotask(() {
+        if (ref.mounted && connections == before && connectedNow()) {
+          binding.resumedConnected();
+        }
+      });
     });
-    var hadConnected =
-        ref.read(relaySessionProvider).status == SessionStatus.connected;
+    var hadConnected = connectedNow();
     ref.listen(
       relaySessionProvider.select(
         (session) => session.status == SessionStatus.connected,
       ),
       (was, connected) {
         if (!connected || was == true) return;
+        connections++;
         hadConnected ? binding.reconnected() : binding.connected();
         hadConnected = true;
       },
@@ -160,16 +190,24 @@ class _ActivityBinding {
   void Function()? _close;
   Future<ActivityStore?>? _opening;
 
-  /// The relay doesn't advertise `buzz_v1` version 2: nothing to read until
-  /// it reconnects or the provider rebuilds.
+  /// The relay doesn't advertise `buzz_v1` version 2, or refused its NIP-11
+  /// document for good: nothing to read until it reconnects or the provider
+  /// rebuilds.
   bool _absent = false;
+
+  /// The app came back to the foreground and hasn't read since: the next
+  /// connection, or the session found still connected, reads once.
+  bool _resuming = false;
   bool _closed = false;
   Timer? _jitter;
   Timer? _rediscover;
   int _discoveryFailures = 0;
 
-  /// Discovers once. A failed discovery runs again after about 5 s,
-  /// doubling to about 5 min, or sooner on the next trigger.
+  /// Discovers once. A discovery that failed in a way that may clear by
+  /// itself runs again after about 5 s, doubling to about 5 min, or sooner
+  /// on the next trigger. A NIP-11 status that won't (404, say) counts as
+  /// the relay not offering `buzz_v1`, and an account signed out or denied
+  /// waits for the next trigger.
   Future<ActivityStore?> _open() => _opening ??= () async {
     final bool advertised;
     try {
@@ -177,7 +215,18 @@ class _ActivityBinding {
     } on Object catch (error) {
       debugPrint('buzz_v1 discovery failed: $error');
       _opening = null;
-      _retryDiscovery();
+      switch (error) {
+        case Nip11StatusException(:final statusCode)
+            when statusCode != 408 && statusCode != 429 && statusCode < 500:
+          _rediscover?.cancel();
+          _discoveryFailures = 0;
+          _absent = true;
+        case AccountFailure() when error != AccountFailure.unavailable:
+          _rediscover?.cancel();
+          _discoveryFailures = 0;
+        default:
+          _retryDiscovery();
+      }
       return null;
     }
     _rediscover?.cancel();
@@ -224,25 +273,54 @@ class _ActivityBinding {
     );
   }
 
-  /// The first connection: discovery that failed offline runs now. Once the
-  /// store exists, it retries its own failed reads.
+  /// The first connection: discovery that failed offline runs now, as does
+  /// the read of a resume that waited for it. Once the store exists, it
+  /// retries its own failed reads.
   void connected() {
-    if (_store == null && _opening == null) unawaited(sync());
+    if (_resuming || (_store == null && _opening == null)) {
+      _resuming = false;
+      unawaited(sync());
+    }
   }
 
   /// Back after a drop. Every client reconnects at once after a relay
-  /// restart, so each waits a random 0-10 s first. A restart may also have
-  /// turned `buzz_v1` on, so a relay that lacked it is asked again.
+  /// restart, so each waits a random 0-10 s first; a resume reads at once,
+  /// since only this app came back. A restart may also have turned
+  /// `buzz_v1` on, so a relay that lacked it is asked again.
   void reconnected() {
     if (_absent) {
       _absent = false;
       _opening = null;
     }
     _jitter?.cancel();
+    if (_resuming) {
+      _resuming = false;
+      unawaited(sync());
+      return;
+    }
     _jitter = Timer(
       Duration(milliseconds: random.nextInt(10001)),
       () => unawaited(sync()),
     );
+  }
+
+  /// Back in the foreground: one read, by [resumedConnected] or the next
+  /// connection, whichever comes first.
+  void resuming() => _resuming = true;
+
+  /// The session was still connected after a resume: read now, unless a
+  /// connection already did.
+  void resumedConnected() {
+    if (!_resuming) return;
+    _resuming = false;
+    unawaited(sync());
+  }
+
+  /// In the background nothing reads: a reconnect wait still running is
+  /// dropped, and the next resume reads instead.
+  void backgrounded() {
+    _resuming = false;
+    _jitter?.cancel();
   }
 
   void dispose() {
