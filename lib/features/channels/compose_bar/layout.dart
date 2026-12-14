@@ -490,6 +490,20 @@ class _ComposeBarLayout extends HookWidget {
   }
 
   Widget _buildEditableField(BuildContext context) {
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      return NativeIosTextField(
+        controller: controller,
+        focusNode: focusNode,
+        style: textStyle,
+        hintText: resolvedHint,
+        hintColor: context.colors.onSurfaceVariant,
+        inputFormatters: [_ComposerChipEditingFormatter(controller)],
+        readOnly: readOnly,
+        horizontalInset: Grid.half,
+        verticalInset: controller.text.isEmpty ? 0 : Grid.half,
+        onTap: onTextTap,
+      );
+    }
     return TextField(
       textAlignVertical: TextAlignVertical.center,
       onTap: onTextTap,

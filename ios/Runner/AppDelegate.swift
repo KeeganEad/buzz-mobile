@@ -412,6 +412,11 @@ import os.log
       )
     }
 
+    engine.registrar(forPlugin: "BuzzNativeIosTextField")?.register(
+      NativeIosTextFieldFactory(messenger: messenger),
+      withId: "buzz/native_ios_text_field"
+    )
+
     if let stickyDateGlassRegistrar = engine.registrar(
       forPlugin: "BuzzStickyDateGlassHeader"
     ) {
