@@ -108,9 +108,23 @@ _Avoid_: Plugin, add-on, mini-app
 
 ### Share
 
-Bringing content such as a screenshot, screen recording, URL or text from another app into a Buzz conversation through the system share sheet. A share ends in that conversation's composer, where the person adds their own text and sends it.
+Bringing content such as a screenshot, screen recording, URL or text from another app into a Buzz conversation through the system share sheet. A share ends in that conversation's composer, where the person adds their own text and sends it. Copying a message from one Buzz conversation to another is a [Forward](#forward), not a share.
 
-_Avoid_: Forward, post
+_Avoid_: Post
+
+### Forward
+
+Copying a message from one conversation into another, from the message's long-press menu. A forward is one ordinary message in the destination, written by the person forwarding: their optional note, then a plain quoted copy of the original with its author and time. It also carries a hidden snapshot of the original, in a `buzz:forward` tag, so a client that knows forwards can show it as one and every other client shows the quote. The destination is any conversation the person can write in, a DM with picked people (one to eight), or a new Solo chat with the [Bestie](#bestie). Forwards are written the same way as on desktop, so each client reads the other's.
+
+A forward is a copy. Edits and deletes of the original don't reach it, and it keeps no link back that the destination's readers can follow. When the original is private to people who aren't in the destination, the sheet says the destination's readers will be able to read it.
+
+_Avoid_: Share, repost, resend
+
+### Send to sheet
+
+The sheet a [Forward](#forward) opens: a list of recent conversations with New Solo chat and the Bestie pinned first, a search that also finds people and agents, then a note step with the composer. It talks to the app only through a picker data source and a sender, so another host, such as a share extension, can reuse it.
+
+_Avoid_: Forward picker, share sheet
 
 ### Share target
 
