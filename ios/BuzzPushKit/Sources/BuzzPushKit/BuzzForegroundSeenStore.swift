@@ -93,11 +93,16 @@ public final class BuzzForegroundHandoff: @unchecked Sendable {
   private let store: BuzzForegroundSeenStore
   private let center: BuzzGenericRepairCenter
   private let configuredCommunityIDs: () -> [String]
+  /// Where the account snapshot is read, so that the caller's thread never is.
+  private let queue = DispatchQueue(label: "buzz.notification.foreground-handoff", qos: .utility)
 
   /// - Parameters:
   ///   - center: Notification Center, as the app reaches it.
   ///   - configuredCommunityIDs: The communities in the account snapshot. A generic
   ///     notification that never learned which relay failed waits on all of them.
+  ///     Reading them is a file read and a decode of the whole snapshot, so it is
+  ///     called off the caller's thread, and only while a marked generic notification
+  ///     is delivered.
   public init(
     store: BuzzForegroundSeenStore, center: BuzzGenericRepairCenter,
     configuredCommunityIDs: @escaping () -> [String]
@@ -107,17 +112,23 @@ public final class BuzzForegroundHandoff: @unchecked Sendable {
     self.configuredCommunityIDs = configuredCommunityIDs
   }
 
-  /// Call only while the app is on screen with `communityID`'s relay connected.
-  /// Completes, on Notification Center's queue, with the identifiers of the generic
-  /// notifications it asked to have removed.
+  /// Call only while the app is on screen with `communityID`'s relay connected. The
+  /// visit is recorded before this returns. Completes, on a queue of its own, with
+  /// the identifiers of the generic notifications it asked to have removed.
   public func communitySeen(_ communityID: String, completion: @escaping ([String]) -> Void) {
     store.record(communityID: communityID)
     let seen = store.load()
-    let configured = Set(configuredCommunityIDs())
-    center.deliveredNotifications { [center] delivered in
-      let takenOver = seen.takenOver(among: delivered, configured: configured)
-      if !takenOver.isEmpty { center.removeDelivered(identifiers: takenOver) }
-      completion(takenOver)
+    center.deliveredNotifications { [center, queue, configuredCommunityIDs] delivered in
+      queue.async {
+        // Usually no generic notification is showing, and then nothing is read.
+        let marked = delivered.filter {
+          BuzzGenericNotificationMarker.decodeIfPresent(from: $0.userInfo) != nil
+        }
+        guard !marked.isEmpty else { return completion([]) }
+        let takenOver = seen.takenOver(among: marked, configured: Set(configuredCommunityIDs()))
+        if !takenOver.isEmpty { center.removeDelivered(identifiers: takenOver) }
+        completion(takenOver)
+      }
     }
   }
 }

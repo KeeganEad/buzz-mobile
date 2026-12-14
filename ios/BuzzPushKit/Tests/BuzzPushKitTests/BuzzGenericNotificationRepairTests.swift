@@ -216,8 +216,17 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     let groupDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     addTeardownBlock { groupDefaults.removePersistentDomain(forName: suite) }
     var clock = Int(Date().timeIntervalSince1970)
+    // Every read of the account snapshot, and whether it was made on the main
+    // thread, where this test runs and where the app reports a visit from.
+    let snapshotReadsLock = NSLock()
+    var snapshotReads: [Bool] = []
     let environment = BuzzNotificationEnvironment(
-      loadSnapshotData: { snapshot },
+      loadSnapshotData: {
+        snapshotReadsLock.lock()
+        snapshotReads.append(Thread.isMainThread)
+        snapshotReadsLock.unlock()
+        return snapshot
+      },
       readPrivateKey: { keyReads[$0] ?? .key(Fixtures.privateKey) },
       assertionIssuer: nil,
       cacheRoot: root.appendingPathComponent("cache", isDirectory: true),
@@ -336,14 +345,27 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       return resolution.body
     }
     /// The person opens the app a little later, and it connects to a community's
-    /// relay.
-    func openApp(connectedTo communityID: String) {
+    /// relay. Returns how many times the hand-off read the account snapshot. None of
+    /// those reads is on the main thread, which the app reports the visit from.
+    func openApp(
+      connectedTo communityID: String, file: StaticString = #filePath, line: UInt = #line
+    ) -> Int {
       clock += 10
+      let readsBefore = snapshotReadsLock.withLock { snapshotReads.count }
       let handedOver = expectation(description: "generic notifications handed over")
       environment.makeForegroundHandoff(center: center).communitySeen(communityID) { _ in
         handedOver.fulfill()
       }
+      XCTAssertEqual(
+        groupDefaults.dictionary(forKey: BuzzForegroundSeenStore.defaultsKey)?[communityID]
+          as? Int, clock, "the visit is on record before the report returns", file: file,
+        line: line)
       wait(for: [handedOver], timeout: 10)
+      let reads = snapshotReadsLock.withLock { Array(snapshotReads[readsBefore...]) }
+      XCTAssertFalse(
+        reads.contains(true), "the account snapshot was read on the main thread", file: file,
+        line: line)
+      return reads.count
     }
 
     // A's relay can't be reached while two messages arrive there. Each push is left
@@ -601,11 +623,15 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertNil(push())
     let waitingOnA = center.generics
     XCTAssertEqual(waitingOnA.count, 1)
-    openApp(connectedTo: "community-b")
+    XCTAssertEqual(openApp(connectedTo: "community-b"), 1)
     XCTAssertEqual(center.generics, waitingOnA)
-    openApp(connectedTo: "community-a")
+    XCTAssertEqual(openApp(connectedTo: "community-a"), 1)
     XCTAssertEqual(center.generics, [])
     XCTAssertEqual(center.addAttempts, total)
+    // Messages are still showing and no generic notification is. That is the usual
+    // case when the app connects, and the account snapshot is not read for it.
+    XCTAssertFalse(center.messages.isEmpty)
+    XCTAssertEqual(openApp(connectedTo: "community-a"), 0)
 
     // The app is closed, and A's relay is still out of reach for the next message.
     // Once it is back, that message replaces its generic notification. The older
@@ -629,7 +655,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     let waitingOnBoth = center.generics
     XCTAssertEqual(
       waitingOnBoth.first.flatMap(center.marker)?.waitingOn, ["community-a", "community-b"])
-    openApp(connectedTo: "community-a")
+    XCTAssertEqual(openApp(connectedTo: "community-a"), 1)
     XCTAssertEqual(center.generics, waitingOnBoth)
     relays.setUnreachable(["a.example"])
     _ = try send("From B", to: "b.example")
