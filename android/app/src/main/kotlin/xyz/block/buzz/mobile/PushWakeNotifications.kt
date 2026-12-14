@@ -362,9 +362,11 @@ internal class WakeNotifier(
      *
      * [failedCommunityIds] are the communities the wake could not read, which
      * the notification waits on from now, or null when the wake can't say
-     * which it missed. One posted while none is showing is a new
-     * notification, with a new record, which keeps only what the user
-     * dismissed (see [PendingGeneric.afterNewPost]).
+     * which it missed. A record that names communities then also stands
+     * for some it can't name, until a wake names what it could not read
+     * (see [PendingGeneric.unnamed]). One posted while none is showing is
+     * a new notification, with a new record, which keeps only what the
+     * user dismissed (see [PendingGeneric.afterNewPost]).
      *
      * Its delete intent tells [GenericDismissedReceiver] when the user
      * dismisses it.
@@ -530,8 +532,9 @@ internal class WakeNotifier(
      *
      * When the app had something to take over there
      * ([PendingGeneric.handsOverIn]: the record waits on that community or
-     * can't say which it waits on, or a generic notification is showing
-     * with no record, kept for a lost message), the time of this call is
+     * can't name every community it stands for, or a generic notification
+     * is showing with no record, kept for a lost message), the time of
+     * this call is
      * saved for the community first, and every later wake is told it
      * ([seenWakeArguments]), so no wake notifies for a message the app was
      * showing. Otherwise nothing is saved.

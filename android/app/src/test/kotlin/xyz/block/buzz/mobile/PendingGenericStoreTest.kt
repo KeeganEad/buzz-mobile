@@ -15,9 +15,11 @@ import kotlin.test.assertTrue
  * dismiss leaves no dismissal saved, a record saved before the covered
  * communities were is read as covering what it waits on, the time it
  * first alerted is saved only for a post that alerted, and one saved before
- * that time was is read as having alerted at its first post, the open app
- * is told what it has to take over, and no change waits for the file to be
- * written. Beside the record, the time the app took the notification over
+ * that time was is read as having alerted at its first post, a record
+ * that stands for communities it can't name is read as one until a wake
+ * names them or the app takes that part over, and its dismissal covers
+ * every community, the open app is told what it has to take over, and no
+ * change waits for the file to be written. Beside the record, the time the app took the notification over
  * in a community is saved only when it had something to take over there,
  * outlives the record, is told to every later wake, is bounded, and goes
  * with the age restriction's purge.
@@ -127,6 +129,73 @@ class PendingGenericStoreTest {
         assertEquals(next, savedRecord())
         store.clear()
         assertEquals(emptySet(), savedRecordKeys())
+        clock = 1_000
+
+        // A notification waits on one community. A later wake can't say
+        // which communities it missed and leaves it standing, so it also
+        // stands for some it can't name, as a second store reads. The app
+        // then has something to take over in any community.
+        val one = PendingGeneric(1_000, setOf("a"))
+        assertEquals(one, store.recordFailure(setOf("a"), newNotification = true))
+        assertFalse(store.handsOverIn("c", showing = true))
+        val more = one.copy(unnamed = true)
+        assertEquals(more, store.recordFailure(null))
+        assertEquals(more, savedRecord())
+        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY, ALERTED_AT_KEY, UNNAMED_KEY), savedRecordKeys())
+        assertTrue(store.handsOverIn("c", showing = false))
+
+        // The app is open in a community the record does not name. That
+        // takes over what it could not name, and saves the time for later
+        // wakes. The record goes on waiting on the one it names, with
+        // nothing more saved, and a second report there takes nothing over.
+        clock = 1_300
+        assertEquals(one, store.recordSeenInForeground("c", showing = true))
+        assertEquals(one, savedRecord())
+        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY, ALERTED_AT_KEY), savedRecordKeys())
+        assertEquals(1_300L, store.readSeenThrough().millisByCommunity["c"])
+        assertFalse(store.handsOverIn("c", showing = true))
+        clock = 1_400
+        assertEquals(one, store.recordSeenInForeground("c", showing = true))
+        assertEquals(1_300L, store.readSeenThrough().millisByCommunity["c"])
+
+        // A wake that names what it could not read ends it too.
+        assertEquals(more, store.recordFailure(null))
+        assertEquals(one, store.recordWake(setOf("a", "b")))
+        assertEquals(one, savedRecord())
+        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY, ALERTED_AT_KEY), savedRecordKeys())
+
+        // The user dismisses it while it stands for communities it can't
+        // name. The dismissal covers every community, as a second store
+        // reads and a wake is told, and lasts until a wake has read them
+        // all. Nothing of it stays saved after that.
+        assertEquals(more, store.recordFailure(null))
+        store.markDismissed(1_000)
+        val everywhere = PendingGeneric(1_000, emptySet(), dismissedThroughMillis = 1_000)
+        assertEquals(everywhere, savedRecord())
+        assertFalse(UNNAMED_KEY in savedRecordKeys())
+        assertEquals(
+            mapOf("dismissedThroughMillis" to 1_000L, "dismissedCommunityIds" to emptyList<String>()),
+            savedRecord()?.wakeArguments(),
+        )
+        assertEquals(everywhere, store.recordSeenInForeground("a", showing = false))
+        assertNull(store.recordWake(emptySet()))
+        assertEquals(emptySet(), savedRecordKeys())
+
+        // The flag goes with a record that is forgotten. One saved for a
+        // record that names no community, which the store does not write,
+        // is not read.
+        store.recordFailure(setOf("a"), newNotification = true)
+        assertEquals(more.copy(firstPostedAtMillis = 1_400), store.recordFailure(null))
+        store.clear()
+        assertEquals(emptySet(), savedRecordKeys())
+        val unwritten = InMemoryPreferences()
+        unwritten.edit()
+            .putLong(FIRST_POSTED_AT_KEY, 1_000)
+            .putStringSet(FAILED_KEY, mutableSetOf())
+            .putLong(ALERTED_AT_KEY, Long.MIN_VALUE)
+            .putBoolean(UNNAMED_KEY, true)
+            .commit()
+        assertEquals(PendingGeneric(1_000, emptySet()), PendingGenericStore(unwritten).read())
         clock = 1_000
 
         // A dismissed notification, and then one posted by a wake that read
@@ -301,6 +370,10 @@ class PendingGenericStoreTest {
         const val FIRST_POSTED_AT_KEY = "pending_generic.first_posted_at"
         const val FAILED_KEY = "pending_generic.failed_community_ids"
         const val ALERTED_AT_KEY = "pending_generic.alerted_at"
+
+        // The key saved beside them while the record stands for
+        // communities it can't name.
+        const val UNNAMED_KEY = "pending_generic.unnamed"
 
         // The key the times the app took over are saved under.
         const val SEEN_THROUGH_KEY = "seen_through.millis_by_community"
