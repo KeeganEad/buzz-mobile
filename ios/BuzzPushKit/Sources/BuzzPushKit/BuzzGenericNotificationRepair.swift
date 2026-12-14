@@ -481,7 +481,8 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
       confirmRemovals()
       return
     }
-    // Sender and conversation are looked up together, then the adds go one at a time.
+    // Sender and conversation are looked up together. Then the delivered list is read
+    // again, and the adds go one at a time.
     var resolutions = [BuzzPushResolution?](repeating: nil, count: additions.count)
     var pending = additions.count
     for (index, addition) in additions.enumerated() {
@@ -490,7 +491,7 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
           resolutions[index] = resolution
           pending -= 1
           guard pending == 0 else { return }
-          post(
+          postStillDelivered(
             additions.enumerated().map {
               (
                 replacement: $1, candidate: candidates[$1.candidate],
@@ -506,6 +507,28 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
     replacement: BuzzGenericRepairPlan.Replacement, candidate: BuzzPushCandidate,
     resolution: BuzzPushResolution?
   )
+
+  /// Adds the `additions` whose generic notification is still in Notification Center.
+  ///
+  /// The pass listed the delivered notifications when it began. Since then the
+  /// person may have dismissed a generic notification, or the app may have taken it
+  /// over, and a message added for it would bring it back. So the list is read once
+  /// more here, when everything else is ready and just before the first add. It is
+  /// one read for the whole pass, not one per add, since each is a round trip the
+  /// push is held for. A read that is never answered adds nothing: the budget ends
+  /// the pass.
+  ///
+  /// A message that is not added stays paired with its generic notification, so no
+  /// push shows it either.
+  private func postStillDelivered(_ additions: [Addition]) {
+    guard let center, isActive else { return }
+    center.deliveredNotifications { [self] delivered in
+      queue.async { [self] in
+        let showing = Set(delivered.map(\.identifier))
+        post(additions.filter { showing.contains($0.replacement.placeholderIdentifier) })
+      }
+    }
+  }
 
   /// Adds `additions` from `index` on, in order. Each generic notification is removed
   /// only once its replacement is in Notification Center; if the message can no

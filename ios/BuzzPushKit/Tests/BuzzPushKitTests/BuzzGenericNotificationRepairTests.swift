@@ -697,7 +697,30 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Held back")
     XCTAssertEqual(center.generics, [])
 
-    // A generic notification the person dismissed is not brought back as a message.
+    // Two generic notifications wait on A. The person swipes the older one away
+    // while the next push's pass is running, after the pass listed them. The pass
+    // adds nothing for it. The other one still gets its own message, not the one
+    // the dismissed notification stood for.
+    relays.setUnreachable(["a.example"])
+    _ = try send("Swiped during the pass")
+    XCTAssertNil(push())
+    _ = try send("Kept during the pass")
+    XCTAssertNil(push())
+    let duringThePass = center.generics
+    XCTAssertEqual(duringThePass.count, 2)
+    relays.setUnreachable([])
+    let beforeTheSwipe = center.addAttempts
+    whenOwnContentIsReady = { center.dismiss(duringThePass[0]) }
+    _ = try send("While swiping")
+    XCTAssertEqual(push(), "While swiping")
+    XCTAssertNil(whenOwnContentIsReady)
+    XCTAssertEqual(center.addAttempts, beforeTheSwipe + 1, "no add for the one that was swiped")
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Kept during the pass")
+    XCTAssertFalse(center.messages.contains("Swiped during the pass"))
+    XCTAssertEqual(center.generics, [])
+
+    // A generic notification the person dismissed between passes is not brought back
+    // as a message either.
     relays.setUnreachable(["a.example"])
     _ = try send("Dismissed")
     XCTAssertNil(push())
