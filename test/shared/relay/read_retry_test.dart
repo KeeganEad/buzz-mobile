@@ -146,6 +146,8 @@ void main() {
       // The read has already waited out its own deadline.
       (TimeoutException('Relay request timed out'), false),
       (RelayTimeoutException(RelayCall.query, 'Relay query timed out'), false),
+      // Its owner aborted it: the answer is no longer wanted.
+      (http.RequestAbortedException(), false),
       // The session's rate-limit gate owns this pause.
       (RelayException(429, 'rate-limited: retry in 5s'), false),
       (RelayException(400, ''), false),

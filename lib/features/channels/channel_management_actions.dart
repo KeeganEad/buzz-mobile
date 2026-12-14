@@ -686,13 +686,22 @@ class ChannelActions {
   /// User search by profile name ([RelaySessionNotifier.searchProfiles]).
   /// Text that is a public key ([typedPublicKey]) names one person: their
   /// profile is read in place of the search, in one request.
-  Future<List<DirectoryUser>> searchUsers(String query, {int limit = 8}) async {
+  ///
+  /// A caller whose search can be superseded passes [abort] and completes it
+  /// when the answer is no longer wanted: a name search still in flight then
+  /// stops downloading and fails with `RequestAbortedException`. A public
+  /// key's read answers at most one event and runs to its end.
+  Future<List<DirectoryUser>> searchUsers(
+    String query, {
+    int limit = 8,
+    Future<void>? abort,
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
 
     final key = typedPublicKey(trimmed);
     final events = key == null
-        ? await _session.searchProfiles(trimmed, limit: limit)
+        ? await _session.searchProfiles(trimmed, limit: limit, abort: abort)
         : [
             for (final event in await _session.queryRelay([
               NostrFilters.profile(key),

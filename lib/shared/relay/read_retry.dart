@@ -28,8 +28,11 @@ const readRetryWindow = Duration(seconds: 10);
 /// A timeout is not retried, since the read has already waited out its own
 /// deadline. Nor is 429, whose pause the session's rate-limit gate owns, any
 /// other refusal (400, 401, 403, 413, 422), an insecure connection, or a
-/// retired session's [StateError].
+/// retired session's [StateError]. A read its owner aborted is not wanted
+/// again, as on desktop.
 bool isRetryableRead(Object error) {
+  // A ClientException, like the connection errors below.
+  if (error is http.RequestAbortedException) return false;
   if (error is RelayException) {
     return error.statusCode == 408 || error.statusCode >= 500;
   }

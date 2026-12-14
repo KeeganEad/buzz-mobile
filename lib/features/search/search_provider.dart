@@ -210,6 +210,10 @@ class SearchNotifier extends Notifier<SearchState> {
   Timer? _retryTimer;
   Completer<bool>? _retryWait;
 
+  // Completed when the people search now running, with its retries, is no
+  // longer wanted, so a read of it still in flight stops downloading.
+  Completer<void>? _peopleRead;
+
   // Bumped by every new query, clear and rebuild. A lookup writes its result
   // only while its generation is current, so a late reply to an earlier query,
   // even one with the same text, cannot settle the current spinner.
@@ -260,17 +264,22 @@ class SearchNotifier extends Notifier<SearchState> {
         retryChannels();
       }
     });
+    // Runs before each rebuild too, so a community or identity switch also
+    // aborts the read still in flight.
     ref.onDispose(() {
       _debounce?.cancel();
       _endRetryWait(retry: false);
+      _abortPeopleRead();
     });
     return const SearchState.initial();
   }
 
   void search(String query) {
     _debounce?.cancel();
-    // The text a retry was waiting to ask for again is no longer wanted.
+    // The text a retry was waiting to ask for again is no longer wanted, nor
+    // is the answer to a read of it still in flight.
     _endRetryWait(retry: false);
+    _abortPeopleRead();
 
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
@@ -476,6 +485,10 @@ class SearchNotifier extends Notifier<SearchState> {
   /// only while the page lists People. The spinner stays until the last of
   /// them ends, so "No results" never shows before rows that are on the way.
   ///
+  /// A keystroke, clearing the field, a community or identity switch and
+  /// dispose abort a read still in flight ([_abortPeopleRead]), and an
+  /// aborted read is not sent again.
+  ///
   /// The profile caches are read here, once per settled query, and never
   /// watched: people rows are a snapshot per query, as channel rows are, so a
   /// profile arriving later costs nothing and joins on the next keystroke.
@@ -484,13 +497,18 @@ class SearchNotifier extends Notifier<SearchState> {
     // large cache never delays the request.
     final cachedLookup = _cachedPeople(query);
     final retries = ReadRetries();
+    final superseded = _peopleRead = Completer<void>();
     while (true) {
       List<DirectoryUser>? relay;
       Duration? wait;
       try {
         relay = await ref
             .read(channelActionsProvider)
-            .searchUsers(query, limit: _peopleSearchLimit);
+            .searchUsers(
+              query,
+              limit: _peopleSearchLimit,
+              abort: superseded.future,
+            );
       } catch (error) {
         // User search failure is non-critical: the people listed while it ran
         // stay, and the cached matches still show.
@@ -545,6 +563,13 @@ class SearchNotifier extends Notifier<SearchState> {
   void setPeopleShown(bool shown) {
     _peopleShown = shown;
     if (!shown) _endRetryWait(retry: false);
+  }
+
+  /// Stops the people read in flight, if any: its answer is no longer wanted.
+  /// The search that sent it ends at its next generation check.
+  void _abortPeopleRead() {
+    _peopleRead?.complete();
+    _peopleRead = null;
   }
 
   /// Waits [wait] before a retry. Completes with true when the read is to be
@@ -675,6 +700,7 @@ class SearchNotifier extends Notifier<SearchState> {
   void clear() {
     _debounce?.cancel();
     _endRetryWait(retry: false);
+    _abortPeopleRead();
     _generation++;
     _messagesPending = false;
     _usersPending = false;

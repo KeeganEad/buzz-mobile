@@ -34,7 +34,8 @@ import '../../helpers/widget_helpers.dart';
 // the typed text without a leading "@"; a "#" asks for no people, and a
 // pasted public key reads that one person. A read the relay or the
 // connection drops is sent again quietly, up to three times, while the page
-// lists People. The page, the search notifier, the channel actions, the
+// lists People. A read still in flight when its answer stops being wanted is
+// aborted, and not sent again. The page, the search notifier, the channel actions, the
 // channel list and the profile cache are real; only the relay session and
 // stored state are faked.
 
@@ -376,11 +377,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 501));
     expect(session.searches, ['quill', 'quill']);
     session.failures.remove('quill');
-    await tester.pump(const Duration(milliseconds: 999));
+    // The second wait starts when the first retry fails, which was half a
+    // second to a second in: the third read comes 1.5 to 3 seconds in.
+    await tester.pump(const Duration(milliseconds: 499));
     expect(session.searches, ['quill', 'quill']);
     expect(spinner, findsOneWidget);
     expect(noResults, findsNothing);
-    await tester.pump(const Duration(milliseconds: 1001));
+    await tester.pump(const Duration(milliseconds: 1501));
     await tester.pumpAndSettle();
     expect(session.searches, ['quill', 'quill', 'quill']);
     expect(_inRow(_pat, 'Pat Quill'), findsOneWidget);
@@ -472,6 +475,32 @@ void main() {
     expectListed(const [], gone: [_sam, _verifiedSam]);
     expect(find.text("No results for 'riv sam'"), findsOneWidget);
 
+    // Typing on aborts the read still in flight: nobody wants the relay's
+    // answer to "sa" any more, so it stops downloading. An aborted read is
+    // not sent again, and the new text is read once. No read before this one
+    // was aborted: each had answered before the next keystroke.
+    session.searches.clear();
+    session.holds['sa'] = Completer<void>();
+    session.holds['sal'] = Completer<void>();
+    await type('sa');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches, ['sa']);
+    expect(session.aborted, isEmpty);
+    await type('sam');
+    expect(session.aborted, ['sa']);
+    await settle();
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['sa', 'sam']);
+    expectListed([_sams[_exactSam], _sam, _sams[_teammate]]);
+    // Clearing the field aborts the read in flight too.
+    await type('sal');
+    await tester.pump(const Duration(milliseconds: 300));
+    await type('');
+    expect(session.aborted, ['sa', 'sal']);
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['sa', 'sam', 'sal']);
+    expect(spinner, findsNothing);
+
     // A leading "@" asks for a person: people are searched without it, and
     // the rows the text matches stay from the keystroke. Messages are still
     // searched by the typed text.
@@ -528,8 +557,13 @@ void main() {
     expectListed([_sam, _sams[_teammate], _sams[_newTeammate]]);
     final community =
         container.read(relayConfigProvider.notifier) as _Community;
+    // The switch aborts the last community's read still in flight.
+    session.holds['sam q'] = Completer<void>();
+    await type('sam q');
+    await tester.pump(const Duration(milliseconds: 300));
     community.switchTo('https://other.test');
     await tester.pump();
+    expect(session.aborted.last, 'sam q');
     await type('sam p');
     expectListed(const [], gone: [..._sams, _sam, _verifiedSam]);
     // Back in the first community, the profile cache starts again.
@@ -659,10 +693,16 @@ class _PeopleSession extends RecipientDirectorySession {
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    Future<void>? abort,
   }) {
     requests++;
     limits.add(limit);
-    return super.searchProfiles(query, limit: limit, timeout: timeout);
+    return super.searchProfiles(
+      query,
+      limit: limit,
+      timeout: timeout,
+      abort: abort,
+    );
   }
 
   @override

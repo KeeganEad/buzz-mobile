@@ -44,6 +44,7 @@ class _VerifiedOnlySession extends RecipientDirectorySession {
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    Future<void>? abort,
   }) async => heads;
 }
 

@@ -753,7 +753,11 @@ class _HeldUserSearch implements ChannelActions {
 
   /// Answers with at most [limit] people, as the relay does.
   @override
-  Future<List<DirectoryUser>> searchUsers(String query, {int limit = 8}) {
+  Future<List<DirectoryUser>> searchUsers(
+    String query, {
+    int limit = 8,
+    Future<void>? abort,
+  }) {
     final search = Completer<List<DirectoryUser>>();
     searches.add(search);
     return search.future.then((users) => users.take(limit).toList());
