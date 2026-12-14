@@ -118,7 +118,7 @@ void main() {
     expect(runs, 2);
   });
 
-  test('a list longer than the bound keeps its most recent rows', () async {
+  test('a list longer than the bound loads its most recent rows', () async {
     final storage = open(maxRows: 2)
       ..save(
         SavedActivity(
@@ -131,10 +131,47 @@ void main() {
         ),
       );
     await settle(storage);
-    final loaded = await open().load();
+    final loaded = await open(maxRows: 2).load();
     expect(loaded!.rows.map((row) => row.id), ['newest', 'newer']);
-    // The load dropped the row past the bound from the database too.
-    expect(savedRows(), 2);
+  });
+
+  test('a load only reads: rows past the bound stay for a write to trim, '
+      'and a file it may not write still loads', () async {
+    final storage = open()
+      ..save(
+        SavedActivity(
+          rows: [for (var i = 1; i <= 5; i++) _row('r$i', at: i)],
+          marker: '1.0',
+        ),
+      );
+    await settle(storage);
+    await Process.run('chmod', ['444', file().path]);
+    addTearDown(() => Process.run('chmod', ['644', file().path]));
+    final loaded = (await open(maxRows: 3).load())!;
+    expect(loaded.rows.map((row) => row.id), ['r5', 'r4', 'r3']);
+    expect(savedRows(), 5);
+  });
+
+  test('rows past the bound a load left out go at the next write, so a '
+      'removal the list reads never lets one back in', () async {
+    final storage = open()
+      ..save(
+        SavedActivity(
+          rows: [for (var i = 1; i <= 5; i++) _row('r$i', at: i)],
+          marker: '1.0',
+        ),
+      );
+    await settle(storage);
+    final bounded = open(maxRows: 3);
+    final loaded = (await bounded.load())!;
+    expect(loaded.rows.map((row) => row.id), ['r5', 'r4', 'r3']);
+    // The relay removes two of the rows the list holds.
+    bounded.save(
+      SavedActivity(rows: [_row('r3', at: 3)], marker: '2.0'),
+      changes: const ActivityChanges(removed: ['channel:r5', 'channel:r4']),
+    );
+    await bounded.idle;
+    expect((await open().load())!.rows.map((row) => row.id), ['r3']);
   });
 
   test('rows tied at the bound: the load keeps the same rows it leaves in '
@@ -161,11 +198,13 @@ void main() {
       'fewer: the database keeps what the list holds', () async {
     final rows = [_row('a', at: 1), _row('b', at: 2), _row('c', at: 3)];
     final storage = open(maxRows: 3)
-      ..save(SavedActivity(rows: rows, marker: '1.0'))
-      ..save(
-        SavedActivity(rows: [...rows, _row('d', at: 4)], marker: '2.0'),
-        changes: ActivityChanges(upserts: [_row('d', at: 4)]),
-      );
+      ..save(SavedActivity(rows: rows, marker: '1.0'));
+    // Loaded, as at a start: only the first write after it trims.
+    await storage.load();
+    storage.save(
+      SavedActivity(rows: [...rows, _row('d', at: 4)], marker: '2.0'),
+      changes: ActivityChanges(upserts: [_row('d', at: 4)]),
+    );
     await written('2.0');
     storage.save(
       SavedActivity(rows: rows, marker: '3.0'),
@@ -179,23 +218,65 @@ void main() {
     expect(maxActivitySavedRows, activityFillPages * activityPageLimit);
   });
 
-  test('a list too large for the file leaves no file, older copy '
-      'included', () async {
-    final small = open()
-      ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
-    await settle(small);
-    expect(file().existsSync(), isTrue);
-
+  test('a write the file refuses as full keeps the list it last committed, '
+      'and saving stops until a clear', () async {
     final storage = open(maxPages: 8)
-      ..save(
+      ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
+    await settle(storage);
+    final big = [for (var i = 0; i < 500; i++) _row('c$i', at: i + 2)];
+    storage.save(
+      SavedActivity(rows: [_row('a', at: 1), ...big], marker: '2.0'),
+      changes: ActivityChanges(upserts: big),
+    );
+    await storage.idle;
+    final kept = (await open().load())!;
+    expect(kept.marker, '1.0');
+    expect(kept.rows.single.id, 'a');
+
+    // Small enough to fit, but the list behind it wasn't saved: skipped,
+    // with nothing sent to the other isolate.
+    final runner = debugRunBuzzV1Decode;
+    addTearDown(() => debugRunBuzzV1Decode = runner);
+    var runs = 0;
+    debugRunBuzzV1Decode = <T>(T Function() work) async {
+      runs++;
+      return work();
+    };
+    storage.save(
+      SavedActivity(
+        rows: [_row('a', at: 1), ...big, _row('b', at: 9)],
+        marker: '3.0',
+      ),
+      changes: ActivityChanges(upserts: [_row('b', at: 9)]),
+    );
+    await storage.idle;
+    expect(runs, 0);
+    expect((await open().load())!.marker, '1.0');
+
+    storage
+      ..clear()
+      ..save(SavedActivity(rows: [_row('b', at: 9)], marker: '4.0'));
+    expect((await storage.load())!.marker, '4.0');
+  });
+
+  test(
+    'a whole write the file refuses keeps the list it last committed',
+    () async {
+      final storage = open(maxPages: 8)
+        ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
+      await settle(storage);
+      storage.save(
         SavedActivity(
           rows: [for (var i = 0; i < 500; i++) _row('c$i', at: i)],
           marker: '2.0',
         ),
       );
-    await settle(storage);
-    expect(file().existsSync(), isFalse);
-  });
+      await storage.idle;
+      final kept = (await open().load())!;
+      expect(kept.marker, '1.0');
+      expect(kept.rows.single.id, 'a');
+    },
+  );
 
   test('an unreadable database, or a row this client never wrote, means no '
       'saved list and is removed', () async {
@@ -455,8 +536,8 @@ void main() {
     expect(loaded.rows.map((row) => row.id), unorderedEquals(['a', 'b']));
   });
 
-  test('a list grown to twice the bound in one run is trimmed as it saves, '
-      'so it stays inside the page bound', () async {
+  test('a list grown past the bound and a quarter in one run is trimmed '
+      'back to the bound as it saves', () async {
     final storage = open(maxRows: 2)
       ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
     await settle(storage);
@@ -467,6 +548,133 @@ void main() {
     );
     await storage.idle;
     expect(savedRows(), 2);
+  });
+
+  test('a list grown far past the bound stays inside the page bound and in '
+      'step, so later saves still write only their changes', () async {
+    ActivityRow wide(int i) => parseActivityRow({
+      ...threadRow(
+        i.toRadixString(16).padLeft(64, '0'),
+        'channel-${i % 500}',
+        at: i,
+        unread: i.isEven,
+      ),
+      'preview': {
+        'id': (i + 1).toRadixString(16).padLeft(64, '0'),
+        'pubkey': 'a' * 64,
+        'created_at': i,
+      },
+    })!;
+    int pages() {
+      final db = sqlite3.open(file().path);
+      try {
+        return db.select('PRAGMA page_count').single.values.single! as int;
+      } finally {
+        db.close();
+      }
+    }
+
+    final storage = open()
+      ..save(
+        SavedActivity(
+          rows: [for (var i = 1; i <= maxActivitySavedRows; i++) wide(i)],
+          marker: '1.0',
+        ),
+      );
+    await settle(storage);
+    // 7,000 more rows in one run, as changes: a whole write would read the
+    // rows and throw.
+    for (var run = 0; run < 7; run++) {
+      storage.save(
+        SavedActivity.keyed(_UnreadableRows(), marker: '2.$run'),
+        changes: ActivityChanges(
+          upserts: [
+            for (var i = 1; i <= 1000; i++)
+              wide(maxActivitySavedRows + run * 1000 + i),
+          ],
+        ),
+      );
+    }
+    await storage.idle;
+    final grown = (await open().load())!;
+    expect(grown.marker, '2.6');
+    expect(grown.rows, hasLength(maxActivitySavedRows));
+    expect(grown.rows.every((row) => row.at > 7000), isTrue);
+    expect(pages(), lessThanOrEqualTo(maxActivitySavedPages));
+
+    // A whole save of all 17,000, as a fill of a list held that long.
+    storage.save(
+      SavedActivity(
+        rows: [for (var i = 1; i <= 17000; i++) wide(i)],
+        marker: '3.0',
+      ),
+    );
+    final filled = (await storage.load())!;
+    expect(filled.marker, '3.0');
+    expect(filled.rows, hasLength(maxActivitySavedRows));
+    expect(pages(), lessThanOrEqualTo(maxActivitySavedPages));
+  });
+
+  test('a load builds its rows a slice at a time, letting the event loop '
+      'run between slices', () async {
+    final storage = SqliteActivityStorage(Future.value(file()), loadSlice: 2)
+      ..save(
+        SavedActivity(
+          rows: [for (var i = 1; i <= 6; i++) _row('r$i', at: i)],
+          marker: '1.0',
+        ),
+      );
+    await storage.idle;
+    var turns = 0;
+    final ticker = Timer.periodic(Duration.zero, (_) => turns++);
+    addTearDown(ticker.cancel);
+    final loaded = (await storage.load())!;
+    final during = turns;
+    expect(loaded.rows, hasLength(6));
+    expect(during, greaterThanOrEqualTo(2));
+  });
+
+  test('the newest-first order reads from an index, not a sort', () async {
+    final storage = open()
+      ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
+    await settle(storage);
+    final db = sqlite3.open(file().path);
+    addTearDown(db.close);
+    final plan = db
+        .select(
+          'EXPLAIN QUERY PLAN SELECT key FROM rows ORDER BY at DESC, key '
+          'LIMIT -1 OFFSET 1',
+        )
+        .map((row) => row['detail'] as String)
+        .join('; ');
+    expect(plan, isNot(contains('TEMP B-TREE')));
+  });
+
+  test('a store opened for the same list waits for a closed one\'s write, '
+      'so that write never lands under it', () async {
+    final runner = debugRunBuzzV1Decode;
+    addTearDown(() => debugRunBuzzV1Decode = runner);
+    final gate = Completer<void>();
+    var first = true;
+    debugRunBuzzV1Decode = <T>(T Function() work) async {
+      if (first) {
+        first = false;
+        await gate.future;
+      }
+      return work();
+    };
+    final closing = open()
+      ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
+    await pumpEventQueue();
+    closing.close();
+    final next = open();
+    final loading = next.load();
+    next.save(SavedActivity(rows: [_row('b', at: 2)], marker: '2.0'));
+    gate.complete();
+    // The closed store's write created the list and removed it again.
+    expect(await loading, isNull);
+    await next.idle;
+    expect((await open().load())!.marker, '2.0');
   });
 
   test('closed while a whole save it creates is written, the list is '
@@ -512,9 +720,32 @@ void main() {
       addTearDown(() => debugActivityBusyTimeout = const Duration(seconds: 5));
       // Another connection, on its own thread, holds the lock for 200 ms.
       final locked = ReceivePort();
-      await Isolate.spawn(_holdLock, (file().path, locked.sendPort));
+      await Isolate.spawn(_holdLock, (file().path, locked.sendPort, 200));
       await locked.first;
       expect((await open().load())!.rows.single.id, 'a');
+    },
+  );
+
+  test(
+    'sqlite\'s own busy wait never runs past the time left to wait',
+    () async {
+      final storage = open()
+        ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
+      await storage.idle;
+      debugActivityBusyTimeout = const Duration(seconds: 10);
+      debugActivityBusyLimit = const Duration(milliseconds: 300);
+      addTearDown(() {
+        debugActivityBusyTimeout = const Duration(seconds: 5);
+        debugActivityBusyLimit = const Duration(seconds: 5);
+      });
+      final locked = ReceivePort();
+      await Isolate.spawn(_holdLock, (file().path, locked.sendPort, 3000));
+      await locked.first;
+      final waited = Stopwatch()..start();
+      expect(await open().load(), isNull);
+      expect(waited.elapsed, lessThan(const Duration(seconds: 2)));
+      // The lock's holder lets go before the directory is removed.
+      await Future<void>.delayed(const Duration(seconds: 3));
     },
   );
 
@@ -567,11 +798,11 @@ void main() {
 
 /// Holds the database's write lock for 200 ms, telling [args]' port once
 /// it has it.
-void _holdLock((String, SendPort) args) {
-  final (path, ready) = args;
+void _holdLock((String, SendPort, int) args) {
+  final (path, ready, milliseconds) = args;
   final db = sqlite3.open(path)..execute('BEGIN EXCLUSIVE');
   ready.send(null);
-  sleep(const Duration(milliseconds: 200));
+  sleep(Duration(milliseconds: milliseconds));
   db
     ..execute('COMMIT')
     ..close();

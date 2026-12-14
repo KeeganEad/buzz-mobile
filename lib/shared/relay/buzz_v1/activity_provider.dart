@@ -36,14 +36,17 @@ class BuzzV1ActivitySwitch {
 /// Whether the relay at [origin] advertises `buzz_v1` version 2 in its
 /// NIP-11 document. Throws when the document can't be read: a
 /// [Nip11StatusException] when the relay answered with another status.
-typedef BuzzV1Discovery = Future<bool> Function(Uri origin);
+/// [canSend], checked as the request goes out, holds back one still waiting
+/// for its sign-in headers once it says no.
+typedef BuzzV1Discovery =
+    Future<bool> Function(Uri origin, {bool Function()? canSend});
 
 /// Read as the relay session reads NIP-11 for its snapshot: through the
 /// hosted relay client, which adds sign-in headers only for a relay that
 /// requires them.
 final buzzV1DiscoveryProvider = Provider<BuzzV1Discovery>(
-  (ref) => (origin) async {
-    final client = ref.read(hostedHttpClientFactoryProvider)();
+  (ref) => (origin, {canSend}) async {
+    final client = ref.read(hostedHttpClientFactoryProvider)(canSend: canSend);
     try {
       return buzzV1Advertised(
         await fetchNip11Document(
@@ -106,7 +109,11 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     late final _ActivityBinding binding;
     binding = _ActivityBinding(
       random: random,
-      discover: () => ref.read(buzzV1DiscoveryProvider)(origin),
+      // A discovery waiting on sign-in when the app leaves isn't sent.
+      discover: () => ref.read(buzzV1DiscoveryProvider)(
+        origin,
+        canSend: () => binding.sending,
+      ),
       connect: () {
         late final ActivityStore store;
         final client = BuzzV1Client(
@@ -208,6 +215,9 @@ class _ActivityBinding {
   /// In the background a connection reads nothing; the next resume does.
   bool _background = false;
   bool _closed = false;
+
+  /// Whether a request may go out now: in the foreground, not closed.
+  bool get sending => !_background && !_closed;
   Timer? _jitter;
   Timer? _rediscover;
   int _discoveryFailures = 0;

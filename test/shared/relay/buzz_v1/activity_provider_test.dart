@@ -40,6 +40,7 @@ void main() {
   /// When set, discovery answers only once it completes.
   Completer<void>? holdDiscovery;
   bool Function()? lastCanSend;
+  bool Function()? discoveryCanSend;
 
   setUp(() {
     saved = {};
@@ -67,8 +68,9 @@ void main() {
         appLifecycleProvider.overrideWith(() => lifecycle),
         relaySessionProvider.overrideWith(() => session),
         buzzV1RandomProvider.overrideWithValue(_TopRandom()),
-        buzzV1DiscoveryProvider.overrideWithValue((origin) async {
+        buzzV1DiscoveryProvider.overrideWithValue((origin, {canSend}) async {
           discovered.add(origin);
+          discoveryCanSend = canSend;
           if (holdDiscovery case final hold?) await hold.future;
           final answer = advertised;
           if (answer is bool) return answer;
@@ -233,14 +235,17 @@ void main() {
     });
   });
 
-  test('discovery reads NIP-11 through the hosted relay client', () async {
+  test('discovery reads NIP-11 through the hosted relay client, which checks '
+      'canSend as the request goes out', () async {
     final seen = <http.BaseRequest>[];
+    bool Function()? given;
     final container = ProviderContainer(
       overrides: [
         hostedHttpClientFactoryProvider.overrideWithValue(({
           HttpTraffic traffic = HttpTraffic.api,
           bool Function()? canSend,
         }) {
+          given = canSend;
           return MockClient((request) async {
             seen.add(request);
             return http.Response(
@@ -256,7 +261,12 @@ void main() {
     addTearDown(container.dispose);
 
     final discover = container.read(buzzV1DiscoveryProvider);
-    expect(await discover(Uri.parse('https://relay.example.org')), isTrue);
+    bool sending() => true;
+    expect(
+      await discover(Uri.parse('https://relay.example.org'), canSend: sending),
+      isTrue,
+    );
+    expect(given, same(sending));
     expect(seen.single.url, Uri.parse('https://relay.example.org/'));
     expect(seen.single.headers['Accept'], 'application/nostr+json');
   });
@@ -507,6 +517,21 @@ void main() {
       lifecycle.set(AppLifecycleState.resumed);
       async.flushMicrotasks();
       expect(discovered, hasLength(2));
+    });
+  });
+
+  test('a discovery still waiting to go out when the app backgrounds is held '
+      'back, and may go again on the resume', () {
+    fakeAsync((async) {
+      holdDiscovery = Completer();
+      start();
+      async.flushMicrotasks();
+      final canSend = discoveryCanSend!;
+      expect(canSend(), isTrue);
+      lifecycle.set(AppLifecycleState.paused);
+      expect(canSend(), isFalse);
+      lifecycle.set(AppLifecycleState.resumed);
+      expect(canSend(), isTrue);
     });
   });
 

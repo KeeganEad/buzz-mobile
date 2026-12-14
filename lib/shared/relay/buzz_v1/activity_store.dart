@@ -81,37 +81,26 @@ class _ActivityList {
         : null;
   }
 
-  bool _threadOf(ActivityRow row, String conversation) =>
-      row.kind == ActivityRowKind.thread && row.channelId == conversation;
-
-  /// A removed conversation takes its threads with it, whether or not its
-  /// own row is held. Adds each key it removes to [removed].
-  void _drop(String key, Set<String> removed) {
-    if (rows.remove(key) != null) removed.add(key);
-    final conversation = _conversationId(key);
-    if (conversation == null) return;
-    rows.removeWhere((key, row) {
-      final drop = _threadOf(row, conversation);
-      if (drop) removed.add(key);
-      return drop;
-    });
-  }
+  /// The conversations [keys] name.
+  static Set<String> _conversationsOf(Iterable<String> keys) => {
+    for (final key in keys) ?_conversationId(key),
+  };
 
   /// Removals first: a row the same page lists is the relay's current one.
   /// The exception is a thread in a conversation the page removes and
   /// doesn't list again: the relay's doc says a removed conversation takes
-  /// its threads with it. Returns the keys it removed.
+  /// its threads with it, whether or not its own row is held. Threads go in
+  /// one pass over the rows, however many conversations the page removes.
+  /// Returns the keys it removed.
   Set<String> apply(ActivityPage page, {bool keepMeta = false}) {
     final removed = <String>{};
     for (final key in page.removed) {
-      _drop(key, removed);
+      if (rows.remove(key) != null) removed.add(key);
     }
     for (final row in page.rows) {
       rows[row.key] = row;
     }
-    for (final key in page.removed) {
-      if (!rows.containsKey(key)) _drop(key, removed);
-    }
+    _dropThreads(page, removed);
     if (!keepMeta) {
       totals = page.totals ?? totals;
       marker = page.marker ?? marker;
@@ -119,13 +108,38 @@ class _ActivityList {
     return removed;
   }
 
-  /// Whether removing [key] would drop a held row: its own, or a thread of
-  /// the conversation it names.
-  bool _holds(String key) {
-    if (rows.containsKey(key)) return true;
-    final conversation = _conversationId(key);
-    return conversation != null &&
-        rows.values.any((row) => _threadOf(row, conversation));
+  /// Drops the threads of the conversations [page] removes, adding their
+  /// keys to [removed]: every one, for a conversation the page doesn't list
+  /// again, and those the page doesn't list, for one it does.
+  void _dropThreads(ActivityPage page, Set<String> removed) {
+    final touched = _conversationsOf(page.removed);
+    if (touched.isEmpty) return;
+    final gone = _conversationsOf(
+      page.removed.where((key) => !rows.containsKey(key)),
+    );
+    final listed = {for (final row in page.rows) row.key};
+    rows.removeWhere((key, row) {
+      if (row.kind != ActivityRowKind.thread) return false;
+      final conversation = row.channelId;
+      final drop =
+          gone.contains(conversation) ||
+          (touched.contains(conversation) && !listed.contains(key));
+      if (drop) removed.add(key);
+      return drop;
+    });
+  }
+
+  /// Whether removing [keys] would drop a held row: its own, or a thread of
+  /// a conversation one names. One pass over the rows at most.
+  bool _holdsAny(List<String> keys) {
+    if (keys.any(rows.containsKey)) return true;
+    final conversations = _conversationsOf(keys);
+    return conversations.isNotEmpty &&
+        rows.values.any(
+          (row) =>
+              row.kind == ActivityRowKind.thread &&
+              conversations.contains(row.channelId),
+        );
   }
 
   /// The list with a `since` [page] applied, what changed, and whether a
@@ -144,8 +158,7 @@ class _ActivityList {
       changed: totalsChanged,
     );
     final mayChange =
-        page.rows.any((row) => rows[row.key] != row) ||
-        page.removed.any(_holds);
+        page.rows.any((row) => rows[row.key] != row) || _holdsAny(page.removed);
     if (!mayChange) return same();
     final next = _ActivityList.of(Map.of(rows), totals: totals, marker: marker);
     final removed = next.apply(page, keepMeta: true);
