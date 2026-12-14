@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show debugPrint, defaultTargetPlatform;
 import 'package:flutter/widgets.dart' show AppLifecycleState, TargetPlatform;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
 
 import '../community/community_provider.dart';
 import '../hosted/hosted_relay_auth.dart';
@@ -37,14 +38,22 @@ import 'push_wake_resolver.dart';
 /// The catch-up is part of the hand-off and nothing more. It does not make
 /// up for a wake that was never delivered, which leaves no notification.
 ///
+/// The catch-up records messages only while the app is showing them. Once
+/// the app leaves the foreground, loses the connection or switches
+/// community, it sends nothing more to the relay and records nothing more,
+/// and the request it was waiting for is ended: a message that arrives from
+/// then on is for a wake to notify. Android is also asked before anything is
+/// read, and when it finds the app is not on screen nothing is read or
+/// recorded.
+///
 /// It reports the active community, the only one the app connects to. Nothing
 /// is reported in the background, although the connection outlives the
 /// foreground by a grace period and reopens for background work such as a
 /// notification reply: the app is not showing anything then.
 ///
 /// The platform has the last word on whether the app is on screen. When it
-/// answers that it is not, the report is repeated the next time the app is
-/// resumed.
+/// answers that it is not, to the report or to the question Android is asked
+/// first, the hand-off is repeated the next time the app is resumed.
 final genericNotificationHandoffProvider = Provider.autoDispose<void>((ref) {
   final android = defaultTargetPlatform == TargetPlatform.android;
   if (!Env.pushGatewayConfigured ||
@@ -68,7 +77,18 @@ final genericNotificationHandoffProvider = Provider.autoDispose<void>((ref) {
   // A change of community, connection or foreground state rebuilds this
   // provider and starts again.
   var current = true;
-  ref.onDispose(() => current = false);
+  // The client of a catch-up that is reading the relay.
+  http.Client? reading;
+  ref.onDispose(() {
+    current = false;
+    // The catch-up sends nothing more once it is no longer current. This
+    // ends the request it is waiting for.
+    reading?.close();
+  });
+
+  // Whether the platform found the app is not on screen, and so turned the
+  // last hand-off down.
+  var declined = false;
 
   /// Whether Android has something to hand over for the community and the
   /// wake's record now holds everything unshown there.
@@ -80,23 +100,34 @@ final genericNotificationHandoffProvider = Provider.autoDispose<void>((ref) {
     // The app's own client for this relay, which signs in to an organization
     // relay as the session just did. The catch-up closes the one it is given.
     final newClient = ref.read(hostedHttpClientFactoryProvider);
-    if (!await genericNotificationPending(communityId)) return false;
+    final pending = await genericNotificationPending(communityId);
+    // Android finds the app is not on screen, so the app is showing nothing
+    // and nothing is recorded as shown.
+    if (pending == null) declined = true;
+    if (pending != true) return false;
     // The app left the foreground, lost the connection or switched community
     // while Android answered.
     if (!current) return false;
-    final read = await claimUnshownPushMessages(
-      community: community,
-      store: await openStore(),
-      httpClient: newClient(),
-    );
-    if (!read) {
+    final store = await openStore();
+    if (!current) return false;
+    final client = reading = newClient();
+    final bool read;
+    try {
+      read = await claimUnshownPushMessages(
+        community: community,
+        store: store,
+        httpClient: client,
+        cancelled: () => !current,
+      );
+    } finally {
+      if (identical(reading, client)) reading = null;
+    }
+    if (!read && current) {
       debugPrint('Generic notification hand-off could not read the relay');
     }
     return read;
   }
 
-  // Whether the platform turned the last report down.
-  var declined = false;
   Future<void> report() async {
     declined = false;
     try {

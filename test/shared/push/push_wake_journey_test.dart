@@ -126,7 +126,8 @@ void main() {
     });
 
     test('or was open and connected for, after a wake that could not read '
-        'the relay, does not notify on the next wake', () async {
+        'the relay, does not notify on the next wake, and one the app was '
+        'left before recording still does', () async {
       const timeouts = PushWakeTimeouts(
         request: Duration(milliseconds: 150),
         total: Duration(milliseconds: 600),
@@ -200,6 +201,59 @@ void main() {
         isTrue,
       );
       expect(relay.queries, hasLength(asked));
+
+      // Two more messages arrive, in front of enough of my own to fill the
+      // first page of a fetch, so reading the community takes a second page.
+      for (var i = 0; i < pushWakeMessagePageSize; i++) {
+        relay.message(dm, relay.me, 'my own $i');
+      }
+      final unread = [
+        relay.message(dm, friend, 'recorded as the app was left'),
+        relay.message(dm, friend, 'not reached before the app was left'),
+      ];
+
+      // The app is left while it records the first of them. That claim had
+      // started, so it stands. The second is not recorded, and the app is
+      // told the community was not read.
+      var showing = true;
+      final recording = Completer<void>();
+      final held = HeldClaimShownMessageStore(
+        fixture.openStore(),
+        unread.first.id,
+        recording.future,
+      );
+      final leftRecording = fixture.catchUp(
+        relay,
+        store: held,
+        cancelled: () => !showing,
+      );
+      while (!held.entered) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      showing = false;
+      recording.complete();
+      expect(await leftRecording, isFalse);
+
+      // It is opened again and left while the relay answers the first page.
+      // The answer is dropped and the second page is not asked for.
+      showing = true;
+      final sent = relay.queries.length + 1;
+      final answering = relay.hold = Completer<void>();
+      final leftReading = fixture.catchUp(relay, cancelled: () => !showing);
+      while (relay.queries.length < sent) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      showing = false;
+      answering.complete();
+      relay.hold = null;
+      expect(await leftReading, isFalse);
+      expect(relay.queries, hasLength(sent));
+
+      // So the next wake notifies for the message the app never recorded,
+      // and not for the one it did.
+      final afterLeaving = await fixture.wake(timeouts: _contentTimeouts);
+      expect(afterLeaving.incomplete, isFalse);
+      expect(afterLeaving.notifications.map((n) => n.eventId), [unread[1].id]);
     });
 
     test('does not hide an older one it never received', () async {

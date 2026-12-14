@@ -289,15 +289,18 @@ Future<bool> reportCommunitySeenInForeground(String communityId) async {
 /// waits on. When it has not, [reportCommunitySeenInForeground] would change
 /// nothing.
 ///
+/// Returns null when Android finds the app is not on screen, whatever is
+/// waiting. It decides that itself, as it does for the report, and the app
+/// has then nothing to take over yet.
+///
 /// Android only. iOS is not asked: it takes every report, since it compares
 /// each message with the time of the last one.
-Future<bool> genericNotificationPending(String communityId) async {
+Future<bool?> genericNotificationPending(String communityId) async {
   if (defaultTargetPlatform != TargetPlatform.android) return false;
   try {
     return await _channel.invokeMethod<bool>('genericNotificationPending', {
-          'communityId': communityId,
-        }) ??
-        false;
+      'communityId': communityId,
+    });
   } on MissingPluginException {
     // Flutter tests and non-Runner embeddings do not install the native bridge.
     return false;

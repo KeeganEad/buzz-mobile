@@ -26,7 +26,9 @@ import io.flutter.plugin.common.MethodChannel
  *
  * [isForeground] says whether the app is on screen. Dart can't be trusted to
  * know: its lifecycle state reads as resumed until the platform says
- * otherwise, as it does on iOS after a launch in the background.
+ * otherwise, as it does on iOS after a launch in the background. While the
+ * app is not on screen the question is answered with null and the report with
+ * false, and Dart repeats both once the app is resumed.
  */
 internal class PushNotificationOpenPlugin(
     context: Context,
@@ -62,14 +64,17 @@ internal class PushNotificationOpenPlugin(
                 }
                 "genericNotificationPending" -> {
                     val communityId = (call.arguments as? Map<*, *>)?.get("communityId") as? String
-                    if (communityId.isNullOrEmpty()) {
-                        result.error(
+                    when {
+                        communityId.isNullOrEmpty() -> result.error(
                             "invalid_arguments",
                             "genericNotificationPending requires a communityId.",
                             null,
                         )
-                    } else {
-                        result.success(wakeNotifier.handsOverIn(communityId))
+                        // Answers null, whatever is waiting: the app is
+                        // showing nothing, so Dart must not record messages
+                        // as shown. It asks again once the app is resumed.
+                        !isForeground() -> result.success(null)
+                        else -> result.success(wakeNotifier.handsOverIn(communityId))
                     }
                 }
                 "communitySeenInForeground" -> {

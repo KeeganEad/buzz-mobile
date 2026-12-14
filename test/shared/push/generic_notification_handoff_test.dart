@@ -20,6 +20,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
+import 'package:http/http.dart'
+    show BaseClient, BaseRequest, Client, StreamedResponse;
 
 import '../../helpers/fake_relay.dart';
 import '../../helpers/push_wake_fixture.dart';
@@ -279,8 +281,11 @@ void main() {
       final community = http.community;
       final shown = _MemoryShownStore();
       // What Android answers when asked whether "New activity", or the record
-      // one left behind, is waiting on the community.
+      // one left behind, is waiting on the community: null when it finds the
+      // app is not on screen.
       FutureOr<Object?> Function() pending = () => false;
+      // The client of each catch-up, newest last.
+      final clients = <_RelayClient>[];
       // What the wake's record held each time Android was told, and what
       // Android answers: true once it took the report, false when it finds
       // the app is not on screen.
@@ -296,9 +301,12 @@ void main() {
         pending: () => pending(),
         overrides: [
           shownMessageStoreOpenerProvider.overrideWithValue(() async => shown),
-          hostedHttpClientFactoryProvider.overrideWithValue(
-            ({HttpTraffic traffic = HttpTraffic.api}) => wakes.client,
-          ),
+          hostedHttpClientFactoryProvider.overrideWithValue(({
+            HttpTraffic traffic = HttpTraffic.api,
+          }) {
+            clients.add(_RelayClient(wakes.client));
+            return clients.last;
+          }),
         ],
       );
       final expected = <List<Object?>>[];
@@ -350,19 +358,24 @@ void main() {
       );
       expect(shownWhenTold.last, {missed.id, second.id});
 
-      // The app is left while it is still reading: what it read is
-      // recorded, but Android is not told, since the app is no longer
-      // showing the community. Nothing is read in the background.
+      // The app is left while the relay is still answering. The app is no
+      // longer showing the community, so its request is ended, the answer
+      // that arrives all the same is not recorded, and Android is not told.
+      // A wake still has that message to notify for. Nothing is read in the
+      // background.
       final third = arrive('as the app was left');
+      var queried = http.queries.length;
       final answering = http.hold = Completer<void>();
       app.reconnect();
+      expect(http.queries, hasLength(++queried));
+      expect(clients.last.closed, isFalse);
       app.leaveApp();
+      expect(clients.last.closed, isTrue);
       answering.complete();
       http.hold = null;
       _settle(async);
-      expect(shown.ids, contains(third.id));
+      expect(shown.ids, isNot(contains(third.id)));
       expect(app.calls, expected..add(asked(community)));
-      var queried = http.queries.length;
       async.elapse(_pastBackgroundGrace);
       expect(http.queries, hasLength(queried));
 
@@ -376,6 +389,7 @@ void main() {
           ..add(asked(community))
           ..add(seen(community)),
       );
+      expect(shownWhenTold.last, contains(third.id));
 
       // The app is left before Android has said whether anything is
       // waiting: the relay is not read and Android is not told.
@@ -397,18 +411,19 @@ void main() {
           ..add(seen(community)),
       );
 
-      // Android finds the app is not on screen: the question, the catch-up
-      // and the report are repeated each time the app is resumed until
-      // Android takes it, and not again after that.
-      taken = false;
+      // Android finds the app is not on screen, and says so when it is
+      // asked: the relay is not read, nothing is recorded as shown and
+      // Android is told nothing. The question is repeated each time the app
+      // is resumed, and the rest follows once Android answers it.
+      final fourth = arrive('before Android found the app on screen');
+      pending = () => null;
       app.reconnect();
-      expect(
-        app.calls,
-        expected
-          ..add(asked(community))
-          ..add(seen(community)),
-      );
-      final fourth = arrive('before Android took the report');
+      expect(app.calls, expected..add(asked(community)));
+      app.glanceAway();
+      expect(app.calls, expected..add(asked(community)));
+      expect(http.queries, hasLength(queried));
+      expect(shown.ids, isNot(contains(fourth.id)));
+      pending = () => true;
       app.glanceAway();
       expect(
         app.calls,
@@ -417,6 +432,28 @@ void main() {
           ..add(seen(community)),
       );
       expect(shownWhenTold.last, contains(fourth.id));
+      app.glanceAway();
+      expect(app.calls, expected);
+
+      // Android finds that only once the relay was read, and turns the
+      // report down: the question, the catch-up and the report are repeated
+      // each time the app is resumed until Android takes it, and not again
+      // after that.
+      taken = false;
+      app.reconnect();
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
+      app.glanceAway();
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(seen(community)),
+      );
       taken = true;
       app.glanceAway();
       expect(
@@ -443,6 +480,33 @@ void main() {
         expected
           ..add(asked(community))
           ..add(seen(community)),
+      );
+
+      // The community is switched while the relay is still answering. The
+      // request to the relay that was left is ended and its answer is not
+      // recorded. The new community gets its own question, catch-up and
+      // report.
+      final fifth = arrive('as the community was switched');
+      queried = http.queries.length;
+      final switching = http.hold = Completer<void>();
+      app.reconnect();
+      expect(http.queries, hasLength(++queried));
+      final reading = clients.last;
+      final elsewhere = wakes.addCommunity();
+      app.switchTo(elsewhere.community);
+      expect(reading.closed, isTrue);
+      switching.complete();
+      http.hold = null;
+      _settle(async);
+      expect(shown.ids, isNot(contains(fifth.id)));
+      expect(http.queries, hasLength(queried));
+      expect(elsewhere.queries, hasLength(1));
+      expect(
+        app.calls,
+        expected
+          ..add(asked(community))
+          ..add(asked(elsewhere.community))
+          ..add(seen(elsewhere.community)),
       );
 
       app.dispose();
@@ -483,6 +547,20 @@ class _SignedIn extends AuthNotifier {
   @override
   Future<AuthState> build() async =>
       const AuthState(status: AuthStatus.authenticated);
+}
+
+/// A catch-up's client for the relay, which says whether it was closed.
+class _RelayClient extends BaseClient {
+  _RelayClient(this._relay);
+
+  final Client _relay;
+  bool closed = false;
+
+  @override
+  Future<StreamedResponse> send(BaseRequest request) => _relay.send(request);
+
+  @override
+  void close() => closed = true;
 }
 
 /// The record wakes and the app share, kept in memory: real files would not

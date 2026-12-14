@@ -312,6 +312,11 @@ const pushWakeAnswerMargin = Duration(milliseconds: 100);
 /// return them, so the user is not notified for what they dismissed. The
 /// rest are returned as usual.
 ///
+/// Once [cancelled] answers true the run sends no further request and
+/// claims no further message, so an answer that arrives afterwards is
+/// dropped. A community it had not finished is reported as failed. A claim
+/// already started is not undone.
+///
 /// It runs headless, with no UI and no Riverpod state, so it is safe to run
 /// in a background engine. Callers run it one at a time per process; see
 /// `PushWakeRunner`.
@@ -326,10 +331,11 @@ Future<PushWakeResult> resolvePushWake({
   DateTime Function()? now,
   bool claimOnly = false,
   PushWakeDismissal? dismissed,
+  bool Function()? cancelled,
 }) async {
   final clock = now ?? DateTime.now;
   // The budget starts here, so reading the community list spends it too.
-  final run = _WakeRun();
+  final run = _WakeRun(cancelled);
   final deadline = Completer<void>();
   final timer = Timer(timeouts.total, deadline.complete);
   final client = RelayHttpQueryClient(client: httpClient);
@@ -437,6 +443,12 @@ const pushWakeCatchUpTimeouts = PushWakeTimeouts(
 /// [httpClient] carries whatever the relay needs beyond the request
 /// signature, and is closed when the run ends.
 ///
+/// The app is showing the community only while it stays on screen and
+/// connected to it. The caller makes [cancelled] answer true once that ends,
+/// and from then on nothing more is asked of the relay or recorded: a
+/// message that arrives after the app was left still has a wake to notify
+/// for it. A request already sent ends when the caller closes [httpClient].
+///
 /// Returns whether the community was read to the end. False leaves the
 /// messages it did not reach unclaimed, for a later call or wake. A community
 /// no wake reads (push off, or nothing subscribed) has nothing to claim and
@@ -447,6 +459,7 @@ Future<bool> claimUnshownPushMessages({
   http.Client? httpClient,
   PushWakeTimeouts timeouts = pushWakeCatchUpTimeouts,
   DateTime Function()? now,
+  bool Function()? cancelled,
 }) async {
   final result = await resolvePushWake(
     store: store,
@@ -455,11 +468,17 @@ Future<bool> claimUnshownPushMessages({
     timeouts: timeouts,
     now: now,
     claimOnly: true,
+    cancelled: cancelled,
   );
   return !result.incomplete;
 }
 
 class _WakeRun {
+  _WakeRun(this._cancelled);
+
+  /// Answers true once the caller has called the run off.
+  final bool Function()? _cancelled;
+
   final notifications = <PushWakeNotification>[];
   final failed = <String>[];
   final done = <String>{};
@@ -476,10 +495,15 @@ class _WakeRun {
   bool relayBusy = false;
   final _clock = Stopwatch()..start();
 
+  /// Whether the caller called the run off. It then asks and records
+  /// nothing more.
+  bool get cancelled => _cancelled?.call() ?? false;
+
   /// Whether the wake's budget is spent, by [PushWakeTimeouts.total] or
-  /// because the wake already stopped waiting for its tasks.
+  /// because the wake already stopped waiting for its tasks, or the run was
+  /// called off.
   bool expired(PushWakeTimeouts timeouts) =>
-      closed || _clock.elapsed >= timeouts.total;
+      closed || cancelled || _clock.elapsed >= timeouts.total;
 
   /// What is left of the budget, never negative.
   Duration remaining(PushWakeTimeouts timeouts) {
@@ -540,10 +564,10 @@ Future<void> _resolveCommunity(
     required Duration timeout,
   }) async {
     // Whatever a request is allowed, it ends with the wake: once the budget
-    // is spent nothing is sent.
+    // is spent, or the run is called off, nothing is sent.
     final left = run.remaining(timeouts);
     if (run.expired(timeouts) || left == Duration.zero) {
-      throw TimeoutException('The wake has no time left');
+      throw TimeoutException('The wake has ended');
     }
     final body = utf8.encode(jsonEncode(filters));
     final request = http.Request('POST', url)
@@ -700,6 +724,9 @@ Future<void> _resolveCommunity(
     );
   }
   final fetch = await fetchMessages();
+  // A run called off while the relay answered records none of the answer,
+  // so no signature in it is checked.
+  if (run.cancelled) throw TimeoutException('The wake has ended');
   final selected = <({NostrEvent event, PushWakeCategory category})>[];
   for (final event in fetch.events) {
     if (event.pubkey.toLowerCase() == mine) continue;

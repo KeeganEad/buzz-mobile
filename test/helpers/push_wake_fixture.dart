@@ -94,17 +94,21 @@ class PushWakeFixture {
   );
 
   /// The open app, on screen and connected to [relay], recording its unshown
-  /// messages as shown. Returns whether it read the community.
+  /// messages as shown, until [cancelled] says it is no longer showing them.
+  /// Returns whether it read the community.
   Future<bool> catchUp(
     FakePushRelay relay, {
     Community? community,
+    ShownMessageStore? store,
     PushWakeTimeouts timeouts = pushWakeCatchUpTimeouts,
+    bool Function()? cancelled,
   }) => claimUnshownPushMessages(
     community: community ?? relay.community,
-    store: openStore(),
+    store: store ?? openStore(),
     httpClient: client,
     timeouts: timeouts,
     now: () => pushWakeClock,
+    cancelled: cancelled,
   );
 }
 
