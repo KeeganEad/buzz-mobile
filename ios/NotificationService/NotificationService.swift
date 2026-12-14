@@ -155,6 +155,7 @@ final class NotificationService: UNNotificationServiceExtension {
     bestAttemptContent = content
     var cleanUserInfo = content.userInfo
     cleanUserInfo.removeValue(forKey: BuzzPushNavigationTarget.userInfoKey)
+    cleanUserInfo.removeValue(forKey: BuzzPushResolution.replyReferenceKey)
     cleanUserInfo.removeValue(forKey: BuzzNotificationReplyContext.userInfoKey)
     content.userInfo = cleanUserInfo
     // Only a resolved message offers Reply; the extension sets it below.
@@ -189,6 +190,11 @@ final class NotificationService: UNNotificationServiceExtension {
         if let navigationTarget = resolution.navigationTarget {
           var userInfo = content.userInfo
           userInfo[BuzzPushNavigationTarget.userInfoKey] = navigationTarget.userInfoValue
+          if let sender = resolution.senderPubkey {
+            var reference = ["sender": sender]
+            reference["parent"] = resolution.replyToEventID
+            userInfo[BuzzPushResolution.replyReferenceKey] = reference
+          }
           if let replyContext = resolution.replyContext,
             navigationTarget.communityID
               == BuzzSelectedCommunity.id(in: self.appGroupIdentifier.flatMap(UserDefaults.init(suiteName:)))
@@ -260,6 +266,7 @@ final class NotificationService: UNNotificationServiceExtension {
     fallback.categoryIdentifier = ""
     var userInfo = fallback.userInfo
     userInfo.removeValue(forKey: BuzzPushNavigationTarget.userInfoKey)
+    userInfo.removeValue(forKey: BuzzPushResolution.replyReferenceKey)
     userInfo.removeValue(forKey: BuzzNotificationReplyContext.userInfoKey)
     fallback.userInfo = userInfo
     return fallback

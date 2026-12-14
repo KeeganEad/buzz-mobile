@@ -497,6 +497,8 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
   /// Registers a visible channel and returns an owner-scoped release callback.
   /// The most recently registered owner is prioritized during reconnect replay.
+  String? get visibleChannelId => _visibleChannelsByOwner.values.lastOrNull;
+
   void Function() registerVisibleChannel(String channelId) {
     final owner = Object();
     _visibleChannelsByOwner[owner] = channelId;
@@ -749,9 +751,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     _sendHeldHistory();
 
     final entries = _liveSubscriptions.entries.toList();
-    final visibleChannelId = _visibleChannelsByOwner.isEmpty
-        ? null
-        : _visibleChannelsByOwner.values.last;
+    final visibleChannelId = this.visibleChannelId;
     if (visibleChannelId != null) {
       entries.sort((left, right) {
         final leftVisible =

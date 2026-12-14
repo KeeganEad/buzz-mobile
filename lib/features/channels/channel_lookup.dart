@@ -54,3 +54,12 @@ class _OpenedAheadNotifier extends Notifier<Map<String, Channel>> {
     };
   }
 }
+
+/// One-shot lookups need the result of a saved directory's refresh. Browse
+/// and Search subscribe to later changes and can show the saved copy at once.
+extension ChannelDirectoryLookup on ChannelsNotifier {
+  Future<void> loadDirectoryForLookup() async {
+    await ensureDirectoryLoaded();
+    await _savedDirectory.checking;
+  }
+}

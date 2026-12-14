@@ -49,6 +49,121 @@ An internal build takes exactly one `BUZZ_BUILDERLAB_RELAYS` entry, its
 organization's relay host. It matches that exact host, not a domain, and the
 relay always receives its Builderlab session's relay assertions.
 
+## Home briefing
+
+| Briefing | Listening | Reply |
+| --- | --- | --- |
+| ![Daily network summary](docs/buzz-home/briefing.png) | ![Bee listening in the garden](docs/buzz-home/listening.png) | ![Answer above the spoken question](docs/buzz-home/reply.png) |
+
+Buzz opens to the Home briefing after sign-in. The briefing counts messages
+visible to your account in the active community since midnight in your device’s
+time zone. It groups them by channel or direct conversation and excludes
+agent-only coordination. On busy relays the total is a lower bound. Pull in
+from the left edge for Messages or from the right edge for Activity. Swipe
+the sheet back toward its original edge to return to Home.
+
+The greeting uses your cached profile name when available. The dotted meadow
+blooms as the message count grows. Reduce Motion skips the entrance animation.
+
+Pull up the yellow bee to speak. On Home, flick it up or diagonally into the
+garden. The bee settles in the center. Faster throws scroll the flowers farther.
+The conversation takes the place of the briefing. Reduce Motion keeps the
+garden and bee still during the conversation.
+Other screens stay in place behind a blur. Pause or tap the bee to finish.
+When you see **Listening…**, the dots beside your Bestie’s name respond to
+your voice. Tap the bee while a reply is loading audio or playing to interrupt
+and ask a follow-up. Scroll longer replies. Pull the bee down, tap the close
+button or press Escape to return.
+
+With a configured Bestie, questions and follow-ups go to the selected
+agent in your active community. The Bestie DM contains your words and the
+reply. The signed request also identifies the current screen, viewport width
+and the start and end of today in the phone’s time zone.
+
+With the matching desktop Codex preview running your Bestie, ask “Show the
+three busiest channels,” “What's happening in the second one?” and “Take me
+there.” Pull the bee up again and say “Go back and make that this week.”
+The same Bestie can look up activity, show a temporary sheet, open a channel
+or update the sheet. Tap a linked row to open its channel or message. The
+ranking uses the phone’s joined team channels and excludes DMs and solo chats.
+Private and unlisted rows share counts without names or links.
+
+The phone sends the app map, current view and ordered sheet data through
+encrypted tool replies. The last sheet and confirmed destination remain
+available for follow-ups for ten minutes in this app session, scoped to the
+account, community and Bestie. The sheet itself is not posted to a channel.
+
+Ask “What happened today?” to hear a short briefing where you are. If the
+answer cites a Buzz conversation, say “Take me there” to open it. When you
+ask to open a conversation and your Bestie replies with its link, the phone
+opens the message or thread. If the answer identifies several conversations,
+Buzz asks which you meant. From a conversation or another screen, pull up the
+bee and say “Take me back to Home,” “Go back,” or “Switch to my messages.”
+Home opens the briefing. Going back returns one level. Ask “Where am I?” to
+hear your current screen. With navigation interpretation enabled, ask “Where
+do I find mentions?” and then “Take me there.” Directions are spoken in place
+until you ask to move.
+
+Name a channel to open it in the active community. If the name is missing
+from the loaded list, Buzz checks the channel directory. For similar names,
+say “the second one” or the exact name. Say “Open the channel called Settings”
+to distinguish a channel from the Settings screen.
+
+Besties with phone tools can read your profile, unread Activity or recent
+Activity and receive confirmation when the phone opens a destination. Activity
+excerpts are shared only when enabled in the preview. Ask for a chart or image
+to see a visual while hearing the takeaway.
+
+On-device transcription and direct Nova playback are available in the iPhone
+preview. With Nova configured, a playback failure leaves the answer on screen.
+After a spoken answer the mic listens for a follow-up. After opening a
+destination, the bee docks so you can use the screen or pull it up again.
+
+When a community has no Bestie, open-ended requests use the optional `BUZZ_HOME_CONVERSATION_URL` HTTPS
+service. The built-in briefing and navigation work with no service configured.
+The service receives transcribed text and up to five recent turns from the
+current bee session, plus the last lookup type and search query so follow-ups
+can refer to it. Nova receives the short spoken reply. The recording stays on
+the iPhone. By default, message excerpts stay on the phone. In an approved
+development setup, `BUZZ_HOME_SHARE_RELAY_CONTEXT=true` and bridge option
+`--allow-relay-context` enable a read-only answer step using at most four short
+lookup excerpts. The bridge treats excerpts as untrusted data and exposes no
+actions during that answer step.
+The Mac development bridge in
+`scripts/home-conversation-server.py` calls OpenAI Responses with
+`store: false` and reads `OPENAI_API_KEY` from its own environment or the
+`Buzz Home OpenAI` item in the Mac login keychain. The app can authenticate
+with `BUZZ_HOME_CONVERSATION_TOKEN` and trust a development certificate using
+`BUZZ_HOME_CONVERSATION_CERT` (base64 DER). Keep the phone and the Mac on the
+same network for the local bridge.
+
+For a personal iPhone build, `BUZZ_HOME_DIRECT_NOVA=true` adds
+**Settings → Home voice**. Save a dedicated OpenAI project key there, then tap
+**Test Nova**. The key stays in device-only Keychain storage for that Buzz
+identity. For fallback navigation without a compatible Bestie host, Buzz can send
+OpenAI the transcript, screen type,
+whether a recent reply linked a conversation, and any section just suggested.
+Channel names are matched on the phone. Buzz sends the spoken reply text
+directly to OpenAI for Nova audio
+over Wi-Fi or cellular. This mode bypasses the development bridge and uses
+your selected Bestie for conversation. Select a hosted Bestie for replies
+while Buzz Desktop is closed. Bestie messages can appear in Home before you
+configure Nova. Home reads linked replies and can read the next new message
+addressed to you in the same one-to-one Bestie DM while a voice request is
+pending. If another message you sent intervenes, an unlinked message appears
+as **New Bestie DM**. Home speaks only the first short takeaway and keeps the
+full reply in the DM.
+
+With a phone-capable Bestie, the agent can open Home, Messages, Activity,
+Search, Settings, profiles, channels and linked conversations, or go back.
+Buzz checks access in the active community before opening a conversation.
+The phone confirms when the conversation screen opens. The timeline loads
+the linked message separately. Requests sent to a Bestie whose host lacks
+phone tools get an ordinary chat reply.
+
+The bee nods and moves its wings while you talk, takes flight while Bestie
+works, and moves its mouth during playback. Reduce Motion keeps the bee and voice dots still.
+
 ## Agent creation links
 
 `buzz://agent/new?card=<id>` opens the Agents page and an editable, pre-filled

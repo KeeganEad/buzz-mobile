@@ -6,6 +6,9 @@ import Foundation
 
 /// Content resolved from unread Buzz events for a mutable push notification.
 public struct BuzzPushResolution: Decodable, Equatable, Sendable {
+  public static let replyReferenceKey = "buzz_push_reply_reference"
+  public let replyToEventID: String?
+
   /// Local sign-in that authorized this result; checked again before delivery.
   public let notificationScope: BuzzNotificationCacheScope?
   public let title: String
@@ -34,8 +37,10 @@ public struct BuzzPushResolution: Decodable, Equatable, Sendable {
     conversationDisplayName: String? = nil,
     conversationRecipientCount: Int? = nil,
     replyContext: BuzzNotificationReplyContext? = nil,
-    notificationScope: BuzzNotificationCacheScope? = nil
+    notificationScope: BuzzNotificationCacheScope? = nil,
+    replyToEventID: String? = nil
   ) {
+    self.replyToEventID = replyToEventID
     self.notificationScope = notificationScope
     self.title = title
     self.body = body
@@ -562,7 +567,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
           BuzzNotificationReplyContext.make(
             for: event, recipientPubkey: $0, inSolo: channel?.isSolo)
         },
-      notificationScope: BuzzNotificationCacheScope(community: community)
+      notificationScope: BuzzNotificationCacheScope(community: community),
+      replyToEventID: event.kind == 9 ? BuzzPushNavigationTarget.directReplyID(in: event.tags) : nil
     )
   }
 

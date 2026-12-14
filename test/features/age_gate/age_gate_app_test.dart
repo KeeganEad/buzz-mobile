@@ -8,6 +8,7 @@ import 'package:buzz/features/age_gate/age_restriction_page.dart';
 import 'package:buzz/features/age_gate/age_signal_push_bootstrap.dart';
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
+import 'package:buzz/features/home/home_launcher.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -319,6 +320,19 @@ void main() {
   testWidgets(
     'opens app and restores push snapshots without a native age check',
     (tester) async {
+      // The iOS voice overlay mounts after its native composition view.
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
       final relaySession = _CountingRelaySessionNotifier();
       var requests = 0;
       var snapshotRestorations = 0;
@@ -355,6 +369,8 @@ void main() {
 
       expect(find.bySemanticsLabel('Checking age eligibility'), findsNothing);
       expect(find.byType(HomePage), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeLauncher), findsOneWidget);
       // Home may also host a nested conversation navigator.
       expect(find.byType(MaterialApp), findsOneWidget);
       expect(relaySession.builds, 1);
@@ -407,7 +423,8 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.byType(HomePage), findsOneWidget);
+      await tester.pump();
+      expect(find.byType(HomeLauncher), findsOneWidget);
       expect(find.byType(BuzzPushBootstrap), findsOneWidget);
       expect(relaySession.builds, 1);
       expect(requests, 1);
@@ -435,7 +452,10 @@ void main() {
         find.byType(AgeRestrictionPage),
         restricted ? findsOneWidget : findsNothing,
       );
-      expect(find.byType(HomePage), restricted ? findsNothing : findsOneWidget);
+      expect(
+        find.byType(HomeLauncher),
+        restricted ? findsNothing : findsOneWidget,
+      );
       expect(
         find.byType(BuzzPushBootstrap),
         restricted ? findsNothing : findsOneWidget,

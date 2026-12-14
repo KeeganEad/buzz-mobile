@@ -51,7 +51,7 @@ class _SignedInTranscriptionStatus extends HookConsumerWidget {
                 liveRegion: true,
                 child: Text(
                   progress.error != null
-                      ? 'Could not send transcript. Recording saved.'
+                      ? 'Could not send transcript. Saved for retry.'
                       : '${progress.phase}…',
                 ),
               ),

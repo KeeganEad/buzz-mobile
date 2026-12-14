@@ -48,6 +48,10 @@ public struct BuzzPushNavigationTarget: Codable, Equatable, Sendable {
     if tags.contains(where: { $0.count >= 2 && $0[0] == "broadcast" && $0[1] == "1" }) {
       return nil
     }
+    return directReplyID(in: tags)
+  }
+
+  static func directReplyID(in tags: [[String]]) -> String? {
     // Match relay ingest: the last valid 64-character ASCII-hex reply ID wins.
     // A later malformed marker must not hide an earlier valid parent.
     return tags.last(where: { tag in

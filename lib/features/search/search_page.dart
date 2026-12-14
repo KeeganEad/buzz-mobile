@@ -65,9 +65,15 @@ double _searchHeaderFiltersHeight(BuildContext context) {
 }
 
 class SearchPage extends HookConsumerWidget {
-  const SearchPage({this.tabReselection, this.embedded = false, super.key});
+  const SearchPage({
+    this.tabReselection,
+    this.embedded = false,
+    this.initialQuery,
+    super.key,
+  });
 
   final bool embedded;
+  final String? initialQuery;
 
   /// Notifies this page when its already-selected tab is tapped again.
   final ValueListenable<int>? tabReselection;
@@ -80,7 +86,9 @@ class SearchPage extends HookConsumerWidget {
         .whenData((value) => value?.pubkey)
         .value;
     final activeFilter = useState(_SearchFilter.all);
-    final textController = useTextEditingController(text: searchState.query);
+    final textController = useTextEditingController(
+      text: initialQuery ?? searchState.query,
+    );
     final focusNode = useFocusNode();
     final nativeIos = defaultTargetPlatform == TargetPlatform.iOS;
     final searchSurfaceColor = navigationSearchSurface(context);
@@ -97,12 +105,17 @@ class SearchPage extends HookConsumerWidget {
 
     void activateSearch() => focusNode.requestFocus();
 
-    // Opening search as its own route means the user wants to type, so raise
-    // the keyboard right away instead of waiting for a tap on the field.
+    // A plain Search shortcut opens the keyboard. A supplied command already
+    // contains the query, so the first screen should show its results.
     useEffect(() {
       if (embedded) return null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted) focusNode.requestFocus();
+        if (!context.mounted) return;
+        if (initialQuery case final query?) {
+          ref.read(searchProvider.notifier).search(query);
+        } else {
+          focusNode.requestFocus();
+        }
       });
       return null;
     }, const []);

@@ -18,8 +18,14 @@ private final class ToastLayerView: NSObject, FlutterPlatformView {
   private let surface: UIView
 
   init(frame: CGRect, arguments: Any?) {
-    surface = UIView(frame: frame)
     let values = arguments as? [String: Any]
+    if values?["blur"] as? Bool == true {
+      let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+      blur.frame = frame
+      surface = blur
+    } else {
+      surface = UIView(frame: frame)
+    }
     if let argb = (values?["color"] as? NSNumber)?.uint32Value {
       surface.backgroundColor = UIColor(
         red: CGFloat((argb >> 16) & 0xff) / 255,

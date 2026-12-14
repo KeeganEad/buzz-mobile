@@ -32,8 +32,8 @@ final diagnosticScreenTrailProvider = Provider<DiagnosticScreenTrail>(
 /// pages ([PageRoute]) count. Dialogs, sheets and menus are popup routes or
 /// [DiagnosticSheetRoute]s with no screen of their own: the screen they cover
 /// is still the one shown, so opening or closing one leaves nothing new. A
-/// screen equal to the last one left is skipped. A build
-/// without a reporting destination does nothing, not even looking at routes.
+/// screen equal to the last one left is skipped. Navigation needs only the
+/// current route. Observers keep history only while reporting is enabled.
 class DiagnosticScreenTrail {
   DiagnosticScreenTrail(this._reporter, this._classifier);
 
@@ -99,7 +99,6 @@ class DiagnosticScreenTrail {
   /// first listed page widget below it, and a route showing none is
   /// [DiagnosticScreen.other]. Nothing is read from a route's settings, its
   /// arguments or what the page shows.
-  @visibleForTesting
   DiagnosticScreen screenOf(ModalRoute<dynamic> route) {
     if (_openPage(route) case final ModalRoute<dynamic> page) {
       return screenOf(page);
@@ -128,14 +127,24 @@ class DiagnosticScreenTrail {
     return DiagnosticScreen.other;
   }
 
+  /// The current leaf for an in-app action, including nested detail pages.
+  /// This uses only the live route, independent of breadcrumb reporting.
+  ModalRoute<dynamic> visiblePageOf(ModalRoute<dynamic> route) {
+    final nested = _openPage(route, includeSheets: true);
+    return nested == null ? route : visiblePageOf(nested);
+  }
+
   /// The page open past the first in a navigator that [route] hosts.
-  ModalRoute<dynamic>? _openPage(ModalRoute<dynamic> route) {
+  ModalRoute<dynamic>? _openPage(
+    ModalRoute<dynamic> route, {
+    bool includeSheets = false,
+  }) {
     for (final observer in _observers) {
       final navigator = observer.navigator;
       if (navigator == null || ModalRoute.of(navigator.context) != route) {
         continue;
       }
-      final page = observer._topPage;
+      final page = includeSheets ? observer._currentRoute : observer._topPage;
       if (page != null && !page.isFirst) return page;
     }
     return null;
@@ -169,6 +178,13 @@ class DiagnosticNavigationObserver extends NavigatorObserver {
   DiagnosticNavigationObserver._(this._trail);
 
   final DiagnosticScreenTrail _trail;
+
+  ModalRoute<dynamic>? _currentRoute;
+
+  @override
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    _currentRoute = topRoute is ModalRoute<dynamic> ? topRoute : null;
+  }
 
   /// This navigator's screens, bottom first. Kept only while reporting.
   final _pages = <PageRoute<dynamic>>[];

@@ -154,6 +154,14 @@ List<Channel> rankSearchChannels(Iterable<Channel> channels, String query) {
   ];
 }
 
+/// The message lookup shared by the Search screen and the Home voice flow.
+Future<List<NostrEvent>> searchRelayMessages(
+  RelaySessionNotifier session,
+  String query,
+) => session.fetchHistory(
+  NostrFilter(kinds: const [9, 40002, 45001, 45003], search: query, limit: 20),
+);
+
 class SearchNotifier extends Notifier<SearchState> {
   Timer? _debounce;
 
@@ -334,13 +342,7 @@ class SearchNotifier extends Notifier<SearchState> {
   Future<void> _searchMessages(String query, int generation) async {
     try {
       final session = ref.read(relaySessionProvider.notifier);
-      final events = await session.fetchHistory(
-        NostrFilter(
-          kinds: const [9, 40002, 45001, 45003],
-          search: query,
-          limit: 20,
-        ),
-      );
+      final events = await searchRelayMessages(session, query);
 
       // Channel-name lookup from the cached channels list — not all hits
       // will have a known channel (e.g. ones we're not a member of).

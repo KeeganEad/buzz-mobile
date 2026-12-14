@@ -12,6 +12,7 @@ import 'organization_app_entry.dart';
 import 'shared/share/signed_out_share_notice.dart';
 import 'shared/hosted/organization_environment.dart';
 import 'shared/widgets/ios_navigation_metrics.dart';
+import 'shared/widgets/ios_composition_layer.dart';
 import 'shared/community/paired_community_landing.dart';
 import 'shared/community/community_loading_surface.dart';
 
@@ -30,6 +31,7 @@ import 'features/channels/channel_management_provider.dart';
 import 'features/channels/channels_provider.dart';
 import 'features/channels/unread_badge/unread_badge_provider.dart';
 import 'features/home/home_page.dart';
+import 'features/home/home_launcher.dart';
 import 'features/channels/me/me_page.dart';
 import 'features/channels/me/me_unread_provider.dart';
 import 'features/invites/invite_create_page.dart';
@@ -446,6 +448,7 @@ class App extends HookConsumerWidget {
       });
     }
 
+    final voiceNavigation = useMemoized(HomeVoiceNavigation.new);
     final home = authState.when(
       loading: () => const _SplashScreen(),
       // An internal build never offers pairing, even when auth state is
@@ -459,6 +462,7 @@ class App extends HookConsumerWidget {
           child: CoveredRouteKeyboardInsets(
             child: FailedClearNotice(
               child: HomePage(
+                voiceNavigation: voiceNavigation,
                 onAgents: showAgents,
                 defaultAgentBuilder: (context) => DefaultAgentLauncher(
                   onChooseAgent: () => showAgents(context, createOnOpen: true),
@@ -513,7 +517,7 @@ class App extends HookConsumerWidget {
 
     return MaterialApp(
       navigatorKey: _mobileRootNavigatorKey,
-      navigatorObservers: [appRouteObserver, screenObserver],
+      navigatorObservers: [appRouteObserver, screenObserver, voiceNavigation],
       title: 'Buzz',
       debugShowCheckedModeBanner: false,
       theme: lightTheme,
@@ -539,6 +543,14 @@ class App extends HookConsumerWidget {
                           child: child ?? const SizedBox.shrink(),
                         ),
                       ),
+                      if (homeKind == AuthStatus.authenticated &&
+                          pairedCommunity == null)
+                        IosCompositionLayer(
+                          child: HomeLauncher(
+                            onNavigate: voiceNavigation.navigate,
+                            voiceNavigation: voiceNavigation,
+                          ),
+                        ),
                       // Cover the navigator while onboarding is removed and the
                       // destination installs the matching avatar-flight route.
                       if (pairedCommunity != null)

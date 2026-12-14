@@ -55,7 +55,8 @@ class SendMessage {
   /// If [rootEventId] is null it defaults to [parentEventId] (direct reply to
   /// thread head). Tags are built to match the desktop's `buildReplyTags`
   /// convention with `root` / `reply` markers. Pass [mediaTags] to append
-  /// relay-validated `imeta` tags and NIP-30 `emoji` tags. [mayPublish] is
+  /// relay-validated `imeta` tags, NIP-30 `emoji` tags, and app metadata.
+  /// [mayPublish] is
   /// asked after every wait, once the event is signed and shown locally and
   /// right before it is published; when it says no, nothing is published,
   /// the local message is removed and this throws.

@@ -14,6 +14,7 @@ import 'features/invites/invite_create_page.dart';
 import 'features/onboarding/hosted_connect_page.dart';
 import 'features/pairing/pairing_page.dart';
 import 'features/profile/profile_edit_page.dart';
+import 'features/profile/user_profile_sheet.dart';
 import 'features/search/search_page.dart';
 import 'features/settings/settings_page.dart';
 import 'features/settings/theme_picker_page.dart';
@@ -35,7 +36,7 @@ DiagnosticScreen? diagnosticScreenOf(Widget page) => switch (page) {
   ActivityPage() => DiagnosticScreen.activity,
   SettingsPage() => DiagnosticScreen.settings,
   ThemePickerPage() => DiagnosticScreen.appearance,
-  ProfileEditPage() => DiagnosticScreen.profile,
+  ProfileEditPage() || UserProfileSheet() => DiagnosticScreen.profile,
   AgentsPage() => DiagnosticScreen.agents,
   CreateAgentPage() => DiagnosticScreen.createAgent,
   CommunityInvitePage() => DiagnosticScreen.invites,

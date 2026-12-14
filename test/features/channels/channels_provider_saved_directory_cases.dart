@@ -102,6 +102,41 @@ class _SavedDirectoryHarness {
 }
 
 void _savedDirectoryCases() {
+  test(
+    'a one-shot lookup waits for a shared directory refresh to publish new channels',
+    () async {
+      final app = await _SavedDirectoryHarness.create(
+        _FakeRelaySession(
+          memberships: const [],
+          metadata: [_meta(id: _channelA, name: 'general', createdAt: 100)],
+        ),
+      );
+      await app.launch();
+      await app.open();
+      await app.expectSaved(['general']);
+      app.now = app.now.add(const Duration(minutes: 5));
+      app.session.metadata = [
+        ...app.session.metadata,
+        _meta(id: _channelB, name: 'fresh', createdAt: 200),
+      ];
+      app.session.pauseNextDirectoryQuery();
+      await app.channels.ensureDirectoryLoaded();
+      await app.session.nextDirectoryQueryStarted;
+      final lookup = app.channels.loadDirectoryForLookup().then(
+        (_) => app.unjoined(),
+      );
+      try {
+        await _settle();
+        expect(app.unjoined(), ['general']);
+      } finally {
+        app.session.resumePausedDirectoryQuery();
+      }
+      expect(await lookup, ['fresh', 'general']);
+      expect(app.reads(), hasLength(2));
+      await app.expectSaved(['fresh', 'general']);
+    },
+  );
+
   test('the saved directory holds only discoverable channels', () async {
     final app = await _SavedDirectoryHarness.create(
       _FakeRelaySession(

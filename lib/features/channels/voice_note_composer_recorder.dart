@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
@@ -250,16 +249,6 @@ class VoiceNoteComposerRecorder extends HookConsumerWidget {
         ),
       ],
     );
-  }
-}
-
-/// Best-effort deletion for a finalized recording the composer cannot retain.
-Future<void> deleteDroppedVoiceNoteRecording(String path) async {
-  try {
-    final file = File(path);
-    if (await file.exists()) await file.delete();
-  } catch (_) {
-    // Best-effort cleanup must not escape an already unmounted recorder.
   }
 }
 

@@ -14,6 +14,9 @@ import os.log
   private var pushChannel: FlutterMethodChannel?
   private let apnsRegistrationBuffer = APNsRegistrationBuffer()
   private let pushNavigationBuffer = BuzzPushNavigationBuffer()
+  private let homeVoiceNotifications = OSAllocatedUnfairLock(
+    initialState: [String: BuzzHomeVoiceNotification]()
+  )
   private var apnsDeviceToken: Data?
   private lazy var endpointGrantStore = BuzzPushEndpointGrantKeychainStore(
     accessGroup: Bundle.main.object(forInfoDictionaryKey: "BuzzKeychainAccessGroup") as? String
@@ -65,6 +68,7 @@ import os.log
   private var hostedHpkeChannel: FlutterMethodChannel?
   private var browserAuthBridge: BuzzBrowserAuthBridge?
   private var deviceTranscriptionPlugin: DeviceTranscriptionPlugin?
+  private var homeSpeech: HomeSpeech?
   private var huddleMediaPlugin: HuddleMediaPlugin?
 
   override func application(
@@ -142,6 +146,7 @@ import os.log
       }
     }
     deviceTranscriptionPlugin = DeviceTranscriptionPlugin(messenger: messenger)
+    homeSpeech = HomeSpeech(messenger: messenger)
     huddleMediaPlugin = HuddleMediaPlugin(messenger: messenger)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BuzzIosNavigationBar") {
       registrar.register(IosNavigationBarFactory(messenger: messenger, parent: registrar.viewController), withId: "buzz/ios_navigation_bar")
@@ -688,6 +693,26 @@ import os.log
 
   override func userNotificationCenter(
     _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    let userInfo = notification.request.content.userInfo
+    if let target = BuzzPushNavigationTarget.decodeIfPresent(from: userInfo),
+      let reference = userInfo[BuzzPushResolution.replyReferenceKey] as? [String: String],
+      homeVoiceNotifications.withLock({ turns in
+        turns.contains { request, turn in
+          turn.matches(target, reference: reference, requestID: request, now: Date())
+        }
+      })
+    {
+      completionHandler([])
+      return
+    }
+    super.userNotificationCenter(center, willPresent: notification, withCompletionHandler: completionHandler)
+  }
+
+  override func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
@@ -744,6 +769,25 @@ import os.log
       return
     }
     switch call.method {
+    case "homeVoiceNotification":
+      if let arguments = call.arguments as? [String: Any],
+        let eventID = arguments["eventId"] as? String,
+        let channelID = arguments["channelId"] as? String,
+        let bestiePubkey = arguments["bestiePubkey"] as? String,
+        let communityID = arguments["communityId"] as? String,
+        let register = arguments["register"] as? Bool
+      {
+        let now = Date()
+        homeVoiceNotifications.withLock { pending in
+          pending = pending.filter { $0.value.expires > now }
+          pending[eventID] = register ? BuzzHomeVoiceNotification(
+            communityID: communityID, channelID: channelID, sender: bestiePubkey,
+            acceptedReply: arguments["replyId"] as? String, observeDirect: arguments["observeDirect"] as? Bool == true,
+            expires: now.addingTimeInterval(120)
+          ) : nil
+        }
+      }
+      result(nil)
     case "startRegistration":
       startPushRegistration(result: result)
     case "takePendingNotificationResponse":
@@ -1273,5 +1317,154 @@ import os.log
         }
       }
     }
+  }
+}
+
+/// Speaks one Home response and signals when the microphone can be reopened.
+private final class HomeSpeech: NSObject, AVSpeechSynthesizerDelegate {
+  private let synthesizer = AVSpeechSynthesizer()
+  private var pending: (utterance: AVSpeechUtterance, result: FlutterResult)?
+  private var nova: HomeNovaPlayback?
+
+  init(messenger: FlutterBinaryMessenger) {
+    super.init()
+    synthesizer.delegate = self
+    synthesizer.usesApplicationAudioSession = false
+    FlutterMethodChannel(name: "buzz/home_speech", binaryMessenger: messenger)
+      .setMethodCallHandler { [weak self] call, result in
+        guard let self else { result(false); return }
+        switch call.method {
+        case "beginNova":
+          stop()
+          nova = HomeNovaPlayback()
+          result(nova != nil)
+        case "appendNova":
+          guard let nova, let bytes = call.arguments as? FlutterStandardTypedData else {
+            result(false)
+            return
+          }
+          result(nova.append(bytes.data))
+        case "finishNova":
+          if let nova {
+            nova.finish(result)
+          } else {
+            result(false)
+          }
+        case "speak":
+          guard let text = call.arguments as? String, !text.isEmpty else {
+            result(false)
+            return
+          }
+          stop()
+          let utterance = AVSpeechUtterance(string: text)
+          pending = (utterance, result)
+          synthesizer.speak(utterance)
+        case "stop":
+          stop()
+          result(nil)
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
+  }
+
+  private func stop() {
+    nova?.stop(completed: false)
+    nova = nil
+    let previous = pending
+    pending = nil
+    synthesizer.stopSpeaking(at: .immediate)
+    previous?.result(false)
+  }
+
+  private func finish(_ utterance: AVSpeechUtterance, completed: Bool) {
+    guard let pending, pending.utterance === utterance else { return }
+    self.pending = nil
+    pending.result(completed)
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    finish(utterance, completed: true)
+  }
+
+  func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    finish(utterance, completed: false)
+  }
+}
+
+/// Plays OpenAI’s 24 kHz mono PCM as it arrives, keeping replies cancellable.
+private final class HomeNovaPlayback {
+  private let engine = AVAudioEngine()
+  private let player = AVAudioPlayerNode()
+  private let format: AVAudioFormat
+  private let session = AVAudioSession.sharedInstance()
+  private let priorCategory: AVAudioSession.Category
+  private let priorMode: AVAudioSession.Mode
+  private let priorOptions: AVAudioSession.CategoryOptions
+  private var queued = 0
+  private var result: FlutterResult?
+  private var stopped = false
+
+  init?() {
+    guard let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1) else {
+      return nil
+    }
+    self.format = format
+    priorCategory = session.category
+    priorMode = session.mode
+    priorOptions = session.categoryOptions
+    engine.attach(player)
+    engine.connect(player, to: engine.mainMixerNode, format: format)
+    do {
+      try session.setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
+      try session.setActive(true)
+      try engine.start()
+    } catch {
+      stop(completed: false)
+      return nil
+    }
+  }
+
+  func append(_ data: Data) -> Bool {
+    guard !stopped, !data.isEmpty, data.count.isMultiple(of: 2),
+      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
+      let samples = buffer.floatChannelData?[0] else { return false }
+    buffer.frameLength = buffer.frameCapacity
+    data.withUnsafeBytes { raw in
+      let bytes = raw.bindMemory(to: UInt8.self)
+      for i in 0..<Int(buffer.frameLength) {
+        let sample = UInt16(bytes[i * 2]) | (UInt16(bytes[i * 2 + 1]) << 8)
+        samples[i] = Float(Int16(bitPattern: sample)) / 32_768
+      }
+    }
+    queued += 1
+    player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+      DispatchQueue.main.async {
+        guard let self, !self.stopped else { return }
+        self.queued -= 1
+        if self.queued == 0 && self.result != nil { self.stop(completed: true) }
+      }
+    }
+    if !player.isPlaying { player.play() }
+    return true
+  }
+
+  func finish(_ reply: @escaping FlutterResult) {
+    result = reply
+    if queued == 0 { stop(completed: true) }
+  }
+
+  func stop(completed: Bool) {
+    guard !stopped else { return }
+    stopped = true
+    player.stop()
+    engine.stop()
+    if session.category == .playback && session.mode == .spokenAudio {
+      try? session.setActive(false, options: .notifyOthersOnDeactivation)
+      try? session.setCategory(priorCategory, mode: priorMode, options: priorOptions)
+    }
+    let reply = result
+    result = nil
+    reply?(completed)
   }
 }

@@ -10,7 +10,15 @@ import 'package:flutter/services.dart';
 /// painted after it. Start an unclipped native slice so a sheet's close button
 /// cannot clip later sheet or toast content beneath earlier native views.
 class IosCompositionLayer extends HookWidget {
-  const IosCompositionLayer({super.key, required this.child, this.color});
+  const IosCompositionLayer({super.key, required this.child, this.color})
+    : _blur = false;
+
+  /// Frost all preceding native and Flutter layers, leaving [child] sharp.
+  const IosCompositionLayer.blurred({super.key, required this.child})
+    : color = null,
+      _blur = true;
+
+  final bool _blur;
 
   final Widget child;
 
@@ -21,13 +29,14 @@ class IosCompositionLayer extends HookWidget {
   Widget build(BuildContext context) {
     final ready = useState(false);
     if (defaultTargetPlatform != TargetPlatform.iOS) return child;
+    final fullScreen = color != null || _blur;
     final surface = ExcludeSemantics(
       child: ExcludeFocus(
         child: UiKitView(
-          key: ValueKey(color),
+          key: ValueKey((color, _blur)),
           viewType: 'buzz/toast_layer',
           hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-          creationParams: {'color': color?.toARGB32()},
+          creationParams: {'color': color?.toARGB32(), if (_blur) 'blur': true},
           creationParamsCodec: const StandardMessageCodec(),
           onPlatformViewCreated: (_) => ready.value = true,
         ),
@@ -36,11 +45,11 @@ class IosCompositionLayer extends HookWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (color != null)
+        if (fullScreen)
           Positioned.fill(child: surface)
         else
           Positioned(top: 0, left: 0, width: 1, height: 1, child: surface),
-        if (color != null || ready.value) child,
+        if (fullScreen || ready.value) child,
       ],
     );
   }

@@ -96,13 +96,23 @@ const _activityTypeOptions = {
 };
 
 class ActivityPage extends HookConsumerWidget {
-  const ActivityPage({this.tabReselection, super.key});
+  const ActivityPage({this.tabReselection, this.onClose, super.key});
+
+  final VoidCallback? onClose;
 
   /// Notifies this page when its already-selected tab is tapped again.
   final ValueListenable<int>? tabReselection;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    void close() {
+      if (onClose case final dismiss?) {
+        dismiss();
+      } else {
+        Navigator.of(context).pop();
+      }
+    }
+
     final feedAsync = ref.watch(activityProvider);
     final channelsAsync = ref.watch(channelsProvider);
     final filter = useState(InboxFilter.all);
@@ -648,7 +658,7 @@ class ActivityPage extends HookConsumerWidget {
                       nativeLeading: IosNavigationAction(
                         label: 'Close activity',
                         symbol: 'xmark',
-                        onPressed: () => Navigator.of(context).pop(),
+                        onPressed: close,
                       ),
                     ),
                   Padding(
@@ -697,8 +707,7 @@ class ActivityPage extends HookConsumerWidget {
                                             navigationPrimaryForeground(
                                               context,
                                             ),
-                                        onPressed: () =>
-                                            Navigator.of(context).pop(),
+                                        onPressed: close,
                                       ),
                                     )
                                   : IconButton(
@@ -707,8 +716,7 @@ class ActivityPage extends HookConsumerWidget {
                                         context,
                                       ),
                                       icon: const Icon(BuzzIcons.x),
-                                      onPressed: () =>
-                                          Navigator.of(context).pop(),
+                                      onPressed: close,
                                     ),
                             if (!closeInRail &&
                                 defaultTargetPlatform == TargetPlatform.android)

@@ -65,6 +65,9 @@ Future<void> showAgents(
   BuildContext context, {
   AgentCreationDeepLink? draft,
   bool createOnOpen = false,
+  String? initialAgent,
+  bool Function()? mayOpenInitialAgent,
+  ValueChanged<String>? onInitialAgentResult,
 }) async {
   final container = ProviderScope.containerOf(context);
   final controller = container.read(remoteAgentControllerProvider);
@@ -104,6 +107,9 @@ Future<void> showAgents(
       controller: controller,
       draft: draft,
       createOnOpen: createOnOpen,
+      initialAgent: initialAgent,
+      mayOpenInitialAgent: mayOpenInitialAgent,
+      onInitialAgentResult: onInitialAgentResult,
     ),
   );
   _openAgentsRoute = route;
@@ -130,9 +136,15 @@ class _AgentsNavigation extends HookConsumerWidget {
     required this.controller,
     this.draft,
     this.createOnOpen = false,
+    this.initialAgent,
+    this.mayOpenInitialAgent,
+    this.onInitialAgentResult,
   });
 
   final bool createOnOpen;
+  final String? initialAgent;
+  final bool Function()? mayOpenInitialAgent;
+  final ValueChanged<String>? onInitialAgentResult;
 
   final RemoteAgentController controller;
   final AgentCreationDeepLink? draft;
@@ -140,6 +152,7 @@ class _AgentsNavigation extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final communityId = ref.watch(activeCommunityProvider).asData?.value?.id;
+    final initialSelection = useRef<String?>(null);
     final heroController = useMemoized(HeroController.new);
     final screenObserver = useMemoized(
       ref.read(diagnosticScreenTrailProvider).observer,
@@ -175,6 +188,10 @@ class _AgentsNavigation extends HookConsumerWidget {
                     controller: controller,
                     draft: draft,
                     createOnOpen: createOnOpen,
+                    initialAgent: initialAgent,
+                    mayOpenInitialAgent: mayOpenInitialAgent,
+                    onInitialAgentResult: onInitialAgentResult,
+                    onInitialMatch: (key) => initialSelection.value = key,
                     onClose: () => Navigator.of(context).pop(),
                     onCreated: (pubkey) async {
                       // Only a first agent becomes Bestie; continue into its chat.
@@ -236,45 +253,64 @@ class _AgentsNavigation extends HookConsumerWidget {
                                 View.of(listContext).physicalSize /
                                 View.of(listContext).devicePixelRatio,
                           );
-                      Widget profile({
+                      Widget profile(
+                        BuildContext profileContext, {
                         ValueChanged<Channel>? onOpenChannel,
                         EdgeInsets contentPadding = EdgeInsets.zero,
-                      }) => UserProfileSheet(
-                        onOpenChannel: onOpenChannel,
-                        embedded: onOpenChannel != null,
-                        contentPadding: contentPadding,
-                        pubkey: pubkey,
-                        agentPresentation: true,
-                        agentSubtitleIcon:
-                            controller.agents.any(
-                              (agent) => agent['agent_pubkey'] == pubkey,
-                            )
-                            ? const AgentNavigationIcon(size: 16)
-                            : null,
-                        agentSubtitle:
-                            controller.agents.any(
-                              (agent) => agent['agent_pubkey'] == pubkey,
-                            )
-                            ? 'Builderbot agent'
-                            : agentLocationUnknown(
-                                ref.read(activeCommunityProvider).asData?.value,
-                                controller,
+                      }) {
+                        if (initialSelection.value == pubkey &&
+                            onInitialAgentResult != null &&
+                            mayOpenInitialAgent?.call() == true) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (profileContext.mounted &&
+                                ModalRoute.of(profileContext)?.isCurrent ==
+                                    true &&
+                                mayOpenInitialAgent?.call() == true) {
+                              onInitialAgentResult!('opened');
+                            }
+                          });
+                        }
+                        return UserProfileSheet(
+                          onOpenChannel: onOpenChannel,
+                          embedded: onOpenChannel != null,
+                          contentPadding: contentPadding,
+                          pubkey: pubkey,
+                          agentPresentation: true,
+                          agentSubtitleIcon:
+                              controller.agents.any(
+                                (agent) => agent['agent_pubkey'] == pubkey,
                               )
-                            ? null
-                            : 'Manage on desktop',
-                        primaryActionsSpacing: Grid.md,
-                        contextualActions: (_) =>
-                            BestieAgentAction(pubkey: pubkey, compact: true),
-                        agentIdentity: (_) => AgentIdentitySections(
-                          pubkey: pubkey,
-                          controller: controller,
-                        ),
-                        agentSettings: (_) => DeleteAgentAction(
-                          asSettingsRow: true,
-                          controller: controller,
-                          pubkey: pubkey,
-                        ),
-                      );
+                              ? const AgentNavigationIcon(size: 16)
+                              : null,
+                          agentSubtitle:
+                              controller.agents.any(
+                                (agent) => agent['agent_pubkey'] == pubkey,
+                              )
+                              ? 'Builderbot agent'
+                              : agentLocationUnknown(
+                                  ref
+                                      .read(activeCommunityProvider)
+                                      .asData
+                                      ?.value,
+                                  controller,
+                                )
+                              ? null
+                              : 'Manage on desktop',
+                          primaryActionsSpacing: Grid.md,
+                          contextualActions: (_) =>
+                              BestieAgentAction(pubkey: pubkey, compact: true),
+                          agentIdentity: (_) => AgentIdentitySections(
+                            pubkey: pubkey,
+                            controller: controller,
+                          ),
+                          agentSettings: (_) => DeleteAgentAction(
+                            asSettingsRow: true,
+                            controller: controller,
+                            pubkey: pubkey,
+                          ),
+                        );
+                      }
+
                       if (wide) {
                         await openConversationPane(listContext, pubkey, (
                           paneContext,
@@ -289,6 +325,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                                 child: DuoSheetCloseScope(
                                   inRail: true,
                                   child: profile(
+                                    paneContext,
                                     contentPadding: pane.contentInsets,
                                     onOpenChannel: (channel) {
                                       if (context.mounted) {
@@ -311,7 +348,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                         showRailCloseButton: true,
                         padHorizontal: false,
                         padBottom: false,
-                        builder: (_) => profile(),
+                        builder: (sheetContext) => profile(sheetContext),
                       );
                       if (channel != null && context.mounted) {
                         Navigator.of(context).pop(channel);
@@ -337,6 +374,10 @@ class AgentsPage extends HookConsumerWidget {
     this.onCreated,
     this.draft,
     this.createOnOpen = false,
+    this.initialAgent,
+    this.onInitialMatch,
+    this.mayOpenInitialAgent,
+    this.onInitialAgentResult,
     super.key,
   });
 
@@ -345,6 +386,10 @@ class AgentsPage extends HookConsumerWidget {
 
   /// Open creation only after confirming there are no agents or saved setup.
   final bool createOnOpen;
+  final String? initialAgent;
+  final ValueChanged<String>? onInitialMatch;
+  final bool Function()? mayOpenInitialAgent;
+  final ValueChanged<String>? onInitialAgentResult;
   final VoidCallback onClose;
   final ValueChanged<String> onSelect;
 
@@ -434,16 +479,74 @@ class AgentsPage extends HookConsumerWidget {
     final creating = useState(false);
     final needsSignIn = agentLocationUnknown(community, controller);
     final signInNeeded = builderlabSignInNeeded(community, controller);
+    final remoteAvailable = supportsRemoteAgents(community);
     final failed =
         registered.hasError ||
         ownedDirectory.hasError ||
         // Remote listing failures matter only where remote agents are shown.
-        (supportsRemoteAgents(community) && controller.listingFailed);
+        (remoteAvailable && controller.listingFailed);
     final loading =
         !creating.value &&
         (controller.busy ||
             ownedDirectory.isLoading ||
             registered.connectionState != ConnectionState.done);
+
+    final requestedName = initialAgent?.trim().toLowerCase();
+    final canMatchName =
+        requestedName != null &&
+        !failed &&
+        !ownedDirectory.isLoading &&
+        registered.connectionState == ConnectionState.done &&
+        (!remoteAvailable || !controller.busy);
+    final matchedAgent = useRef(false);
+    final matches = <String>[];
+    if (canMatchName) {
+      matches.addAll(
+        keys.where(
+          (key) =>
+              key == requestedName ||
+              names.labelFor(key).toLowerCase() == requestedName,
+        ),
+      );
+      if (matches.isEmpty) {
+        matches.addAll(
+          keys.where(
+            (key) =>
+                names.labelFor(key).toLowerCase().startsWith('$requestedName '),
+          ),
+        );
+      }
+    }
+    final matched = matches.length == 1 ? matches.single : null;
+    final current = ModalRoute.isCurrentOf(context) ?? false;
+    useEffect(() {
+      if (requestedName == null ||
+          (!canMatchName && !failed) ||
+          !current ||
+          matchedAgent.value) {
+        return null;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted ||
+            ModalRoute.isCurrentOf(context) != true ||
+            ref.read(activeCommunityProvider).asData?.value?.id !=
+                community?.id) {
+          return;
+        }
+        matchedAgent.value = true;
+        if (mayOpenInitialAgent?.call() == false) return;
+        if (matched == null) {
+          onInitialAgentResult?.call(
+            matches.length > 1 ? 'ambiguous' : 'unavailable',
+          );
+          if (onInitialAgentResult == null) matchedAgent.value = false;
+          return;
+        }
+        onInitialMatch?.call(matched);
+        onSelect(matched);
+      });
+      return null;
+    }, [matched, current, community?.id, failed, canMatchName, matches.length]);
 
     Future<void> refresh() async {
       await controller.run(controller.refresh);
@@ -710,6 +813,17 @@ class AgentsPage extends HookConsumerWidget {
                       Padding(
                         padding: const EdgeInsets.all(Grid.sm),
                         child: Text(controller.failure),
+                      ),
+                    if (canMatchName && matched == null && !matchedAgent.value)
+                      ListTile(
+                        title: Text(
+                          matches.isEmpty
+                              ? 'No agent matches “$initialAgent”.'
+                              : 'More than one agent matches “$initialAgent”.',
+                        ),
+                        subtitle: keys.isEmpty
+                            ? null
+                            : const Text('Choose an agent below.'),
                       ),
                     if (failed && keys.isEmpty)
                       ListTile(
