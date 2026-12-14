@@ -16,13 +16,17 @@ Every push now runs one pass, `BuzzGenericNotificationRepair`:
 2. When the list arrives it keeps the marked notifications. A community that one of them may be replaced from is sent a second request, for up to 50 per policy from the time range those notifications cover.
 3. It claims the newest unshown message for the push itself, as before, from the answers to the push's own query alone, and keeps that content ready to deliver.
 4. It pairs up to five marked notifications, oldest first, each with the oldest message among the second request's answers that comes from a community it waits on (any community, for one that waits on none), was created between 75 minutes before and 1 minute after it arrived, and has not been shown or paired already. The 75 minutes are the hour a relay keeps trying to deliver a push plus the 15 minutes of timestamp drift it accepts.
-5. It adds each message as a new local notification named `buzz.message.<event id>`, oldest first, with no sound and the passive interruption level. The notification has the sender, text, conversation grouping, tap target and Reply action a first-time one has, and passes the same account, organization-session and age-restriction checks. Just before the first add the pass lists the delivered notifications once more, and adds nothing for a generic notification that is no longer there: the person dismissed it, or the app took over from it, while the pass ran.
+5. It adds each message as a new local notification named `buzz.message.<event id>`, oldest first, with no sound and the passive interruption level. The notification has the text, conversation grouping, tap target and Reply action a first-time one has, names its sender and conversation as the extension's cache has them, and passes the same account, organization-session and age-restriction checks. Just before the first add the pass lists the delivered notifications once more, and adds nothing for a generic notification that is no longer there: the person dismissed it, or the app took over from it, while the pass ran.
 6. It removes a generic notification only after the add of its replacement succeeds.
 7. It removes a marked notification that got no message once every community it waits on has answered or has been open in the app since the notification arrived. One that waits on none goes with the first pass that reaches a relay, unless an earlier pass paired it with a message, as below. A community is no longer waited on once no push can ask it: it has left the account snapshot, or it has no account, no stored key or no policy there. One whose key can't be read for now, as between a restart and the first unlock, is still waited on.
 
 The two requests are separate so that a push is resolved from the same query whether or not a generic notification is showing, and never shows as its own, with an alert, an older message that only the time range returned. For a repair, a community that was sent the second request has answered when that request did, and one that was sent none has answered when the push's own query did. The cost is a second signed request to a relay with each push, for as long as a marked notification may be replaced from its community.
 
 A push is never held for the delivered list. If the list has not arrived when the push's own content is ready, the pass ends there: the content is delivered, no second request is sent and nothing is repaired until a later push. A list that arrives after that is not used.
+
+Nor is a push held for the second request. A pass repairs only when that request has been answered by the time the push's own content is ready. Otherwise the pass ends there, as it does without the list, and an answer that arrives later is not used. Which answer arrives first is not controlled. A push that looks its sender or conversation up on the relay has its content ready well after the second request is answered. A push with nothing to show, or whose sender and conversation are freshly cached, has it ready as soon as its own query is answered, at about the time the second request is, so that pass may repair nothing.
+
+From the moment the push's content is ready the push is held, and the pass asks no relay for anything. The cache pairs the notifications, and the cache supplies each replacement's sender name, avatar and conversation name, however old its copy is, where a push asks the relay again once its copy is an hour old. The push's own lookup is saved before the repair reads the cache, so a missed message from the push's own sender or conversation is shown with them. A sender the extension has never shown has nothing in the cache, and that replacement shows its text with no name or avatar.
 
 Pairings are recorded in the extension's cache, under its file lock, before anything is added, and a paired notification is never given a different message. Two pushes handled at once therefore agree, and the push's own claim skips a paired message. A pass that was cut short is finished by the next pass the message is offered to.
 
@@ -34,7 +38,7 @@ Pairings are kept in each community's store, and a store can't be read while its
 
 A store that is damaged, or was written by a later version, can't be read at all, and is replaced by an empty one that records when it was replaced. What the old store had shown and paired is lost, so a pass pairs no message from that community created at or before that time: any of them may be showing already. The push that found the store unreadable still shows its own message, and records it in the new store, so neither a later push nor a pass shows it again.
 
-A generic notification also stays as it is when no relay answered, when the cache can't be written, when its message has no text to show, when the account or organization session behind its message has changed, or when the add fails. The pass stops 2 seconds after the push's own content is ready, whether or not the second request has been answered by then, and running out of time delivers that content.
+A generic notification also stays as it is when no relay answered, when the cache can't be written, when its message has no text to show, when the account or organization session behind its message has changed, or when the add fails. The pass stops 2 seconds after the push's own content is ready, and running out of time delivers that content. Nothing in those 2 seconds waits on a relay, so they are a limit for the cache's lock or Notification Center stalling.
 
 A repair looks back further than a push does, so it has to tell a message that was shown from one that never was. The cache now keeps shown messages by count (256 per community) rather than for 15 minutes, records the newest message it has dropped, and offers a repair nothing at or before that.
 
@@ -76,9 +80,11 @@ The iOS repair on a later push relies on notification service extension behaviou
 
 The same test should measure the one delay the pass adds to a push's own notification, which is bounded:
 
-- **While a marked generic notification is showing, the push's own notification is held until the pass ends.** Its content is ready first, and is delivered when the repair finishes or 2 seconds later, whichever comes first. The repair can't start until the second request is answered, so that wait is part of the hold.
+- **On a pass that repairs, the push's own notification is held until the pass ends.** Its content is ready first, and is delivered when the repair finishes or 2 seconds later, whichever comes first. The hold is work on the device only: one claim in the cache, a read of the cache for each replacement, the second read of the delivered list, up to five adds, or ten when iOS refuses communication styling, and the checks that the removals show.
 
-With no marked generic notification in the delivered list, or no list by the time the push's own content is ready, the pass adds no wait.
+With no marked generic notification in the delivered list, or without the list or the second request's answer by the time the push's own content is ready, the pass adds no wait.
+
+The test should also count how often a pass has the second request's answer in time, and how often a replacement has no cached sender. If passes whose push needs no lookup rarely repair, the choice is to wait a short fixed time for that answer, which puts network time back in the hold.
 
 `BuzzGenericRepairPlatform` holds one constant for each of these except the identifier and the delivered list, which a pass no longer waits for, so a device test changes one line. If an extension can't list or add, setting `serviceExtensionRepairs` to false returns it to resolving each push as it did before, without that delay, and iOS generic notifications are then repaired only by opening the app. The foreground hand-off runs in the app, which already lists and removes delivered notifications, and depends on none of this.
 
@@ -95,7 +101,7 @@ With no marked generic notification in the delivered list, or no list by the tim
 
 ## Consequences
 
-A pairing is a guess by community and time, so a generic notification can be replaced by a message other than the one its push was sent for. On iOS a replacement is expected to show the time of the repair, not of the message.
+A pairing is a guess by community and time, so a generic notification can be replaced by a message other than the one its push was sent for. On iOS a replacement is expected to show the time of the repair, not of the message. It names its sender and conversation from the extension's cache alone, so it can show an older name or avatar than a push would, and none for a sender the extension has not shown before.
 
 Several rules compare a sender's timestamp with the device's clock: the app's last visit on iOS, and on Android the time the generic notification first alerted for the silent post, its first post time for the dismissal, and the time of the app's report. A sender whose clock is behind can have a message sent just afterwards treated as seen, alerted for or dismissed. A sender whose clock is ahead can have a message the app was showing posted by a later wake. A wake that is already running when the app reports is not told of that report, and posts what it finds in that community. The report is made when the relay accepts the connection, on both platforms, and not once the app has loaded what is unread there: the generic notification goes, and on Android the time is saved, although the app may still be loading.
 
@@ -103,7 +109,7 @@ Some generic notifications are still not repaired:
 
 - On iOS, one whose message was claimed but could not be shown, because it had no text or its account or organization session changed while it was prepared. It carries no marker, and that message is not offered again.
 - On iOS, one whose message was sent before its community's store had to be replaced. It is removed without a message once every community it waits on has answered. A message shown before the replacement, but dated after it by a sender whose clock is ahead, can still be paired and shown a second time.
-- On iOS, any beyond five per push, which wait for the next push, any the 2 seconds don't reach, and all of them on a pass whose delivered list arrived after its push's own content was ready.
+- On iOS, any beyond five per push, which wait for the next push, any the 2 seconds don't reach, and all of them on a pass whose delivered list or second request was answered after its push's own content was ready.
 - One for a community other than the active one, when the app is opened. It waits for a push or a switch to that community.
 - Any, while its relay is reachable again but no further push arrives and the app stays closed. A delayed retry in the background is left to a later change.
 

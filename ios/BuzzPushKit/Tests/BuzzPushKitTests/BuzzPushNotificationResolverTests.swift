@@ -1815,6 +1815,10 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     static let lock = NSLock()
     static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
     static var finishLoading: ((URLRequest) -> Bool)?
+    /// Decides when the answer to a request arrives. It is given the request and an
+    /// action that delivers the answer, which it runs then or later, from any thread.
+    /// Without one every answer arrives at once.
+    static var deliverAnswer: ((URLRequest, @escaping () -> Void) -> Void)?
     static var onStopLoading: ((URLRequest) -> Void)?
     static var redirect: ((URLRequest) -> URL?)?
     static var requests: [URLRequest] = []
@@ -1827,6 +1831,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       Self.requests.append(request)
       let handler = Self.handler
       let redirect = Self.redirect
+      let deliverAnswer = Self.deliverAnswer
       Self.lock.unlock()
       if let url = request.url, let target = redirect?(request) {
         var next = request
@@ -1840,11 +1845,14 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       }
       do {
         let (response, data) = try handler?(request) ?? { throw URLError(.unsupportedURL) }()
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        if Self.finishLoading?(request) ?? true {
-          client?.urlProtocolDidFinishLoading(self)
+        let arrive = { [self] in
+          client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+          client?.urlProtocol(self, didLoad: data)
+          if Self.finishLoading?(request) ?? true {
+            client?.urlProtocolDidFinishLoading(self)
+          }
         }
+        if let deliverAnswer { deliverAnswer(request, arrive) } else { arrive() }
       } catch {
         client?.urlProtocol(self, didFailWithError: error)
       }
@@ -1856,6 +1864,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       lock.lock()
       handler = nil
       finishLoading = nil
+      deliverAnswer = nil
       onStopLoading = nil
       redirect = nil
       requests = []

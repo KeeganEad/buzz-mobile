@@ -635,6 +635,28 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     completion(Self.makeResolution(event: event, community: community, profile: nil, channel: nil))
   }
 
+  /// Resolves how to show `candidate` from the extension's cache alone, for a repair,
+  /// which its push is held for: no relay is asked and no avatar is downloaded. A
+  /// cached sender or conversation is used whatever its age. One that was never
+  /// cached is left out, so the message shows without that name. Nil when the
+  /// message has nothing to show.
+  ///
+  /// Whether the message may still be shown is not checked here: a repair checks
+  /// ``isStillAuthorized(_:)`` before each add. Waits for the cache's lock.
+  func presentFromCache(_ candidate: BuzzPushCandidate) -> BuzzPushResolution? {
+    let event = candidate.event
+    let community = candidate.community
+    guard let notificationCache, let scope = BuzzNotificationCacheScope(community: community)
+    else {
+      return Self.makeResolution(event: event, community: community, profile: nil, channel: nil)
+    }
+    return BuzzNotificationEnrichmentOperation.resolution(
+      event: event, community: community, scope: scope,
+      cached: BuzzNotificationEnrichmentOperation.cached(
+        for: event, community: community, scope: scope, in: notificationCache),
+      now: now())
+  }
+
   private func refreshPresentation(
     event: VerifiedNostrEvent, community: PushLeaseCommunity,
     refreshProfile: Bool, refreshChannel: Bool,
