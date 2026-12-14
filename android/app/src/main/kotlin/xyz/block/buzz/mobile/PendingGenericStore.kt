@@ -2,7 +2,6 @@ package xyz.block.buzz.mobile
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Log
 
 /**
  * What the generic notification is waiting for.
@@ -513,15 +512,17 @@ internal class PendingGenericStore(
         save(editor)
     }
 
-    // Written before returning, so the record is on disk when the wake that
-    // made it ends and the process may be stopped.
+    // Saved with `apply()`, which changes the preferences in memory before
+    // it returns and leaves the file to Android, off the caller's thread.
+    // That is the main thread for the app's report, a wake's callbacks and
+    // the dismissal receiver. The next read sees the record at once, and
+    // Android writes the file before it lets the receiver finish or the
+    // wake's service stop. A write that fails is not reported.
     private fun save(editor: SharedPreferences.Editor) {
-        if (!editor.commit()) Log.w(TAG, "pending generic record not saved")
+        editor.apply()
     }
 
     companion object {
-        private const val TAG = "BuzzPushWake"
-
         // The file the notification permission prompt uses, which the backup
         // rules already leave out.
         private const val PREFERENCES = "buzz_push"

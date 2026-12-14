@@ -13,8 +13,9 @@ import kotlin.test.assertTrue
  * is the same however much later it is read and covers only the
  * communities its notification waited on, a notification the user did not
  * dismiss leaves no dismissal saved, a record saved before the covered
- * communities were is read as covering what it waits on, and the open app
- * is told what it has to take over.
+ * communities were is read as covering what it waits on, the open app is
+ * told what it has to take over, and no change waits for the file to be
+ * written.
  */
 class PendingGenericStoreTest {
     private val saved = InMemoryPreferences()
@@ -137,6 +138,12 @@ class PendingGenericStoreTest {
         store.markDismissed(2_000)
         assertNull(savedRecord())
         assertEquals(emptyMap(), saved.all)
+
+        // Every change above was read back as soon as it was made, and none
+        // of them held its caller until the file was written. The caller is
+        // the main thread for the app's report, a wake's callbacks and a
+        // dismissal.
+        assertEquals(0, saved.writesWaitedFor)
     }
 
     private companion object {
@@ -146,9 +153,17 @@ class PendingGenericStoreTest {
     }
 }
 
-/** Preferences held in memory. An edit changes them when it is committed. */
+/**
+ * Preferences held in memory. An edit changes them when it is saved, by
+ * `apply()` or by `commit()`. On Android `commit()` returns once the file is
+ * written, and `apply()` leaves the file to be written afterwards.
+ */
 private class InMemoryPreferences : SharedPreferences {
     private val values = mutableMapOf<String, Any>()
+
+    /** How many edits were saved with `commit()`, which holds its caller until the file is written. */
+    var writesWaitedFor = 0
+        private set
 
     override fun getAll(): MutableMap<String, *> = values.toMutableMap()
 
@@ -208,15 +223,16 @@ private class InMemoryPreferences : SharedPreferences {
         }
 
         override fun commit(): Boolean {
-            if (clears) values.clear()
-            for ((key, value) in changes) {
-                if (value == null) values.remove(key) else values[key] = value
-            }
+            writesWaitedFor += 1
+            apply()
             return true
         }
 
         override fun apply() {
-            commit()
+            if (clears) values.clear()
+            for ((key, value) in changes) {
+                if (value == null) values.remove(key) else values[key] = value
+            }
         }
     }
 }
