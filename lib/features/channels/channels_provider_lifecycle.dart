@@ -614,7 +614,7 @@ class _Backoff {
 /// What background work, such as an iOS background refresh, reads of the
 /// channel list.
 extension ChannelsNotifierBackgroundWork on ChannelsNotifier {
-  /// Whether there is a list to refresh: one loaded or saved.
+  /// Whether a list is loaded, read or restored from the saved copy.
   bool get hasList => _hasLoaded || _hasCachedSnapshot;
 
   /// How many times the session has connected. Background work notes it

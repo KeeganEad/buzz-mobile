@@ -16,8 +16,7 @@ const backgroundRefreshSoftDeadline = Duration(seconds: 25);
 
 /// How a background refresh ended.
 enum BackgroundRefreshOutcome {
-  /// The channel list and unread history are current, and queued writes are
-  /// sent.
+  /// The channel list and unread history are current.
   completed,
 
   /// Both settled, but reading unread history failed for some channels.
@@ -33,8 +32,8 @@ enum BackgroundRefreshOutcome {
   opened,
 
   /// No one is signed in, the session may not connect (an age-restricted
-  /// device), or no channel list was ever loaded or saved, so there is
-  /// nothing to refresh.
+  /// device), or no channel list is loaded, as after a launch in the
+  /// background, so there is nothing to refresh.
   signedOut,
 
   /// The relay session did not connect in time.
@@ -43,8 +42,7 @@ enum BackgroundRefreshOutcome {
 
 /// Runs the app's ordinary refresh while iOS grants background time: connects
 /// the relay session and keeps it connected until the channel list and unread
-/// history, which the app loads itself on every connect, are current, and
-/// what the app queued to send has gone out.
+/// history, which the app loads itself on every connect, are current.
 ///
 /// It adds no fetching of its own. Its parts are passed in so the deadline
 /// and expiry rules can be tested apart from the app's providers.
@@ -61,17 +59,16 @@ class BackgroundRefresh {
   /// returns the callback that ends the hold.
   final void Function() Function(Duration maxHold) holdSession;
 
-  /// Starts what a background launch builds no screen for, and returns whether
-  /// there is a session to refresh: someone is signed in and may connect, and
-  /// a channel list was loaded or saved.
+  /// Returns whether there is a session to refresh: someone is signed in and
+  /// may connect, and a channel list is loaded. It builds nothing, so a run
+  /// that skips opens no socket.
   final Future<bool> Function() prepare;
 
   /// Connects the relay session, and returns whether it did within the time.
   final Future<bool> Function(Duration timeout) connect;
 
-  /// Completes when the channel list and unread history have settled and
-  /// queued writes are sent, and returns whether reading the history
-  /// succeeded throughout. Once
+  /// Completes when the channel list and unread history have settled, and
+  /// returns whether reading the history succeeded throughout. Once
   /// `stopped` returns true the run has ended, and the refresh starts no
   /// further read.
   final Future<bool> Function(bool Function() stopped) refresh;
