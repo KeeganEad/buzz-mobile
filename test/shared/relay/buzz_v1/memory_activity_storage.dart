@@ -10,14 +10,18 @@ class MemoryActivityStorage implements ActivityStorage {
   int saves = 0;
   bool closed = false;
 
+  /// What each save said changed, null for a whole list, oldest first.
+  final changes = <ActivityChanges?>[];
+
   @override
   Future<SavedActivity?> load() async => closed ? null : saved;
 
   @override
-  void save(SavedActivity value) {
+  void save(SavedActivity value, {ActivityChanges? changes}) {
     if (closed) return;
     saved = value;
     saves++;
+    this.changes.add(changes);
   }
 
   @override

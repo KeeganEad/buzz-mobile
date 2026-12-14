@@ -47,9 +47,10 @@ void main() {
     math.Random? random,
     List<ValueListenable<bool>> gates = const [],
     VoidCallback? onRefused,
+    ActivityRead? read,
   }) {
     final store = ActivityStore(
-      read: client().activity,
+      read: read ?? client().activity,
       write: client().readState,
       storage: storage,
       gates: gates,
@@ -1125,6 +1126,149 @@ void main() {
       },
     );
 
+    test('marks sent while paused are held, with no request, until '
+        'unpause', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1, unread: true));
+        final store = open();
+        store.sync();
+        async.flushMicrotasks();
+        store.pause();
+
+        List<IntentOutcome>? outcomes;
+        store.send([mark(1)]).then((o) => outcomes = o);
+        async.elapse(const Duration(minutes: 10));
+        expect(posts(), isEmpty);
+        expect(outcomes, isNull);
+
+        store.unpause();
+        async.flushMicrotasks();
+        expect(posts(), hasLength(1));
+        expect(outcomes, [IntentOutcome.applied]);
+      });
+    });
+
+    test('an echo that lands while a list read is out survives that read', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1, unread: true));
+        final activity = client().activity;
+        Completer<void>? hold;
+        final store = open(
+          read: ({since, before}) async {
+            final page = activity(since: since, before: before);
+            if (hold case final gate?) await gate.future;
+            return page;
+          },
+        );
+        store.sync();
+        async.flushMicrotasks();
+
+        // The read out brings another change, so its result is published.
+        relay.put(channelRow('random', at: 2));
+        hold = Completer();
+        store.sync();
+        async.flushMicrotasks();
+        relay.queued.add(
+          answer(['applied'], rows: [channelRow('general', at: 1)]),
+        );
+        store.send([mark(1)]);
+        async.flushMicrotasks();
+        expect(store.state.rows['channel:general']!.unread, isFalse);
+
+        hold.complete();
+        hold = null;
+        async.flushMicrotasks();
+        expect(store.state.rows.keys, contains('channel:random'));
+        expect(store.state.rows['channel:general']!.unread, isFalse);
+      });
+    });
+
+    test('a pause and resume leave a refused write paused until the next '
+        'trigger', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1, unread: true));
+        final store = open();
+        store.sync();
+        async.flushMicrotasks();
+        relay.queued.add(http.Response('', 403));
+        store.send([mark(1)]);
+        async.flushMicrotasks();
+        expect(posts(), hasLength(1));
+
+        store
+          ..pause()
+          ..unpause();
+        async.elapse(const Duration(minutes: 10));
+        expect(posts(), hasLength(1));
+
+        store.sync();
+        async.flushMicrotasks();
+        expect(posts(), hasLength(2));
+      });
+    });
+
+    test('the read owed after a write that lands while paused runs on '
+        'unpause', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1, unread: true));
+        late final ActivityStore store;
+        final writer = client().readState;
+        store = ActivityStore(
+          read: client().activity,
+          write: (intents) {
+            final sent = writer(intents);
+            // The app leaves while the write is out.
+            store.pause();
+            return sent;
+          },
+          storage: storage,
+        );
+        addTearDown(store.dispose);
+        store.sync();
+        async.flushMicrotasks();
+        final reads = relay.requests.where((r) => r.method == 'GET').length;
+
+        store.send([mark(1)]);
+        async.elapse(const Duration(minutes: 10));
+        expect(
+          relay.requests.where((r) => r.method == 'GET'),
+          hasLength(reads),
+        );
+
+        store.unpause();
+        async.flushMicrotasks();
+        expect(
+          relay.requests.where((r) => r.method == 'GET'),
+          hasLength(reads + 1),
+        );
+      });
+    });
+
+    test('an echoed row goes into the next save, though the read after it '
+        'finds it unchanged', () async {
+      relay
+        ..repeatVersions = 100
+        ..put(channelRow('general', at: 1, unread: true));
+      final store = open();
+      await store.sync();
+      final before = store.state;
+
+      // The relay applies the mark. The read owed after it finds the row as
+      // the echo left it; only the totals changed.
+      relay
+        ..put(channelRow('general', at: 1))
+        ..queued.add(answer(['applied'], rows: [channelRow('general', at: 1)]));
+      expect(await store.send([mark(1)]), [IntentOutcome.applied]);
+      await pumpEventQueue();
+      expect(store.state.rows['channel:general']!.unread, isFalse);
+      // The rows already published never change.
+      expect(before.rows['channel:general']!.unread, isTrue);
+
+      final saved = storage.changes.last!;
+      expect(saved.upserts.map((row) => row.key), ['channel:general']);
+      expect(saved.upserts.single.unread, isFalse);
+    });
+
     test(
       'marks applied over several requests are followed by one list read',
       () async {
@@ -1490,6 +1634,208 @@ void main() {
     });
   });
 
+  test('a pause drops a waiting retry and stops sync; after unpause the next '
+      'sync reads at once', () {
+    fakeAsync((async) {
+      relay
+        ..put(channelRow('general', at: 1))
+        ..queued.add(http.Response('', 503));
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      expect(store.retryAt, isNotNull);
+
+      store.pause();
+      expect(async.pendingTimers, isEmpty);
+      var notified = 0;
+      store.addListener(() => notified++);
+      async.elapse(const Duration(minutes: 10));
+      store.sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(1));
+      expect(notified, 0);
+
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(2));
+      expect(store.state.status, ActivityStatus.ready);
+    });
+  });
+
+  test('a fill in flight when the store pauses asks for no further page, '
+      'and resumes at its cursor after unpause', () {
+    fakeAsync((async) {
+      relay
+        ..pageSize = 1
+        ..put(channelRow('general', at: 3))
+        ..put(channelRow('random', at: 2))
+        ..put(channelRow('dm1', at: 1, kind: 'dm'));
+      final activity = client().activity;
+      late final ActivityStore store;
+      var pauseOnce = true;
+      store = open(
+        read: ({since, before}) {
+          final page = activity(since: since, before: before);
+          // The app leaves while page two is on its way.
+          if (before != null && pauseOnce) {
+            pauseOnce = false;
+            store.pause();
+          }
+          return page;
+        },
+      );
+      store.sync();
+      async.flushMicrotasks();
+      async.elapse(const Duration(minutes: 5));
+      expect(relay.requests.map((r) => r.url.query), [
+        'limit=500',
+        'limit=500&before=1',
+      ]);
+      // Pages already read wait for the resume: the list still loads.
+      expect(store.state.status, ActivityStatus.loading);
+      expect(store.retryAt, isNull);
+
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests.map((r) => r.url.query).skip(2), [
+        'limit=500&before=2',
+      ]);
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows, hasLength(3));
+    });
+  });
+
+  test('a read that fails after the store pauses arms no retry', () {
+    fakeAsync((async) {
+      relay.queued.add(http.Response('', 503));
+      final activity = client().activity;
+      late final ActivityStore store;
+      store = open(
+        read: ({since, before}) {
+          final page = activity(since: since, before: before);
+          store.pause();
+          return page;
+        },
+      );
+      store.sync();
+      async.flushMicrotasks();
+      expect(async.pendingTimers, isEmpty);
+      async.elapse(const Duration(minutes: 10));
+      expect(relay.requests, hasLength(1));
+
+      // Its wait has passed by the resume: the next sync reads.
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(2));
+    });
+  });
+
+  test('the relay\'s Retry-After still holds after a pause and resume', () {
+    fakeAsync((async) {
+      relay
+        ..put(channelRow('general', at: 1))
+        ..queued.add(
+          http.Response(
+            '{"error":{"code":"rate_limited","request_id":"r1"}}',
+            429,
+            headers: {'retry-after': '3600'},
+          ),
+        );
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      store
+        ..pause()
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(1));
+
+      async.elapse(const Duration(minutes: 59));
+      expect(relay.requests, hasLength(1));
+      async.elapse(const Duration(minutes: 1));
+      expect(relay.requests, hasLength(2));
+      expect(store.state.status, ActivityStatus.ready);
+    });
+  });
+
+  test('a since read hands the storage only the rows it changed, and one '
+      'that changes nothing hands it none', () {
+    fakeAsync((async) {
+      relay
+        ..repeatVersions = 100
+        ..put(channelRow('general', at: 1))
+        ..put(channelRow('random', at: 1))
+        ..put(threadRow(hex('a'), 'random', at: 1))
+        ..put(channelRow('dm1', at: 1, kind: 'dm'));
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      // A fill replaces the whole list.
+      expect(storage.changes, [null]);
+
+      relay
+        ..put(channelRow('general', at: 2))
+        ..remove('channel', 'random')
+        ..remove('thread', hex('a'));
+      store.sync();
+      async.flushMicrotasks();
+      final changes = storage.changes.last!;
+      expect(changes.upserts.map((row) => row.key), ['channel:general']);
+      expect(
+        changes.removed,
+        unorderedEquals(['channel:random', 'thread:${hex('a')}']),
+      );
+      expect(
+        storage.saved!.rows.map((row) => row.key),
+        unorderedEquals(['channel:general', 'dm:dm1']),
+      );
+
+      // Nothing new, but the marker is due a save a day later.
+      async.elapse(const Duration(days: 1));
+      final settled = store.state;
+      store.sync();
+      async.flushMicrotasks();
+      expect(store.state, same(settled));
+      expect(storage.changes.last, same(ActivityChanges.none));
+    });
+  });
+
+  test('a since page whose only rows its own removals drop again changes '
+      'nothing', () {
+    fakeAsync((async) {
+      relay.put(channelRow('general', at: 1));
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      final settled = store.state;
+      final saves = storage.saves;
+      // A thread of a conversation the same page removes, never held.
+      relay.queued.add(
+        http.Response(
+          jsonEncode({
+            'rows': [threadRow(hex('a'), 'random', at: 1)],
+            'removed': [
+              {'kind': 'channel', 'id': 'random'},
+            ],
+            'marker': '9.0',
+          }),
+          200,
+        ),
+      );
+      store.sync();
+      async.flushMicrotasks();
+      expect(store.state, same(settled));
+      expect(storage.saves, saves);
+    });
+  });
+
   test('a saved list that fails to load means page one', () async {
     final store = ActivityStore(
       read: client().activity,
@@ -1552,8 +1898,8 @@ class _SaveFailingStorage extends MemoryActivityStorage {
   bool failSaves = false;
 
   @override
-  void save(SavedActivity value) {
+  void save(SavedActivity value, {ActivityChanges? changes}) {
     if (failSaves) throw StateError('disk full');
-    super.save(value);
+    super.save(value, changes: changes);
   }
 }

@@ -612,18 +612,42 @@ void main() {
 
   test('marks that open the store start its first list read', () {
     fakeAsync((async) {
-      // Started in the background, so nothing has opened the store.
-      lifecycle.initial = AppLifecycleState.paused;
+      // The store failed to open at start, so nothing has read.
+      failNextTransport = true;
       final container = start();
       settled.set(true);
       async.flushMicrotasks();
-      expect(discovered, isEmpty);
+      expect(relay.requests, isEmpty);
 
       List<IntentOutcome>? outcomes;
       container
           .read(buzzV1ActivityProvider.notifier)
           .sendReadState([ReadIntent.markThrough('general', hex('1'))])
           .then((o) => outcomes = o);
+      async.flushMicrotasks();
+      expect(queries().first, 'limit=500');
+      expect(outcomes, [IntentOutcome.applied]);
+    });
+  });
+
+  test('marks sent in the background are held, with no request, until the '
+      'resume', () {
+    fakeAsync((async) {
+      lifecycle.initial = AppLifecycleState.paused;
+      final container = start();
+      settled.set(true);
+      async.flushMicrotasks();
+
+      List<IntentOutcome>? outcomes;
+      container
+          .read(buzzV1ActivityProvider.notifier)
+          .sendReadState([ReadIntent.markThrough('general', hex('1'))])
+          .then((o) => outcomes = o);
+      async.elapse(const Duration(minutes: 10));
+      expect(relay.requests, isEmpty);
+      expect(outcomes, isNull);
+
+      lifecycle.set(AppLifecycleState.resumed);
       async.flushMicrotasks();
       expect(queries().first, 'limit=500');
       expect(outcomes, [IntentOutcome.applied]);
@@ -662,6 +686,67 @@ void main() {
       lifecycle.set(AppLifecycleState.resumed);
       async.flushMicrotasks();
       expect(discovered, hasLength(2));
+    });
+  });
+
+  test('a discovery that answers after the app backgrounds starts no read '
+      'until the resume', () {
+    fakeAsync((async) {
+      discoveryHold = Completer();
+      start();
+      async.flushMicrotasks();
+      expect(discovered, hasLength(1));
+      lifecycle.set(AppLifecycleState.paused);
+      discoveryHold!.complete();
+      async.elapse(const Duration(minutes: 10));
+      expect(relay.requests, isEmpty);
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(queries(), ['limit=500']);
+    });
+  });
+
+  test('a discovery that fails after the app backgrounds is not retried '
+      'until the resume', () {
+    fakeAsync((async) {
+      discoveryHold = Completer();
+      advertised = Nip11StatusException(
+        503,
+        Uri.parse('https://relay.example.org/'),
+      );
+      start();
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.paused);
+      discoveryHold!.complete();
+      async.flushMicrotasks();
+      // No retry waits to run.
+      expect(async.pendingTimers, isEmpty);
+      async.elapse(const Duration(minutes: 10));
+      expect(discovered, hasLength(1));
+
+      discoveryHold = null;
+      advertised = true;
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+    });
+  });
+
+  test('the store\'s retry is dropped in the background; the resume reads '
+      'once', () {
+    fakeAsync((async) {
+      relay.queued.add(http.Response('', 503));
+      start();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(1));
+      lifecycle.set(AppLifecycleState.paused);
+      async.elapse(const Duration(minutes: 10));
+      expect(relay.requests, hasLength(1));
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(2));
     });
   });
 
@@ -718,7 +803,7 @@ class _SharedStorage implements ActivityStorage {
   Future<SavedActivity?> load() async => _closed ? null : _saved[_key];
 
   @override
-  void save(SavedActivity saved) {
+  void save(SavedActivity saved, {ActivityChanges? changes}) {
     if (!_closed) _saved[_key] = saved;
   }
 

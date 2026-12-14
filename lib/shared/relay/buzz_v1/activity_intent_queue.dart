@@ -91,6 +91,10 @@ class ActivityIntentQueue {
     return job.done.future;
   }
 
+  /// The gate may have opened: sends what it now lets out, leaving a
+  /// refusal's pause in place until [trigger] or [gateChanged].
+  void gateOpened() => unawaited(_pump());
+
   /// The gate may have opened, or the relay may take writes again.
   void gateChanged() {
     _paused = false;

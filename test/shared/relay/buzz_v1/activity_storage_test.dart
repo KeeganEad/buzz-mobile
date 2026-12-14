@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -13,6 +14,20 @@ import 'fake_buzz_v1_relay.dart';
 
 ActivityRow _row(String id, {required int at}) =>
     parseActivityRow(channelRow(id, at: at, unread: true))!;
+
+/// Rows that throw when read: a save with changes must not touch them.
+class _UnreadableRows extends MapBase<String, ActivityRow> {
+  @override
+  ActivityRow? operator [](Object? key) => throw StateError('read');
+  @override
+  void operator []=(String key, ActivityRow value) => throw StateError('read');
+  @override
+  void clear() => throw StateError('read');
+  @override
+  Iterable<String> get keys => throw StateError('read');
+  @override
+  ActivityRow? remove(Object? key) => throw StateError('read');
+}
 
 void main() {
   late Directory root;
@@ -34,6 +49,16 @@ void main() {
 
   /// Every save, load and clear asked before it has run.
   Future<void> settle(FileActivityStorage storage) => storage.load();
+
+  /// Waits until the file holds [marker], read by another storage so the
+  /// writer's own state is left as its write left it.
+  Future<void> written(String marker) async {
+    for (var i = 0; i < 200; i++) {
+      if ((await open().load())?.marker == marker) return;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    fail('the file never held $marker');
+  }
 
   test('a saved list loads again, with no message text', () async {
     final storage = open();
@@ -185,7 +210,8 @@ void main() {
     storage
       ..clear()
       ..close();
-    await open().load();
+    // A load on the closed storage runs after the clear asked before it.
+    await settle(storage);
     expect(file().existsSync(), isFalse);
   });
 
@@ -246,10 +272,105 @@ void main() {
     final storage = open();
     storage.save(SavedActivity(rows: [_row('general', at: 2)], marker: '1.0'));
     await settle(storage);
+    storage.save(
+      SavedActivity(rows: [_row('general', at: 3)], marker: '2.0'),
+      changes: ActivityChanges(upserts: [_row('general', at: 3)]),
+    );
+    await settle(storage);
     final loaded = await open().load();
-    expect(loaded!.marker, '1.0');
-    expect(loaded.rows.single.at, 2);
+    expect(loaded!.marker, '2.0');
+    expect(loaded.rows.single.at, 3);
   });
+
+  test('a save with changes merges only them into the file, after a load or '
+      'a write, without reading the whole list', () async {
+    final first = open()
+      ..save(
+        SavedActivity(
+          rows: [_row('a', at: 1), _row('b', at: 1), _row('c', at: 1)],
+          marker: '1.0',
+        ),
+      );
+    await settle(first);
+    final storage = open();
+    expect((await storage.load())!.marker, '1.0');
+
+    storage.save(
+      SavedActivity.keyed(_UnreadableRows(), marker: '2.0'),
+      changes: ActivityChanges(
+        upserts: [_row('b', at: 2)],
+        removed: ['channel:c'],
+      ),
+    );
+    await written('2.0');
+    storage.save(
+      SavedActivity.keyed(_UnreadableRows(), marker: '3.0'),
+      changes: ActivityChanges(upserts: [_row('d', at: 3)]),
+    );
+    final loaded = (await storage.load())!;
+    expect(loaded.marker, '3.0');
+    expect(
+      {for (final row in loaded.rows) row.id: row.at},
+      {'a': 1, 'b': 2, 'd': 3},
+    );
+  });
+
+  test('changes that find no saved list write the whole list, and saves '
+      'asked while one waits fold into it', () async {
+    final storage = open()
+      ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
+    await settle(storage);
+    file().deleteSync();
+    storage
+      ..save(
+        SavedActivity(
+          rows: [_row('a', at: 1), _row('b', at: 2)],
+          marker: '2.0',
+        ),
+        changes: ActivityChanges(upserts: [_row('b', at: 2)]),
+      )
+      ..save(
+        SavedActivity(
+          rows: [_row('b', at: 2), _row('c', at: 3)],
+          marker: '3.0',
+        ),
+        changes: ActivityChanges(
+          upserts: [_row('c', at: 3)],
+          removed: ['channel:a'],
+        ),
+      );
+    final loaded = (await storage.load())!;
+    expect(loaded.marker, '3.0');
+    expect(loaded.rows.map((row) => row.id), unorderedEquals(['b', 'c']));
+
+    // After a clear the file holds nothing to merge into, and a save asked
+    // before the clear is never written over the one asked after it.
+    storage
+      ..save(
+        SavedActivity(rows: [_row('x', at: 4)], marker: '4.0'),
+        changes: ActivityChanges(upserts: [_row('x', at: 4)]),
+      )
+      ..clear()
+      ..save(
+        SavedActivity(rows: [_row('d', at: 5)], marker: '5.0'),
+        changes: ActivityChanges(upserts: [_row('d', at: 5)]),
+      );
+    expect((await storage.load())!.rows.single.id, 'd');
+  });
+
+  test(
+    'a long relay address still has a file name a file system takes',
+    () async {
+      final long = activityStorageKey(
+        'abc',
+        'https://relay.example.org/${'x' * 300}',
+      );
+      final storage = FileActivityStorage(
+        Future.value(activityStorageFile(root, long)),
+      )..save(SavedActivity(rows: const [], marker: '1.0'));
+      expect((await storage.load())!.marker, '1.0');
+    },
+  );
 
   test('a write that fails leaves no pending file behind', () async {
     // A directory where the file goes: the rename over it fails.
