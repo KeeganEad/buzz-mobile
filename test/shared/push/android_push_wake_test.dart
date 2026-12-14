@@ -173,7 +173,7 @@ void main() {
       final reachable = fixture.addCommunity();
       reachable.message(reachable.dmChannel(), reachable.person('Other'), 'hi');
       final handler = PushWakeChannelHandler(
-        PushWakeRunner((_) => fixture.wake()),
+        PushWakeRunner((_, _) => fixture.wake()),
       );
 
       final payload = await handler.wake();
