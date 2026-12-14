@@ -163,7 +163,7 @@ internal data class PendingGeneric(
      * The record once the app has been on screen and connected to
      * [communityId], or null once it has nothing left to wait for. The app
      * shows what is unread there, so the notification has nothing left to
-     * stand for in that community.
+     * stand for in that community, unless a dismissal covers it.
      *
      * The report changes the record and nothing else. It withholds no
      * message from a later wake: one that reads this community notifies
@@ -181,13 +181,21 @@ internal data class PendingGeneric(
      * ([alertedFor]), as they do once any generic notification has been
      * handed over.
      *
-     * A dismissal that names its communities stops covering [communityId]
-     * with the record (see [waitingOn]). A wake that reads that community
-     * afterwards is told of no dismissal there.
+     * A dismissal that names its communities is kept too. The report
+     * never ends a dismissal: only a wake that reads the community does
+     * ([afterWake]), since that wake is the one told to withhold the
+     * dismissed messages. With the community gone from the record, the
+     * next wake to read it would be told of no dismissal and would post
+     * them. So a community the dismissal covers ([dismissalCovers]) stays
+     * waited on and covered, and a notification that is showing for it
+     * stays, until a wake reads that community or the user taps or
+     * dismisses it. A community the record waits on and the dismissal does
+     * not cover goes with the report, as with no dismissal.
      *
      * An [unnamed] record is taken over in whichever community this is, as
      * one that names none is: the report ends what it could not name, and
-     * the record goes on waiting on the other communities it names.
+     * the record goes on waiting on the communities it names, less
+     * [communityId] unless a dismissal covers it.
      */
     fun afterSeenInForeground(communityId: String): PendingGeneric? {
         val dismissedThrough = dismissedThroughMillis
@@ -197,9 +205,18 @@ internal data class PendingGeneric(
                 alertedAtMillis = alertedAtMillis?.let { minOf(it, dismissedThrough) },
             )
         }
-        val waiting = failedCommunityIds - communityId
+        val waiting = if (dismissalCovers(communityId)) failedCommunityIds else failedCommunityIds - communityId
         return if (waiting.isEmpty()) null else waitingOn(waiting)
     }
+
+    /**
+     * Whether a dismissal on this record covers [communityId]: the user
+     * dismissed a notification that waited on it, or one that could not
+     * say which communities it waited on ([dismissedEverywhere]), and no
+     * wake has read it since.
+     */
+    fun dismissalCovers(communityId: String): Boolean =
+        dismissedThroughMillis != null && (dismissedEverywhere || communityId in dismissedCommunityIds)
 
     /**
      * Whether the notification already alerted for the messages a post adds
@@ -314,6 +331,17 @@ internal data class PendingGeneric(
          * unread there, so the notification waits on what the wake could
          * not read less those, and on nothing once none is left.
          *
+         * [covered] are the reported communities a dismissal on record
+         * covers (see [dismissedAmong]). The app's report does not end a
+         * dismissal ([afterSeenInForeground]), and this result must not
+         * either: the wake could not read them, so they stay among what
+         * the record waits on, and the dismissal goes on covering them.
+         * Leaving them out would end the dismissal there, and the wake
+         * that then reads one would post what the user dismissed. They
+         * are named and nothing more: when the app reported every
+         * community the wake could not read, nothing is posted for the
+         * covered ones, and the record keeps them.
+         *
          * A report during the wake can also remove the notification the
          * wake posted before its result ([postedThisWake]), since that one
          * names no community yet. When the result then names communities
@@ -345,17 +373,29 @@ internal data class PendingGeneric(
             postedThisWake: Boolean,
             showing: Boolean,
             dismissed: Boolean,
+            covered: Set<String>,
         ): WakeStandIn {
             if (dismissed) return WakeStandIn(WakeStandIn.Step.NAME, failed)
-            val unread = failed?.minus(seenInForeground)
+            val unread = failed?.minus(seenInForeground - covered)
             val step = when {
-                !failed.isNullOrEmpty() && unread.isNullOrEmpty() -> WakeStandIn.Step.SETTLE
+                // The app reported every community the wake could not
+                // read. Any of them still unread is one a dismissal covers.
+                !failed.isNullOrEmpty() && seenInForeground.containsAll(failed) -> WakeStandIn.Step.SETTLE
                 !postedThisWake -> WakeStandIn.Step.POST
                 !showing && seenInForeground.isNotEmpty() && !unread.isNullOrEmpty() -> WakeStandIn.Step.POST_AGAIN
                 else -> WakeStandIn.Step.NAME
             }
             return WakeStandIn(step, unread)
         }
+
+        /**
+         * The communities among [communityIds] that a dismissal on
+         * [record] covers ([dismissalCovers]): none with no record. A wake
+         * passes the communities the app reported while it ran, to learn
+         * which of them its result must leave on record.
+         */
+        fun dismissedAmong(record: PendingGeneric?, communityIds: Set<String>): Set<String> =
+            if (record == null) emptySet() else communityIds.filterTo(mutableSetOf()) { record.dismissalCovers(it) }
 
         /**
          * What a wake's result does with the generic notification when it
@@ -374,7 +414,9 @@ internal data class PendingGeneric(
          * removes a notification that names no community yet, and it was
          * made before the wake knew of the lost message. The notification
          * is then posted again, with the mark, to wait on [failed] less the
-         * communities the app reported. With no report the user cleared
+         * communities the app reported, apart from the reported ones a
+         * dismissal on record covers ([covered], as for [standInAfter]),
+         * which stay waited on. With no report the user cleared
          * it, and it stays cleared. It stays cleared too when the user
          * [dismissed] it (see [userDismissed]), whatever the app reported
          * afterwards.
@@ -388,10 +430,11 @@ internal data class PendingGeneric(
             postedThisWake: Boolean,
             showing: Boolean,
             dismissed: Boolean,
+            covered: Set<String>,
         ): LostStandIn = when {
             !postedThisWake || showing -> LostStandIn(LostStandIn.Step.POST, failed)
             seenInForeground.isNotEmpty() && !dismissed ->
-                LostStandIn(LostStandIn.Step.POST_AGAIN, failed?.minus(seenInForeground))
+                LostStandIn(LostStandIn.Step.POST_AGAIN, failed?.minus(seenInForeground - covered))
             else -> LostStandIn(LostStandIn.Step.LEAVE, failed)
         }
 
@@ -403,9 +446,10 @@ internal data class PendingGeneric(
          * of the notification it was for ([afterDismissal]), so an earlier
          * notification's is before [postedAtMillis].
          *
-         * The record goes once the app has been open in every community it
-         * names, and a dismissal with it, so a notification the user
-         * dismissed before that reads as not dismissed.
+         * The app's report leaves a dismissal on record
+         * ([afterSeenInForeground]), so a notification the user dismissed
+         * reads as dismissed however many communities the app has been
+         * open in since.
          */
         fun userDismissed(record: PendingGeneric?, postedAtMillis: Long?): Boolean {
             val dismissedThrough = record?.dismissedThroughMillis ?: return false
@@ -500,7 +544,8 @@ internal data class PendingGeneric(
  * What a wake's result does with the generic notification that stands in
  * for the communities it could not read (see [PendingGeneric.standInAfter]).
  * [unread] are those communities, less the ones the app took over while the
- * wake ran, or null when the wake can't say which it missed. For a
+ * wake ran, or null when the wake can't say which it missed. The app takes
+ * over no community a dismissal covers, so those stay among them. For a
  * notification the user dismissed it is every community the wake could not
  * read.
  */
@@ -515,7 +560,11 @@ internal data class WakeStandIn(val step: Step, val unread: Set<String>?) {
         /** The app's report removed the one the wake posted: post it again, silently, waiting on [unread]. */
         POST_AGAIN,
 
-        /** The app took over every community the wake could not read: the wake has read the rest. */
+        /**
+         * The app reported every community the wake could not read: nothing
+         * is posted, and the record goes on waiting only on [unread], the
+         * ones a dismissal covers.
+         */
         SETTLE,
     }
 }
@@ -547,10 +596,10 @@ internal data class LostStandIn(val step: Step, val waiting: Set<String>?) {
  *
  * The record is saved, since it has to outlive both the notification and the
  * process that posted it. A dismissed notification leaves its record behind
- * until a wake reads the communities it waited on, or the app has been open
- * and connected to them. A dismissal that covers every community stays
- * until a wake has read every one, with no limit of time. It is not backed
- * up: it describes a notification on this phone.
+ * until a wake reads the communities it waited on. The app being open and
+ * connected to them does not end it. A dismissal that covers every
+ * community stays until a wake has read every one. Neither has a limit of
+ * time. It is not backed up: it describes a notification on this phone.
  *
  * Every change goes through [recordFailure], [recordWake],
  * [recordSeenInForeground], [clear] or [markDismissed].

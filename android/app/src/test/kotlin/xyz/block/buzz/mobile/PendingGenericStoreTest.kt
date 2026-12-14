@@ -11,7 +11,9 @@ import kotlin.test.assertTrue
  * The saved record of the generic notification, through the store: every
  * field is read back by a second store, as a new process has, a dismissal
  * is the same however much later it is read and covers only the
- * communities its notification waited on, a notification the user did not
+ * communities its notification waited on, it stays saved when the app is
+ * open in one of them and goes when a wake reads it, a notification the
+ * user did not
  * dismiss leaves no dismissal saved, a record saved before the covered
  * communities were is read as covering what it waits on, the time it
  * first alerted is saved only for a post that alerted, and one saved before
@@ -45,10 +47,37 @@ class PendingGenericStoreTest {
         store.markDismissed(1_000)
         assertEquals(PendingGeneric(1_000, setOf("a", "b"), 1_000, setOf("a", "b")), savedRecord())
 
-        // A wake reads one of them, and the app is then open in the other:
-        // no record is left saved, and nothing of the app's report is
-        // kept for a later wake.
-        assertEquals(setOf("b"), store.recordWake(setOf("b"))?.failedCommunityIds)
+        // A wake reads one of them, and the app is then open in the other.
+        // The report does not end the dismissal: it stays saved, a wake is
+        // still told of it, and nothing is saved beside the record. A
+        // second report changes nothing either.
+        val inSecond = PendingGeneric(1_000, setOf("b"), 1_000, setOf("b"))
+        assertEquals(inSecond, store.recordWake(setOf("b")))
+        assertEquals(inSecond, store.recordSeenInForeground("b"))
+        assertEquals(inSecond, savedRecord())
+        assertEquals(
+            setOf(FIRST_POSTED_AT_KEY, FAILED_KEY, ALERTED_AT_KEY, DISMISSED_THROUGH_KEY, DISMISSED_COMMUNITIES_KEY),
+            savedKeys(),
+        )
+        assertEquals(
+            mapOf("dismissedThroughMillis" to 1_000L, "dismissedCommunityIds" to listOf("b")),
+            savedRecord()?.wakeArguments(),
+        )
+        assertEquals(inSecond, store.recordSeenInForeground("b"))
+        assertEquals(inSecond, store.recordSeenInForeground("a"))
+        assertEquals(inSecond, savedRecord())
+
+        // A wake that still can't read it leaves the dismissal, and one
+        // that reads it ends it: no record is left saved.
+        assertEquals(inSecond, store.recordWake(setOf("b")))
+        assertNull(store.recordWake(emptySet()))
+        assertNull(savedRecord())
+        assertEquals(emptySet(), savedKeys())
+
+        // A notification the user did not dismiss goes with the app's
+        // report, as before, and nothing of the report is kept for a
+        // later wake.
+        store.recordFailure(setOf("b"), newNotification = true)
         assertNull(store.recordSeenInForeground("b"))
         assertNull(savedRecord())
         assertEquals(emptySet(), savedKeys())
@@ -249,6 +278,10 @@ class PendingGenericStoreTest {
         const val FIRST_POSTED_AT_KEY = "pending_generic.first_posted_at"
         const val FAILED_KEY = "pending_generic.failed_community_ids"
         const val ALERTED_AT_KEY = "pending_generic.alerted_at"
+
+        // The keys saved beside them while a dismissal is on record.
+        const val DISMISSED_THROUGH_KEY = "pending_generic.dismissed_through"
+        const val DISMISSED_COMMUNITIES_KEY = "pending_generic.dismissed_community_ids"
 
         // The key saved beside them while the record stands for
         // communities it can't name.

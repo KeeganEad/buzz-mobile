@@ -37,7 +37,10 @@ import kotlin.test.fail
  * it was dismissed and no other, in every community when it could not say
  * which and however old it is, while the app's report removes a card
  * posted since that dismissal, even when a tap has removed it first, and
- * leaves the dismissal.
+ * leaves the dismissal. The app's report never ends a dismissal that names
+ * its communities either: the record goes on waiting on a community it
+ * covers, also through the result of a wake that was running when the app
+ * reported, until a wake reads that community.
  * A card that names communities, and that a wake then posts without saying
  * what it missed, stands for some it can't name until the app has been
  * open in any community, and its dismissal covers every one.
@@ -562,6 +565,68 @@ class WakeNotifierGenericTest {
         notifier.genericWaitsOn(setOf(SECOND))
         assertEquals(PendingGeneric(6_600, setOf(SECOND), alertedAtMillis = 6_600), pending.read())
         assertEquals(emptyMap(), notifier.dismissedWakeArguments())
+        assertFalse(notifier.cancelGeneric())
+        awaitGeneric(Generic.NONE)
+        assertNull(pending.read())
+
+        // The app's report never ends a dismissal. The user dismisses a
+        // card that waits on the first community, and the app is then
+        // opened and connects to it. Nothing is showing, the record still
+        // waits on the first, and the next wake is still told of the
+        // dismissal.
+        clock = 6_700
+        notifier.postGeneric(failedCommunityIds = setOf(FIRST))
+        awaitGeneric(Generic.SHOWING)
+        dismissGeneric()
+        val covered = PendingGeneric(6_700, setOf(FIRST), 6_700, setOf(FIRST), alertedAtMillis = 6_700)
+        assertTrue(notifier.seenInForeground(FIRST))
+        assertEquals(covered, pending.read())
+        assertEquals(dismissedThrough(6_700, FIRST), notifier.dismissedWakeArguments())
+
+        // The next wake, which has a notifier of its own, posts its
+        // 2-second card, and the app connects to the first community
+        // again while it runs. The report takes over what the card could
+        // not name and no more: the card stays, waiting on the first.
+        val wake = WakeNotifier(context, pending)
+        clock = 6_800
+        assertTrue(wake.standIn(null, emptySet(), postedThisWake = false).posted)
+        awaitGeneric(Generic.SHOWING)
+        assertTrue(notifier.seenInForeground(FIRST))
+        drain()
+        assertEquals(Generic.SHOWING, generic())
+        val since = PendingGeneric(6_800, setOf(FIRST), 6_700, setOf(FIRST), alertedAtMillis = 6_800)
+        assertEquals(since, pending.read())
+
+        // The result says the wake could not read the first community
+        // alone, where the app was open. Nothing more is posted, and the
+        // wake is not taken to have read it: the record is as it was, and
+        // the next wake is still told the dismissal covers the first.
+        assertEquals(
+            GenericPost(posted = true, alerted = false),
+            wake.standIn(setOf(FIRST), setOf(FIRST), postedThisWake = true),
+        )
+        drain()
+        assertEquals(Generic.SHOWING, generic())
+        assertEquals(since, pending.read())
+        assertEquals(dismissedThrough(6_700, FIRST), notifier.dismissedWakeArguments())
+
+        // A result that says the wake could read neither community names
+        // both, the one the app reported among them, and the dismissal
+        // still covers the first.
+        assertEquals(
+            GenericPost(posted = true, alerted = false),
+            wake.standIn(setOf(FIRST, SECOND), setOf(FIRST), postedThisWake = true),
+        )
+        assertEquals(since.copy(failedCommunityIds = setOf(FIRST, SECOND)), pending.read())
+        assertEquals(dismissedThrough(6_700, FIRST), notifier.dismissedWakeArguments())
+
+        // A wake that reads the first community is what ends the
+        // dismissal there. The card stays for the second, until a wake
+        // reads that too.
+        assertTrue(notifier.cancelGeneric(setOf(SECOND)))
+        assertEquals(emptyMap(), notifier.dismissedWakeArguments())
+        drain()
+        assertEquals(Generic.SHOWING, generic())
         assertFalse(notifier.cancelGeneric())
         awaitGeneric(Generic.NONE)
         assertNull(pending.read())

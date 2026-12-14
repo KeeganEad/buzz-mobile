@@ -306,9 +306,10 @@ internal object PushWake {
          * [failed] are the communities the wake could not read, which the
          * generic notification then waits on, or null when the wake can't
          * say which it missed. It does not wait on one the app reported
-         * while this wake ran, and is posted again when that report removed
-         * it. One the user dismissed is not posted again, and waits on all
-         * of [failed] (see [WakeNotifier.standIn]).
+         * while this wake ran, unless a dismissal covers that community,
+         * and is posted again when that report removed it. One the user
+         * dismissed is not posted again, and waits on all of [failed] (see
+         * [WakeNotifier.standIn]).
          */
         private fun showGeneric(failed: Set<String>? = null, silent: Boolean = false) {
             val postedThisWake = genericShown

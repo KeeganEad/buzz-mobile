@@ -5,13 +5,15 @@ import kotlin.test.assertEquals
 
 /**
  * What the generic notification waits on after each kind of wake and once
- * the app has been open and connected to a community, which messages it has
+ * the app has been open and connected to a community, which never ends a
+ * dismissal there, which messages it has
  * already alerted for, which is none unless a post of it alerted, when it
  * alerts for a wake that would otherwise be
  * silent, what a wake does with it once the app has taken it over while
  * the wake ran, also when the wake lost track of a message, and in both
  * cases unless the user dismissed it, when the wake's result only names
- * what it could not read and the dismissal goes on covering that, what a
+ * what it could not read and the dismissal goes on covering that, as an
+ * earlier dismissal does for a community the app reported, what a
  * wake is told once the user dismisses it, which
  * communities that dismissal goes on covering, what the app's report
  * leaves of a dismissal that covers every community, and what a
@@ -26,6 +28,11 @@ class PendingGenericTest {
     // that waited on the first alone when the user dismissed it.
     private val dismissed = waiting.copy(dismissedThroughMillis = 1_000, dismissedCommunityIds = setOf("a", "b"))
     private val dismissedInA = PendingGeneric(1_000, setOf("a"), 1_000, setOf("a"))
+
+    // A notification posted since that dismissal, at 3 seconds, for a wake
+    // that could read neither community: the dismissal covers the first
+    // alone.
+    private val coveredInA = PendingGeneric(3_000, setOf("a", "b"), 1_000, setOf("a"))
 
     // One that could not say which communities it waited on, and the same
     // once the user has dismissed it, which covers every community.
@@ -248,8 +255,14 @@ class PendingGenericTest {
             ),
             Scope("a wake that can't say what it missed leaves it", both.afterWake(null), both, listOf("a")),
             Scope(
-                "the app is open in the first: nothing is left covered",
+                "the app is open in the first: the dismissal still covers it, and only a wake ends it",
                 both.afterSeenInForeground("a"),
+                both,
+                listOf("a"),
+            ),
+            Scope(
+                "a wake then reads the first, which ends the dismissal there",
+                both.afterSeenInForeground("a")?.afterWake(setOf("b")),
                 PendingGeneric(NOW, setOf("b")),
                 null,
             ),
@@ -401,16 +414,66 @@ class PendingGenericTest {
                 "a",
                 dismissedEverywhere,
             ),
+
+            // A dismissal that names its communities is not ended by the
+            // app either. Only a wake that reads the community ends it.
+            Seen("the only community it waits on, which the user dismissed it for", dismissedInA, "a", dismissedInA),
+            Seen("however often the app reports", dismissedInA.afterSeenInForeground("a")!!, "a", dismissedInA),
+            Seen("one of the two the dismissal covers", dismissed, "a", dismissed),
             Seen(
-                "a dismissal that names its communities is forgotten once the app has been in each",
-                PendingGeneric(1_000, setOf("b"), 1_000, setOf("b")),
+                "a community that failed since the dismissal goes, beside the one it covers",
+                coveredInA,
                 "b",
-                null,
+                dismissedInA.copy(firstPostedAtMillis = 3_000),
+            ),
+            Seen("and the one it covers stays, beside the one that failed since", coveredInA, "a", coveredInA),
+            Seen("a community the record does not wait on changes nothing", coveredInA, "c", coveredInA),
+            Seen(
+                "a notification that can't name every community is taken over, and the first stays covered",
+                coveredInA.copy(unnamed = true),
+                "a",
+                coveredInA,
+            ),
+            Seen(
+                "the same in a community it does not name",
+                coveredInA.copy(unnamed = true),
+                "c",
+                coveredInA,
             ),
         )
         for (row in rows) {
             assertEquals(row.expected, row.current.afterSeenInForeground(row.communityId), row.why)
         }
+
+        // The sequence the rule is for. A notification that waited on the
+        // first community is dismissed, and the app is then opened there.
+        // The next wake is still told of the dismissal, whether or not it
+        // can read the community, and a wake that reads it ends it.
+        val visited = dismissedInA.afterSeenInForeground("a")
+        val told = mapOf("dismissedThroughMillis" to 1_000L, "dismissedCommunityIds" to listOf("a"))
+        assertEquals(told, visited?.wakeArguments())
+        assertEquals(told, visited?.afterWake(setOf("a"))?.wakeArguments())
+        assertEquals(told, visited?.afterWake(null)?.wakeArguments())
+        assertEquals(null, visited?.afterWake(emptySet()))
+        assertEquals(null, visited?.afterWake(setOf("b")))
+
+        // Which communities a dismissal covers. One that could not say
+        // which it waited on covers every community.
+        assertEquals(true, dismissedInA.dismissalCovers("a"))
+        assertEquals(false, dismissedInA.dismissalCovers("b"))
+        assertEquals(false, coveredInA.dismissalCovers("b"))
+        assertEquals(true, dismissedEverywhere.dismissalCovers("c"))
+        assertEquals(true, postedSince.dismissalCovers("c"))
+        assertEquals(false, waiting.dismissalCovers("a"))
+        assertEquals(false, namesNone.dismissalCovers("a"))
+        // A record no change leaves, which names communities and covers
+        // none, covers none.
+        assertEquals(false, waiting.copy(dismissedThroughMillis = 1_000).dismissalCovers("a"))
+        assertEquals(setOf("a"), PendingGeneric.dismissedAmong(coveredInA, setOf("a", "b", "c")))
+        assertEquals(setOf("b", "c"), PendingGeneric.dismissedAmong(dismissedEverywhere, setOf("b", "c")))
+        assertEquals(emptySet(), PendingGeneric.dismissedAmong(waiting, setOf("a", "b")))
+        assertEquals(emptySet(), PendingGeneric.dismissedAmong(null, setOf("a")))
+        assertEquals(emptySet(), PendingGeneric.dismissedAmong(dismissedInA, emptySet()))
     }
 
     @Test
@@ -537,6 +600,11 @@ class PendingGenericTest {
                 PendingGeneric(NOW, setOf("a"), 1_000, setOf("a")),
             ),
             Unnamed(
+                "the app is open in the first: what it can't name is taken over, and the first stays covered",
+                since.afterSeenInForeground("a"),
+                PendingGeneric(NOW, setOf("a"), 1_000, setOf("a")),
+            ),
+            Unnamed(
                 "the card after that one was dismissed too, by a wake that names what it missed",
                 PendingGeneric.afterNewPost(since.afterDismissal(NOW), setOf("b"), NOW + 1_000),
                 PendingGeneric(NOW + 1_000, setOf("b"), NOW, setOf("b")),
@@ -626,6 +694,7 @@ class PendingGenericTest {
         val step: WakeStandIn.Step,
         val unread: Set<String>?,
         val dismissed: Boolean = false,
+        val covered: Set<String> = emptySet(),
     )
 
     @Test
@@ -679,11 +748,72 @@ class PendingGenericTest {
             HandOff("a wake that can't say what it missed names nothing", null, a, true, false, name, null, true),
             HandOff("the app reported every community the wake missed", both, both, true, false, name, both, true),
             HandOff("with no report it names what it could not read", b, none, true, false, name, b, true),
+
+            // An earlier dismissal covers the first community, and the
+            // app reported it while the wake ran. The report did not end
+            // the dismissal, and the result does not either: the first
+            // stays among what the record waits on when the wake could
+            // not read it.
+            HandOff("it stays waited on beside the second", both, a, true, true, name, both, covered = a),
+            HandOff(
+                "the same when the wake's notification is gone, which is posted again for the second",
+                both,
+                a,
+                true,
+                false,
+                postAgain,
+                both,
+                covered = a,
+            ),
+            HandOff("and when the wake has not posted it", both, a, false, false, post, both, covered = a),
+            HandOff(
+                "the wake could not read only the first: nothing is posted, and it stays on record",
+                a,
+                a,
+                true,
+                true,
+                settle,
+                a,
+                covered = a,
+            ),
+            HandOff("nothing is posted again for it", a, a, true, false, settle, a, covered = a),
+            HandOff("nor posted by a wake that has not posted", a, a, false, false, settle, a, covered = a),
+            HandOff(
+                "the app reported both, and only the first is covered",
+                both,
+                both,
+                true,
+                false,
+                settle,
+                a,
+                covered = a,
+            ),
+            HandOff("a wake that read the first waits on the second", b, a, true, false, postAgain, b, covered = a),
+            HandOff("a wake that can't say what it missed names nothing", null, a, true, true, name, null, covered = a),
+            HandOff("a wake that read everything names none", none, a, true, true, name, none, covered = a),
+            HandOff(
+                "a dismissal of the wake's own notification names everything, as without one",
+                both,
+                a,
+                true,
+                false,
+                name,
+                both,
+                dismissed = true,
+                covered = a,
+            ),
         )
         for (row in rows) {
             assertEquals(
                 WakeStandIn(row.step, row.unread),
-                PendingGeneric.standInAfter(row.failed, row.seen, row.postedThisWake, row.showing, row.dismissed),
+                PendingGeneric.standInAfter(
+                    row.failed,
+                    row.seen,
+                    row.postedThisWake,
+                    row.showing,
+                    row.dismissed,
+                    row.covered,
+                ),
                 row.why,
             )
         }
@@ -726,6 +856,43 @@ class PendingGenericTest {
             mapOf("dismissedThroughMillis" to 1_000L, "dismissedCommunityIds" to listOf("a", "b")),
             PendingGeneric.afterFailure(swiped, both, NOW).wakeArguments(),
         )
+
+        // The record when an earlier notification, which waited on the
+        // first community, was dismissed. The next wake posts its own at 2
+        // seconds, and the app reports the first community: the record
+        // still waits on it, covered, and says so to the result.
+        val toldOfFirst = mapOf("dismissedThroughMillis" to 1_000L, "dismissedCommunityIds" to listOf("a"))
+        val reported = PendingGeneric.afterNewPost(dismissedInA, null, NOW).afterSeenInForeground("a")
+        assertEquals(PendingGeneric(NOW, a, 1_000, a), reported)
+        assertEquals(a, PendingGeneric.dismissedAmong(reported, a))
+        assertEquals(false, PendingGeneric.userDismissed(reported, NOW))
+        // A result that names the first settles on it: the next wake is
+        // still told of the dismissal. Settling on nothing, as for a wake
+        // that read every community, would end it.
+        assertEquals(reported, reported?.afterWake(a))
+        assertEquals(toldOfFirst, reported?.afterWake(a)?.wakeArguments())
+        assertEquals(null, reported?.afterWake(none))
+        // A result that names both waits on both, and the dismissal covers
+        // the first. Naming the second alone would end it.
+        val named = PendingGeneric.afterFailure(reported, both, NOW)
+        assertEquals(PendingGeneric(NOW, both, 1_000, a), named)
+        assertEquals(toldOfFirst, named.wakeArguments())
+        assertEquals(emptyMap(), PendingGeneric.afterFailure(reported, b, NOW).wakeArguments())
+
+        // The same under an earlier dismissal that covers every community.
+        // The app's report removes the wake's notification and keeps the
+        // dismissal, which covers whatever the app reported.
+        val everywhere = postedSince.afterSeenInForeground("a")
+        assertEquals(dismissedEverywhere, everywhere)
+        assertEquals(a, PendingGeneric.dismissedAmong(everywhere, a))
+        assertEquals(false, PendingGeneric.userDismissed(everywhere, 3_000))
+        assertEquals(PendingGeneric(1_000, a, 1_000, a), everywhere?.afterWake(a))
+        // The notification posted again for the second waits on both, and
+        // the dismissal covers both.
+        assertEquals(
+            PendingGeneric(NOW, both, 1_000, both),
+            PendingGeneric.afterNewPost(everywhere, both, NOW),
+        )
     }
 
     private class Lost(
@@ -737,6 +904,7 @@ class PendingGenericTest {
         val dismissed: Boolean,
         val step: LostStandIn.Step,
         val waiting: Set<String>?,
+        val covered: Set<String> = emptySet(),
     )
 
     @Test
@@ -766,11 +934,28 @@ class PendingGenericTest {
             Lost("a report, and the wake can't say what it missed", null, a, true, false, false, postAgain, null),
             Lost("a dismissal: the user cleared it", b, none, true, false, true, leave, b),
             Lost("both: the user dismissed it before the app reported", both, a, true, false, true, leave, both),
+
+            // An earlier dismissal covers the first community, which the
+            // app reported. It stays among what the notification posted
+            // again waits on, so the dismissal goes on covering it.
+            Lost("a report in a community a dismissal covers", both, a, true, false, false, postAgain, both, a),
+            Lost("the wake could not read only that one", a, a, true, false, false, postAgain, a, a),
+            Lost("the wake read that one", b, a, true, false, false, postAgain, b, a),
+            Lost("the app reported both, and one is covered", both, both, true, false, false, postAgain, a, a),
+            Lost("the wake can't say what it missed", null, a, true, false, false, postAgain, null, a),
+            Lost("one still showing waits on all it could not read", both, a, true, true, false, post, both, a),
         )
         for (row in rows) {
             assertEquals(
                 LostStandIn(row.step, row.waiting),
-                PendingGeneric.lostStandInAfter(row.failed, row.seen, row.postedThisWake, row.showing, row.dismissed),
+                PendingGeneric.lostStandInAfter(
+                    row.failed,
+                    row.seen,
+                    row.postedThisWake,
+                    row.showing,
+                    row.dismissed,
+                    row.covered,
+                ),
                 row.why,
             )
         }
@@ -795,11 +980,10 @@ class PendingGenericTest {
         assertEquals(true, PendingGeneric.userDismissed(postedSince.afterDismissal(3_000), 3_000))
         // A wake that posted none had none dismissed.
         assertEquals(false, PendingGeneric.userDismissed(swiped, null))
-        // A record that names its communities goes, dismissal and all,
-        // once the app has been open in each, and then reads as not
-        // dismissed.
+        // A record that names its communities keeps its dismissal once
+        // the app has been open in each, and still reads as dismissed.
         assertEquals(true, PendingGeneric.userDismissed(dismissedInA, 1_000))
-        assertEquals(false, PendingGeneric.userDismissed(dismissedInA.afterSeenInForeground("a"), 1_000))
+        assertEquals(true, PendingGeneric.userDismissed(dismissedInA.afterSeenInForeground("a"), 1_000))
     }
 
     private class Post(

@@ -154,7 +154,8 @@ internal data class GenericPost(val posted: Boolean, val alerted: Boolean)
  * silently or in a channel the user turned off does not do (see
  * [postGeneric]). Messages it alerted for are then posted without
  * a second alert (see [postConversations]), the open app takes over from it
- * one community at a time (see [seenInForeground]), a wake that was still
+ * one community at a time, apart from a community a dismissal covers (see
+ * [seenInForeground]), a wake that was still
  * running then waits again on what the app did not take over, unless the
  * user dismissed its notification (see [standIn]), and posts it again for
  * a message it lost track of (see [keepGeneric]), and one the user
@@ -453,6 +454,11 @@ internal class WakeNotifier(
      * community the wake could not read, the wake is treated as having
      * read them all (see [PendingGeneric.standInAfter]).
      *
+     * The app takes over no community a dismissal on record covers, so
+     * one of those the wake could not read stays waited on, reported or
+     * not, and the dismissal goes on covering it. When they are all that
+     * is left, nothing is posted for them.
+     *
      * None of that is done for a notification the user dismissed. It is
      * not posted again, and its record waits on every community in
      * [failedCommunityIds], reported or not, so the dismissal goes on
@@ -467,12 +473,14 @@ internal class WakeNotifier(
         postedThisWake: Boolean,
         silent: Boolean = false,
     ): GenericPost {
+        val record = pending.read()
         val decision = PendingGeneric.standInAfter(
             failedCommunityIds,
             seenCommunityIds,
             postedThisWake,
             showing = activeGeneric() != null,
-            dismissed = PendingGeneric.userDismissed(pending.read(), genericPostedAtMillis),
+            dismissed = PendingGeneric.userDismissed(record, genericPostedAtMillis),
+            covered = PendingGeneric.dismissedAmong(record, seenCommunityIds),
         )
         val alerted = when (decision.step) {
             WakeStandIn.Step.POST -> postGeneric(silent = silent, failedCommunityIds = decision.unread)
@@ -484,7 +492,10 @@ internal class WakeNotifier(
             // Silent: the wake's first post was its alert. This one is a
             // new notification, and is not recorded as having alerted.
             WakeStandIn.Step.POST_AGAIN -> postGeneric(silent = true, failedCommunityIds = decision.unread)
-            WakeStandIn.Step.SETTLE -> return GenericPost(posted = cancelGeneric(), alerted = false)
+            // The wake read the rest. What is left unread is what a
+            // dismissal covers, which stays on record, and is nothing
+            // when no dismissal is.
+            WakeStandIn.Step.SETTLE -> return GenericPost(posted = cancelGeneric(decision.unread), alerted = false)
         }
         return GenericPost(posted = true, alerted = alerted)
     }
@@ -515,6 +526,13 @@ internal class WakeNotifier(
      * community, and with it one that waits on nothing or stands in for a
      * lost message. Returns whether it still waits.
      *
+     * A community a dismissal covers is the exception. The report never
+     * ends a dismissal: only a wake that reads the community does, since
+     * that wake is the one that withholds the dismissed messages. The
+     * record goes on waiting on that community, and a notification posted
+     * for it since the dismissal stays until a wake reads the community
+     * or the user taps or dismisses it.
+     *
      * The app makes this report on every connection and has read nothing
      * from the relay for it, so nothing is recorded as shown here, and
      * nothing of the report is kept for a wake. A later wake notifies for
@@ -522,10 +540,10 @@ internal class WakeNotifier(
      * them while it was connected. The time of the report can't say which
      * those are: a message sent before it can reach the relay after it.
      *
-     * The record goes with the notification, except for a dismissal that
-     * covers every community: this is one community, so the dismissal still
-     * holds for the others. The record then says that the notification
-     * posted since that dismissal has been handed over (see
+     * A dismissal that covers every community is kept too, and there the
+     * notification is removed: one posted since that dismissal names no
+     * community, so any community takes it over. The record then says
+     * that it has been handed over (see
      * [PendingGeneric.afterSeenInForeground]).
      */
     fun seenInForeground(communityId: String): Boolean {
@@ -548,7 +566,8 @@ internal class WakeNotifier(
      * The app took it over before the wake knew of the lost message, which
      * no later wake will show. It is posted silently, since the wake's
      * first post was its alert, and waits on [failedCommunityIds] less the
-     * communities the app reported. A card the user cleared stays cleared
+     * communities the app reported, apart from the ones a dismissal on
+     * record covers. A card the user cleared stays cleared
      * (see [PendingGeneric.lostStandInAfter]).
      */
     fun keepGeneric(
@@ -557,12 +576,14 @@ internal class WakeNotifier(
         failedCommunityIds: Set<String>? = null,
         seenCommunityIds: Set<String> = emptySet(),
     ): GenericPost {
+        val record = pending.read()
         val decision = PendingGeneric.lostStandInAfter(
             failedCommunityIds,
             seenCommunityIds,
             postedThisWake = shownThisWake,
             showing = activeGeneric() != null,
-            dismissed = PendingGeneric.userDismissed(pending.read(), genericPostedAtMillis),
+            dismissed = PendingGeneric.userDismissed(record, genericPostedAtMillis),
+            covered = PendingGeneric.dismissedAmong(record, seenCommunityIds),
         )
         val alerted = when (decision.step) {
             LostStandIn.Step.POST -> postGeneric(silent, lost = true, failedCommunityIds = decision.waiting)
