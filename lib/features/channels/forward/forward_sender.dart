@@ -38,6 +38,7 @@ class AppForwardSender implements ForwardSender {
         _ref,
         channelId: id,
         assistant: target.agent.pubkey,
+        title: request.note,
         content: request.event.content,
         tags: tags,
       );

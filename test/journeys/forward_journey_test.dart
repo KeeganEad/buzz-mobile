@@ -244,6 +244,8 @@ void main() {
     expect(request.target, isA<ForwardNewSoloTarget>());
     expect((request.target as ForwardNewSoloTarget).agent.pubkey, bestie);
     expect(request.event.content, startsWith('what do you think?\n\n'));
+    // The note, not the quoted copy, names the chat.
+    expect(request.note, 'what do you think?');
     expect(request.event.content, endsWith('> worth a second look'));
     expect(
       request.event.tags.where((t) => t.first == forwardTagName),

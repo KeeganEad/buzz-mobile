@@ -141,6 +141,7 @@ class ForwardSheet extends HookConsumerWidget {
             target: destination,
             event: event,
             mentionPubkeys: mentions,
+            note: note,
           ),
         );
         if (context.mounted) Navigator.of(context).pop(delivery);

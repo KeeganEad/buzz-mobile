@@ -145,9 +145,13 @@ class ForwardRequest {
     required this.target,
     required this.event,
     required this.mentionPubkeys,
+    this.note = '',
   });
 
   final ForwardTarget target;
+
+  /// The note as typed, which names a new Solo chat.
+  final String note;
 
   /// The content and tags, without `h`, `p` or `e`.
   final ForwardEvent event;

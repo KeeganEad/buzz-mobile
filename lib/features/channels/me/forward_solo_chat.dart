@@ -7,10 +7,14 @@ part of 'me_page.dart';
 /// the first try began and never makes a second one. A retry resends the
 /// message the first try froze; asking for a different message is refused
 /// rather than silently sending the old one.
+///
+/// The chat is named from [title], the forwarder's note, or "Forwarded
+/// message" without one: the quoted copy is never the name.
 Future<Channel> startSoloChatFromForward(
   WidgetRef ref, {
   required String channelId,
   required String assistant,
+  required String title,
   required String content,
   required List<List<String>> tags,
 }) {
@@ -55,7 +59,8 @@ Future<Channel> startSoloChatFromForward(
     ref,
     sync,
     channelId,
-    pending?.name ?? startingMeChatTitle(content),
+    pending?.name ??
+        startingMeChatTitle(title.trim().isEmpty ? 'Forwarded message' : title),
     assistant,
     null,
     initialContent: content,
