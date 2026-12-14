@@ -3,6 +3,11 @@ part of '../channel_detail_page.dart';
 /// Where the first jump puts the initial message, before its height is known.
 const _provisionalLandingAlignment = 0.35;
 
+/// Runs each time the landing's item-position listener runs, so tests can
+/// check it stops listening once the row is measured.
+@visibleForTesting
+VoidCallback? debugOnLandingMeasure;
+
 /// Whether the page has jumped to its initial message, the index it last
 /// placed it at (releasing also ends a pending jump), and a count that
 /// supersedes pending placements. A new [messageTarget] resets all three.
@@ -119,6 +124,7 @@ _useInitialMessageRefs(Object? messageTarget) {
       measuring.value = target;
       // Positions arrive in a post-frame callback, so it can jump right away.
       measure = () {
+        debugOnLandingMeasure?.call();
         if (!laidOut(index)) return;
         positions.itemPositions.removeListener(measure!);
         if (superseded()) return;
