@@ -266,12 +266,15 @@ class _Job {
       if (!finished.contains(at)) at,
   ];
 
-  /// A later intent for the same target has a known outcome.
+  /// A later intent for the same target, of a kind that sending this one
+  /// again would undo, has a known outcome.
   bool supersededByLater(int at) {
     final target = intents[at];
+    final undone = _undoneBy(target.type);
     for (var later = at + 1; later < intents.length; later++) {
       final other = intents[later];
       if (outcomes[later] != IntentOutcome.unknown &&
+          undone.contains(other.type) &&
           other.channelId == target.channelId &&
           other.rootId == target.rootId) {
         return true;
@@ -279,6 +282,21 @@ class _Job {
     }
     return false;
   }
+
+  /// The later kinds an intent of [type], sent again, would undo: a mark or
+  /// flag moves the position or flag a later mark or unread set; a single
+  /// read reads again a message a later unread from there unread; a state
+  /// replaces a later state. Any other later intent leaves it to resend.
+  static Set<ReadIntentType> _undoneBy(ReadIntentType type) => switch (type) {
+    ReadIntentType.markThrough ||
+    ReadIntentType.markUnread ||
+    ReadIntentType.carryUnread => const {
+      ReadIntentType.markThrough,
+      ReadIntentType.markUnread,
+    },
+    ReadIntentType.markRead => const {ReadIntentType.markUnread},
+    ReadIntentType.setState => const {ReadIntentType.setState},
+  };
 
   void finish() {
     if (!done.isCompleted) done.complete(List.unmodifiable(outcomes));

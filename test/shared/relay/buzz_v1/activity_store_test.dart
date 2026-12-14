@@ -745,6 +745,46 @@ void main() {
           [hex('7'), hex('8'), hex('9')],
           [hex('8')],
         ]);
+
+        // Only a later intent of a kind that would be undone counts: a mark
+        // leaves an unknown mute to resend, and a single read leaves an
+        // unknown mark. A later mute still settles an earlier one.
+        List<String> sentSince(int from) => [
+          for (final request in relay.requests.skip(from))
+            if (request.method == 'POST')
+              [
+                for (final intent
+                    in (jsonDecode(request.body) as Map)['intents'] as List)
+                  '${(intent as Map)['type']} '
+                      '${intent['message_id'] ?? intent['state']}',
+              ].join(', '),
+        ];
+        final before = relay.requests.length;
+        final kinds = <List<IntentOutcome>>[];
+        for (final job in [
+          [ReadIntent.setState('general', muted: true), mark(10)],
+          [mark(11), ReadIntent.markRead('general', hex('12'))],
+          [
+            ReadIntent.setState('general', muted: true),
+            ReadIntent.setState('general', muted: false),
+          ],
+        ]) {
+          relay.queued.add(answer(['unknown', 'applied']));
+          store.send(job).then(kinds.add);
+          async.elapse(const Duration(minutes: 1));
+        }
+        expect(sentSince(before), [
+          'set_state muted, mark_through ${hex('10')}',
+          'set_state muted',
+          'mark_through ${hex('11')}, mark_read ${hex('12')}',
+          'mark_through ${hex('11')}',
+          'set_state muted, set_state default',
+        ]);
+        expect(kinds, [
+          [IntentOutcome.applied, IntentOutcome.applied],
+          [IntentOutcome.applied, IntentOutcome.applied],
+          [IntentOutcome.unknown, IntentOutcome.applied],
+        ]);
       });
     });
 

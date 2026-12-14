@@ -442,8 +442,7 @@ class ActivityStore extends ChangeNotifier {
     return _sync(trigger: true);
   }
 
-  /// [trigger] false (the retry timer, a read after a write) waits out any
-  /// backoff.
+  /// [trigger] false (a read after a write) waits out any backoff.
   Future<void> _sync({required bool trigger}) {
     final retryAt = _retryAt;
     final waiting =
