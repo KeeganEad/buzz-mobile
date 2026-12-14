@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -5,11 +7,9 @@ import '../../../shared/relay/relay.dart';
 import '../channel.dart';
 import '../channel_management_provider.dart';
 import '../channels_provider.dart';
-import '../dm_channel_labels.dart';
 import '../me/me_page.dart' show startSoloChatFromForward;
 import '../queued_event_journal.dart';
 import '../send_message_provider.dart';
-import '../../../shared/identity_names/identity_names_provider.dart';
 import 'forward_models.dart';
 
 /// Sends forwards through the app's own relay session.
@@ -70,7 +70,11 @@ class AppForwardSender implements ForwardSender {
         event: event,
       );
     }
-    return ForwardDelivery(channelId: channel.id, label: _label(channel));
+    // A DM opened for this forward has no activity in the list yet.
+    if (target is ForwardPeopleTarget) {
+      unawaited(_ref.read(channelsProvider.notifier).refresh());
+    }
+    return ForwardDelivery(channelId: channel.id, label: target.label);
   }
 
   Future<Channel> _destination(ForwardTarget target) async {
@@ -113,10 +117,4 @@ class AppForwardSender implements ForwardSender {
         if (member.isBot) member.pubkey,
     ];
   }
-
-  String _label(Channel channel) => resolveDmChannelDisplayLabel(
-    channel,
-    names: _ref.read(identityNameSourcesProvider),
-    currentPubkey: _ref.read(myPubkeyProvider),
-  );
 }

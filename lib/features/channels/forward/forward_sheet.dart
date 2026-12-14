@@ -24,6 +24,12 @@ import 'forward_picker.dart';
 import 'forward_sender.dart';
 import 'forward_source.dart';
 
+/// How the Forward sheet gets its [ForwardSender]. The app sends through its
+/// own relay session; a host that sends another way replaces this.
+final forwardSenderProvider = Provider<ForwardSender Function(WidgetRef)>(
+  (ref) => AppForwardSender.new,
+);
+
 /// Opens the Send to sheet for [message] and, once it is forwarded, says
 /// where it went.
 Future<void> showForwardSheet(
@@ -62,7 +68,7 @@ Future<void> showForwardSheet(
             source != null &&
             (source.isPrivate || source.isDm || source.isSolo),
         draftKey: 'forward-note:${message.id}',
-        sender: AppForwardSender(ref),
+        sender: ref.read(forwardSenderProvider)(ref),
       ),
     ),
   );

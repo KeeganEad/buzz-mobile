@@ -272,6 +272,7 @@ class FakeRelay {
       scheduleMicrotask(() => socket._reply(['OK', event.id, false, message]));
       return;
     }
+    if (event.kind == 41010) return _openDm(socket, event);
     stored.add(event);
     final okHold = _okHold?.future;
     final echoHold = _echoHold?.future;
@@ -383,6 +384,16 @@ class FakeRelay {
         200,
       );
     }
+    if (request.method == 'POST' &&
+        request.url.path == '/profiles/search' &&
+        request.headers['Authorization'] != null) {
+      return _json([
+        for (final e in _searchProfiles(
+          (jsonDecode(request.body) as Map<String, dynamic>)['query'] as String,
+        ))
+          e.toJson(),
+      ]);
+    }
     if (request.method != 'POST' ||
         request.url.path != '/query' ||
         request.headers['Authorization'] == null) {
@@ -446,7 +457,108 @@ class FakeRelay {
         ? _threadRoots(filters.single)
         : _query(filters);
     if (events == null) return http.Response('unanswerable', 501);
-    return http.Response(jsonEncode([for (final e in events) e.toJson()]), 200);
+    return _json([for (final e in events) e.toJson()]);
+  }
+
+  /// A 200 JSON body, in UTF-8 as the relay sends it: the default encoding of
+  /// a string body is Latin-1, which cannot carry every message.
+  http.Response _json(Object body) => http.Response.bytes(
+    utf8.encode(jsonEncode(body)),
+    200,
+    headers: {'content-type': 'application/json; charset=utf-8'},
+  );
+
+  /// The newest kind:0 of each person whose name contains [query], as the
+  /// relay's directory search finds them.
+  List<NostrEvent> _searchProfiles(String query) {
+    final needle = query.trim().toLowerCase();
+    final newest = <String, NostrEvent>{};
+    for (final event in stored.where((e) => e.kind == 0)) {
+      final known = newest[event.pubkey];
+      if (known == null || event.createdAt >= known.createdAt) {
+        newest[event.pubkey] = event;
+      }
+    }
+    bool named(NostrEvent event) {
+      final profile = jsonDecode(event.content) as Map<String, dynamic>;
+      return [
+        profile['name'],
+        profile['display_name'],
+      ].any((name) => name is String && name.toLowerCase().contains(needle));
+    }
+
+    return [
+      for (final event in newest.values)
+        if (named(event)) event,
+    ];
+  }
+
+  /// Opening a DM is find-or-create: the relay answers with the one DM of
+  /// exactly these people, making it when there is none. The command itself
+  /// is not stored.
+  void _openDm(FakeRelaySocket socket, NostrEvent event) {
+    final people = {
+      event.pubkey,
+      for (final tag in event.tags)
+        if (tag.length > 1 && tag[0] == 'p') tag[1],
+    };
+    Set<String> membersOf(String id) => {
+      for (final roster in stored.where(
+        (e) => e.kind == 39002 && e.getTagValue('d') == id,
+      ))
+        for (final tag in roster.tags)
+          if (tag.length > 1 && tag[0] == 'p') tag[1],
+    };
+    final existing = stored
+        .where(
+          (e) =>
+              e.kind == 39000 &&
+              e.tags.any((t) => t.length > 1 && t[0] == 't' && t[1] == 'dm') &&
+              membersOf(e.getTagValue('d')!).length == people.length &&
+              membersOf(e.getTagValue('d')!).containsAll(people),
+        )
+        .firstOrNull;
+    final id = existing?.getTagValue('d') ?? _uuid();
+    if (existing == null) {
+      deliver(
+        sign(
+          kind: 39002,
+          tags: [
+            ['d', id],
+            for (final person in people) ['p', person, '', 'member'],
+          ],
+        ),
+      );
+      deliver(
+        sign(
+          kind: 39000,
+          tags: [
+            ['d', id],
+            ['name', 'DM'],
+            ['t', 'dm'],
+            ['private'],
+            ['hidden'],
+            for (final person in people) ['p', person],
+          ],
+        ),
+      );
+    }
+    scheduleMicrotask(
+      () => socket._reply([
+        'OK',
+        event.id,
+        true,
+        'response:${jsonEncode({'channel_id': id, 'created': existing == null})}',
+      ]),
+    );
+  }
+
+  var _uuids = 0;
+
+  /// A fresh, valid version 4 UUID, in a fixed order across runs.
+  String _uuid() {
+    final n = (++_uuids).toRadixString(16).padLeft(12, '0');
+    return 'dddddddd-dddd-4ddd-8ddd-$n';
   }
 
   /// The NIP-CW top-level channel window: one page of top-level rows plus its
