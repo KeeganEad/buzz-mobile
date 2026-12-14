@@ -10,9 +10,11 @@ import kotlin.test.assertTrue
 /**
  * The saved record of the generic notification, through the store: every
  * field is read back by a second store, as a new process has, a dismissal
- * is the same however much later it is read, a notification the user did
- * not dismiss leaves no dismissal saved, and the open app is told what it
- * has to take over.
+ * is the same however much later it is read and covers only the
+ * communities its notification waited on, a notification the user did not
+ * dismiss leaves no dismissal saved, a record saved before the covered
+ * communities were is read as covering what it waits on, and the open app
+ * is told what it has to take over.
  */
 class PendingGenericStoreTest {
     private val saved = InMemoryPreferences()
@@ -31,12 +33,12 @@ class PendingGenericStoreTest {
         assertTrue(store.handsOverIn("a", showing = true))
 
         // A notification that waits on two communities, which the user
-        // dismisses. A second store reads all three fields.
+        // dismisses. A second store reads all four fields.
         val waiting = PendingGeneric(1_000, setOf("a", "b"))
         assertEquals(waiting, store.recordFailure(setOf("a", "b"), newNotification = true))
         assertEquals(waiting, savedRecord())
         store.markDismissed(1_000)
-        assertEquals(waiting.copy(dismissedThroughMillis = 1_000), savedRecord())
+        assertEquals(PendingGeneric(1_000, setOf("a", "b"), 1_000, setOf("a", "b")), savedRecord())
         assertTrue(store.handsOverIn("a", showing = false))
         assertFalse(store.handsOverIn("c", showing = true))
 
@@ -47,6 +49,46 @@ class PendingGenericStoreTest {
         assertNull(savedRecord())
         assertEquals(emptyMap(), saved.all)
 
+        // The user dismisses a notification that waits on one community.
+        // The next wake can't read that one or another, and posts a
+        // notification that waits on both. A second store reads that the
+        // dismissal covers the first alone, and so a wake is told.
+        store.recordFailure(setOf("a"), newNotification = true)
+        store.markDismissed(1_000)
+        assertEquals(PendingGeneric(1_000, setOf("a"), 1_000, setOf("a")), savedRecord())
+        clock = 1_500
+        val both = PendingGeneric(1_500, setOf("a", "b"), 1_000, setOf("a"))
+        assertEquals(both, store.recordFailure(setOf("a", "b"), newNotification = true))
+        assertEquals(both, savedRecord())
+        assertEquals(
+            mapOf("dismissedThroughMillis" to 1_000L, "dismissedCommunityIds" to listOf("a")),
+            savedRecord()?.wakeArguments(),
+        )
+
+        // A wake reads the first and still can't read the second, which
+        // was read when the user dismissed: no dismissal is left, saved or
+        // told to a wake.
+        val second = PendingGeneric(1_500, setOf("b"))
+        assertEquals(second, store.recordWake(setOf("b")))
+        assertEquals(second, savedRecord())
+        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY), saved.all.keys)
+        assertEquals(emptyMap(), savedRecord()?.wakeArguments())
+        store.clear()
+        clock = 1_000
+
+        // A record saved before the communities a dismissal covers were
+        // saved is read as covering the ones it waits on.
+        val earlier = InMemoryPreferences()
+        earlier.edit()
+            .putLong(FIRST_POSTED_AT_KEY, 1_500)
+            .putStringSet(FAILED_KEY, mutableSetOf("a", "b"))
+            .putLong("pending_generic.dismissed_through", 1_000)
+            .commit()
+        assertEquals(
+            PendingGeneric(1_500, setOf("a", "b"), 1_000, setOf("a", "b")),
+            PendingGenericStore(earlier).read(),
+        )
+
         // A dismissed notification, and then one posted by a wake that read
         // every community, so what was dismissed too: the dismissal does
         // not stay saved under the new record.
@@ -55,6 +97,7 @@ class PendingGenericStoreTest {
         clock = 2_000
         store.recordFailure(emptySet(), newNotification = true)
         assertEquals(PendingGeneric(2_000, emptySet()), savedRecord())
+        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY), saved.all.keys)
         assertTrue(store.handsOverIn("a", showing = false))
 
         // The user dismisses that one, which could not say what it waited
@@ -94,6 +137,12 @@ class PendingGenericStoreTest {
         store.markDismissed(2_000)
         assertNull(savedRecord())
         assertEquals(emptyMap(), saved.all)
+    }
+
+    private companion object {
+        // The keys a record with no dismissal is saved under.
+        const val FIRST_POSTED_AT_KEY = "pending_generic.first_posted_at"
+        const val FAILED_KEY = "pending_generic.failed_community_ids"
     }
 }
 

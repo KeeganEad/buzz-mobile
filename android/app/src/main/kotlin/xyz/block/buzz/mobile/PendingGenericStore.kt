@@ -14,6 +14,11 @@ import android.util.Log
  * it stood for messages in every community, and the record stays until a
  * wake has read them all (see [dismissedEverywhere]).
  *
+ * A dismissal covers [dismissedCommunityIds], the communities the
+ * notification waited on when the user dismissed it, and from then on it
+ * only narrows: a community a later wake fails to read is waited on and is
+ * not covered.
+ *
  * The two times also say whether a notification has been posted since the
  * one the user dismissed: [firstPostedAtMillis] is then the later (see
  * [handsOverIn]).
@@ -27,9 +32,19 @@ internal data class PendingGeneric(
      * dismissed, or null when they dismissed none. The messages it stood for
      * were created by then, and a wake that reads them must not notify for
      * them (see [wakeArguments]). It outlives the notification: one posted
-     * later, for a later failure, keeps it.
+     * later, for a later failure, keeps it while a community the dismissal
+     * covers still fails.
      */
     val dismissedThroughMillis: Long? = null,
+    /**
+     * The communities the dismissal covers: those among [failedCommunityIds]
+     * that were waited on when the user dismissed the notification, and
+     * have been ever since. Empty when the user dismissed none, and when
+     * the record names no community, where the dismissal covers every one
+     * (see [dismissedEverywhere]). Otherwise it is never empty: a dismissal
+     * with nothing left to cover is dropped (see [waitingOn]).
+     */
+    val dismissedCommunityIds: Set<String> = emptySet(),
 ) {
     /**
      * Whether the user dismissed a notification that could not say which
@@ -54,7 +69,8 @@ internal data class PendingGeneric(
      *
      * It goes on waiting on the communities it names that are among
      * [failed]. A dismissal that covers every community waits on all of
-     * [failed] from now, since the rest answered.
+     * [failed] from now, since the rest answered. A dismissal goes on
+     * covering what it still waits on (see [waitingOn]).
      */
     fun afterWake(failed: Set<String>?): PendingGeneric? {
         val waiting = when {
@@ -62,7 +78,31 @@ internal data class PendingGeneric(
             dismissedEverywhere -> failed
             else -> failedCommunityIds intersect failed
         }
-        return if (waiting.isEmpty()) null else copy(failedCommunityIds = waiting)
+        return if (waiting.isEmpty()) null else waitingOn(waiting)
+    }
+
+    /**
+     * This record waiting on [waiting] in place of [failedCommunityIds],
+     * with its dismissal narrowed to match. The dismissal goes on covering
+     * the communities it covered that are among [waiting], and none it did
+     * not: one that was not waited on when the user dismissed the
+     * notification was read then, so a message there is not one the
+     * notification stood for. A dismissal that covered every community
+     * covers all of [waiting]. One left covering nothing is dropped, time
+     * and all, which includes any dismissal when [waiting] is empty: the
+     * wake that says so read every community, and so what was dismissed.
+     */
+    private fun waitingOn(waiting: Set<String>): PendingGeneric {
+        val covered = when {
+            dismissedThroughMillis == null -> emptySet()
+            dismissedEverywhere -> waiting
+            else -> dismissedCommunityIds intersect waiting
+        }
+        return copy(
+            failedCommunityIds = waiting,
+            dismissedThroughMillis = dismissedThroughMillis.takeIf { covered.isNotEmpty() },
+            dismissedCommunityIds = covered,
+        )
     }
 
     /**
@@ -80,12 +120,15 @@ internal data class PendingGeneric(
      * the newer notification alerted for in other communities alert again
      * when a wake reads them ([alertedFor]), as they do once any generic
      * notification has been handed over.
+     *
+     * A dismissal that names its communities stops covering [communityId]
+     * with the record (see [waitingOn]).
      */
     fun afterSeenInForeground(communityId: String): PendingGeneric? {
         val dismissedThrough = dismissedThroughMillis
         if (dismissedThrough != null && dismissedEverywhere) return copy(firstPostedAtMillis = dismissedThrough)
         val waiting = failedCommunityIds - communityId
-        return if (waiting.isEmpty()) null else copy(failedCommunityIds = waiting)
+        return if (waiting.isEmpty()) null else waitingOn(waiting)
     }
 
     /**
@@ -102,28 +145,43 @@ internal data class PendingGeneric(
     /**
      * The record once the user has dismissed the generic notification first
      * posted at [postedAtMillis], which stood for every message created by
-     * then. That is this record's notification, or an earlier one whose
-     * dismissal arrives after this one was posted. A later dismissal is
-     * never moved back.
+     * then in the communities it waited on. That is this record's
+     * notification, or an earlier one whose dismissal arrives after this
+     * one was posted. A later dismissal is never moved back.
+     *
+     * The dismissal covers the communities the record waits on at this
+     * moment. An earlier notification's are not on record, so its
+     * dismissal is taken to cover them too. A dismissal that does not move
+     * the time on leaves what is covered as it is: what an earlier one
+     * covered has only narrowed since (see [waitingOn]).
      *
      * Dismissing the record's own notification leaves the two times equal,
      * so the record says that nothing has been posted since.
      */
-    fun afterDismissal(postedAtMillis: Long): PendingGeneric =
-        copy(dismissedThroughMillis = maxOf(dismissedThroughMillis ?: postedAtMillis, postedAtMillis))
+    fun afterDismissal(postedAtMillis: Long): PendingGeneric {
+        val dismissedThrough = dismissedThroughMillis
+        if (dismissedThrough != null && postedAtMillis <= dismissedThrough) return this
+        return copy(dismissedThroughMillis = postedAtMillis, dismissedCommunityIds = failedCommunityIds)
+    }
 
     /**
      * What a wake tells Dart about a dismissal, which then records the
      * messages it covers as shown and returns none of them: those created by
      * `dismissedThroughMillis` in `dismissedCommunityIds`, the communities
-     * the record waits on, or in every community when it names none. Empty
-     * when the user dismissed nothing.
+     * the dismissal covers, or in every community when the record names
+     * none. Empty when the user dismissed nothing.
+     *
+     * The communities are [dismissedCommunityIds] and not the ones the
+     * record waits on, which may include one that first failed after the
+     * dismissal. To Dart an empty list is every community, so a record that
+     * names communities and covers none says nothing: no change leaves
+     * such a record, and it must not withhold every community's messages.
      *
      * The time is this phone's and the messages' times are their senders'.
      */
     fun wakeArguments(): Map<String, Any> =
-        dismissedThroughMillis?.let {
-            mapOf(DISMISSED_THROUGH_ARGUMENT to it, DISMISSED_COMMUNITIES_ARGUMENT to failedCommunityIds.sorted())
+        dismissedThroughMillis?.takeIf { dismissedEverywhere || dismissedCommunityIds.isNotEmpty() }?.let {
+            mapOf(DISMISSED_THROUGH_ARGUMENT to it, DISMISSED_COMMUNITIES_ARGUMENT to dismissedCommunityIds.sorted())
         }.orEmpty()
 
     companion object {
@@ -193,10 +251,17 @@ internal data class PendingGeneric(
          * place of any it waited on before, since the rest answered. A null
          * [failed] leaves them as they were. With no [current] record the
          * notification is new, posted at [nowMillis].
+         *
+         * A dismissal on record is not carried over to a community that
+         * fails only now, and goes once none it covers still fails (see
+         * [waitingOn]). That includes a wake that read every community and
+         * keeps the notification for a lost message.
          */
-        fun afterFailure(current: PendingGeneric?, failed: Set<String>?, nowMillis: Long): PendingGeneric =
-            current?.copy(failedCommunityIds = failed ?: current.failedCommunityIds)
-                ?: PendingGeneric(nowMillis, failed.orEmpty())
+        fun afterFailure(current: PendingGeneric?, failed: Set<String>?, nowMillis: Long): PendingGeneric = when {
+            current == null -> PendingGeneric(nowMillis, failed.orEmpty())
+            failed == null -> current
+            else -> current.waitingOn(failed)
+        }
 
         /**
          * The record of a notification posted at [nowMillis] while none was
@@ -205,11 +270,12 @@ internal data class PendingGeneric(
          *
          * What the user dismissed is kept from [previous], so the new
          * notification does not bring those messages back, unless the wake
-         * read every community and so has read them too. A wake that can't
-         * say what it missed also keeps the communities a dismissed record
-         * waited on, since they are still unread. Anything else [previous]
-         * waited on went with its notification, when the user opened the
-         * app from it.
+         * read every community the dismissal covers and so has read them
+         * too. The dismissal is not carried over to a community that fails
+         * only now (see [waitingOn]). A wake that can't say what it missed
+         * also keeps the communities a dismissed record waited on, since
+         * they are still unread. Anything else [previous] waited on went
+         * with its notification, when the user opened the app from it.
          *
          * The new notification's time is later than the dismissed one's,
          * which is how the record says it was posted since (see
@@ -217,13 +283,16 @@ internal data class PendingGeneric(
          * given the next millisecond after it.
          */
         fun afterNewPost(previous: PendingGeneric?, failed: Set<String>?, nowMillis: Long): PendingGeneric {
-            val dismissed = previous?.takeIf { it.dismissedThroughMillis != null && failed?.isEmpty() != true }
+            val dismissed = previous
+                ?.let { if (failed == null) it else it.waitingOn(failed) }
+                ?.takeIf { it.dismissedThroughMillis != null }
             val dismissedThrough = dismissed?.dismissedThroughMillis
             val postedAt = if (dismissedThrough == null) nowMillis else maxOf(nowMillis, dismissedThrough + 1)
             return PendingGeneric(
                 firstPostedAtMillis = postedAt,
                 failedCommunityIds = failed ?: dismissed?.failedCommunityIds.orEmpty(),
                 dismissedThroughMillis = dismissedThrough,
+                dismissedCommunityIds = dismissed?.dismissedCommunityIds.orEmpty(),
             )
         }
     }
@@ -231,7 +300,8 @@ internal data class PendingGeneric(
 
 /**
  * The record of the generic notification: when it was first posted, which
- * communities it waits on and what the user dismissed.
+ * communities it waits on, what the user dismissed and which of those
+ * communities that covers.
  *
  * The record is saved, since it has to outlive both the notification and the
  * process that posted it. A dismissed notification leaves its record behind
@@ -265,14 +335,19 @@ internal class PendingGenericStore(
         if (!preferences.contains(FIRST_POSTED_AT_KEY)) {
             null
         } else {
+            // Copies: a set the preferences return must not be modified.
+            val failed = preferences.getStringSet(FAILED_KEY, null).orEmpty().toSet()
+            val dismissed = preferences.contains(DISMISSED_THROUGH_KEY)
             PendingGeneric(
                 firstPostedAtMillis = preferences.getLong(FIRST_POSTED_AT_KEY, 0),
-                // A copy: the set the preferences return must not be modified.
-                failedCommunityIds = preferences.getStringSet(FAILED_KEY, null).orEmpty().toSet(),
-                dismissedThroughMillis = if (preferences.contains(DISMISSED_THROUGH_KEY)) {
-                    preferences.getLong(DISMISSED_THROUGH_KEY, 0)
+                failedCommunityIds = failed,
+                dismissedThroughMillis = if (dismissed) preferences.getLong(DISMISSED_THROUGH_KEY, 0) else null,
+                // A dismissal saved before the communities it covers were
+                // saved covered the ones the record waited on.
+                dismissedCommunityIds = if (dismissed) {
+                    preferences.getStringSet(DISMISSED_COMMUNITIES_KEY, null)?.toSet() ?: failed
                 } else {
-                    null
+                    emptySet()
                 },
             )
         }
@@ -337,7 +412,13 @@ internal class PendingGenericStore(
     fun clear() {
         synchronized(lock) {
             if (!preferences.contains(FIRST_POSTED_AT_KEY)) return
-            save(preferences.edit().remove(FIRST_POSTED_AT_KEY).remove(FAILED_KEY).remove(DISMISSED_THROUGH_KEY))
+            save(
+                preferences.edit()
+                    .remove(FIRST_POSTED_AT_KEY)
+                    .remove(FAILED_KEY)
+                    .remove(DISMISSED_THROUGH_KEY)
+                    .remove(DISMISSED_COMMUNITIES_KEY),
+            )
         }
     }
 
@@ -361,9 +442,10 @@ internal class PendingGenericStore(
             .putStringSet(FAILED_KEY, record.failedCommunityIds)
         val dismissedThrough = record.dismissedThroughMillis
         if (dismissedThrough == null) {
-            editor.remove(DISMISSED_THROUGH_KEY)
+            editor.remove(DISMISSED_THROUGH_KEY).remove(DISMISSED_COMMUNITIES_KEY)
         } else {
             editor.putLong(DISMISSED_THROUGH_KEY, dismissedThrough)
+                .putStringSet(DISMISSED_COMMUNITIES_KEY, record.dismissedCommunityIds)
         }
         save(editor)
     }
@@ -383,6 +465,7 @@ internal class PendingGenericStore(
         private const val FIRST_POSTED_AT_KEY = "pending_generic.first_posted_at"
         private const val FAILED_KEY = "pending_generic.failed_community_ids"
         private const val DISMISSED_THROUGH_KEY = "pending_generic.dismissed_through"
+        private const val DISMISSED_COMMUNITIES_KEY = "pending_generic.dismissed_community_ids"
 
         // One lock for every instance, since the app's share one file.
         private val lock = Any()

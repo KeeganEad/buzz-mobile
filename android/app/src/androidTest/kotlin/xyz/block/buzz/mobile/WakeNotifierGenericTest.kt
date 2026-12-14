@@ -28,8 +28,9 @@ import kotlin.test.fail
  * and connected to it, the messages it alerted for are posted without a
  * second alert, a wake that posts only those and still can't read a
  * community posts it again to alert, and one the user dismissed tells later
- * wakes which messages it stood for, in every community when it could not
- * say which and however old it is, while the app takes over only from a
+ * wakes which messages it stood for, in the communities it waited on when
+ * it was dismissed and no other, in every community when it could not say
+ * which and however old it is, while the app takes over only from a
  * card posted since that dismissal, once, even when a tap has removed it.
  */
 @RunWith(AndroidJUnit4::class)
@@ -257,7 +258,7 @@ class WakeNotifierGenericTest {
         awaitGeneric(Generic.SHOWING)
         assertEquals(emptyMap(), notifier.dismissedWakeArguments())
         dismissGeneric()
-        assertEquals(PendingGeneric(5_000, setOf(FIRST, SECOND), dismissedThroughMillis = 5_000), pending.read())
+        assertEquals(PendingGeneric(5_000, setOf(FIRST, SECOND), 5_000, setOf(FIRST, SECOND)), pending.read())
         assertEquals(dismissedThrough(5_000, FIRST, SECOND), notifier.dismissedWakeArguments())
 
         // A wake that alerts for a message in the first community and can't
@@ -275,7 +276,7 @@ class WakeNotifierGenericTest {
         clock = 6_000
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
-        assertEquals(PendingGeneric(6_000, setOf(SECOND), dismissedThroughMillis = 5_000), pending.read())
+        assertEquals(PendingGeneric(6_000, setOf(SECOND), 5_000, setOf(SECOND)), pending.read())
 
         // The user dismisses that one as well, which moves the time on.
         dismissGeneric()
@@ -286,6 +287,29 @@ class WakeNotifierGenericTest {
         assertFalse(notifier.cancelGeneric())
         assertNull(pending.read())
         assertEquals(emptyMap(), notifier.dismissedWakeArguments())
+
+        // A dismissal covers the communities its card waited on and no
+        // other. The user dismisses a card that waits on the first
+        // community. The next wake posts its 2-second card, which keeps
+        // the dismissal, and then reads the first community and can't read
+        // the second. The second was read when the user dismissed, so the
+        // card waits on it with nothing dismissed there, and the wake
+        // after it is told of no dismissal.
+        clock = 6_500
+        notifier.postGeneric(failedCommunityIds = setOf(FIRST))
+        awaitGeneric(Generic.SHOWING)
+        dismissGeneric()
+        assertEquals(dismissedThrough(6_500, FIRST), notifier.dismissedWakeArguments())
+        clock = 6_600
+        notifier.postGeneric()
+        awaitGeneric(Generic.SHOWING)
+        assertEquals(PendingGeneric(6_600, setOf(FIRST), 6_500, setOf(FIRST)), pending.read())
+        notifier.genericWaitsOn(setOf(SECOND))
+        assertEquals(PendingGeneric(6_600, setOf(SECOND)), pending.read())
+        assertEquals(emptyMap(), notifier.dismissedWakeArguments())
+        assertFalse(notifier.cancelGeneric())
+        awaitGeneric(Generic.NONE)
+        assertNull(pending.read())
 
         // The user dismisses a card that could not say what it waited on,
         // which covers every community.
