@@ -513,6 +513,16 @@ void main() {
     expect(session.messageSearches.last, '@sam');
     expectListed(sams);
 
+    // A long paste asks for people by its first 100 characters, the most
+    // the relay's people search takes, counted as the relay counts them.
+    // Messages are searched by all of it.
+    final paste = 'sam ${'𝒳' * 150}';
+    await search(paste);
+    expect(session.searches.last, 'sam ${'𝒳' * 96}');
+    expect(session.messageSearches.last, paste);
+    await search('@sam');
+    expectListed(sams);
+
     // A leading "#" asks for a channel, and a bare "@" names nobody: people
     // go at the keystroke, nothing is asked about people, and the cached Sam
     // is not listed either.

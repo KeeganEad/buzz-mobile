@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:isolate';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -34,6 +35,29 @@ VerifiedProfile _verified(String display, {String? full, String? username}) =>
 
 CachedPersonMatch _cached(String id, String name, int tier) =>
     (user: DirectoryUser(pubkey: _key(id), displayName: name), tier: tier);
+
+/// A query's runes, counting each read of one.
+class _CountedRunes extends ListBase<int> {
+  _CountedRunes(this._runes);
+
+  final List<int> _runes;
+  var reads = 0;
+
+  @override
+  int get length => _runes.length;
+
+  @override
+  set length(int length) => throw UnsupportedError('fixed length');
+
+  @override
+  int operator [](int index) {
+    reads++;
+    return _runes[index];
+  }
+
+  @override
+  void operator []=(int index, int value) => throw UnsupportedError('fixed');
+}
 
 const _viewer = 'viewer';
 
@@ -813,6 +837,52 @@ void main() {
       // A small cache stays on this isolate.
       await findCachedPeople('sam', profiles: profiles, verified: verified);
       expect(crossed, 1);
+
+      // The limit counts the names people have, not the four places kept for
+      // each person: as many people as the limit, with one name each, stay.
+      final atLimit = {
+        for (var i = 0; i < cachedPeopleInlineNames; i++)
+          _key('p$i'): many[_key('p$i')]!,
+      };
+      await findCachedPeople('jose', profiles: atLimit, verified: const {});
+      expect(crossed, 1);
+      // A verified person's two more names take them over it.
+      await findCachedPeople(
+        'jose',
+        profiles: atLimit,
+        verified: {_key('p0'): _verified('Jose')},
+      );
+      expect(crossed, 2);
+    });
+
+    test('a long query costs a large cache no more than a short one', () {
+      // Four names a person, as the cached pass holds them. A name of one
+      // word, of several words, and none.
+      final names = [
+        for (var i = 0; i < 5000; i++) ...[
+          'Sam Rivera $i',
+          null,
+          'Samantha Rivera-Rao',
+          'sam$i',
+        ],
+      ];
+      // A paste with no space, longer than any name: the query is read once,
+      // for its whitespace, and no name reads it again.
+      final paste = _CountedRunes(List.filled(4000, 0x73));
+      expect(matchCachedNames(paste, names), everyElement(-1));
+      expect(paste.reads, paste.length);
+
+      // Text as long as search asks with, of several words, the first of
+      // them in no name: a name reads its first word and the gap after it,
+      // and not the dozen words that follow.
+      final words = _CountedRunes(
+        'zed ${'rivera ' * 13}'.trim().runes.toList(),
+      );
+      expect(words.length, inInclusiveRange(90, 100));
+      expect(matchCachedNames(words, names), everyElement(-1));
+      // About 8 reads for each of the 10,000 names of two words or more;
+      // reading the whole text for each would be over 90.
+      expect(words.reads, lessThan(10000 * 12));
     });
   });
 }

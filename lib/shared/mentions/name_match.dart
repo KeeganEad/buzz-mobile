@@ -159,6 +159,13 @@ bool _wordsInAnyOrder(List<int> chars, List<int> needle) {
   return false;
 }
 
+/// Whether a query's [needle] holds whitespace, which decides how it matches
+/// past the start of a name. Reads the needle up to its first whitespace: a
+/// caller matching many names against one query asks once, and passes the
+/// answer to [foldedNameMatchTier] as `spaced`.
+bool nameNeedleIsSpaced(List<int> needle) =>
+    needle.any((rune) => _whitespace.hasMatch(String.fromCharCode(rune)));
+
 /// Section 3 tier of [name] for a query whose [normalizeName] runes are
 /// [needle], or null for no match. An empty query matches at tier 0.
 ///
@@ -166,22 +173,33 @@ bool _wordsInAnyOrder(List<int> chars, List<int> needle) {
 /// any order. It is for people search only: the mention rules forbid it in
 /// mention choosers, which keep a multi-word query open only while it starts
 /// a known name.
+///
+/// [spaced] is [nameNeedleIsSpaced] of [needle], for a caller that has
+/// already asked. Without it the needle is read here, once for this name.
+/// Given it, a name costs its own length whatever the needle's: a needle
+/// longer than the name is never read.
 int? foldedNameMatchTier(
   String name,
   List<int> needle, {
   bool anyOrder = false,
+  bool? spaced,
 }) {
   if (needle.isEmpty) return 0;
   final chars = normalizeName(name).runes.toList();
   if (chars.length == needle.length && _startsAt(chars, needle, 0)) return 0;
   if (chars.length > needle.length && _startsAt(chars, needle, 0)) return 1;
+  // Text longer than the name can match only as the name's words in any
+  // order, with more between them than the name has.
+  final longer = needle.length > chars.length;
+  if (longer && !anyOrder) return null;
   // A later word: the match starts where a word starts, and is that whole
   // word (tier 2) when it also ends where the word ends. A query with a
   // space matches only from the start of the name, or, for people search,
   // in any order.
-  if (needle.any((rune) => _whitespace.hasMatch(String.fromCharCode(rune)))) {
+  if (spaced ?? nameNeedleIsSpaced(needle)) {
     return anyOrder && _wordsInAnyOrder(chars, needle) ? 4 : null;
   }
+  if (longer) return null;
   var prefix = false;
   for (var from = 1; from < chars.length; from++) {
     if (!isNameWordCharacter(chars[from]) ||

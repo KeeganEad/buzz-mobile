@@ -1,7 +1,9 @@
 part of 'relay_session.dart';
 
-/// The longest query and the largest limit `POST /profiles/search` accepts.
-const _profileSearchQueryMax = 100;
+/// The longest query `POST /profiles/search` accepts, in code points.
+const profileSearchQueryMax = 100;
+
+/// The largest limit `POST /profiles/search` accepts.
 const _profileSearchLimitMax = 100;
 
 extension on RelaySessionNotifier {
@@ -17,7 +19,7 @@ extension on RelaySessionNotifier {
     final relay = _snapshotConfig.baseUrl;
     final fallback = _profileSearchFallback;
     if (text.isNotEmpty &&
-        text.runes.length <= _profileSearchQueryMax &&
+        text.runes.length <= profileSearchQueryMax &&
         limit >= 1 &&
         limit <= _profileSearchLimitMax &&
         (fallback == null ||

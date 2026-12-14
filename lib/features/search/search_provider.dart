@@ -118,10 +118,19 @@ bool _searchesOpenChannels(String query) => _channelNeedle(query).isNotEmpty;
 /// The text a trimmed search [query] asks people for, as desktop search
 /// does: the query without one leading "@". Null when it asks for nobody: a
 /// leading "#" asks for a channel, and a bare "@" names no one.
+///
+/// People are asked for by at most the first [profileSearchQueryMax] code
+/// points, the longest text the relay's people search takes, so a long paste
+/// costs the relay and the ranking no more than that many.
 String? _peopleText(String query) {
   if (query.startsWith('#')) return null;
   final text = query.startsWith('@') ? query.substring(1).trim() : query;
-  return text.isEmpty ? null : text;
+  if (text.isEmpty) return null;
+  // A string has no more code points than UTF-16 units.
+  if (text.length <= profileSearchQueryMax) return text;
+  return String.fromCharCodes(
+    text.runes.take(profileSearchQueryMax),
+  ).trimRight();
 }
 
 /// Most channel rows one query shows, ranked best first.
@@ -494,7 +503,10 @@ class SearchNotifier extends Notifier<SearchState> {
   /// profile arriving later costs nothing and joins on the next keystroke.
   Future<void> _searchUsers(String query, int generation) async {
     // Started before the relay read and awaited after it, so matching a
-    // large cache never delays the request.
+    // large cache never delays the request. The relay's rows wait for it and
+    // are published once, with the cached matches in place: a second publish
+    // would move rows under a finger. The wait is short, since the pass is
+    // linear in the cached names whatever the text's length.
     final cachedLookup = _cachedPeople(query);
     final retries = ReadRetries();
     final superseded = _peopleRead = Completer<void>();
