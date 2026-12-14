@@ -5,6 +5,8 @@ import 'dart:math' as math;
 import 'package:clock/clock.dart';
 
 import 'package:buzz/shared/hosted/builderlab_account.dart';
+import 'package:buzz/shared/hosted/hosted_relay_auth.dart'
+    show HostedRequestExpired;
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
@@ -750,6 +752,42 @@ void main() {
         ..sync();
       async.flushMicrotasks();
       expect(relay.requests, hasLength(2));
+    });
+  });
+
+  test('a hosted request dropped unsent at pause counts as paused: the list '
+      'keeps its status and reads again on unpause, with no backoff', () {
+    fakeAsync((async) {
+      relay.put(channelRow('general', at: 1));
+      final activity = client().activity;
+      var expire = true;
+      late final ActivityStore store;
+      store = open(
+        read: ({since, before}) async {
+          if (expire) {
+            expire = false;
+            store.pause();
+            throw HostedRequestExpired();
+          }
+          return activity(since: since, before: before);
+        },
+      );
+      var notified = 0;
+      store
+        ..addListener(() => notified++)
+        ..sync();
+      async.flushMicrotasks();
+      expect(store.state.status, ActivityStatus.loading);
+      expect(store.retryAt, isNull);
+      expect(async.pendingTimers, isEmpty);
+
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows.keys, ['channel:general']);
+      expect(notified, greaterThan(0));
     });
   });
 

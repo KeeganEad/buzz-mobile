@@ -39,6 +39,7 @@ void main() {
 
   /// When set, discovery answers only once it completes.
   Completer<void>? holdDiscovery;
+  bool Function()? lastCanSend;
 
   setUp(() {
     saved = {};
@@ -75,8 +76,10 @@ void main() {
         }),
         hostedHttpClientFactoryProvider.overrideWithValue(({
           HttpTraffic traffic = HttpTraffic.api,
+          bool Function()? canSend,
         }) {
           transports++;
+          lastCanSend = canSend;
           if (failNextTransport) {
             failNextTransport = false;
             throw StateError('no transport');
@@ -111,6 +114,18 @@ void main() {
     expect(transports, 0);
     expect(relay.requests, isEmpty);
     expect(saved, isEmpty);
+  });
+
+  test('the relay client sends only while the store is not paused, so a '
+      'request waiting on sign-in when the app leaves is dropped', () async {
+    start();
+    await pumpEventQueue();
+    final canSend = lastCanSend!;
+    expect(canSend(), isTrue);
+    lifecycle.set(AppLifecycleState.paused);
+    expect(canSend(), isFalse);
+    lifecycle.set(AppLifecycleState.resumed);
+    expect(canSend(), isTrue);
   });
 
   test('a relay without buzz_v1 gets only its NIP-11 read', () async {
@@ -224,6 +239,7 @@ void main() {
       overrides: [
         hostedHttpClientFactoryProvider.overrideWithValue(({
           HttpTraffic traffic = HttpTraffic.api,
+          bool Function()? canSend,
         }) {
           return MockClient((request) async {
             seen.add(request);
