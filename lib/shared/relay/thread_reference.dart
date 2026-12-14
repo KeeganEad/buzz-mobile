@@ -9,7 +9,16 @@
 /// built.
 ({String? parentId, String? rootId}) parseThreadReference(
   List<List<String>> tags,
-) => _threadReferences[tags] ??= _parseThreadReference(tags);
+) {
+  // Most events carry no marker at all. Seeing that takes less than looking
+  // the tag list up, so only events that have one are kept.
+  for (final tag in tags) {
+    if (tag.length >= 4 && tag[0] == 'e') {
+      return _threadReferences[tags] ??= _parseThreadReference(tags);
+    }
+  }
+  return const (parentId: null, rootId: null);
+}
 
 final _threadReferences = Expando<({String? parentId, String? rootId})>();
 
@@ -21,7 +30,7 @@ final _threadReferences = Expando<({String? parentId, String? rootId})>();
   for (final tag in tags) {
     if (tag.length < 4 || tag[0] != 'e') continue;
     final id = tag[1];
-    if (id.length != 64 || !_threadEventId.hasMatch(id)) continue;
+    if (!_isEventId(id)) continue;
     if (tag[3] == 'reply') parentId = id.toLowerCase();
     if (tag[3] == 'root') rootId = id.toLowerCase();
   }
@@ -29,7 +38,20 @@ final _threadReferences = Expando<({String? parentId, String? rootId})>();
   return (parentId: parentId, rootId: rootId ?? parentId);
 }
 
-final _threadEventId = RegExp(r'^[0-9a-fA-F]{64}$');
+/// Whether [id] is 64 ASCII hex digits in either case. A catch-up parses the
+/// markers of every reply it reads, and a pattern match on each costs several
+/// times this loop.
+bool _isEventId(String id) {
+  if (id.length != 64) return false;
+  for (var i = 0; i < 64; i++) {
+    final unit = id.codeUnitAt(i);
+    final isDigit = unit >= 0x30 && unit <= 0x39; // 0-9
+    final isUpper = unit >= 0x41 && unit <= 0x46; // A-F
+    final isLower = unit >= 0x61 && unit <= 0x66; // a-f
+    if (!isDigit && !isUpper && !isLower) return false;
+  }
+  return true;
+}
 
 /// Broadcast replies surface at the channel top level — desktop's
 /// `isBroadcastReply`.

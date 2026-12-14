@@ -23,6 +23,19 @@ void main() {
         ['e', '', '', 'root'],
       ]).threadReference;
       expect(result, (parentId: parent, rootId: root));
+      // Every hex digit in either case is valid, and the same tags give the
+      // same answer each time they are read.
+      const digits = '0123456789abcdefABCDEF';
+      final mixed = '$digits$digits${digits.substring(0, 20)}';
+      final reply = event([
+        ['e', mixed, '', 'reply'],
+      ]);
+      for (var read = 0; read < 2; read++) {
+        expect(reply.threadReference, (
+          parentId: mixed.toLowerCase(),
+          rootId: mixed.toLowerCase(),
+        ));
+      }
     });
     test('malformed markers do not create thread links or hide valid ones', () {
       for (final invalid in [
@@ -33,6 +46,11 @@ void main() {
         'g' * 64,
         'é' * 64,
         '${'a' * 63}\n',
+        // The characters either side of 0-9, A-F and a-f, at each end.
+        for (final edge in ['/', ':', '@', 'G', '`', 'g', ' ', '０']) ...[
+          '${'a' * 63}$edge',
+          '$edge${'a' * 63}',
+        ],
       ]) {
         expect(
           event([

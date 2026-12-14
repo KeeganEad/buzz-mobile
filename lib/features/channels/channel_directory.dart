@@ -639,9 +639,6 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
 ///
 /// Lives in this part file because `channels_provider.dart` sits against the
 /// repository-wide 1200-line file ceiling enforced by `just file-size-check`.
-String? _observedUnreadRootId(NostrEvent event) =>
-    _isBroadcastReply(event) ? null : event.threadReference.rootId;
-
 bool _isBroadcastReply(NostrEvent event) => event.tags.any(
   (tag) => tag.length >= 2 && tag[0] == 'broadcast' && tag[1] == '1',
 );
@@ -685,8 +682,9 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.
     final isBroadcast = !countQuiet && _isBroadcastReply(event);
+    final thread = event.threadReference;
     final isThreadedReply =
-        !countQuiet && event.threadReference.parentId != null && !isBroadcast;
+        !countQuiet && thread.parentId != null && !isBroadcast;
     // A reply also sent to the channel earns attention only in one of the
     // viewer's threads; elsewhere it is ordinary unread, like a top-level post.
     final isHighPriority =
@@ -695,7 +693,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
             (isHighPriorityEvent(event.tags, myPk) ||
                 (isBroadcast &&
                     isInViewerThread(
-                      event.threadReference.rootId,
+                      thread.rootId,
                       participatedRootIds: _participatedRootIds,
                       followedRootIds: _followedRootIds(),
                       authoredRootIds: _authoredRootIds,
@@ -706,7 +704,8 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       makeObservedUnreadEvent(
         id: event.id,
         createdAt: event.createdAt,
-        rootId: countQuiet ? null : _observedUnreadRootId(event),
+        // A reply also sent to the channel is kept without its thread root.
+        rootId: countQuiet || isBroadcast ? null : thread.rootId,
         highPriority: isHighPriority,
         channelType: channel.channelType,
         isThreadedReply: isThreadedReply,
