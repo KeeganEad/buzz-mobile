@@ -1,0 +1,171 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:buzz/shared/relay/read_retry.dart';
+import 'package:buzz/shared/relay/relay.dart';
+import 'package:clock/clock.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+
+// A failed relay read is sent again quietly at most three times, after waits
+// of 0.5 to 1.0 times 1, 2 and 4 seconds, and never later than 10 seconds
+// after it was first sent. Only a lost connection or a relay that was down
+// earns a retry.
+
+const _dropped = SocketException('Connection reset by peer');
+
+/// Always draws [unit], which is in [0, 1).
+class _Jitter implements Random {
+  _Jitter(this.unit);
+
+  final double unit;
+
+  @override
+  double nextDouble() => unit;
+
+  @override
+  bool nextBool() => throw UnimplementedError();
+
+  @override
+  int nextInt(int max) => throw UnimplementedError();
+}
+
+/// The waits a read gets when each attempt fails with the next of [errors],
+/// [took] after the wait before it ended (or after the read was first sent).
+/// Null where it is not sent again.
+List<int?> _waits({
+  required double jitter,
+  required List<Object> errors,
+  Duration took = Duration.zero,
+}) {
+  var now = DateTime.utc(2026);
+  final retries = ReadRetries(random: _Jitter(jitter), clock: Clock(() => now));
+  return [
+    for (final error in errors)
+      () {
+        now = now.add(took);
+        final wait = retries.waitAfter(error);
+        if (wait != null) now = now.add(wait);
+        return wait?.inMilliseconds;
+      }(),
+  ];
+}
+
+void main() {
+  test('a failed read waits a jittered 1, 2 and 4 seconds, inside 10', () {
+    final dropped = List<Object>.filled(5, _dropped);
+    final cases =
+        <
+          ({
+            String name,
+            double jitter,
+            Duration took,
+            List<Object> errors,
+            List<int?> waits,
+          })
+        >[
+          (
+            name: 'the shortest waits are half the ceilings',
+            jitter: 0,
+            took: Duration.zero,
+            errors: dropped,
+            waits: [500, 1000, 2000, null, null],
+          ),
+          (
+            name: 'the middle of the jitter',
+            jitter: 0.5,
+            took: Duration.zero,
+            errors: dropped,
+            waits: [750, 1500, 3000, null, null],
+          ),
+          (
+            name: 'the longest waits stay under the ceilings',
+            jitter: 0.998,
+            took: Duration.zero,
+            errors: dropped,
+            waits: [999, 1998, 3996, null, null],
+          ),
+          (
+            name: 'failures that each took a second leave time for all three',
+            jitter: 0.5,
+            took: const Duration(seconds: 1),
+            errors: dropped,
+            // The third wait ends 3 + 0.75 + 1.5 + 3 = 8.25 s in.
+            waits: [750, 1500, 3000, null, null],
+          ),
+          (
+            name: 'a wait that ends exactly 10 seconds in is taken',
+            jitter: 0.25,
+            took: const Duration(milliseconds: 1875),
+            errors: dropped,
+            // The third ends 3 x 1.875 + 0.625 + 1.25 + 2.5 = 10 s in.
+            waits: [625, 1250, 2500, null, null],
+          ),
+          (
+            name: 'a wait that would end after 10 seconds is not started',
+            jitter: 0.25,
+            took: const Duration(milliseconds: 1876),
+            errors: dropped,
+            // The third would end 10.003 s in.
+            waits: [625, 1250, null, null, null],
+          ),
+          (
+            name: 'a first failure that took the whole window ends the read',
+            jitter: 0,
+            took: const Duration(milliseconds: 9501),
+            errors: dropped,
+            waits: [null, null, null, null, null],
+          ),
+          (
+            name: 'a refusal after a retry ends the read',
+            jitter: 0,
+            took: Duration.zero,
+            errors: [_dropped, RelayException(403, ''), _dropped],
+            // The refused retry is still one of the three.
+            waits: [500, null, 1000],
+          ),
+        ];
+    for (final c in cases) {
+      expect(
+        _waits(jitter: c.jitter, errors: c.errors, took: c.took),
+        c.waits,
+        reason: c.name,
+      );
+    }
+  });
+
+  test('only a lost connection or an unavailable relay is read again', () {
+    final cases = <(Object error, bool retried)>[
+      (_dropped, true),
+      (http.ClientException('Connection closed before full header'), true),
+      (RelayException(408, ''), true),
+      (RelayException(500, ''), true),
+      (RelayQueryException(503, 'unavailable'), true),
+      (RelayException(599, ''), true),
+      // The read has already waited out its own deadline.
+      (TimeoutException('Relay request timed out'), false),
+      (RelayTimeoutException(RelayCall.query, 'Relay query timed out'), false),
+      // The session's rate-limit gate owns this pause.
+      (RelayException(429, 'rate-limited: retry in 5s'), false),
+      (RelayException(400, ''), false),
+      (RelayException(401, ''), false),
+      (RelayException(403, ''), false),
+      (RelayException(404, ''), false),
+      (RelayException(413, ''), false),
+      (RelayException(422, ''), false),
+      // A retired session, an insecure connection and a bad answer.
+      (StateError('Relay query belongs to a retired session'), false),
+      (const HandshakeException('bad certificate'), false),
+      (const FormatException('not JSON'), false),
+    ];
+    for (final (error, retried) in cases) {
+      expect(isRetryableRead(error), retried, reason: '$error');
+      expect(
+        ReadRetries(random: _Jitter(0)).waitAfter(error),
+        retried ? const Duration(milliseconds: 500) : null,
+        reason: '$error',
+      );
+    }
+  });
+}

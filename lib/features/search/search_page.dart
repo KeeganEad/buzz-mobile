@@ -100,6 +100,17 @@ class SearchPage extends HookConsumerWidget {
 
     void activateSearch() => focusNode.requestFocus();
 
+    // A failed people search is retried only while this filter lists People.
+    useEffect(() {
+      final filter = activeFilter.value;
+      ref
+          .read(searchProvider.notifier)
+          .setPeopleShown(
+            filter == _SearchFilter.all || filter == _SearchFilter.people,
+          );
+      return null;
+    }, [activeFilter.value]);
+
     // Opening search as its own route means the user wants to type, so raise
     // the keyboard right away instead of waiting for a tap on the field.
     useEffect(() {

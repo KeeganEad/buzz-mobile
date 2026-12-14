@@ -31,9 +31,11 @@ import '../../helpers/widget_helpers.dart';
 // is still found, the people the viewer already talks to lead, and the people
 // who still match stay listed while the next query loads. The people text is
 // the typed text without a leading "@"; a "#" asks for no people, and a
-// pasted public key reads that one person. The page,
-// the search notifier, the channel actions, the channel list and the profile
-// cache are real; only the relay session and stored state are faked.
+// pasted public key reads that one person. A read the relay or the
+// connection drops is sent again quietly, up to three times, while the page
+// lists People. The page, the search notifier, the channel actions, the
+// channel list and the profile cache are real; only the relay session and
+// stored state are faked.
 
 // The viewer's channels: a DM with Sam Rivera, and a channel they share with
 // one of the relay's Sams.
@@ -270,9 +272,10 @@ void main() {
     expect(session.searches.last, 'sam r');
     expectListed(kept, gone: dropped);
     expect(spinner, findsOneWidget);
-    // That read fails. The rows stay where they were, Sam Reyes too, whom
-    // only the relay's last page knows, and the spinner settles.
-    session.failures['sam r'] = 503;
+    // The relay refuses that read. The rows stay where they were, Sam Reyes
+    // too, whom only the relay's last page knows, and the spinner settles: a
+    // refusal is not asked again.
+    session.failures['sam r'] = 403;
     held.complete();
     await tester.pumpAndSettle();
     expect(spinner, findsNothing);
@@ -312,13 +315,20 @@ void main() {
     expectListed(const [], gone: _sams);
     expect(find.text("No results for 'sam pe'"), findsOneWidget);
 
-    // The relay fails: the cached match still shows, with no error and no
-    // endless spinner.
+    // The relay is down for a read and for each quiet retry of it. The
+    // cached match shows from the first failure, and the spinner stays until
+    // the last retry ends: no error, and no endless spinner.
     session.failures['river'] = 503;
-    await search('river');
+    await type('river');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_row(_sam), findsOneWidget);
+    expect(spinner, findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(spinner, findsNothing);
     expect(_row(_sam), findsOneWidget);
     expect(find.text("No results for 'river'"), findsNothing);
-    // One relay read per settled query, however it ended.
+    // One relay read per settled query, and three retries of the one read
+    // the relay was down for. The refused read was sent once.
     expect(session.searches, [
       'rivera',
       'sriv',
@@ -327,7 +337,7 @@ void main() {
       'sam r',
       'sam p',
       'sam pe',
-      'river',
+      ...List.filled(4, 'river'),
     ]);
 
     // Rows are a snapshot per query. Profiles that arrive afterwards publish
@@ -343,6 +353,81 @@ void main() {
     expect(published, 0);
     expect(session.requests, requests);
     expect(_row('d1' * 32), findsNothing);
+
+    // The relay drops a read twice, then answers. The retries wait half a
+    // second to a second, then one to two. Pat is found on the third read,
+    // and until then the spinner stays in place of "No results".
+    final noResults = find.byKey(const Key('search-no-results-state'));
+    session.searches.clear();
+    session.failures
+      ..remove('river')
+      ..['quill'] = 503;
+    session.answers['quill'] = [
+      _profile(_pat, {'display_name': 'Pat Quill'}),
+    ];
+    await type('quill');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches, ['quill']);
+    await tester.pump(const Duration(milliseconds: 499));
+    expect(session.searches, ['quill']);
+    expect(spinner, findsOneWidget);
+    expect(noResults, findsNothing);
+    await tester.pump(const Duration(milliseconds: 501));
+    expect(session.searches, ['quill', 'quill']);
+    session.failures.remove('quill');
+    await tester.pump(const Duration(milliseconds: 999));
+    expect(session.searches, ['quill', 'quill']);
+    expect(spinner, findsOneWidget);
+    expect(noResults, findsNothing);
+    await tester.pump(const Duration(milliseconds: 1001));
+    await tester.pumpAndSettle();
+    expect(session.searches, ['quill', 'quill', 'quill']);
+    expect(_inRow(_pat, 'Pat Quill'), findsOneWidget);
+    expect(spinner, findsNothing);
+
+    // A keystroke during the wait drops the retry: the old text is not asked
+    // for again, and the new text waits out its own half second.
+    session.searches.clear();
+    session.failures
+      ..['quip'] = 503
+      ..['qui'] = 503;
+    await type('quip');
+    await tester.pump(const Duration(milliseconds: 300));
+    await type('qui');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 499));
+    expect(session.searches, ['quip', 'qui']);
+    session.failures.remove('qui');
+    await tester.pump(const Duration(milliseconds: 501));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['quip', 'qui', 'qui']);
+
+    // Messages lists no people, so a read the relay drops there is not sent
+    // again, and the spinner settles after the one read.
+    Future<void> filter(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pump();
+    }
+
+    session.searches.clear();
+    session.failures
+      ..['quiz'] = 503
+      ..['quizzes'] = 503;
+    await filter('Messages');
+    await search('quiz');
+    expect(noResults, findsOneWidget);
+    // Choosing Messages during a wait drops the retry and the spinner.
+    await filter('All');
+    await type('quizzes');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(spinner, findsOneWidget);
+    await filter('Messages');
+    await tester.pump();
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['quiz', 'quizzes']);
+    await filter('All');
 
     // A single letter is searched like any other text, and every people
     // search asks the relay for 30, all of which reach the page's list.
