@@ -263,7 +263,7 @@ struct BuzzNotificationCacheTests {
       !FileManager.default.fileExists(atPath: root.appendingPathComponent(old.directoryName).path))
   }
 
-  @Test("Incomplete cache file is reported, removed, and can be fetched again")
+  @Test("Incomplete cache file is reported, replaced, and can be fetched again")
   func interruptedWriteRecovery() throws {
     let root = try directory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -448,7 +448,10 @@ struct BuzzNotificationCacheTests {
     let scope = try scope()
     let other = try self.scope(community: "elsewhere")
     var current = [scope, other]
-    let cache = BuzzNotificationCache(directory: root, isCurrent: { current.contains($0) })
+    var clock = Self.start + 60 * 60
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(clock)) },
+      isCurrent: { current.contains($0) })
     let store = root.appendingPathComponent(scope.directoryName, isDirectory: true)
     let file = store.appendingPathComponent("metadata.json")
     let old = message("old", at: Self.start - 20 * 60)
@@ -470,8 +473,7 @@ struct BuzzNotificationCacheTests {
     let p = placeholder("p", at: Self.start)
     #expect(try repairs(cache, [p], [(new, scope), (old, scope)]) == ["p>new"])
 
-    // An unreadable store pairs nothing and leaves the placeholder undecided; the
-    // next run starts over.
+    // An unreadable store pairs nothing and leaves the placeholder undecided.
     let saved = try Data(contentsOf: file)
     try Data("{broken".utf8).write(to: file)
     let q = placeholder("q", at: Self.start + 60)
@@ -517,6 +519,37 @@ struct BuzzNotificationCacheTests {
     #expect(!recorded.contains { $0["id"] as? String == "burst-0000" })
     #expect(
       try repairs(cache, [placeholder("z", at: Self.start + 600)], burst.map { ($0, scope) }) == [])
+
+    // A push finds the store unreadable. It shows its message all the same, and
+    // records that in the store that replaces the unreadable one. The new store says
+    // its history is lost. So the repair that follows, as in a real pass, pairs
+    // neither the message the push showed nor one from before the replacement, which
+    // the lost record may have had as shown. The push's message is dated a second
+    // ahead, as by a sender's clock, so only its record keeps it from being paired.
+    let damage: [(name: String, contents: Data)] = [
+      ("undecodable", Data("{broken".utf8)),
+      ("written by another version", Data(#"{"version":2,"metadata":[],"avatars":[]}"#.utf8)),
+      ("too large", Data(count: BuzzNotificationCache.maximumBytes + 1)),
+    ]
+    for (name, contents) in damage {
+      clock += 60 * 60
+      try contents.write(to: file)
+      let claimed = message("claimed, \(name)", at: clock + 1)
+      let before = message("before, \(name)", at: clock)
+      let r = placeholder("r, \(name)", at: clock)
+      #expect(
+        try cache.claimFirstUnpresented([(claimed, scope), (before, scope)], scopes: [scope, other])
+          == 0, "\(name)")
+      #expect(try repairs(cache, [r], [(claimed, scope), (before, scope)]) == [], "\(name)")
+      // A later push does not show it again.
+      #expect(try cache.claimFirstUnpresented([(claimed, scope)], scopes: [scope]) == nil, "\(name)")
+      // A message sent after the replacement is paired.
+      clock += 30
+      let after = message("after, \(name)", at: clock)
+      #expect(
+        try repairs(cache, [r], [(after, scope), (claimed, scope), (before, scope)])
+          == ["r, \(name)>after, \(name)"], "\(name)")
+    }
   }
 
   @Test("The cache stays where earlier versions wrote it")

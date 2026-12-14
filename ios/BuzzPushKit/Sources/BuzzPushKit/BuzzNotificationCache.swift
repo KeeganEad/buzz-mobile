@@ -151,6 +151,8 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     /// The newest `createdAt` that retention has dropped from `presented` or
     /// `repaired`. A message at or before it that is in neither list may still have
     /// been shown, so a repair leaves it alone. Set whenever either list is written.
+    /// A store that replaced an unreadable one starts with the time it was replaced,
+    /// since everything the old store recorded is lost.
     var forgottenThrough: Int?
   }
 
@@ -396,7 +398,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// One lock covers the whole selection, so concurrent pushes
   /// can't claim against a stale view, and only a claim writes. A revoked scope is
   /// skipped. Broken storage must not hide messages, so a candidate whose store can't
-  /// be read or written is returned without being recorded.
+  /// be read or written is returned all the same. Its claim is recorded whenever the
+  /// store can be written, which it can once an unreadable store has been replaced:
+  /// a later push or repair must not show the message again.
   public func claimFirstUnpresented(
     _ candidates: [(event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)],
     scopes: [BuzzNotificationCacheScope]
@@ -416,8 +420,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         case .failure(BuzzNotificationCacheError.revoked):
           continue
         case .failure(let error):
+          // Claimed without a check. The read replaced the store if it was
+          // unreadable, so the claim can still be recorded below.
           NSLog("Notification dedupe unavailable: %@", String(describing: error))
-          return index
         case .success(let ledger):
           guard !ledger.presented.contains(where: { $0.id == candidate.event.id }),
             !repaired.contains(candidate.event.id)
@@ -452,7 +457,8 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// - comes from a community the placeholder may stand for a message in,
   /// - was created within ``repairWindow(receivedAt:)`` of the placeholder,
   /// - has not been shown or paired with another placeholder, and
-  /// - is newer than anything retention has dropped, so it is known not to have been.
+  /// - is newer than anything retention has dropped, and than the replacement of a
+  ///   store that could not be read, so it is known not to have been.
   ///
   /// A placeholder paired by an earlier call keeps its message: the pairing is
   /// returned again while the message is among `candidates`, and the placeholder is
@@ -666,17 +672,17 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     if FileManager.default.fileExists(atPath: file.path) {
       let attributes = try file.resourceValues(forKeys: [.fileSizeKey])
       guard let size = attributes.fileSize, size <= Self.maximumBytes else {
-        try FileManager.default.removeItem(at: file)
+        try replaceUnreadableStore(at: file)
         throw BuzzNotificationCacheError.corruptStore
       }
       do {
         state = try JSONDecoder().decode(State.self, from: Data(contentsOf: file))
       } catch {
-        try FileManager.default.removeItem(at: file)
+        try replaceUnreadableStore(at: file)
         throw BuzzNotificationCacheError.corruptStore
       }
       guard state.version == 1 else {
-        try FileManager.default.removeItem(at: file)
+        try replaceUnreadableStore(at: file)
         throw BuzzNotificationCacheError.corruptStore
       }
       // A store written before repairs existed dropped every shown message older
@@ -741,6 +747,21 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       try data.write(to: file, options: .atomic)
     }
     return result
+  }
+
+  /// Replaces a store that can't be used with an empty one that says its history is
+  /// lost. What the old store recorded as shown or paired is unknown, so the new one
+  /// has forgotten everything through now, and a repair pairs nothing created by
+  /// then. When the new store can't be written the old one is removed instead, which
+  /// leaves no such record.
+  private func replaceUnreadableStore(at file: URL) throws {
+    var state = State()
+    state.forgottenThrough = Int(now().timeIntervalSince1970)
+    do {
+      try JSONEncoder().encode(state).write(to: file, options: .atomic)
+    } catch {
+      try FileManager.default.removeItem(at: file)
+    }
   }
 
   private func locked<T>(_ operation: () throws -> T) throws -> T {

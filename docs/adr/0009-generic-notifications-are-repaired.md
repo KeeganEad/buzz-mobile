@@ -26,6 +26,8 @@ Because no push shows a paired message, its generic notification waits on the me
 
 Pairings are kept in each community's store, and a store can't be read while its community's key can't be. A generic notification that no readable store has paired is left as it is while a store it may be paired in can't be read. It is not given another community's message, which could be its second, and it is not removed. That covers every generic notification that may be replaced from that community.
 
+A store that is damaged, or was written by a later version, can't be read at all, and is replaced by an empty one that records when it was replaced. What the old store had shown and paired is lost, so a pass pairs no message from that community created at or before that time: any of them may be showing already. The push that found the store unreadable still shows its own message, and records it in the new store, so neither a later push nor a pass shows it again.
+
 A generic notification also stays as it is when no relay answered, when the cache can't be written, when its message has no text to show, when the account or organization session behind its message has changed, or when the add fails. The pass stops 2 seconds after the push's own content is ready, and running out of time delivers that content.
 
 A repair looks back further than a push does, so it has to tell a message that was shown from one that never was. The cache now keeps shown messages by count (256 per community) rather than for 15 minutes, records the newest message it has dropped, and offers a repair nothing at or before that.
@@ -90,6 +92,7 @@ Several rules compare a sender's timestamp with the device's clock: the app's la
 Some generic notifications are still not repaired:
 
 - On iOS, one whose message was claimed but could not be shown, because it had no text or its account or organization session changed while it was prepared. It carries no marker, and that message is not offered again.
+- On iOS, one whose message was sent before its community's store had to be replaced. It is removed without a message once every community it waits on has answered. A message shown before the replacement, but dated after it by a sender whose clock is ahead, can still be paired and shown a second time.
 - On iOS, any beyond five per push, which wait for the next push, and any the 2 seconds don't reach.
 - One for a community other than the active one, when the app is opened. It waits for a push or a switch to that community.
 - Any, while its relay is reachable again but no further push arrives and the app stays closed. A delayed retry in the background is left to a later change.

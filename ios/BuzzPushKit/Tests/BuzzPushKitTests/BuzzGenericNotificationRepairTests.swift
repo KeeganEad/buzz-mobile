@@ -639,6 +639,42 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "While A was locked")
     XCTAssertEqual(center.generics, [])
     XCTAssertEqual(center.addAttempts, total + 2)
+
+    // A's store in the extension's cache is damaged while a generic notification
+    // waits on A. The next push shows its own message and records it in the store
+    // that replaces the damaged one, which knows nothing of what the old one had
+    // shown. So the generic notification is not given a message from before the
+    // damage, which may be showing already: it goes without one, and no message is
+    // in Notification Center twice.
+    relays.setUnreachable(["a.example"])
+    _ = try send("Before the damage")
+    XCTAssertNil(push())
+    XCTAssertEqual(center.generics.count, 1)
+    relays.setUnreachable([])
+    let scopeA = try XCTUnwrap(BuzzNotificationCacheScope(community: communities[0]))
+    try Data("{damaged".utf8).write(
+      to: root.appendingPathComponent("cache", isDirectory: true)
+        .appendingPathComponent(scopeA.directoryName, isDirectory: true)
+        .appendingPathComponent("metadata.json"))
+    _ = try send("Despite the damage")
+    XCTAssertEqual(push(), "Despite the damage")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 2, "nothing from before the damage is added")
+    XCTAssertEqual(Set(center.messages).count, center.messages.count, "no message shows twice")
+    // The push's message is on record, so a push with nothing newer shows the one
+    // before it and not the same one again.
+    XCTAssertEqual(push(), "Before the damage")
+    // A message sent after the damage replaces its generic notification as before.
+    relays.setUnreachable(["a.example"])
+    _ = try send("After the damage")
+    XCTAssertNil(push())
+    relays.setUnreachable([])
+    _ = try send("With a new store")
+    XCTAssertEqual(push(), "With a new store")
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "After the damage")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 3)
+    XCTAssertEqual(Set(center.messages).count, center.messages.count, "no message shows twice")
   }
 
   func testAGenericNotificationIsKeptUntilEverythingItWaitsOnHasAnswered() {
