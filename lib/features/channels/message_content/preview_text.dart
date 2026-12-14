@@ -81,6 +81,12 @@ final class PreviewChannel extends PreviewPiece {
   String toString() => 'PreviewChannel($name)';
 }
 
+/// A message permalink whose display name is resolved by the preview widget.
+final class PreviewMessageLink extends PreviewPiece {
+  const PreviewMessageLink(this.link);
+  final MessageDeepLink link;
+}
+
 final class PreviewMedia extends PreviewPiece {
   final MessageMediaKind kind;
   const PreviewMedia(this.kind);
@@ -280,7 +286,7 @@ String _blockPrefix(String line) {
   return result.trim();
 }
 
-final _link = RegExp(r'(!?)\[([^\]]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)');
+final _link = RegExp(r'(!?)\[([^\[\]]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)');
 
 // Emphasis is unwrapped only when its delimiters hug the text, and `_` only
 // at word boundaries, so snake_case names and emoji shortcodes survive.
@@ -432,6 +438,12 @@ class _PreviewBuilder {
         continue;
       }
       final shown = label.isEmpty ? url : decodeMarkdownLabelSyntax(label);
+      if (deepLink is MessageDeepLink &&
+          (shown == url ||
+              _unwrapEmphasis(shieldMarkdownEscapes(shown)) == url)) {
+        add(PreviewMessageLink(deepLink));
+        continue;
+      }
       // As in the thread view, a link showing its own URL shows a short label.
       final short = shown == url ? buzzLinkLabel(deepLink, _channelName) : null;
       if (short != null) {

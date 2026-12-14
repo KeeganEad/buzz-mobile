@@ -206,15 +206,11 @@ void main() {
     );
   }, skip: HostedEnvironment.authDomains.isEmpty);
   journey(
-    'web binding keeps an explicit identity choice without backup support',
+    'web binding keeps an explicit identity choice and never uploads a backup',
     (tester, f) async {
       await f.initialize(localIdentity: false);
       f.bound = null;
       await f.mount(tester);
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('buzz/hosted_hpke'),
-        (_) async => false,
-      );
       final nativeChannels = <MethodChannel>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform_views,
@@ -298,17 +294,7 @@ void main() {
         debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
         openBindLink();
         await f.settle(tester);
-        await f.tap(tester, 'Create my Buzz identity');
-        expect(f.flow.problem, HostedFlowProblem.unsupportedPlatform);
-        expect(await f.store.read(), isNull);
-        expect(f.bound, isNull);
-        // Once the OS supports sealing, creation still requires an explicit tap.
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          const MethodChannel('buzz/hosted_hpke'),
-          (_) async => true,
-        );
-        await f.flow.retry();
-        await f.settle(tester);
+        // Creation requires an explicit tap.
         expect(await f.store.read(), isNull);
         await f.tap(tester, 'Create my Buzz identity');
         final saved = (await f.store.read())!;

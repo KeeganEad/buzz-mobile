@@ -1,3 +1,5 @@
+import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_ids_by_name_provider.dart';
 import 'package:buzz/features/channels/message_content.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
@@ -19,8 +21,31 @@ import 'package:http/testing.dart';
 
 class _ChannelNames extends ChannelIdsByName {
   @override
-  Map<String, String> build() => const {'general': 'ch-general'};
+  Map<String, String> build() => const {
+    'general': '11111111-2222-4333-8444-555555555555',
+  };
 }
+
+class _PreviewChannels extends ChannelsNotifier {
+  @override
+  Future<List<Channel>> build() async => [
+    Channel(
+      id: _dmId,
+      name: 'DM',
+      channelType: 'dm',
+      visibility: 'private',
+      description: '',
+      createdBy: _alice,
+      createdAt: DateTime(2026),
+      memberCount: 2,
+      isMember: true,
+      participantPubkeys: [_alice, 'bc' * 32],
+      participants: const ['Me', 'Jordan'],
+    ),
+  ];
+}
+
+const _dmId = '22222222-3333-4444-8555-666666666666';
 
 const _alice =
     'a11ce00000000000000000000000000000000000000000000000000000000000';
@@ -28,6 +53,8 @@ const _alice =
 Widget _testable(Widget child) => ProviderScope(
   overrides: [
     channelIdsByNameProvider.overrideWith(_ChannelNames.new),
+    channelsProvider.overrideWith(_PreviewChannels.new),
+    myPubkeyProvider.overrideWithValue(_alice),
     customEmojiListProvider.overrideWithValue([
       const CustomEmoji(shortcode: 'wave', url: 'https://example.com/w.png'),
     ]),
@@ -63,6 +90,23 @@ void main() {
     expect(text.overflow, TextOverflow.ellipsis);
     expect(_plainText(tester), startsWith('Hi '));
     expect(_plainText(tester), isNot(contains('**')));
+  });
+
+  testWidgets('message links show their channel inline in a passive preview', (
+    tester,
+  ) async {
+    final url =
+        'buzz://message?channel=11111111-2222-4333-8444-555555555555&id=${'ab' * 32}';
+    await tester.pumpWidget(
+      _testable(
+        MessagePreview(
+          content:
+              'See $url and [the thread]($url). Or buzz://message?channel=$_dmId&id=$_alice.',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_plainText(tester), 'See #general and the thread. Or Jordan.');
   });
 
   testWidgets('signed names that fold alike leave a plain mention as text', (

@@ -606,6 +606,20 @@ class ChannelActions {
   Future<void> archiveChannel(String channelId) =>
       _setChannelArchived(channelId, archived: true);
 
+  /// Archives a hidden Huddle backing channel. Unlike [archiveChannel], it
+  /// skips the channel-list refresh, since the list never shows backing
+  /// channels.
+  Future<void> archiveHuddleBackingChannel(String channelId) async {
+    _ensureCommunityValid();
+    await _signedEventRelay.submit(
+      kind: 9002,
+      content: '',
+      tags: buildSetChannelArchivedTags(channelId, archived: true),
+    );
+    _ensureCommunityValid();
+    _invalidateChannelDetails(channelId);
+  }
+
   /// Unarchives the channel and refreshes its cached state.
   Future<void> unarchiveChannel(String channelId) =>
       _setChannelArchived(channelId, archived: false);

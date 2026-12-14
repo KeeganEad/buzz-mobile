@@ -69,8 +69,9 @@ internal object PushWake {
     }
 
     private fun begin(context: Context, handled: CountDownLatch) {
-        // Declined permission costs nothing else: nothing is fetched, so
-        // nothing is recorded as shown, and a later grant sees new messages.
+        // Declined permission costs nothing else: nothing is fetched, the
+        // app's own record of what it showed stays bounded, and a later grant
+        // sees new messages.
         val foreground = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         // A confirmed age restriction skips the wake the same way, and also
         // keeps a run already going from posting (see WakeNotifier). The log
@@ -104,6 +105,9 @@ internal object PushWake {
         private var answered = false
         private var genericShown = false
         private var finished = false
+        // Uptime the generic notification is scheduled for; Dart is told the
+        // time left until this same instant.
+        private var genericAt = 0L
         private val genericCheck = Runnable {
             if (!answered) {
                 log("generic_after_${GENERIC_AFTER_MS}ms")
@@ -124,7 +128,8 @@ internal object PushWake {
         fun start() {
             log("wake")
             notifier.createChannels()
-            main.postDelayed(genericCheck, GENERIC_AFTER_MS)
+            genericAt = SystemClock.uptimeMillis() + GENERIC_AFTER_MS
+            main.postAtTime(genericCheck, genericAt)
             main.postDelayed(watchdog, WATCHDOG_MS)
             try {
                 val engine = FlutterEngine(context).also { engine = it }
@@ -159,10 +164,17 @@ internal object PushWake {
 
         private fun requestWake() {
             outstanding++
-            val remaining = WATCHDOG_MS - RESULT_RESERVE_MS - (SystemClock.elapsedRealtime() - startedAt)
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            val remaining = WATCHDOG_MS - RESULT_RESERVE_MS - elapsed
+            val arguments = mutableMapOf<String, Any>("remainingMillis" to remaining.coerceAtLeast(0))
+            // Dart keeps its avatar read inside the time before the generic
+            // notification, while one is still to come.
+            if (!answered && !genericShown) {
+                arguments["genericMillis"] = (genericAt - SystemClock.uptimeMillis()).coerceAtLeast(0)
+            }
             channel!!.invokeMethod(
                 "wake",
-                mapOf("remainingMillis" to remaining.coerceAtLeast(0)),
+                arguments,
                 object : MethodChannel.Result {
                     override fun success(result: Any?) = answer { handleResult(result) }
                     override fun error(code: String, message: String?, details: Any?) =
@@ -197,7 +209,10 @@ internal object PushWake {
             val notifications = (map["notifications"] as List<*>).map { WakeNotification.fromDart(it) }
             answered = true
             if (notifications.isNotEmpty()) {
-                notifier.postConversations(notifications, silent = genericShown)
+                val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
+                    if (key is String && png is ByteArray) key to png else null
+                }.toMap()
+                notifier.postConversations(notifications, avatars, silent = genericShown)
                 log("posted count=${notifications.size}")
             }
             when {
@@ -209,6 +224,10 @@ internal object PushWake {
                     if (notifier.keepGeneric(genericShown, silent)) genericShown = true
                 }
                 notifications.isEmpty() && map["incomplete"] == true -> showGeneric()
+                // A busy relay turned a community away, so it may have a
+                // message no named notification covers. The generic stays,
+                // silently, until a later wake reads that community.
+                map["relayBusy"] == true -> showGeneric(silent = true)
                 else -> removeGeneric()
             }
         }

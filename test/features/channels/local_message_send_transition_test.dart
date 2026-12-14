@@ -141,4 +141,21 @@ void main() {
       expect(tester.getSize(find.byType(LocalSendRow)).height, 80);
     });
   }
+
+  testWidgets('settled rows stay mounted when a later claim arrives', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_testable(animate: false));
+    final avatar = find.byKey(const ValueKey('avatar'));
+    final element = tester.element(avatar);
+    final rect = tester.getRect(avatar);
+    final row = find.byType(LocalSendRow);
+    expect(tester.getSize(row).height, 80);
+
+    await tester.pumpWidget(_testable());
+    await tester.pump(localMessageSendTransitionDuration ~/ 2);
+    expect(tester.element(avatar), same(element));
+    expect(tester.getRect(avatar), rect);
+    expect(tester.getSize(row).height, 80);
+  });
 }

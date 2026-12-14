@@ -24,8 +24,11 @@ import 'package:buzz/shared/community/community_storage.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/push/android_push_authority.dart';
 import 'package:buzz/shared/push/dev_push_lease.dart' show BuzzPushLeaseState;
+import 'package:buzz/shared/push/push_avatar_cache.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/shared/push/push_subscription.dart';
+import 'package:buzz/shared/push/foreground_shown_recorder.dart';
+import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:buzz/shared/relay/signed_event_relay.dart'
     show SignedEventUnacknowledged;
 import 'package:flutter/foundation.dart'
@@ -358,6 +361,58 @@ void main() {
           communityListProvider.future,
         )).single.pushNotificationsEnabled,
         isFalse,
+      );
+    });
+
+    test('turning Android push back on restarts its shown-message record '
+        'before the switch is saved', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final directory = Directory.systemTemp.createTempSync('shown-');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final store = DirectoryShownMessageStore(directory);
+      final community = Community.create(
+        name: 'Test',
+        relayUrl: 'https://test.example.com',
+      ).copyWith(pushNotificationsEnabled: true);
+      await communityStorage.save(community);
+      // Enrolled long ago, on a whole second as the record keeps it, and no
+      // message shown since.
+      final enrolled = DateTime.fromMillisecondsSinceEpoch(
+        DateTime.now().millisecondsSinceEpoch ~/ 1000 * 1000 - 3 * 86400000,
+        isUtc: true,
+      );
+      await store.recordBaseline(community.id, enrolled);
+      final savedWhenOpened = <bool>[];
+      container = createContainer(
+        overrides: [
+          shownMessageStoreOpenerProvider.overrideWithValue(() async {
+            savedWhenOpened.add(
+              (await communityStorage.loadAll())
+                  .single
+                  .pushNotificationsEnabled,
+            );
+            return store;
+          }),
+        ],
+      );
+      await container.read(communityListProvider.future);
+      final notifier = container.read(communityListProvider.notifier);
+
+      await notifier.setPushNotificationsEnabled(community.id, false);
+      expect((await store.newestShown(community.id))?.at, enrolled);
+      final turnedOn = DateTime.now().toUtc().subtract(
+        const Duration(seconds: 1),
+      );
+      await notifier.setPushNotificationsEnabled(community.id, true);
+
+      expect(savedWhenOpened, [false]);
+      final newest = (await store.newestShown(community.id))!;
+      expect(newest.at.isBefore(turnedOn), isFalse);
+      expect(newest.baseline, isTrue);
+      expect(
+        (await communityStorage.loadAll()).single.pushNotificationsEnabled,
+        isTrue,
       );
     });
 
@@ -868,6 +923,9 @@ void main() {
         final oldMedia = await seedMedia(
           MediaDiskCache.directoryFor(mediaRoot, community.id, oldKeys.public),
         );
+        final oldAvatars = await seedMedia(
+          PushAvatarCache.directoryFor(mediaRoot, community.id, oldKeys.public),
+        );
         final orphanMedia = await seedMedia(
           MediaDiskCache.communityDirectory(mediaRoot, 'restored'),
         );
@@ -884,6 +942,7 @@ void main() {
         expect(await cache.write(restoredToken, snapshot), isFalse);
         expect(await eventuallyExists(orphanMedia), isFalse);
         expect(await oldMedia.exists(), isTrue);
+        expect(await oldAvatars.exists(), isTrue);
         expect(await oldDirectory.exists(), isTrue);
 
         await communityStorage.saveActiveId(community.id);
@@ -894,6 +953,7 @@ void main() {
         expect(prefs.getKeys(), {'unrelated'});
         expect(await cache.write(oldToken, snapshot), isFalse);
         expect(await eventuallyExists(oldMedia), isFalse);
+        expect(await eventuallyExists(oldAvatars), isFalse);
         expect(await eventuallyExists(oldDirectory), isFalse);
         expect(
           await eventuallyExists(

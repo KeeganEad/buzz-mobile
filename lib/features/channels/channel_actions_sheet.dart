@@ -1,4 +1,5 @@
 import '../../shared/widgets/tabler_star_icon.dart';
+import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
@@ -47,6 +48,7 @@ import 'channel_mutes/channel_mutes_provider.dart';
 import 'channel_sections/channel_sections_provider.dart';
 import 'channel_stars/channel_stars_provider.dart';
 import 'channels_provider.dart';
+import 'channels_page/messages_activity.dart';
 import 'manage_channel_sheet.dart';
 import 'members_sheet.dart';
 import 'unread_badge/observed_unread_event.dart';
@@ -73,11 +75,13 @@ Future<bool?> showChannelActionsSheet({
   required Channel channel,
   required bool isUnread,
   String? sectionId,
+  bool showDmReadAction = false,
 }) {
   Widget content(BuildContext context, {bool nativePresentation = false}) =>
       ChannelActionsSheet(
         channel: channel,
         isUnread: isUnread,
+        showDmReadAction: showDmReadAction,
         sectionId: sectionId,
         nativePresentation: nativePresentation,
       );
@@ -187,6 +191,32 @@ Future<bool?> _showChannelLongPressSheet({
   );
 }
 
+/// Toggles [channelId]'s read state the way every conversation menu does:
+/// unread marks it read now; read marks it unread, showing an error toast
+/// when that can't be saved.
+void toggleChannelReadState(
+  BuildContext context,
+  WidgetRef ref,
+  String channelId, {
+  required bool isUnread,
+}) {
+  if (isUnread) {
+    _markChannelReadNow(ref, channelId);
+    return;
+  }
+  final marked = ref
+      .read(readStateProvider.notifier)
+      .markContextUnread(channelId, channelId: channelId);
+  if (!marked) {
+    ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+      const SnackBar(
+        content: Text('Couldn’t mark this conversation unread. Try again.'),
+      ),
+      kind: ToastKind.error,
+    );
+  }
+}
+
 /// Marks [channelId] read through the newest message known at the moment of
 /// the call, its listed last message or a newer observed unread event, so a
 /// message that arrived while a menu was open is covered and
@@ -204,10 +234,33 @@ void _markChannelReadNow(WidgetRef ref, String channelId) {
       timestamp = event.createdAt;
     }
   }
+  if (ref.exists(messagesActivityItemsProvider)) {
+    final ids = <String>{};
+    for (final row in ref.read(messagesActivityItemsProvider)) {
+      for (final event in row.groupItems) {
+        if (event.channelId != channelId ||
+            (event.kind != EventKind.streamMessage &&
+                event.kind != EventKind.streamMessageV2)) {
+          continue;
+        }
+        ids.add(event.id);
+        if (timestamp == null || event.createdAt > timestamp) {
+          timestamp = event.createdAt;
+        }
+      }
+    }
+    ref.read(inboxLocalStateProvider.notifier).clearUnread(ids);
+    ref.read(readStateProvider.notifier).clearCovered(displayed: ids);
+  }
   // Time 0 never advances a read marker, so it only releases the flags.
   ref
       .read(readStateProvider.notifier)
-      .markContextRead(channelId, timestamp ?? 0, clearForcedMessages: true);
+      .markContextRead(
+        channelId,
+        timestamp ?? 0,
+        clearForcedMessages: true,
+        explicit: true,
+      );
   if (timestamp != null) {
     ref.read(inboxLocalStateProvider.notifier).clearScope(channelId);
     channels.clearObservedUnreadCoveredByRead(channelId, timestamp);
@@ -222,11 +275,13 @@ class ChannelActionsSheet extends HookConsumerWidget {
     required this.channel,
     required this.isUnread,
     this.sectionId,
+    this.showDmReadAction = false,
     this.nativePresentation = false,
   });
 
   final Channel channel;
   final bool isUnread;
+  final bool showDmReadAction;
   final bool nativePresentation;
   final String? sectionId;
 
@@ -291,28 +346,17 @@ class ChannelActionsSheet extends HookConsumerWidget {
     void close() => Navigator.of(context).pop();
 
     final groups = <Widget>[
-      if (!channel.isDm) ...[
+      if (!channel.isDm || showDmReadAction) ...[
         _ChannelQuickActionsRow(
           isUnread: isUnread,
           onToggleRead: () {
             close();
-            if (isUnread) {
-              _markChannelReadNow(ref, channel.id);
-            } else {
-              final marked = ref
-                  .read(readStateProvider.notifier)
-                  .markContextUnread(channel.id, channelId: channel.id);
-              if (!marked) {
-                ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      'Couldn’t mark this conversation unread. Try again.',
-                    ),
-                  ),
-                  kind: ToastKind.error,
-                );
-              }
-            }
+            toggleChannelReadState(
+              context,
+              ref,
+              channel.id,
+              isUnread: isUnread,
+            );
           },
         ),
         const SizedBox(height: Grid.xs),

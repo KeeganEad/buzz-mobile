@@ -1681,6 +1681,7 @@ class _RecordingReadState extends ReadStateNotifier {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) => marks.add((contextId, unixTimestamp, clearForcedMessages));
 }
 

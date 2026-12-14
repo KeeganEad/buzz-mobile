@@ -16,7 +16,7 @@ import '../../../shared/widgets/avatar_image.dart';
 import '../../../shared/widgets/frosted_app_bar.dart';
 import '../../../shared/widgets/modal_presentation.dart';
 import '../channel_management_provider.dart';
-import '../channel_event_order.dart';
+import '../../../shared/relay/channel_event_order.dart';
 import 'me_assistant_picker_sheet.dart';
 import 'me_settings_sheet.dart';
 

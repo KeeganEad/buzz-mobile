@@ -28,6 +28,11 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
   final Queue<BuzzDeepLink> _waiting = Queue<BuzzDeepLink>();
   VoidCallback? _pushNotificationListener;
 
+  // Equal URLs can be distinct arrivals in the queue.
+  @override
+  bool updateShouldNotify(BuzzDeepLink? previous, BuzzDeepLink? next) =>
+      !identical(previous, next);
+
   @override
   BuzzDeepLink? build() {
     _waiting.clear();

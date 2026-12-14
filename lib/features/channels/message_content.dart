@@ -1,4 +1,7 @@
 import 'message_reply_drag_target.dart';
+
+import '../../shared/hosted/browser_auth.dart';
+
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'dart:async';
@@ -29,7 +32,6 @@ import '../../shared/widgets/media_loading_placeholder.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/mentions/mention_bindings.dart';
-import '../../shared/mentions/mention_tags.dart';
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/deeplink/pending_deep_link_provider.dart';
 import '../../shared/relay/relay.dart';
@@ -46,6 +48,7 @@ import 'media_viewer_page.dart';
 import 'native_photo_zoom_preview.dart';
 import 'native_video_files.dart';
 import 'message_content/link_normalizer.dart';
+import 'message_content/linked_message_author.dart';
 import 'message_content/markdown_escapes.dart';
 import 'message_content/markdown_tables.dart';
 import 'message_content/preview_text.dart';
@@ -73,6 +76,7 @@ part 'message_content/inline_components.dart';
 part 'message_content/token_pill.dart';
 part 'message_content/video_preview.dart';
 part 'message_content/link_actions.dart';
+part 'message_content/message_permalink.dart';
 part 'message_content/code_block.dart';
 
 typedef OpenDownloadedFile =
@@ -116,6 +120,8 @@ String _safeDownloadedFilename(String filename) {
   return safe.isEmpty ? 'attachment' : safe;
 }
 
+final _authCallbackScheme = Uri.parse(BrowserAuth.callback).scheme;
+
 /// Renders message content with markdown formatting, @mentions, #channel links,
 /// and media-aware markdown images/videos.
 class MessageContent extends HookConsumerWidget {
@@ -129,6 +135,11 @@ class MessageContent extends HookConsumerWidget {
 
   /// Distinguishes messages authored by the signed-in identity.
   final bool ownMessage;
+
+  /// The caller paints the bubble and supplies its padding.
+  final bool externalBubble;
+
+  bool get _onOutgoingBubble => ownMessage && (bubble || externalBubble);
 
   /// Lets an adjacent day divider own spacing after the final text segment.
   final bool trimTrailingSpacing;
@@ -209,6 +220,7 @@ class MessageContent extends HookConsumerWidget {
     this.bubble = false,
     this.additionalTextWidth = 0,
     this.ownMessage = false,
+    this.externalBubble = false,
     this.trimTrailingSpacing = false,
     this.bubbleEnd = true,
     this.bubbleStart = true,
@@ -277,8 +289,8 @@ class MessageContent extends HookConsumerWidget {
                 context.textTheme.bodyMedium?.copyWith(
                   color: context.colors.onSurface,
                 ))
-            ?.copyWith(color: bubble && ownMessage ? ownTextColor : null);
-    final signedMentionPubkeys = mentionedPubkeysFromTags(tags);
+            ?.copyWith(color: _onOutgoingBubble ? ownTextColor : null);
+    final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
     final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
       ref,
       content,
@@ -318,12 +330,17 @@ class MessageContent extends HookConsumerWidget {
               moreHandler.value?.call(context, url),
       const [],
     );
-    final channelPresentationKey = [
-      for (final entry
-          in (resolvedChannelNames.entries.toList()
-            ..sort((a, b) => a.key.compareTo(b.key))))
-        '${entry.key}\u0000${entry.value}',
-    ].join('\u0001');
+    final channelSnapshot = resolvedChannelNames is ChannelNameSnapshot
+        ? resolvedChannelNames
+        : null;
+    final channelPresentationKey = channelSnapshot == null
+        ? [
+            for (final entry
+                in (resolvedChannelNames.entries.toList()
+                  ..sort((a, b) => a.key.compareTo(b.key))))
+              '${entry.key}\u0000${entry.value}',
+          ].join('\u0001')
+        : null;
     final imetaByUrl = {
       for (final entry in parseImetaTags(tags).entries)
         normalizeMarkdownDestination(entry.key): entry.value,
@@ -336,6 +353,11 @@ class MessageContent extends HookConsumerWidget {
             normalizedContent,
             imetaByUrl,
             includeVideos: bubble,
+            includeSinglePhoto: bubble,
+            includeSingleVideo:
+                bubble &&
+                (defaultTargetPlatform == TargetPlatform.android ||
+                    defaultTargetPlatform == TargetPlatform.iOS),
           )
         : null;
     final galleryText = trailingGallery?.content ?? normalizedContent;
@@ -409,7 +431,7 @@ class MessageContent extends HookConsumerWidget {
     }, [markdownContent, mentionPresentationKey, mentionLabels]);
 
     final inlinePatterns = _useMessageInlinePatterns(
-      ownBubble: bubble && ownMessage,
+      ownBubble: _onOutgoingBubble,
       content: content,
       finalContent: finalContent,
       mentionNames: resolvedMentionNames,
@@ -425,7 +447,7 @@ class MessageContent extends HookConsumerWidget {
       onMentionTap: onMentionTap,
       onChannelTap: resolvedChannelTap,
     );
-    final editedStyle = editedMarkerStyle(context, own: bubble && ownMessage);
+    final editedStyle = editedMarkerStyle(context, own: _onOutgoingBubble);
     // An authored slot is drawn as written; the marker takes its own line.
     final markerSlot = edited && !finalContent.contains(editedSlot);
     final components = useMemoized(
@@ -438,15 +460,17 @@ class MessageContent extends HookConsumerWidget {
     );
 
     Widget renderMarkdown(String text) => KeyedSubtree(
-      key: ValueKey(
-        '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey',
-      ),
+      key: channelSnapshot != null
+          ? ValueKey((text, mentionPresentationKey, channelSnapshot))
+          : ValueKey(
+              '$text\u0000$mentionPresentationKey\u0000$channelPresentationKey',
+            ),
       child: _LinkPressHighlight(
         pressed: pressedLink,
         child: GptMarkdown(
           text,
           style: style,
-          styleSheet: bubble
+          styleSheet: bubble || externalBubble
               ? GptMarkdownStyleSheet(
                   blockQuote: BlockQuoteStyle(barColor: bubbleInk),
                   hr: HrStyle(color: bubbleInk.withValues(alpha: 0.3)),
@@ -469,7 +493,7 @@ class MessageContent extends HookConsumerWidget {
             // Inline code scales with the body text, so the fence does too.
             fontSize: codeFontSize,
             bubble: bubble,
-            ink: bubble && ownMessage ? ownTextColor : null,
+            ink: _onOutgoingBubble ? ownTextColor : null,
           ),
           // Chips, media links and taps are handled in _buildLink, so the
           // package's own tap is not used.
@@ -512,6 +536,16 @@ class MessageContent extends HookConsumerWidget {
     Widget renderBody(String text, {required bool last}) => editedInBody && last
         ? markedEditedBody(text, renderMarkdown, editedStyle, slot: markerSlot)
         : renderMarkdown(text);
+    Widget themedBody(String text, {required bool last}) => Theme(
+      data: Theme.of(context).copyWith(
+        extensions: [...Theme.of(context).extensions.values, chatColors],
+        colorScheme: context.colors.copyWith(primary: linkColor),
+      ),
+      child: GptMarkdownTheme(
+        gptThemeData: bubbleMarkdownTheme,
+        child: renderBody(text, last: last),
+      ),
+    );
     final markdown = bubble
         ? Column(
             crossAxisAlignment: ownMessage
@@ -568,23 +602,9 @@ class MessageContent extends HookConsumerWidget {
                                   ? Grid.xs
                                   : messageBubbleVerticalInset,
                             ),
-                            child: Theme(
-                              data: Theme.of(context).copyWith(
-                                extensions: [
-                                  ...Theme.of(context).extensions.values,
-                                  chatColors,
-                                ],
-                                colorScheme: context.colors.copyWith(
-                                  primary: linkColor,
-                                ),
-                              ),
-                              child: GptMarkdownTheme(
-                                gptThemeData: bubbleMarkdownTheme,
-                                child: renderBody(
-                                  segment.text,
-                                  last: index == segments.length - 1,
-                                ),
-                              ),
+                            child: themedBody(
+                              segment.text,
+                              last: index == segments.length - 1,
                             ),
                           ),
                         ),
@@ -593,6 +613,8 @@ class MessageContent extends HookConsumerWidget {
                   ),
             ],
           )
+        : externalBubble
+        ? themedBody(finalContent, last: true)
         : renderBody(finalContent, last: true);
     if (trailingGallery == null) {
       return edited && !editedInBody
@@ -606,7 +628,8 @@ class MessageContent extends HookConsumerWidget {
           : CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (bubble) _MessageImageStackCount(items: trailingGallery.items),
+        if (bubble && trailingGallery.items.length > 1)
+          _MessageImageStackCount(items: trailingGallery.items),
         if (trailingGallery.content.trim().isNotEmpty) markdown,
         MessageReplyDragTarget(
           // The photo stack is narrower than the row it aligns itself in, so
@@ -732,13 +755,6 @@ class MessageContent extends HookConsumerWidget {
         semanticLabel: 'Open channel $buzzLabel',
         interactive: true,
       ),
-      MessageDeepLink(:final channelId, :final messageId) => (
-        icon: BuzzIcons.messageSquare,
-        label: buzzLabel!,
-        semanticLabel:
-            'Open message ${shortBuzzId(messageId)} in channel ${buzzChannelLabel(channelId, channelName)}',
-        interactive: true,
-      ),
       EntityDeepLink(:final type, :final repository, :final eventId) => (
         icon: switch (type) {
           'repo' => BuzzIcons.folderGit2,
@@ -824,11 +840,23 @@ class MessageContent extends HookConsumerWidget {
         }
         return;
       }
-      if (uri.scheme != 'http' && uri.scheme != 'https') return;
-
-      final auth = ref.read(mediaGetAuthServiceProvider);
-      if (!auth.isRelayMediaUrl(url)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      final isWebLink = uri.scheme == 'http' || uri.scheme == 'https';
+      // Read only for web links: Open can outlive a deleted message's ref.
+      final auth = isWebLink ? ref.read(mediaGetAuthServiceProvider) : null;
+      if (auth == null || !auth.isRelayMediaUrl(url)) {
+        // Any other scheme (mailto:, tel:, itms-services:) goes to the OS,
+        // which knows which app handles it.
+        var opened = false;
+        try {
+          opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+        } on PlatformException {
+          opened = false;
+        }
+        if (opened || !context.mounted) return;
+        ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+          const SnackBar(content: Text('Could not open link')),
+          kind: ToastKind.error,
+        );
         return;
       }
 
@@ -847,14 +875,34 @@ class MessageContent extends HookConsumerWidget {
       }
     }
 
-    // openLink handles only these schemes; the sheet hides Open for others.
-    final scheme = Uri.tryParse(url)?.scheme;
-    final canOpen = scheme == 'buzz' || scheme == 'http' || scheme == 'https';
+    // Every link with a scheme can be opened from its sheet; the OS decides
+    // which app. Only buzz and web links open on a tap: any other link shows
+    // its destination first, since a label can hide where it leads.
+    // The app's own sign-in callback scheme is left out: opening it would
+    // hand the app a callback for no sign-in and restart its login.
+    final scheme = Uri.tryParse(url)?.scheme ?? '';
+    final canOpen = scheme.isNotEmpty && scheme != _authCallbackScheme;
+    final opensOnTap =
+        scheme == 'buzz' || scheme == 'http' || scheme == 'https';
     void showActions() => _showLinkActions(
       context,
       url: url,
       onOpen: canOpen ? () => unawaited(openLink()) : null,
     );
+    if (isCanonicalBuzzLabel && buzzLink is MessageDeepLink) {
+      return link.asWidgetSpan(
+        _MessagePermalink(
+          key: ValueKey('buzz-message-link:$url'),
+          url: url,
+          link: buzzLink,
+          knownName: channelName(buzzLink.channelId),
+          style: authoredLinkStyle,
+          highlightColor: highlightColor,
+          onOpen: openLink,
+          onShowActions: showActions,
+        ),
+      );
+    }
     if (chip != null) {
       return link.asWidgetSpan(
         _LinkLongPress(
@@ -875,7 +923,7 @@ class MessageContent extends HookConsumerWidget {
     final recognizer = recognizers.forLink(url, text)
       ..onTap = (() {
         if (!context.mounted) return;
-        canOpen ? unawaited(openLink()) : showActions();
+        opensOnTap ? unawaited(openLink()) : showActions();
       })
       ..onHold = () {
         if (context.mounted) showActions();

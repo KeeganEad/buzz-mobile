@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:buzz/features/profile/profile_avatar_draft.dart';
 import 'package:buzz/features/profile/profile_edit_page.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/features/profile/profile_text_editor.dart';
@@ -12,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:image/image.dart' as image;
 
 import '../../helpers/widget_helpers.dart';
 
@@ -308,63 +308,6 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('animated save retry reuses its prepared draft', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    final notifier = _RetryProfileNotifier(failedAvatarSaves: 1);
-    final uploadService = _RetryMediaUploadService();
-    addTearDown(uploadService.dispose);
-    var prepareCalls = 0;
-
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        overrides: [
-          profileProvider.overrideWith(() => notifier),
-          mediaUploadServiceProvider.overrideWithValue(uploadService),
-        ],
-        child: ProfileEditPage(
-          startInPhotoEditor: true,
-          animatedAvatarCaptureBuilder:
-              ({required height, required onPrepareChanged}) => HookBuilder(
-                builder: (context) {
-                  useEffect(() {
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      onPrepareChanged(() async {
-                        prepareCalls++;
-                        return ProfileImageAvatarDraft(
-                          Uint8List.fromList([0xff, 0xd8, 0xff]),
-                        );
-                      });
-                    });
-                    return null;
-                  }, const []);
-                  return SizedBox(height: height);
-                },
-              ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Animated'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.byKey(const ValueKey('avatar-save')));
-    await tester.pumpAndSettle();
-    expect(
-      find.text("We couldn't save your profile photo. Try again."),
-      findsOneWidget,
-    );
-    expect(prepareCalls, 1);
-    expect(uploadService.uploadCount, 1);
-
-    await tester.tap(find.byKey(const ValueKey('avatar-save')));
-    await tester.pumpAndSettle();
-    expect(prepareCalls, 1);
-    expect(uploadService.uploadCount, 1);
-    expect(notifier.savedAvatarUrls, ['https://relay.example/avatar.jpg']);
-    debugDefaultTargetPlatformOverride = null;
-  });
-
   testWidgets('avatar draft cannot save after a prior community switch', (
     tester,
   ) async {
@@ -395,27 +338,12 @@ void main() {
         ],
         child: ProfileEditPage(
           startInPhotoEditor: true,
-          animatedAvatarCaptureBuilder:
-              ({required height, required onPrepareChanged}) => HookBuilder(
-                builder: (context) {
-                  useEffect(() {
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      onPrepareChanged(
-                        () async => ProfileImageAvatarDraft(
-                          Uint8List.fromList([0xff, 0xd8, 0xff]),
-                        ),
-                      );
-                    });
-                    return null;
-                  }, const []);
-                  return SizedBox(height: height);
-                },
-              ),
+          imageAvatarCaptureBuilder: _acceptPhoto,
         ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Animated'));
+    await tester.tap(find.text('Camera'));
     await tester.pumpAndSettle();
 
     config.update(baseUrl: 'https://second.example', nsec: 'second-identity');
@@ -460,27 +388,12 @@ void main() {
         ],
         child: ProfileEditPage(
           startInPhotoEditor: true,
-          animatedAvatarCaptureBuilder:
-              ({required height, required onPrepareChanged}) => HookBuilder(
-                builder: (context) {
-                  useEffect(() {
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      onPrepareChanged(
-                        () async => ProfileImageAvatarDraft(
-                          Uint8List.fromList([0xff, 0xd8, 0xff]),
-                        ),
-                      );
-                    });
-                    return null;
-                  }, const []);
-                  return SizedBox(height: height);
-                },
-              ),
+          imageAvatarCaptureBuilder: _acceptPhoto,
         ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Animated'));
+    await tester.tap(find.text('Camera'));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const ValueKey('avatar-save')));
@@ -527,27 +440,12 @@ void main() {
         ],
         child: ProfileEditPage(
           startInPhotoEditor: true,
-          animatedAvatarCaptureBuilder:
-              ({required height, required onPrepareChanged}) => HookBuilder(
-                builder: (context) {
-                  useEffect(() {
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      onPrepareChanged(
-                        () async => ProfileImageAvatarDraft(
-                          Uint8List.fromList([0xff, 0xd8, 0xff]),
-                        ),
-                      );
-                    });
-                    return null;
-                  }, const []);
-                  return SizedBox(height: height);
-                },
-              ),
+          imageAvatarCaptureBuilder: _acceptPhoto,
         ),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Animated'));
+    await tester.tap(find.text('Camera'));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const ValueKey('avatar-save')));
@@ -561,6 +459,24 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 }
+
+Widget _acceptPhoto({
+  required double height,
+  required ValueChanged<Uint8List> onAccepted,
+  required VoidCallback onClosed,
+}) => HookBuilder(
+  builder: (context) {
+    useEffect(() {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => onAccepted(
+          Uint8List.fromList(image.encodeJpg(image.Image(width: 8, height: 8))),
+        ),
+      );
+      return null;
+    }, const []);
+    return SizedBox(height: height);
+  },
+);
 
 class _MutableRelayConfigNotifier extends RelayConfigNotifier {
   @override
@@ -582,10 +498,9 @@ class _DelayedHydrationProfileNotifier extends ProfileNotifier {
 }
 
 class _RetryProfileNotifier extends ProfileNotifier {
-  _RetryProfileNotifier({this.failedTextSaves = 0, this.failedAvatarSaves = 0});
+  _RetryProfileNotifier({this.failedTextSaves = 0});
 
   int failedTextSaves;
-  int failedAvatarSaves;
   final displayNameAttempts = <String>[];
   final savedAvatarUrls = <String>[];
 
@@ -607,10 +522,6 @@ class _RetryProfileNotifier extends ProfileNotifier {
 
   @override
   Future<void> updateAvatarUrl(String avatarUrl) async {
-    if (failedAvatarSaves > 0) {
-      failedAvatarSaves--;
-      throw Exception('profile publish failed');
-    }
     savedAvatarUrls.add(avatarUrl);
   }
 }

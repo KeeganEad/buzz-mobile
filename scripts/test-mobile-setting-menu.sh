@@ -3,19 +3,19 @@
 set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 device=${1:?Pass a booted iOS simulator UDID}
-flutter_root=$(sed -n 's/^FLUTTER_ROOT=//p' "$repo_root/mobile/ios/Flutter/Generated.xcconfig")
+flutter_root=$(sed -n 's/^FLUTTER_ROOT=//p' "$repo_root/ios/Flutter/Generated.xcconfig")
 frameworks="$flutter_root/bin/cache/artifacts/engine/ios/Flutter.xcframework/ios-arm64_x86_64-simulator"
 fixture=$(mktemp -d)
 trap 'rm -r "$fixture"' EXIT
 mkdir -p "$fixture/Frameworks/App.framework/flutter_assets/assets/fonts"
-cp "$repo_root/mobile/assets/fonts/TablerIcons.ttf" "$fixture/Frameworks/App.framework/flutter_assets/assets/fonts/TablerIcons.ttf"
+cp "$repo_root/assets/fonts/TablerIcons.ttf" "$fixture/Frameworks/App.framework/flutter_assets/assets/fonts/TablerIcons.ttf"
 # Compile the production menu and invoke its actual UIKit UIActions.
-cat "$repo_root/mobile/ios/Runner/NativeTabler.swift" \
-  "$repo_root/mobile/ios/Runner/JumpToLatestGlassButton.swift" \
-  "$repo_root/mobile/ios/NativeControlTests/SettingMenuSelectionTests.swift" > "$fixture/test.swift"
+cat "$repo_root/ios/Runner/NativeTabler.swift" \
+  "$repo_root/ios/Runner/JumpToLatestGlassButton.swift" \
+  "$repo_root/ios/NativeControlTests/SettingMenuSelectionTests.swift" > "$fixture/test.swift"
 xcrun --sdk iphonesimulator swiftc -parse-as-library \
   -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
-  -target "$(uname -m)-apple-ios16.0-simulator" \
+  -target "$(uname -m)-apple-ios18.0-simulator" \
   -F "$frameworks" -framework Flutter \
   -Xlinker -rpath -Xlinker "$frameworks" \
   "$fixture/test.swift" \

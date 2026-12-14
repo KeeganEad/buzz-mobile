@@ -120,6 +120,9 @@ final class MobileHuddleController extends Notifier<bool> {
   var _generation = 0;
   var _admissionEpoch = 0;
   String? _latestAdmissionTargetBackingChannelId;
+
+  /// The backing channel of the pending start, if it has one yet.
+  String? _startBackingChannelId;
   _HuddleAdmissionToken? _admissionToken;
   final Set<_HuddleAdmissionToken> _finishedLifecycleAdmissions = {};
   final Map<_HuddleAdmissionToken, int> _pendingMembershipLeaves = {};
@@ -163,9 +166,28 @@ final class MobileHuddleController extends Notifier<bool> {
 
   Future<void>? _startFuture;
 
+  /// Whether a Start is waiting for a left start's rollback. Nothing shows
+  /// that wait, so the header ignores Start meanwhile instead of queueing a
+  /// second one, which the first would cancel. A Leave, join or pause that
+  /// cancels the waiting Start ends this too.
+  bool get startQueued => _queuedStartGeneration == _generation;
+  int? _queuedStartGeneration;
+
   Future<void> start({required String parentChannelId, String? agentPubkey}) {
     final inFlight = _startFuture;
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      // A repeated tap joins the start that is running.
+      if (state) return inFlight;
+      // A start that was left or superseded is only rolling back. Run this
+      // one once that settles, instead of reporting the old start's outcome,
+      // unless a Leave, join or pause supersedes it while it waits.
+      return _startAfterRollback(
+        inFlight,
+        generation: _generation,
+        parentChannelId: parentChannelId,
+        agentPubkey: agentPubkey,
+      );
+    }
 
     late final Future<void> startFuture;
     startFuture =
@@ -177,6 +199,24 @@ final class MobileHuddleController extends Notifier<bool> {
         });
     _startFuture = startFuture;
     return startFuture;
+  }
+
+  Future<void> _startAfterRollback(
+    Future<void> rollback, {
+    required int generation,
+    required String parentChannelId,
+    String? agentPubkey,
+  }) async {
+    _queuedStartGeneration = generation;
+    try {
+      await rollback;
+    } catch (_) {
+      // The rolled-back start reported its own failure.
+    } finally {
+      if (_queuedStartGeneration == generation) _queuedStartGeneration = null;
+    }
+    _ensureCurrent(generation);
+    await start(parentChannelId: parentChannelId, agentPubkey: agentPubkey);
   }
 
   Future<void> _start({
@@ -201,6 +241,7 @@ final class MobileHuddleController extends Notifier<bool> {
         parentChannelId: parentChannelId,
       );
       _latestAdmissionTargetBackingChannelId = backingChannelId;
+      _startBackingChannelId = backingChannelId;
       _ensureCurrent(generation);
       if (agentPubkey != null) {
         await actions.addMembers(
@@ -254,16 +295,44 @@ final class MobileHuddleController extends Notifier<bool> {
           }
         }
         try {
-          await actions.archiveChannel(backingChannelId);
+          await actions.archiveHuddleBackingChannel(backingChannelId);
         } catch (_) {
           // The original start failure is more useful to the caller.
         }
+        _clearRolledBackSession(admissionEpoch, backingChannelId);
       }
       rethrow;
     } finally {
       if (generation == _generation) state = false;
+      if (_startBackingChannelId == backingChannelId) {
+        _startBackingChannelId = null;
+      }
     }
   }
+
+  /// Drops a failed session that still points at a Huddle [_start] just
+  /// rolled back, so the parent offers a new Huddle instead of reopening the
+  /// archived one. A denied microphone keeps its failed state for the
+  /// Settings recovery, and a newer start or join keeps its own session.
+  void _clearRolledBackSession(int admissionEpoch, String backingChannelId) {
+    if (!ref.mounted || admissionEpoch != _admissionEpoch) return;
+    final session = ref.read(huddleSessionProvider);
+    if (session.phase != HuddleSessionPhase.failed ||
+        session.ephemeralChannelId != backingChannelId ||
+        session.microphonePermissionRequired) {
+      return;
+    }
+    ref.read(huddleSessionProvider.notifier).clearFailure();
+  }
+
+  /// The backing channel the latest start or join is being admitted to.
+  String? get admissionTarget => _latestAdmissionTargetBackingChannelId;
+
+  /// Whether [ephemeralChannelId] belongs to a start that has not finished,
+  /// including one being rolled back after a Leave. Only that start may join
+  /// it.
+  bool ownsPendingStart(String ephemeralChannelId) =>
+      ephemeralChannelId == _startBackingChannelId;
 
   Future<void> join({
     required String parentChannelId,
@@ -271,7 +340,10 @@ final class MobileHuddleController extends Notifier<bool> {
     required String startedBy,
     required String startedEventId,
   }) async {
+    if (ownsPendingStart(ephemeralChannelId)) return;
     ++_generation;
+    // Any other join supersedes a pending start, as [leave] does.
+    state = false;
     final admissionEpoch = ++_admissionEpoch;
     _latestAdmissionTargetBackingChannelId = ephemeralChannelId;
     final currentPubkey = ref.read(currentPubkeyProvider);
@@ -296,8 +368,12 @@ final class MobileHuddleController extends Notifier<bool> {
       }
       rethrow;
     }
+    // A join cancelled by a hang-up can return after the next one is admitted;
+    // the session it would read then belongs to that newer Huddle.
     final session = ref.read(huddleSessionProvider);
-    if (session.wasAdmitted) {
+    if (admissionEpoch == _admissionEpoch &&
+        session.ephemeralChannelId == ephemeralChannelId &&
+        session.wasAdmitted) {
       _admissionToken = _HuddleAdmissionToken(
         admissionEpoch,
         ephemeralChannelId,
@@ -404,12 +480,18 @@ final class MobileHuddleController extends Notifier<bool> {
     if (startFuture != null) {
       ++_generation;
       state = false;
+      // Stop local audio first, so the microphone and any pending admission
+      // retry end now rather than when the start gives up on the old relay.
+      final localLeave = _leaveLocalAudio();
+      // Its error is still delivered by the await below, after the rollback.
+      localLeave.ignore();
       try {
         await startFuture;
       } catch (_) {
         // Cancellation is observed by the in-flight start, whose rollback must
         // settle before the relay is rebound to the next community.
       }
+      await localLeave;
     }
     ++_generation;
     state = false;

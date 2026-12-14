@@ -239,6 +239,15 @@ int? maxReadAt(Iterable<int?> markers) {
 
 typedef ReadStateDecrypt = String Function(String ciphertext);
 
+/// Returns the parsed blob for [ciphertext], calling [parse] only when no
+/// parse of it under [version] is retained.
+typedef ReadStateBlobMemo =
+    ReadStateBlob? Function(
+      String ciphertext,
+      int version,
+      ReadStateBlob? Function() parse,
+    );
+
 class ReadStateBlob {
   final String clientId;
   final Map<String, int> contexts;
@@ -414,6 +423,7 @@ DecodedReadStateEvent? decodeReadStateEvent(
   NostrEvent event, {
   required String pubkey,
   required ReadStateDecrypt decrypt,
+  ReadStateBlobMemo? blobMemo,
 }) {
   if (event.pubkey.toLowerCase() != pubkey.toLowerCase()) {
     return null;
@@ -437,7 +447,11 @@ DecodedReadStateEvent? decodeReadStateEvent(
     return null;
   }
 
-  final blob = decodeReadStateBlob(plaintext, version: unread ? 2 : 1);
+  final version = unread ? 2 : 1;
+  ReadStateBlob? parse() => decodeReadStateBlob(plaintext, version: version);
+  final blob = blobMemo == null
+      ? parse()
+      : blobMemo(event.content, version, parse);
   if (blob == null) {
     debugPrint(
       '[ReadStateManager] blob decode failed for event ${event.id.substring(0, 8)}…',

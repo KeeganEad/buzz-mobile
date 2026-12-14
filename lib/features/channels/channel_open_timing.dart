@@ -5,27 +5,26 @@ import '../../shared/diagnostics/network_event_reporting.dart';
 import '../../shared/http/app_http_client.dart';
 import '../../shared/relay/relay.dart';
 
-/// Times a channel opening: from asking for its newest history to showing
-/// it, or to the failure that stopped it. A catch-up after a reconnect is not
-/// an open, so callers time only a channel's first load.
+/// Times a channel opening: from subscribing to its live events to showing
+/// its newest history, or to the failure that stopped it. A catch-up after a
+/// reconnect is not an open, so callers time only a channel's first load.
 ///
-/// The relay and its member are fixed when the request starts. An open that
+/// The relay and its member are fixed when the open starts. An open that
 /// finishes after the reporter moved to another member belonged to someone
 /// else, and one that spanned a move to the background measured the time
 /// away, so neither is counted. Nor is one started in the background.
 class ChannelOpenTimer {
-  factory ChannelOpenTimer(Ref ref, {bool timed = true}) {
+  factory ChannelOpenTimer(Ref ref) {
     final config = ref.read(relayConfigProvider);
     final reporter = ref.read(diagnosticReporterProvider);
     return ChannelOpenTimer._(
       SignerDiagnosticReporter(reporter, signer: pubkeyFromNsec(config.nsec)),
       Uri.tryParse(config.baseUrl)?.host,
       ref.read(relaySessionProvider.notifier),
-      timed,
     );
   }
 
-  ChannelOpenTimer._(this._reporter, this._host, this._session, this._timed)
+  ChannelOpenTimer._(this._reporter, this._host, this._session)
     : _memberChanges = _reporter.memberChanges,
       _pauses = _session.pauses,
       _startedAt = _session.elapsed,
@@ -36,29 +35,17 @@ class ChannelOpenTimer {
   static ChannelOpenTimer resume(ChannelOpenTimer? pending, Ref ref) =>
       pending != null && !pending.isDone ? pending : ChannelOpenTimer(ref);
 
-  /// An untimed open for a load's refusal, which can end a first open before
-  /// its history was asked for and then counts with no duration. It is fixed
-  /// when the load starts, so a refusal that arrives after a move to the
-  /// background or another member is not counted. Null once the channel
-  /// has loaded, since a later refusal is not an open.
-  static ChannelOpenTimer? refusal(Ref ref, {required bool loaded}) =>
-      loaded ? null : ChannelOpenTimer(ref, timed: false);
-
   final DiagnosticReporter _reporter;
   final String? _host;
   final RelaySessionNotifier _session;
   final int _memberChanges;
   final int _pauses;
   final Duration _startedAt;
-  final bool _timed;
   bool _done;
 
   /// Whether the open was already counted or dropped, or spanned a move to
   /// the background, so a later load starts a new one.
   bool get isDone => _done || _session.pauses != _pauses;
-
-  /// This timer while it still runs, so a carried open ends on it.
-  ChannelOpenTimer? get running => isDone ? null : this;
 
   /// Counts the open once, as a failure when [error] is set. Later calls do
   /// nothing.
@@ -81,7 +68,7 @@ class ChannelOpenTimer {
             ? NetworkOutcome.success
             : NetworkOutcome.failure,
         failure: failure,
-        duration: _timed ? _session.elapsed - _startedAt : null,
+        duration: _session.elapsed - _startedAt,
       ),
     );
   }

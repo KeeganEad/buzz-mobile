@@ -5,6 +5,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_identity_links.dart';
+import '../../shared/mentions/mention_tags.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay_provider.dart';
 import '../../shared/widgets/buzz_agent_icon.dart';
@@ -62,18 +63,26 @@ class MessageMentionPill extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final viewer = pubkey == null ? null : ref.watch(myPubkeyProvider);
+    final neutral =
+        context
+            .dependOnInheritedWidgetOfExactType<IdentityLinkChannel>()
+            ?.neutralMentionChips ??
+        false;
+    final viewer = pubkey == null || neutral
+        ? null
+        : ref.watch(myPubkeyProvider);
+    final coloredBubble = ownBubble && !neutral;
     final isSelf =
         viewer != null && pubkey?.toLowerCase() == viewer.toLowerCase();
     final chat = ChatColors.of(context);
     final ink = composer
         ? context.colors.primary
-        : ownBubble || isSelf
+        : coloredBubble || isSelf
         ? chat.foreground
         : context.colors.onSurface;
     final fill = composer
         ? context.colors.primary.withValues(alpha: 0.16)
-        : ownBubble
+        : coloredBubble
         ? chatCodeTint(chat.foreground, 0.18)
         : isSelf
         ? chat.outgoing
@@ -112,6 +121,8 @@ class MessageMentionPill extends ConsumerWidget {
                         .profileFor(key)
                         ?.avatarUrl);
     final hasPicture = picture != null && picture.isNotEmpty;
+    final personAvatar = !isAgent && showPortrait && key != null;
+    final hasAvatar = hasPicture || personAvatar;
     // The enclosing span already scales the chip.
     final size = fontSize;
     final icon = !isAgent
@@ -125,7 +136,7 @@ class MessageMentionPill extends ConsumerWidget {
       child: Container(
         margin: EdgeInsets.symmetric(horizontal: fontSize / 17),
         padding: EdgeInsetsDirectional.fromSTEB(
-          hasPicture ? Grid.quarter : Grid.quarter * 1.5,
+          hasAvatar ? Grid.quarter : Grid.quarter * 1.5,
           Grid.quarter,
           Grid.quarter * 3,
           Grid.quarter,
@@ -137,16 +148,31 @@ class MessageMentionPill extends ConsumerWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (hasPicture) ...[
-              ExcludeSemantics(
-                child: AvatarImage(
-                  key: ValueKey((key, picture)),
-                  imageUrl: picture,
-                  radius: size / 2,
-                  backgroundColor: Colors.transparent,
-                  fallback: icon,
-                  isAgent: isAgent,
-                  fallbackWhileLoading: true,
+            if (hasAvatar) ...[
+              IgnoreBaseline(
+                child: ExcludeSemantics(
+                  child: AvatarImage(
+                    key: ValueKey((key, picture)),
+                    imageUrl: picture,
+                    radius: size / 2,
+                    backgroundColor: personAvatar
+                        ? context.controlSurface
+                        : Colors.transparent,
+                    fallback: personAvatar
+                        ? Text(
+                            profile?.initial ??
+                                (label.trim().characters.firstOrNull ?? '?')
+                                    .toUpperCase(),
+                            style: TextStyle(
+                              fontSize: size * 0.4,
+                              fontWeight: FontWeight.w600,
+                              color: context.colors.onPrimaryContainer,
+                            ),
+                          )
+                        : icon,
+                    isAgent: isAgent,
+                    fallbackWhileLoading: true,
+                  ),
                 ),
               ),
               const SizedBox(width: Grid.quarter),
@@ -154,7 +180,7 @@ class MessageMentionPill extends ConsumerWidget {
               icon,
             Flexible(
               child: Text(
-                composer && !isAgent && !hasPicture ? '@$label' : label,
+                composer && !isAgent && !hasAvatar ? '@$label' : label,
                 style: style,
                 semanticsLabel: semanticsLabel,
               ),
@@ -225,7 +251,10 @@ InlineSpan? identityMentionSpan(
 class IdentityLinkChannel extends InheritedWidget {
   final String channelId;
 
+  final bool neutralMentionChips;
+
   const IdentityLinkChannel({
+    this.neutralMentionChips = false,
     super.key,
     required this.channelId,
     required super.child,
@@ -237,7 +266,8 @@ class IdentityLinkChannel extends InheritedWidget {
 
   @override
   bool updateShouldNotify(IdentityLinkChannel oldWidget) =>
-      oldWidget.channelId != channelId;
+      oldWidget.channelId != channelId ||
+      oldWidget.neutralMentionChips != neutralMentionChips;
 }
 
 /// An identity link's pill. Under an [IdentityLinkChannel] it names its key
@@ -297,4 +327,26 @@ class _IdentityLinkPill extends HookConsumerWidget {
       textStyle: style,
     );
   }
+}
+
+/// The keys a message's [tags] name. Requests, after this build, the
+/// profiles of those [mentionNames] can't name yet, so their plain "@Name"
+/// text becomes a chip once the profile arrives; a row that watches those
+/// profiles rebuilds then, and nothing else does.
+Set<String> loadMentionProfiles(
+  WidgetRef ref,
+  List<List<String>> tags,
+  Map<String, String> mentionNames,
+) {
+  final read = readMentionTags(tags);
+  bool unnamed(String pubkey) =>
+      mentionIdentityLinkName(pubkey, mentionNames[pubkey]) == null;
+  requestLinkedProfiles(ref, [
+    // A workflow's owner attribution names no one in the text.
+    for (final pubkey in read.mentions)
+      if (tagsAddress(tags, pubkey) && unnamed(pubkey)) pubkey,
+    for (final pubkey in read.references)
+      if (unnamed(pubkey)) pubkey,
+  ]);
+  return {...read.mentions, ...read.references};
 }

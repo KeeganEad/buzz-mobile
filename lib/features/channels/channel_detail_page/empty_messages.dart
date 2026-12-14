@@ -34,21 +34,63 @@ class _EmptyMessages extends StatelessWidget {
   }
 }
 
-Widget _welcomeMessages(
+Widget _emptyChannelTimeline(
   BuildContext context, {
+  required String channelId,
+  required String? welcomeAgent,
+  required Widget? hiddenHistory,
+  required List<TypingEntry> displayedTyping,
+  required Set<String> workingAgents,
   required double appBarTitleContentHeight,
-  required double composerBottomInset,
-  required List<Widget> children,
-}) => SingleChildScrollView(
-  padding: EdgeInsets.fromLTRB(
-    Grid.gutter,
-    _conversationHeaderHeight(
-          context,
-          titleContentHeight: appBarTitleContentHeight,
-        ) +
-        Grid.md,
-    Grid.gutter,
-    composerBottomInset + Grid.md,
-  ),
-  child: Column(children: children),
-);
+  required Widget Function(Widget Function(double)) withTimelineInset,
+}) {
+  final typing = displayedTyping.isEmpty
+      ? null
+      : InlineAgentTyping(
+          channelId: channelId,
+          entries: displayedTyping,
+          knownAgents: workingAgents,
+        );
+  if (welcomeAgent != null) {
+    return withTimelineInset(
+      (bottom) => SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          Grid.gutter,
+          _conversationHeaderHeight(
+                context,
+                titleContentHeight: appBarTitleContentHeight,
+              ) +
+              Grid.md,
+          Grid.gutter,
+          bottom + Grid.md,
+        ),
+        child: Column(
+          children: [
+            BestieWelcome(agent: welcomeAgent),
+            ?hiddenHistory,
+            ?typing,
+          ],
+        ),
+      ),
+    );
+  }
+
+  final activity = TypingMotionPreview.enabled
+      ? TypingMotionPreview(channelId: channelId)
+      : typing;
+  if (activity == null) return hiddenHistory ?? const _EmptyMessages();
+  return Align(
+    alignment: Alignment.bottomCenter,
+    child: withTimelineInset(
+      (bottom) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          messageListHorizontalGutter,
+          0,
+          messageListHorizontalGutter,
+          bottom,
+        ),
+        child: _aboveHiddenHistory(hiddenHistory, activity),
+      ),
+    ),
+  );
+}

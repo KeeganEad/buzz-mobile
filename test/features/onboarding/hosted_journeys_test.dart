@@ -29,7 +29,6 @@ import 'package:buzz/shared/relay/media_image.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -189,37 +188,9 @@ void main() {
           findsOneWidget,
         );
       }
-      // iOS 16 stops before any identity generation, binding or admission.
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('buzz/hosted_hpke'),
-        (_) async => false,
-      );
-      try {
-        await f.flow.signInAccount();
-        expect(f.flow.problem, HostedFlowProblem.unsupportedPlatform);
-        expect(await f.store.read(), isNull);
-        expect(f.bound, isNull);
-        expect(f.probes, isEmpty);
-      } finally {
-        debugDefaultTargetPlatformOverride = null;
-      }
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('buzz/hosted_hpke'),
-        (call) async => call.method == 'isSupported'
-            ? true
-            : {
-                'enc': Uint8List.fromList([4, ...List.filled(64, 2)]),
-                'ciphertext': Uint8List(48),
-              },
-      );
-      if (importing) {
-        // Keep the authenticated account; import is an in-app setup action.
-        await f.settle(tester);
-        await tester.tap(find.byTooltip('Back').hitTestable());
-      } else {
-        await f.flow.signOutAccount();
-      }
+      // Importing keeps the authenticated account; import is an in-app setup
+      // action.
+      if (!importing) await f.flow.signOutAccount();
       await f.settle(tester);
       expect(await f.store.read(), isNull);
       var failUpload = true;
@@ -1309,6 +1280,110 @@ void main() {
     },
   );
 
+  journey('the web connect link records a retired key', (tester, f) async {
+    await f.initialize();
+    f
+      ..bound = null
+      ..bindStatus = 409
+      ..rejectedBindings.add(f.keys.public);
+    await f.mount(tester);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/url_launcher'),
+      (_) async => true,
+    );
+    f.container
+        .read(pendingDeepLinkProvider.notifier)
+        .open(
+          Uri(
+            scheme: 'buzz',
+            host: 'nostr-bind',
+            queryParameters: {
+              'challenge_id': '12345678-1234-1234-1234-123456789012',
+              'nonce': 'a' * 43,
+              'verification_code': '123456',
+              'audience': 'buzz:nostr-identity',
+              'action': 'bind_nostr_identity',
+              'protocol': 'buzz-nostr-identity',
+              'version': '1',
+              'origin': HostedEnvironment.origin.toString(),
+              'expires_at': '2099-01-01T00:00:00Z',
+              'return': 'browser_fragment_v1',
+              'callback_url': HostedEnvironment.origin
+                  .resolve('/buzz')
+                  .toString(),
+            },
+          ),
+        );
+    await f.settle(tester);
+    if (find.text('Back up and continue').evaluate().isNotEmpty) {
+      await f.tap(tester, 'Back up and continue');
+    }
+    expect(f.flow.problem, HostedFlowProblem.identityRefused);
+    expect(find.text('Choose a different identity'), findsOneWidget);
+    expect(await f.store.refusedKeys(), {f.keys.public});
+  });
+
+  journey('a retired saved key is not offered again', (tester, f) async {
+    f.bindStatus = 409;
+    final original = await rejectedSavedChoice(tester, f);
+    expect(f.flow.problem, HostedFlowProblem.identityRefused);
+    // The refused saved key is left out, so a new identity is created.
+    await f.tap(tester, 'Choose a different identity');
+    final saved = (await f.store.read())!;
+    expect(saved.pubkey, isNot(f.keys.public));
+    expect(f.bound, saved.pubkey);
+    expect((await original.read())!.pubkey, f.keys.public);
+  });
+
+  journey('an already-bound key gets its own message and stays saved', (
+    tester,
+    f,
+  ) async {
+    f
+      ..bindStatus = 409
+      ..bindReason = 'pubkey_already_bound';
+    await rejectedSavedChoice(tester, f);
+    expect(f.flow.problem, HostedFlowProblem.identityAlreadyBound);
+    expect(find.text('Choose a different identity'), findsOneWidget);
+    expect(await f.store.refusedKeys(), isEmpty);
+    expect((await f.store.read())!.pubkey, f.keys.public);
+  });
+
+  for (final reason in ['identity_already_bound', 'challenge_consumed', '']) {
+    journey('a 409 not about the key ($reason) records no refusal', (
+      tester,
+      f,
+    ) async {
+      f
+        ..bindStatus = 409
+        ..bindReason = reason;
+      await rejectedSavedChoice(tester, f);
+      expect(f.flow.problem, HostedFlowProblem.requestRejected);
+      expect(await f.store.refusedKeys(), isEmpty);
+      expect((await f.store.read())!.pubkey, f.keys.public);
+    });
+  }
+
+  journey('an unreadable refusal list stops setup and keeps the key', (
+    tester,
+    f,
+  ) async {
+    final refusedKey =
+        '${AccountIdentityStore.refusedStorageKey}_${base64Url.encode(utf8.encode('new-owner'))}';
+    await f.initialize();
+    await const FlutterSecureStorage().write(key: refusedKey, value: 'garbled');
+    await f.mount(tester);
+    await f.container.read(builderlabAccountProvider).clearLocalSession();
+    f
+      ..subject = 'new-owner'
+      ..bound = null;
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    expect(f.flow.problem, HostedFlowProblem.identityUnreadable);
+    expect(await const FlutterSecureStorage().read(key: refusedKey), 'garbled');
+    expect(f.sent('/verify'), isEmpty);
+  });
+
   journey('a release outlived by leaving cannot reopen the flow', (
     tester,
     f,
@@ -1428,27 +1503,151 @@ void main() {
     expect(await f.store.read(), isNull);
   });
 
-  journey('a rejected paired key offers no other identity', (tester, f) async {
-    if (!HostedEnvironment.requiresAuth('paired.communities.buzz.xyz')) return;
+  journey(
+    'a refused cloud identity can be replaced by a new one, across restart',
+    (tester, f) async {
+      // Unpairing on the web retires a key for good, but its cloud backup
+      // stays, so every sign-in restores the same refused key.
+      await f.initialize(localIdentity: false, cloudChoice: true);
+      // An upgraded install also keeps the key in its pre-account slot, with
+      // this account's receipt, which must not migrate back once released.
+      await AccountIdentityStore().create(
+        f.keys.nsec,
+        recoveredBackup: BackupReceipt(
+          backend: BuilderlabAccountClient.origin.origin,
+          subject: 'journey-owner',
+          pubkey: f.keys.public,
+          backupId: 'backup-1',
+        ),
+      );
+      f.cloudKeys.add(f.keys);
+      f.rejectedBindings.add(f.keys.public);
+      f.bindStatus = 409;
+      await f.mount(tester);
+      await f.flow.signInAccount();
+      await f.settle(tester);
+      expect(f.flow.problem, HostedFlowProblem.identityRefused);
+      expect((await f.store.read())!.pubkey, f.keys.public);
+      await f.restart(tester);
+      await f.flow.signInAccount();
+      await f.settle(tester);
+      expect(f.flow.problem, HostedFlowProblem.identityRefused);
+      // With no other identity to offer, a new one is created. Its first
+      // binding fails, and the app restarts before it is bound.
+      f.challengeStatus = 503;
+      await f.tap(tester, 'Choose a different identity');
+      final replacement = (await f.store.read())!.pubkey;
+      expect(replacement, isNot(f.keys.public));
+      expect(f.bound, isNull);
+      f.challengeStatus = null;
+      await f.restart(tester);
+      await f.flow.signInAccount();
+      await f.settle(tester);
+      // The refused key stays set aside, so the replacement is offered again.
+      await f.tap(tester, 'Back up and continue');
+      expect(f.flow.problem, isNull);
+      final saved = (await f.store.read())!;
+      expect(saved.pubkey, replacement);
+      expect(saved.pubkey, isNot(f.keys.public));
+      expect(f.bound, saved.pubkey);
+      expect(saved.backup!.subject, 'journey-owner');
+    },
+  );
+
+  journey(
+    'a refused cloud identity makes way for a second backup, across restart',
+    (tester, f) async {
+      await f.initialize(localIdentity: false, cloudChoice: true);
+      f.cloudKeys.addAll([f.keys, f.secondKeys]);
+      f.rejectedBindings.add(f.keys.public);
+      f.bindStatus = 409;
+      await f.mount(tester);
+      await f.flow.signInAccount();
+      await f.settle(tester);
+      await f.tap(tester, fullNpub(f.keys.public)!);
+      expect(f.flow.problem, HostedFlowProblem.identityRefused);
+      await f.restart(tester);
+      await f.flow.signInAccount();
+      await f.settle(tester);
+      // The saved refused choice is retried, not reported as a mismatch.
+      expect(f.flow.problem, HostedFlowProblem.identityRefused);
+      expect(find.text('Choose a different identity'), findsOneWidget);
+      await f.tap(tester, 'Choose a different identity');
+      // Only the second backup is left to recover.
+      expect(find.text(fullNpub(f.keys.public)!), findsNothing);
+      if (find.text(fullNpub(f.secondKeys.public)!).evaluate().isNotEmpty) {
+        await f.tap(tester, fullNpub(f.secondKeys.public)!);
+      }
+      expect(f.flow.problem, isNull);
+      expect(f.bound, f.secondKeys.public);
+      // The released key stays on this device, outside the account slot.
+      final kept = (await AccountIdentityStore()
+          .forPairing(f.keys.public)
+          .read())!;
+      expect(kept.backup, isNull);
+    },
+  );
+
+  journey('an imported key that is refused stays on the device after release', (
+    tester,
+    f,
+  ) async {
+    // An imported key has no backup and no other copy, so release keeps it
+    // in its pairing slot rather than looping on the refusal.
     await f.initialize(localIdentity: false, cloudChoice: true);
+    f.rejectedBindings.add(f.secondKeys.public);
+    f.bindStatus = 409;
     await f.mount(tester);
-    f.rejectedBindings.add(f.keys.public);
-    await f.flow.stagePairedCommunity(
-      Community.create(
-        name: 'Paired',
-        relayUrl: 'https://paired.communities.buzz.xyz',
-        pubkey: f.keys.public,
-        nsec: f.keys.nsec,
-      ),
-      isCurrent: () => true,
-    );
-    await f.flow.retry();
+    await f.flow.signInAccount(importIdentity: true);
     await f.settle(tester);
+    await f.tap(tester, 'Import existing identity');
+    await tester.enterText(
+      find.byType(TextField).hitTestable(),
+      f.secondKeys.nsec,
+    );
+    await f.tap(tester, 'Preview identity');
+    await f.tap(tester, 'Import this identity');
     await f.tap(tester, 'Back up and continue');
-    expect(f.flow.problem, HostedFlowProblem.requestRejected);
-    expect(f.flow.canChooseDifferentIdentity, isFalse);
-    expect(find.text('Choose a different identity'), findsNothing);
+    expect(f.flow.problem, HostedFlowProblem.identityRefused);
+    await f.tap(tester, 'Choose a different identity');
+    expect(f.flow.problem, isNull);
+    expect(
+      (await f.store.forPairing(f.secondKeys.public).read())!.pubkey,
+      f.secondKeys.public,
+    );
+    expect((await f.store.read())?.pubkey, isNot(f.secondKeys.public));
   });
+
+  for (final status in [422, 409]) {
+    journey('a rejected paired key ($status) offers no other identity', (
+      tester,
+      f,
+    ) async {
+      if (!HostedEnvironment.requiresAuth('paired.communities.buzz.xyz')) {
+        return;
+      }
+      await f.initialize(localIdentity: false, cloudChoice: true);
+      await f.mount(tester);
+      f
+        ..bindStatus = status
+        ..rejectedBindings.add(f.keys.public);
+      await f.flow.stagePairedCommunity(
+        Community.create(
+          name: 'Paired',
+          relayUrl: 'https://paired.communities.buzz.xyz',
+          pubkey: f.keys.public,
+          nsec: f.keys.nsec,
+        ),
+        isCurrent: () => true,
+      );
+      await f.flow.retry();
+      await f.settle(tester);
+      await f.tap(tester, 'Back up and continue');
+      expect(f.flow.problem, HostedFlowProblem.requestRejected);
+      expect(f.flow.canChooseDifferentIdentity, isFalse);
+      expect(find.text('Choose a different identity'), findsNothing);
+    });
+  }
 
   for (final status in [503, 403]) {
     journey('ambiguous binding failure ($status) offers no release', (
@@ -1605,21 +1804,9 @@ void main() {
         // Account restoration may resume independently of the Add choices.
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           const MethodChannel('buzz/hosted_hpke'),
-          (call) async {
-            expect(
-              call.method,
-              'isSupported',
-              reason: 'Recovery must not seal a new backup',
-            );
-            return false;
-          },
+          (call) async => fail('Recovery must not seal a new backup'),
         );
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        try {
-          await f.flow.signInAccount();
-        } finally {
-          debugDefaultTargetPlatformOverride = null;
-        }
+        await f.flow.signInAccount();
         await f.settle(tester);
         expect(f.flow.stage, HostedFlowStage.chooseCommunities);
         expect(f.probes, isEmpty);
@@ -1848,6 +2035,95 @@ void main() {
     },
     requiresAuthDomain: true,
   );
+
+  journey('a taken address keeps the create form open to choose another', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    f.takenNames.add('taken-home');
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    await f.tap(tester, 'Create a community');
+    final input = find.byKey(const Key('community-create-input'));
+    await tester.enterText(input.hitTestable(), 'taken-home');
+    await f.tap(tester, 'Continue');
+    expect(
+      find.text('This community address is already taken.').hitTestable(),
+      findsOneWidget,
+    );
+    expect(f.flow.stage, HostedFlowStage.idle);
+    expect(f.owned, isEmpty);
+    expect(await f.storage.loadAll(), isEmpty);
+    // The same address cannot be resubmitted until it is edited.
+    final continueButton = find.widgetWithText(FilledButton, 'Continue');
+    expect(tester.widget<FilledButton>(continueButton).onPressed, isNull);
+    await tester.enterText(input.hitTestable(), 'new-home');
+    await f.settle(tester);
+    expect(find.text('This community address is already taken.'), findsNothing);
+    await f.tap(tester, 'Continue');
+    expect(find.byType(ProfileSetupPage, skipOffstage: false), findsOneWidget);
+    await tester.enterText(find.byType(TextField).hitTestable(), 'Creator');
+    await f.tap(tester, 'Continue');
+    await f.tap(tester, 'Skip');
+    final saved = (await f.storage.loadAll()).single;
+    expect(saved.relayUrl, 'wss://new-home.communities.buzz.xyz');
+    expect(f.sent('/v1/buzz/communities'), hasLength(2));
+    expect(f.owned, hasLength(1));
+  });
+
+  journey('a taken address from a resumed create opens the create form', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    f.takenNames.add('taken-home');
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    // As a create resumed after restart does, start without the form open.
+    await f.flow.start(HostedCreateCommunity('taken-home'));
+    await f.settle(tester);
+    expect(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(
+      find.text('This community address is already taken.').hitTestable(),
+      findsOneWidget,
+    );
+    // Leaving the form drops the error rather than carrying it elsewhere.
+    await tester.tap(find.byTooltip('Back').hitTestable());
+    await f.settle(tester);
+    await f.tap(tester, 'Enter community link');
+    expect(find.text('This community address is already taken.'), findsNothing);
+    expect(f.flow.problem, isNull);
+  });
+
+  journey('signing out after create shows the signed-out landing', (
+    tester,
+    f,
+  ) async {
+    await f.initialize();
+    await f.mount(tester, addingCommunity: false);
+    await f.flow.signInAccount();
+    await f.settle(tester);
+    await f.tap(tester, 'Create a community');
+    await tester.enterText(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      'new-home',
+    );
+    await f.tap(tester, 'Continue');
+    expect(find.byType(ProfileSetupPage, skipOffstage: false), findsOneWidget);
+    await f.flow.signOutAccount();
+    await f.settle(tester);
+    expect(
+      find.byKey(const Key('community-create-input')).hitTestable(),
+      findsNothing,
+    );
+    expect(find.text('or sign in with email').hitTestable(), findsOneWidget);
+  });
 
   journey(
     'create survives a lost response and restart, then joins the same owned community',

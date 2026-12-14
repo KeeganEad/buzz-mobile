@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
@@ -9,8 +10,15 @@ const mobileTabBarHeight = 56.0;
 const mobileTabBarBottomGap = Grid.twelve;
 
 /// Distance from the screen bottom to the floating mobile tab bar's bottom.
+///
+/// iOS rests the bar on the home indicator's inset, as its own tab bars do.
+/// Android's gesture inset is shallow, so the bar keeps a gap above it.
 double mobileTabBarBottom(BuildContext context) {
   final inset = MediaQuery.viewPaddingOf(context).bottom;
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    final lifted = inset + Grid.xxs;
+    return lifted > mobileTabBarBottomGap ? lifted : mobileTabBarBottomGap;
+  }
   return inset > mobileTabBarBottomGap ? inset : mobileTabBarBottomGap;
 }
 

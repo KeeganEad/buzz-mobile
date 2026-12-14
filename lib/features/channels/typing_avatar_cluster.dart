@@ -7,7 +7,9 @@ class TypingAvatarCluster extends StatelessWidget {
     super.key,
     required this.count,
     required this.avatars,
+    this.compactSize,
   });
+  final double? compactSize;
   final int count;
   final Map<String, Widget> avatars;
 
@@ -16,13 +18,16 @@ class TypingAvatarCluster extends StatelessWidget {
     final duration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : Duration(milliseconds: count == 3 || count == 4 ? 420 : 360);
+    final footprint = compactSize ?? messageAvatarSize;
+    final compact = compactSize != null;
     final size = switch (count) {
       1 => messageAvatarSize,
+      _ when compact => (footprint - 2) / 2,
       2 => 28.0,
       3 => 26.0,
       _ => 24.0,
     };
-    final edge = messageAvatarSize - size;
+    final edge = footprint - size;
     const badgeSize = 26.0;
     final positions = switch (count) {
       1 => [Offset.zero],
@@ -33,10 +38,10 @@ class TypingAvatarCluster extends StatelessWidget {
     final children = avatars.entries.take(count > 4 ? 3 : 4).toList();
     return SizedBox(
       key: const ValueKey('typing-avatar-cluster'),
-      width: messageAvatarSize,
-      height: messageAvatarSize,
+      width: footprint,
+      height: footprint,
       child: Stack(
-        clipBehavior: Clip.none,
+        clipBehavior: compact ? Clip.hardEdge : Clip.none,
         children: [
           for (var i = 0; i < children.length; i++)
             TweenAnimationBuilder<Rect>(

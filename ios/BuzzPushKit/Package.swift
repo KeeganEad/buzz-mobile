@@ -1,4 +1,4 @@
-// swift-tools-version:5.9
+// swift-tools-version:6.4
 import PackageDescription
 
 let package = Package(
@@ -29,5 +29,6 @@ let package = Package(
             ],
             resources: [.copy("Fixtures/app_attest_transcripts.json"), .copy("CryptoFixtures/bip340.csv")]
         ),
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )

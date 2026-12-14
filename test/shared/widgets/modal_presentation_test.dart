@@ -809,6 +809,46 @@ void main() {
     }
   });
 
+  for (final (platform, expected) in [
+    (TargetPlatform.android, Clip.antiAlias),
+    (TargetPlatform.iOS, Clip.none),
+  ]) {
+    testWidgets('caller clip reaches the sheet only off iOS ($platform)', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => FilledButton(
+                  onPressed: () => showBuzzModalBottomSheet<void>(
+                    context: context,
+                    clipBehavior: Clip.antiAlias,
+                    builder: (_) => const Text('Sheet body'),
+                  ),
+                  child: const Text('Open sheet'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open sheet'));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<BottomSheet>(find.byType(BottomSheet)).clipBehavior,
+          expected,
+        );
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
   testWidgets('sheet divider appears only when content scrolls under header', (
     tester,
   ) async {

@@ -8,7 +8,13 @@ import UserNotifications
 import os.log
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate {
+  /// The app's one root Flutter engine. It starts when the process launches, so
+  /// Dart runs even when iOS launches the app with no scene, for example to
+  /// deliver a notification action. The scene's view controller attaches to it.
+  /// It stops when that scene disconnects, and `ensureEngine()` starts a new
+  /// one for the next scene or for background work that arrives first.
+  private var flutterEngine: FlutterEngine?
   private var nativeMessagePresentationCoordinator: NativeMessagePresentationCoordinator?
   private var mediaUploadChannel: FlutterMethodChannel?
   private var pushChannel: FlutterMethodChannel?
@@ -42,9 +48,9 @@ import os.log
   private let voiceCancelFeedback = UIImpactFeedbackGenerator(style: .rigid)
   private var appGroupChannel: FlutterMethodChannel?
   private var diagnosticsChannel: FlutterMethodChannel?
+  private var privateStorageChannel: FlutterMethodChannel?
   private var shareSuggestions: ShareSuggestions?
   private var qrScannerChannel: FlutterMethodChannel?
-  private var inlinePhotoPickerSupportChannel: FlutterMethodChannel?
   private var ageSignalChannel: FlutterMethodChannel?
   var requestPlatformAgeSignal: @MainActor (UIViewController) async throws -> [String: Any] =
     AppDelegate.platformAgeSignal
@@ -79,24 +85,107 @@ import os.log
     // Flutter. No age-related storage or platform request may delay launch.
     UNUserNotificationCenter.current().delegate = self
     BuzzNotificationReplyBridge.registerCategory()
+    QuickSendBridge.shared.startEngine = { [weak self] in self?.ensureEngine() }
+    // The engine and its plugins come before super, which forwards the launch
+    // to the plugins registered so far.
+    ensureEngine()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
-    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    engineBridge.pluginRegistry.registrar(forPlugin: "BuzzToastLayer")?.register(
+  /// The running engine, started first if none is: at launch, when a scene
+  /// connects after the last one's engine stopped, and for work that arrives
+  /// with no scene in between, such as a notification action.
+  @discardableResult
+  func ensureEngine() -> FlutterEngine {
+    if let flutterEngine { return flutterEngine }
+    let engine = FlutterEngine(name: "buzz")
+    let started = engine.run()
+    precondition(started, "The Flutter engine failed to start.")
+    flutterEngine = engine
+    configure(engine)
+    return engine
+  }
+
+  /// Stops the engine when its scene disconnects, as the scene's own engine
+  /// stopped before the app started one at launch. Dart work still running
+  /// ends with it. A pending age check and quick send calls fail now, held
+  /// notification replies end at their deadline, and updates for Dart wait
+  /// for the next engine.
+  func discardEngine() {
+    guard let engine = flutterEngine else { return }
+    cancelAgeSignalRequest()
+    apnsRegistrationBuffer.detach()
+    QuickSendBridge.shared.detach()
+    HomeScreenShortcuts.shared.detach()
+    if let observer = communityKeyboardObserver {
+      NotificationCenter.default.removeObserver(observer)
+    }
+    communityKeyboardObserver = nil
+    detachCoordinators()
+    nativeProfileSetupCoordinator = nil
+    nativeCommunityEntryCoordinator = nil
+    conversationMenu = nil
+    identityFilePlugin = nil
+    photoLibrarySaver = nil
+    shareSuggestions = nil
+    browserAuthBridge = nil
+    deviceTranscriptionPlugin = nil
+    huddleMediaPlugin = nil
+    communityKeyboardChannel = nil
+    hostedHpkeChannel = nil
+    mediaUploadChannel = nil
+    pushChannel = nil
+    appGroupChannel = nil
+    diagnosticsChannel = nil
+    privateStorageChannel = nil
+    hapticsChannel = nil
+    qrScannerChannel = nil
+    ageSignalChannel = nil
+    concentricSheetSurfaceChannel = nil
+    flutterEngine = nil
+    engine.destroyContext()
+  }
+
+  /// The scene's root view controller, showing the app's engine, which starts
+  /// first if the last scene's engine stopped. Call it once for each scene
+  /// that connects; nothing else may create a view controller for this
+  /// engine, or a second engine would run the app again.
+  func makeFlutterViewController() -> BuzzFlutterViewController {
+    let engine = ensureEngine()
+    let controller = BuzzFlutterViewController(engine: engine, nibName: nil, bundle: nil)
+    // A controller made with an engine shows black until the first frame;
+    // the launch screen covers that gap, as the storyboard's controller did.
+    _ = controller.loadDefaultSplashScreenView()
+    attachCoordinators(to: controller, messenger: engine.binaryMessenger)
+    return controller
+  }
+
+  /// Everything that needs no view controller, so it works with none, as in a
+  /// launch without a scene. What presents UI on the view controller is in
+  /// `attachCoordinators(to:messenger:)`.
+  private func configure(_ engine: FlutterEngine) {
+    GeneratedPluginRegistrant.register(with: engine)
+    if let registrar = engine.registrar(forPlugin: "BuzzAvatarVideo") {
+      let caches = appGroupIdentifier.flatMap {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+      }?.appendingPathComponent("Library/Caches", isDirectory: true)
+      registrar.register(
+        AvatarVideoFactory(messenger: registrar.messenger(), cachesDirectory: caches),
+        withId: "buzz/avatar-video")
+    }
+    engine.registrar(forPlugin: "BuzzToastLayer")?.register(
       ToastLayerFactory(), withId: "buzz/toast_layer")
-    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ActiveDaysWheel") {
+    if let registrar = engine.registrar(forPlugin: "ActiveDaysWheel") {
       registrar.register(ActiveDaysWheelFactory(messenger: registrar.messenger()), withId: "buzz/active_days_wheel")
     }
-    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BuzzIosMediaCarousel") {
+    if let registrar = engine.registrar(forPlugin: "BuzzIosMediaCarousel") {
       registrar.register(IosMediaCarouselFactory(messenger: registrar.messenger()), withId: "buzz/ios_media_carousel")
     }
 
-    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ConversationMenuRow") {
+    if let registrar = engine.registrar(forPlugin: "ConversationMenuRow") {
       conversationMenu = ConversationMenu(messenger: registrar.messenger()) { registrar.viewController }
     }
-    let messenger = engineBridge.applicationRegistrar.messenger()
+    let messenger = engine.binaryMessenger
     let keyboardChannel = FlutterMethodChannel(
       name: "buzz/community_keyboard", binaryMessenger: messenger)
     communityKeyboardChannel = keyboardChannel
@@ -124,14 +213,7 @@ import os.log
     browserAuthBridge = BuzzBrowserAuthBridge(messenger: messenger)
     hostedHpkeChannel = FlutterMethodChannel(name: "buzz/hosted_hpke", binaryMessenger: messenger)
     hostedHpkeChannel?.setMethodCallHandler { call, result in
-      if call.method == "isSupported" {
-        if #available(iOS 17.0, *) { result(true) } else { result(false) }
-        return
-      }
       guard call.method == "seal" else { result(FlutterMethodNotImplemented); return }
-      guard #available(iOS 17.0, *) else {
-        result(FlutterError(code: "unsupported", message: "Backup requires iOS 17 or later", details: nil)); return
-      }
       guard let args = call.arguments as? [String: Any],
         let recipient = args["recipient"] as? FlutterStandardTypedData,
         let plaintext = args["plaintext"] as? FlutterStandardTypedData,
@@ -148,8 +230,8 @@ import os.log
     deviceTranscriptionPlugin = DeviceTranscriptionPlugin(messenger: messenger)
     homeSpeech = HomeSpeech(messenger: messenger)
     huddleMediaPlugin = HuddleMediaPlugin(messenger: messenger)
-    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BuzzIosNavigationBar") {
-      registrar.register(IosNavigationBarFactory(messenger: messenger, parent: registrar.viewController), withId: "buzz/ios_navigation_bar")
+    if let registrar = engine.registrar(forPlugin: "BuzzIosNavigationBar") {
+      registrar.register(IosNavigationBarFactory(messenger: messenger, parentProvider: { registrar.viewController }), withId: "buzz/ios_navigation_bar")
     }
     mediaUploadChannel = FlutterMethodChannel(
       name: "buzz/media_upload",
@@ -199,7 +281,17 @@ import os.log
         result(FlutterMethodNotImplemented)
         return
       }
-      result(Self.diagnosticsInstallIdDirectory())
+      result(Self.backupExcludedSupportDirectory("Diagnostics"))
+    }
+    privateStorageChannel = FlutterMethodChannel(
+      name: "buzz/private_storage", binaryMessenger: messenger
+    )
+    privateStorageChannel?.setMethodCallHandler { call, result in
+      guard call.method == "messageOutboxDirectory" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      result(Self.backupExcludedSupportDirectory("message-outbox"))
     }
     hapticsChannel = FlutterMethodChannel(
       name: "buzz/haptics",
@@ -238,27 +330,11 @@ import os.log
     qrScannerChannel?.setMethodCallHandler { call, result in
       Self.handleQrScannerMethodCall(call, result: result)
     }
-    inlinePhotoPickerSupportChannel = FlutterMethodChannel(
-      name: "buzz/inline_photo_picker",
-      binaryMessenger: messenger
-    )
-    inlinePhotoPickerSupportChannel?.setMethodCallHandler { call, result in
-      guard call.method == "isSupported" else {
-        result(FlutterMethodNotImplemented)
-        return
-      }
-      if #available(iOS 17.0, *) {
-        result(true)
-      } else {
-        result(false)
-      }
-    }
-
     ageSignalChannel = FlutterMethodChannel(
       name: "buzz/age_signal",
       binaryMessenger: messenger
     )
-    let ageSignalRegistrar = engineBridge.pluginRegistry.registrar(
+    let ageSignalRegistrar = engine.registrar(
       forPlugin: "BuzzAgeSignal"
     )
     ageSignalChannel?.setMethodCallHandler { [weak self] call, result in
@@ -269,19 +345,19 @@ import os.log
       )
     }
 
-    if let inlinePhotoPickerRegistrar = engineBridge.pluginRegistry.registrar(
+    if let inlinePhotoPickerRegistrar = engine.registrar(
       forPlugin: "BuzzInlinePhotoPicker"
     ) {
       inlinePhotoPickerRegistrar.register(
         InlinePhotoPickerFactory(
           messenger: messenger,
-          parentViewController: inlinePhotoPickerRegistrar.viewController
+          parentViewController: { inlinePhotoPickerRegistrar.viewController }
         ),
         withId: "buzz/inline_photo_picker"
       )
     }
 
-    if let concentricSheetRegistrar = engineBridge.pluginRegistry.registrar(
+    if let concentricSheetRegistrar = engine.registrar(
       forPlugin: "BuzzConcentricSheetSurface"
     ) {
       concentricSheetRegistrar.register(
@@ -305,7 +381,7 @@ import os.log
       }
     }
 
-    if let jumpToLatestGlassRegistrar = engineBridge.pluginRegistry.registrar(
+    if let jumpToLatestGlassRegistrar = engine.registrar(
       forPlugin: "BuzzJumpToLatestGlassButton"
     ) {
       jumpToLatestGlassRegistrar.register(
@@ -314,7 +390,7 @@ import os.log
       )
     }
 
-    if let navigationGlassRegistrar = engineBridge.pluginRegistry.registrar(
+    if let navigationGlassRegistrar = engine.registrar(
       forPlugin: "BuzzNavigationGlassButton"
     ) {
       navigationGlassRegistrar.register(
@@ -323,16 +399,16 @@ import os.log
       )
     }
 
-    if let segmentedControlRegistrar = engineBridge.pluginRegistry.registrar(
-      forPlugin: "BuzzNativeSegmentedControl"
-    ) {
-      segmentedControlRegistrar.register(
-        NativeSegmentedControlFactory(messenger: messenger),
-        withId: "buzz/native_segmented_control"
-      )
-    }
+    engine.registrar(forPlugin: "BuzzNavigationGlassGroup")?.register(
+      NavigationGlassGroupFactory(messenger: messenger),
+      withId: "buzz/navigation_glass_group"
+    )
 
-    if let toolStripRegistrar = engineBridge.pluginRegistry.registrar(
+    engine.registrar(forPlugin: "BuzzHomeTabs")?.register(
+      NativeHomeTabsFactory(messenger: messenger), withId: "buzz/home_tabs"
+    )
+
+    if let toolStripRegistrar = engine.registrar(
       forPlugin: "BuzzComposerToolStripGlass"
     ) {
       toolStripRegistrar.register(
@@ -341,7 +417,7 @@ import os.log
       )
     }
 
-    if let stickyDateGlassRegistrar = engineBridge.pluginRegistry.registrar(
+    if let stickyDateGlassRegistrar = engine.registrar(
       forPlugin: "BuzzStickyDateGlassHeader"
     ) {
       stickyDateGlassRegistrar.register(
@@ -350,7 +426,7 @@ import os.log
       )
     }
 
-    if let themePaginationGlassRegistrar = engineBridge.pluginRegistry.registrar(
+    if let themePaginationGlassRegistrar = engine.registrar(
       forPlugin: "BuzzThemePaginationGlassControl"
     ) {
       themePaginationGlassRegistrar.register(
@@ -358,64 +434,8 @@ import os.log
         withId: "buzz/theme_pagination_glass"
       )
     }
-    nativeMessagePresentationCoordinator = NativeMessagePresentationCoordinator(
-      messenger: messenger,
-      parentViewController: engineBridge.pluginRegistry.registrar(
-        forPlugin: "BuzzNativeMessagePresentation"
-      )?.viewController
-    )
-
-    nativePhotoZoomCoordinator = NativePhotoZoomCoordinator(
-      messenger: messenger,
-      parentViewController: engineBridge.pluginRegistry.registrar(
-        forPlugin: "BuzzNativePhotoZoom"
-      )?.viewController
-    )
-
-    let nativeAttachmentRegistrar = engineBridge.pluginRegistry.registrar(
-      forPlugin: "BuzzNativeAttachmentPopover"
-    )
-    nativeAttachmentPopoverCoordinator = NativeAttachmentPopoverCoordinator(
-      messenger: messenger,
-      parentViewController: nativeAttachmentRegistrar?.viewController
-    )
-
-    let nativeEmojiPickerRegistrar = engineBridge.pluginRegistry.registrar(
-      forPlugin: "BuzzNativeEmojiPicker"
-    )
-    nativeEmojiPickerCoordinator = NativeEmojiPickerCoordinator(
-      messenger: messenger,
-      parentViewController: nativeEmojiPickerRegistrar?.viewController
-    )
-
-    engineBridge.pluginRegistry.registrar(forPlugin: "BuzzNativePresenceMenu")?.register(
+    engine.registrar(forPlugin: "BuzzNativePresenceMenu")?.register(
       NativePresenceMenuFactory(messenger: messenger), withId: "buzz/presence_menu"
-    )
-
-    nativeCreateChannelSheetCoordinator = NativeCreateChannelSheetCoordinator(
-      messenger: messenger,
-      parentViewController: engineBridge.pluginRegistry.registrar(
-        forPlugin: "BuzzNativeCreateChannelSheet"
-      )?.viewController
-    )
-
-    nativeChannelActionsSheetCoordinator = NativeChannelActionsSheetCoordinator(
-      messenger: messenger,
-      parentViewController: engineBridge.pluginRegistry.registrar(forPlugin: "BuzzNativeChannelActionsSheet")?.viewController
-    )
-
-    nativeAddMembersSheetCoordinator = NativeAddMembersSheetCoordinator(
-      messenger: messenger,
-      parentViewController: engineBridge.pluginRegistry.registrar(
-        forPlugin: "BuzzNativeAddMembersSheet"
-      )?.viewController
-    )
-
-    nativeConfirmationDialogCoordinator = NativeConfirmationDialogCoordinator(
-      messenger: messenger,
-      parentViewController: engineBridge.pluginRegistry.registrar(
-        forPlugin: "BuzzNativeConfirmationDialog"
-      )?.viewController
     )
 
     nativeProfileSetupCoordinator = NativeProfileSetupCoordinator(messenger: messenger) { [weak self] engine in
@@ -423,14 +443,43 @@ import os.log
       channel.setMethodCallHandler { [weak self] call, result in self?.handleMediaUploadMethodCall(call, result: result) }
     }
     nativeCommunityEntryCoordinator = NativeCommunityEntryCoordinator(messenger: messenger)
+  }
 
-    let nativeProfileTextEditorRegistrar = engineBridge.pluginRegistry.registrar(
-      forPlugin: "BuzzNativeProfileTextEditor"
-    )
+  /// The coordinators that present on the scene's view controller. Each
+  /// scene's engine gets its own.
+  private func attachCoordinators(
+    to controller: FlutterViewController, messenger: FlutterBinaryMessenger
+  ) {
+    nativeMessagePresentationCoordinator = NativeMessagePresentationCoordinator(
+      messenger: messenger, parentViewController: controller)
+    nativePhotoZoomCoordinator = NativePhotoZoomCoordinator(
+      messenger: messenger, parentViewController: controller)
+    nativeAttachmentPopoverCoordinator = NativeAttachmentPopoverCoordinator(
+      messenger: messenger, parentViewController: controller)
+    nativeEmojiPickerCoordinator = NativeEmojiPickerCoordinator(
+      messenger: messenger, parentViewController: controller)
+    nativeCreateChannelSheetCoordinator = NativeCreateChannelSheetCoordinator(
+      messenger: messenger, parentViewController: controller)
+    nativeChannelActionsSheetCoordinator = NativeChannelActionsSheetCoordinator(
+      messenger: messenger, parentViewController: controller)
+    nativeAddMembersSheetCoordinator = NativeAddMembersSheetCoordinator(
+      messenger: messenger, parentViewController: controller)
+    nativeConfirmationDialogCoordinator = NativeConfirmationDialogCoordinator(
+      messenger: messenger, parentViewController: controller)
     nativeProfileTextEditorCoordinator = NativeProfileTextEditorCoordinator(
-      messenger: messenger,
-      parentViewController: nativeProfileTextEditorRegistrar?.viewController
-    )
+      messenger: messenger, parentViewController: controller)
+  }
+
+  private func detachCoordinators() {
+    nativeMessagePresentationCoordinator = nil
+    nativePhotoZoomCoordinator = nil
+    nativeAttachmentPopoverCoordinator = nil
+    nativeEmojiPickerCoordinator = nil
+    nativeCreateChannelSheetCoordinator = nil
+    nativeChannelActionsSheetCoordinator = nil
+    nativeAddMembersSheetCoordinator = nil
+    nativeConfirmationDialogCoordinator = nil
+    nativeProfileTextEditorCoordinator = nil
   }
 
   func handleAgeSignalMethodCall(
@@ -530,14 +579,12 @@ import os.log
     "ageUpper": NSNull(),
   ]
 
-  /// Where diagnostic reporting keeps this installation's ID: Application
-  /// Support, which the system never purges, excluded from backups so a
-  /// phone restored from another gets its own ID. Nil if it can't be made.
-  private static func diagnosticsInstallIdDirectory() -> String? {
+  /// A durable Application Support directory excluded from device backups.
+  private static func backupExcludedSupportDirectory(_ name: String) -> String? {
     guard
       var directory = FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask
-      ).first?.appendingPathComponent("Diagnostics", isDirectory: true)
+      ).first?.appendingPathComponent(name, isDirectory: true)
     else { return nil }
     do {
       try FileManager.default.createDirectory(
@@ -590,8 +637,7 @@ import os.log
     case "previewRotationQuarterTurns":
       // The plugin reads connectedScenes.first, which can be the inactive
       // cover scene on Duo. Resolve the angle against the visible preview host.
-      if #available(iOS 17.0, *),
-         let scene = UIApplication.shared.connectedScenes
+      if let scene = UIApplication.shared.connectedScenes
            .compactMap({ $0 as? UIWindowScene })
            .first(where: { $0.activationState == .foregroundActive }),
          let window = scene.windows.first(where: { $0.isKeyWindow }),
@@ -716,6 +762,8 @@ import os.log
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
+    // The scene that ran the engine may have disconnected since launch.
+    ensureEngine()
     if notificationReplyBridge.handle(response, center: center, completion: completionHandler) {
       return
     }

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:buzz/shared/widgets/text_editor.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
@@ -7,6 +8,8 @@ import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/modal_presentation.dart';
+import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
@@ -177,14 +180,38 @@ void main() {
           home: AdaptiveConversationPane(
             controller: controller,
             list: Builder(
-              builder: (context) => TextButton(
-                onPressed: () => openConversationPane(
-                  context,
-                  'activity-item',
-                  (_) => const _DeepLink(),
-                  reopen: true,
-                ),
-                child: const Text('Open activity'),
+              builder: (context) => Column(
+                children: [
+                  TextButton(
+                    onPressed: () => openConversation(
+                      context,
+                      ConversationTarget(
+                        channel: Channel(
+                          id: 'activity-item',
+                          name: 'activity',
+                          channelType: 'stream',
+                          visibility: 'open',
+                          description: '',
+                          createdBy: 'abc',
+                          createdAt: DateTime(2025),
+                          memberCount: 2,
+                          isMember: true,
+                        ),
+                      ),
+                      returnToChat: true,
+                    ),
+                    child: const Text('Pin'),
+                  ),
+                  TextButton(
+                    onPressed: () => openConversationPane(
+                      context,
+                      'activity-item',
+                      (_) => const _DeepLink(),
+                      reopen: true,
+                    ),
+                    child: const Text('Open activity'),
+                  ),
+                ],
               ),
             ),
           ),
@@ -195,9 +222,23 @@ void main() {
       await tester.tap(find.text('Open activity'));
       await tester.pumpAndSettle();
       expect(find.text('Deep-linked thread'), findsOneWidget);
-      await tester.tap(find.byType(BackButton));
+      final channel = find.byType(_DeepLink, skipOffstage: false);
+      final original = tester.element(channel);
+      await tester.tap(find.text('Deep-linked thread'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pin'));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove photo'), findsOneWidget);
+      await tester.tap(find.text('Remove photo'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        attempt == 0 ? find.byType(BackButton) : find.text('Pin'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pin'));
       await tester.pumpAndSettle();
       expect(find.text('Selected channel'), findsOneWidget);
+      expect(tester.element(channel), same(original));
       expect(controller.selectedId, 'activity-item');
       expect(
         ConversationPaneScope.isBaseRouteOf(
@@ -861,7 +902,18 @@ class _DeepLinkState extends State<_DeepLink> {
         MaterialPageRoute<void>(
           builder: (_) => Scaffold(
             appBar: AppBar(),
-            body: const Text('Deep-linked thread'),
+            body: HookBuilder(
+              builder: (context) {
+                final staged = useState(false);
+                usePinPopGuard(context, () => staged.value);
+                return TextButton(
+                  onPressed: () => staged.value = !staged.value,
+                  child: Text(
+                    staged.value ? 'Remove photo' : 'Deep-linked thread',
+                  ),
+                );
+              },
+            ),
           ),
         ),
       );

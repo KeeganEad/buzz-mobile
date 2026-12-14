@@ -1,9 +1,6 @@
 part of '../compose_bar.dart';
 
 const _inlinePhotoPickerViewType = 'buzz/inline_photo_picker';
-const _inlinePhotoPickerSupportChannel = MethodChannel(
-  'buzz/inline_photo_picker',
-);
 
 class _IOSInlinePhotoPicker extends HookWidget {
   final VoidCallback onBack;
@@ -11,7 +8,6 @@ class _IOSInlinePhotoPicker extends HookWidget {
   final Future<void> Function(List<XFile> photos) onChoosePhotos;
   final Future<void> Function(List<XFile> photos) onChooseAllPhotos;
   final Future<void> Function(Future<void> Function()) preparePhotos;
-  final Widget fallback;
 
   const _IOSInlinePhotoPicker({
     required this.onBack,
@@ -19,19 +15,10 @@ class _IOSInlinePhotoPicker extends HookWidget {
     required this.onChoosePhotos,
     required this.onChooseAllPhotos,
     required this.preparePhotos,
-    required this.fallback,
   });
 
   @override
   Widget build(BuildContext context) {
-    final supportFuture = useMemoized(
-      () async =>
-          await _inlinePhotoPickerSupportChannel.invokeMethod<bool>(
-            'isSupported',
-          ) ??
-          false,
-    );
-    final support = useFuture(supportFuture);
     final pickerChannel = useState<MethodChannel?>(null);
     final selectedCount = useState(0);
     final selectedPaths = useState<List<String>>(const []);
@@ -114,11 +101,6 @@ class _IOSInlinePhotoPicker extends HookWidget {
         if (context.mounted) isProcessing.value = false;
       }
     }
-
-    if (support.connectionState != ConnectionState.done) {
-      return const _NativePhotoPickerLoading();
-    }
-    if (support.hasError || support.data != true) return fallback;
 
     return SizedBox(
       key: const ValueKey('ios-inline-photo-picker'),
@@ -210,22 +192,6 @@ class _IOSInlinePhotoPicker extends HookWidget {
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-class _NativePhotoPickerLoading extends StatelessWidget {
-  const _NativePhotoPickerLoading();
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      key: const ValueKey('ios-inline-photo-picker-loading'),
-      height: _attachmentExpandedHeight,
-      width: double.infinity,
-      child: const Center(
-        child: BuzzLoadingIndicator(size: 44, semanticLabel: 'Opening Photos'),
       ),
     );
   }

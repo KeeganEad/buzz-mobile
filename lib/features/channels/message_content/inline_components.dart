@@ -116,7 +116,9 @@ class _InlineComponentInputs {
            entry.key: Set<String>.unmodifiable(entry.value),
        }),
        agentPubkeys = Set.unmodifiable(agentPubkeys),
-       channelNames = Map.unmodifiable(channelNames),
+       channelNames = channelNames is ChannelNameSnapshot
+           ? channelNames
+           : Map.unmodifiable(channelNames),
        customEmoji = List.unmodifiable(customEmoji);
 
   @override

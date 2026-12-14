@@ -8,6 +8,62 @@ void bubbleContentTests() {
           'message-text-bubble-',
         ),
   );
+  testWidgets('sent and received GIF Markdown paints animated inline frames', (
+    tester,
+  ) async {
+    const url = 'https://cdn.example/full%28cat%29.gif';
+    final gif = base64Decode(
+      'R0lGODlhAQABAIAAAAAAAP8AACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw==',
+    );
+    for (final own in [true, false]) {
+      await tester.pumpWidget(
+        _testable(
+          MessageContent(
+            content: '![Cat]($url)',
+            bubble: true,
+            ownMessage: own,
+            channelNames: const {},
+          ),
+          overrides: [
+            mediaHttpClientProvider.overrideWithValue(
+              MockClient((request) async {
+                expect(request.url.toString(), url);
+                return http.Response.bytes(gif, 200);
+              }),
+            ),
+            mediaGetAuthServiceProvider.overrideWithValue(
+              MediaGetAuthService(baseUrl: 'https://relay.example', nsec: null),
+            ),
+          ],
+        ),
+      );
+      final preview = find.byWidgetPredicate(
+        (widget) => widget is MediaImage && widget.url == url,
+      );
+      expect(preview, findsOneWidget);
+      final raw = find.descendant(of: preview, matching: find.byType(RawImage));
+      final colors = <int>{};
+      for (var tick = 0; tick < 30 && colors.length < 2; tick++) {
+        await tester.pump(const Duration(milliseconds: 50));
+        if (raw.evaluate().isNotEmpty) {
+          final image = tester.widget<RawImage>(raw).image;
+          if (image != null) {
+            final bytes = await tester.runAsync(() => image.toByteData());
+            if (bytes != null) colors.add(bytes.getUint32(0));
+          }
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      expect(
+        colors.length,
+        2,
+        reason: 'Animated inline frames for ownMessage=$own',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
   testWidgets('message shapes remain inside their bounds without tails', (
     tester,
   ) async {
@@ -65,62 +121,69 @@ void bubbleContentTests() {
   }
 
   for (final dark in [false, true]) {
-    testWidgets('outgoing headings, mentions and links contrast in dark=$dark', (
-      tester,
-    ) async {
-      String? tapped;
-      await tester.pumpWidget(
-        _testable(
-          MessageContent(
-            content:
-                '# H1\n\n## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n\n@Alice @Helper [Website](https://example.com)',
-            bubble: true,
-            ownMessage: true,
-            mentionNames: const {'person': 'Alice', 'agent': 'Helper'},
-            agentMentionPubkeys: const {'agent'},
-            onMentionTap: (pubkey) => tapped = pubkey,
-          ),
-          dark: dark,
-        ),
-      );
-      await tester.pumpAndSettle();
-      final foreground = ChatColors.of(
-        tester.element(find.byType(MessageContent)),
-      ).foreground;
-      for (final heading in ['H1', 'H2', 'H3', 'H4', 'H5', 'H6']) {
-        final text = tester.widget<RichText>(_findRich(heading).last);
-        final colors = <Color?>[];
-        void inspect(InlineSpan span, TextStyle? inherited) {
-          final effective = inherited?.merge(span.style) ?? span.style;
-          if (span is TextSpan) {
-            if (span.text?.contains(heading) == true) {
-              colors.add(effective?.color);
+    for (final external in [false, true]) {
+      testWidgets(
+        'outgoing headings, mentions and links contrast in dark=$dark external=$external',
+        (tester) async {
+          String? tapped;
+          await tester.pumpWidget(
+            _testable(
+              MessageContent(
+                content:
+                    '# H1\n\n## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n\n@Alice @Helper [Website](https://example.com)',
+                bubble: !external,
+                externalBubble: external,
+                ownMessage: true,
+                mentionNames: const {'person': 'Alice', 'agent': 'Helper'},
+                agentMentionPubkeys: const {'agent'},
+                onMentionTap: (pubkey) => tapped = pubkey,
+              ),
+              dark: dark,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final foreground = ChatColors.of(
+            tester.element(find.byType(MessageContent)),
+          ).foreground;
+          for (final heading in ['H1', 'H2', 'H3', 'H4', 'H5', 'H6']) {
+            final text = tester.widget<RichText>(_findRich(heading).last);
+            final colors = <Color?>[];
+            void inspect(InlineSpan span, TextStyle? inherited) {
+              final effective = inherited?.merge(span.style) ?? span.style;
+              if (span is TextSpan) {
+                if (span.text?.contains(heading) == true) {
+                  colors.add(effective?.color);
+                }
+                for (final child in span.children ?? const <InlineSpan>[]) {
+                  inspect(child, effective);
+                }
+              }
             }
-            for (final child in span.children ?? const <InlineSpan>[]) {
-              inspect(child, effective);
-            }
-          }
-        }
 
-        inspect(text.text, null);
-        expect(colors, [foreground]);
-      }
-      final linkColor = ChatColors.of(
-        tester.element(find.byType(MessageContent)),
-      ).foreground;
-      for (final label in ['Alice', 'Helper']) {
-        expect(tester.widget<Text>(find.text(label)).style?.color, linkColor);
-      }
-      expect(
-        tester.widget<BuzzAgentIcon>(find.byType(BuzzAgentIcon)).color,
-        linkColor,
+            inspect(text.text, null);
+            expect(colors, [foreground]);
+          }
+          final linkColor = ChatColors.of(
+            tester.element(find.byType(MessageContent)),
+          ).foreground;
+          for (final label in ['Alice', 'Helper']) {
+            expect(
+              tester.widget<Text>(find.text(label)).style?.color,
+              linkColor,
+            );
+          }
+          expect(
+            tester.widget<BuzzAgentIcon>(find.byType(BuzzAgentIcon)).color,
+            linkColor,
+          );
+          expect(linkStyle(tester, 'Website')?.color, linkColor);
+          await tester.tap(find.text('Alice'));
+          expect(tapped, 'person');
+          await tester.tap(find.text('Helper'));
+          expect(tapped, 'agent');
+        },
       );
-      expect(linkStyle(tester, 'Website')?.color, linkColor);
-      await tester.tap(find.text('Alice'));
-      expect(tapped, 'person');
-      await tester.tap(find.text('Helper'));
-      expect(tapped, 'agent');
-    });
+    }
   }
 
   for (final content in [
@@ -164,19 +227,25 @@ void bubbleContentTests() {
           ),
         );
         await tester.pumpAndSettle();
-        final frame = tester.widget<Container>(
-          find.byKey(
-            const ValueKey(
-              'message-media-image-preview:https://example.com/photo.png',
-            ),
-          ),
+        final frame = tester.widget<DecoratedBox>(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('stack-card:0')),
+                matching: find.byWidgetPredicate(
+                  (widget) =>
+                      widget is DecoratedBox &&
+                      widget.decoration is ShapeDecoration,
+                ),
+              )
+              .first,
         );
-        final corners =
-            (frame.decoration! as BoxDecoration).borderRadius! as BorderRadius;
-        expect(corners.topLeft.x, Radii.container);
-        expect(corners.bottomLeft.x, Radii.container);
-        expect(corners.topRight.x, Radii.container);
-        expect(corners.bottomRight.x, Radii.container);
+        final shape =
+            (frame.decoration as ShapeDecoration).shape
+                as RoundedSuperellipseBorder;
+        expect(
+          shape.borderRadius,
+          BorderRadius.circular(Radii.container + Grid.xxs),
+        );
       }
     },
   );

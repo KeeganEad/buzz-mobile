@@ -8,7 +8,7 @@ void main() {
   // The contract every platform runs: docs/adr/0002-notification-message-text.md.
   final fixture =
       jsonDecode(
-            File('../test-fixtures/notification-body.json').readAsStringSync(),
+            File('test-fixtures/notification-body.json').readAsStringSync(),
           )
           as Map<String, dynamic>;
   final cases = fixture['cases'] as List;

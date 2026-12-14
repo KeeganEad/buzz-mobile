@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:buzz/shared/hosted/browser_auth.dart';
 import 'package:buzz/shared/hosted/hosted_flow.dart';
 import 'package:buzz/shared/hosted/hosted_identity_service.dart';
@@ -26,18 +24,6 @@ void main() {
         (tester) async {
           if (!HostedEnvironment.enabled) return;
           FlutterSecureStorage.setMockInitialValues({});
-          debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-            const MethodChannel('buzz/hosted_hpke'),
-            (_) async => false,
-          );
-          addTearDown(() {
-            debugDefaultTargetPlatformOverride = null;
-            tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-              const MethodChannel('buzz/hosted_hpke'),
-              null,
-            );
-          });
           final fixture = HostedCommunitiesFixture();
           await fixture.initialize(withIdentity: false);
           fixture.rows = [
@@ -83,14 +69,11 @@ void main() {
               isEmpty,
             );
           } else {
-            expect(flow.stage, HostedFlowStage.blocked);
-            expect(flow.problem, HostedFlowProblem.unsupportedPlatform);
             expect(
               fixture.requests.where((p) => p.endsWith('/current')),
               isNotEmpty,
             );
           }
-          debugDefaultTargetPlatformOverride = null;
           flow.dispose();
           await browser.dispose();
           fixture.account.dispose();

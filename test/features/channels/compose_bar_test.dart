@@ -7,6 +7,7 @@ import 'package:buzz/shared/transcription/device_transcription.dart';
 import 'package:buzz/shared/emoji/emoji_data.dart';
 import 'package:buzz/shared/emoji/emoji_data_provider.dart';
 import 'package:buzz/shared/emoji/emoji_picker.dart';
+import 'package:buzz/shared/relay/gif_capability.dart';
 import 'package:buzz/shared/widgets/concentric_sheet_surface.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
@@ -25,6 +26,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -42,6 +44,7 @@ import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 
 import '../../shared/community/community_storage_test.dart';
@@ -49,6 +52,7 @@ import '../../shared/community/community_storage_test.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/mentions/mention_candidates_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
@@ -75,7 +79,8 @@ import 'package:buzz/shared/widgets/mobile_tab_footer_backdrop.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 part 'compose_bar_test/exact_mention_tests.dart';
-part 'compose_bar_test/ios_controls_tests.dart';
+part 'compose_bar_test/composer_controls_tests.dart';
+part 'compose_bar_test/voice_note_preview_tests.dart';
 part 'compose_bar_test/mixed_gallery_tests.dart';
 part 'compose_bar_test/solo_draft_tests.dart';
 part 'compose_bar_test/durable_mention_tests.dart';
@@ -230,9 +235,13 @@ Future<void> _sendNativeAttachmentPopoverCall(
 late SharedPreferences _testPrefs;
 
 Widget _buildComposeBar({
+  Widget? aboveComposer,
+  String? queuedEditText,
+  VoidCallback? removeEmptyEdit,
   String? hintText,
   required MediaUploadService uploadService,
   required ComposeBarOnSend onSend,
+  ComposeBarOnQueueText? onQueueText,
   List<ChannelMember>? draftMembers,
   ValueChanged<bool>? onSendingChanged,
   List<ChannelMember> members = const <ChannelMember>[],
@@ -273,6 +282,9 @@ Widget _buildComposeBar({
         child: Builder(
           builder: (context) {
             final composeBar = ComposeBar(
+              queuedEditText: queuedEditText,
+              removeEmptyEdit: removeEmptyEdit,
+              aboveComposer: aboveComposer,
               hintText: hintText,
               key: ValueKey(composeBarKey),
               channelId: 'channel-1',
@@ -284,6 +296,7 @@ Widget _buildComposeBar({
               onFocusRequested: onFocusRequested,
               prefillScopeMessages: prefillScopeMessages,
               onSend: onSend,
+              onQueueText: onQueueText,
             );
             if (viewPadding == null) return composeBar;
             return MediaQuery(
@@ -537,53 +550,6 @@ class _DelayedVoiceNoteRecorder extends _FakeVoiceNoteRecorder {
   }
 }
 
-class _FakeVoiceNotePlayer extends VoiceNotePlayerController {
-  VoiceNotePlaybackState _state = const VoiceNotePlaybackState(
-    duration: Duration(seconds: 3),
-  );
-
-  @override
-  VoiceNotePlaybackState get state => _state;
-  double speed = 1;
-
-  @override
-  Future<void> loadLocal(
-    String path, {
-    required Duration fallbackDuration,
-  }) async {
-    _state = VoiceNotePlaybackState(duration: fallbackDuration);
-    notifyListeners();
-  }
-
-  @override
-  Future<void> loadRemote(
-    String url, {
-    required FutureOr<Map<String, String>> Function() headers,
-    required Duration fallbackDuration,
-  }) => loadLocal(url, fallbackDuration: fallbackDuration);
-
-  @override
-  Future<void> pause() async {
-    _state = _state.copyWith(isPlaying: false);
-    notifyListeners();
-  }
-
-  @override
-  Future<void> seek(Duration position) async {
-    _state = _state.copyWith(position: position);
-    notifyListeners();
-  }
-
-  @override
-  Future<void> setSpeed(double value) async => speed = value;
-
-  @override
-  Future<void> toggle() async {
-    _state = _state.copyWith(isPlaying: !_state.isPlaying);
-    notifyListeners();
-  }
-}
-
 class _FakePhotoLibrary implements PhotoLibrary {
   final List<RecentPhoto> photos;
 
@@ -698,6 +664,10 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   @override
   Future<void> refresh({bool fetchDirectory = false}) async {
     state = AsyncData(_channels);
+  }
+
+  void publish(List<Channel> channels) {
+    state = AsyncData(channels);
   }
 
   void notifyWithCopy() {
@@ -841,6 +811,7 @@ void main() {
   }
 
   iosControlsTests();
+  voiceNotePreviewTests();
   _mixedGalleryTests();
   soloDraftTests();
   exactMentionTests();
@@ -881,8 +852,11 @@ void main() {
     testWidgets('starts compact and grows to the full-width composer', (
       tester,
     ) async {
+      // An Android three-button navigation bar.
+      const navigationBar = 48.0;
       await tester.pumpWidget(
         _buildComposeBar(
+          viewPadding: const EdgeInsets.only(bottom: navigationBar),
           uploadService: _testUploadService(nostr.Keys.generate().nsec),
           onSend:
               (
@@ -895,7 +869,7 @@ void main() {
 
       expect(find.byType(TextField), findsNothing);
       expect(find.byTooltip('Add attachment').hitTestable(), findsOneWidget);
-      expect(find.byIcon(BuzzIcons.arrowUp).hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Emoji').hitTestable(), findsOneWidget);
       expect(find.byKey(const ValueKey('composer-footer-gradient')), findsOne);
       final composerBackdrop = find.descendant(
         of: find.byKey(const ValueKey('composer-footer-gradient')),
@@ -910,20 +884,20 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      expect(
-        compactDecoration.borderRadius,
-        BorderRadius.circular(Radii.dialog + Grid.quarter),
-      );
+      // Android shares the iOS composer: fixed text corners, a capsule at
+      // its resting height.
+      expect(compactDecoration.borderRadius, BorderRadius.circular(22));
       final compactWidth = tester
           .getSize(find.byKey(const ValueKey('composer-width-transition')))
           .width;
-      final compactPosition = tester.widget<Transform>(
-        find.byKey(const ValueKey('composer-position-transition')),
-      );
-      expect(
-        compactPosition.transform.getTranslation().y,
-        Grid.twelve + Grid.quarter,
-      );
+      // The compact composer settles toward the bottom edge, but on Android
+      // never into the navigation bar, where it would be cut off.
+      final screenBottom =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio;
+      final compactBottom = tester
+          .getRect(find.byKey(const ValueKey('composer-surface')))
+          .bottom;
+      expect(compactBottom, lessThanOrEqualTo(screenBottom - navigationBar));
 
       await _expandComposer(tester);
 
@@ -937,21 +911,138 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      expect(compactWidth, closeTo(expandedWidth * 0.85, 0.5));
+      expect(compactWidth, closeTo(expandedWidth - 4 * Grid.twelve, 0.5));
       final expandedPosition = tester.widget<Transform>(
         find.byKey(const ValueKey('composer-position-transition')),
       );
       expect(expandedPosition.transform.getTranslation().y, 0);
-      expect(
-        expandedDecoration.borderRadius,
-        BorderRadius.circular(Radii.dialog),
-      );
+      expect(expandedDecoration.borderRadius, BorderRadius.circular(22));
       expect(find.byType(TextField), findsOneWidget);
-      expect(find.byIcon(BuzzIcons.atSign), findsOneWidget);
-      expect(find.byIcon(BuzzIcons.hash), findsOneWidget);
-      expect(find.byIcon(BuzzIcons.smilePlus), findsOneWidget);
-      expect(find.byIcon(BuzzIcons.aLargeSmall), findsOneWidget);
+      expect(find.byTooltip('Emoji'), findsOneWidget);
+      // Android has no transcription backend yet.
+      expect(find.byTooltip('Dictate'), findsNothing);
     });
+
+    testWidgets('opens a queued edit in the composer with its text focused', (
+      tester,
+    ) async {
+      var removed = false;
+      await tester.pumpWidget(
+        _buildComposeBar(
+          queuedEditText: 'Original queued text',
+          removeEmptyEdit: () => removed = true,
+          uploadService: _testUploadService(nostr.Keys.generate().nsec),
+          onSend: (text, mentions, {mediaTags = const []}) async {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, 'Original queued text');
+      expect(field.focusNode!.hasFocus, isTrue);
+      final remove = find.text('Remove queued message');
+      expect(remove, findsNothing);
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      expect(remove, findsOneWidget);
+      final pill = tester.getRect(
+        find.ancestor(of: remove, matching: find.byType(TextButton)),
+      );
+      final composer = tester.getRect(
+        find.byKey(const ValueKey('composer-surface')),
+      );
+      expect(pill.center.dx, closeTo(composer.center.dx, 0.5));
+      expect(pill.bottom, lessThanOrEqualTo(composer.top + 0.5));
+      await tester.enterText(find.byType(TextField), 'Keep editing');
+      await tester.pumpAndSettle();
+      expect(remove, findsNothing);
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      await tester.tap(remove);
+      expect(removed, isTrue);
+    });
+
+    testWidgets(
+      'queued pill follows the right edge throughout composer expansion',
+      (tester) async {
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _testUploadService(nostr.Keys.generate().nsec),
+            onSend: (text, mentions, {mediaTags = const []}) async {},
+            aboveComposer: const QueuedFollowUpRow(
+              text: 'Later',
+              edit: null,
+              remove: null,
+              send: null,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        double checkEdge() {
+          final pill = find.descendant(
+            of: find.byType(QueuedFollowUpRow),
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is DecoratedBox &&
+                  w.decoration is BoxDecoration &&
+                  (w.decoration as BoxDecoration).borderRadius ==
+                      BorderRadius.circular(24),
+            ),
+          );
+          final surface = find.byKey(
+            const ValueKey('composer-concentric-surface'),
+          );
+          expect(
+            tester.getTopRight(pill).dx,
+            closeTo(tester.getTopRight(surface).dx, .01),
+          );
+          final decoration =
+              tester.widget<DecoratedBox>(pill).decoration as BoxDecoration;
+          expect(
+            decoration.color,
+            Theme.of(tester.element(pill)).scaffoldBackgroundColor,
+          );
+          expect(decoration.color!.a, 1);
+          final options = find.byKey(const ValueKey('queue-action-menu'));
+          final send = find.widgetWithIcon(IconButton, BuzzIcons.arrowUp);
+          Rect circle(Finder control) => tester.getRect(
+            find.descendant(
+              of: control,
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Container &&
+                    w.decoration is BoxDecoration &&
+                    (w.decoration as BoxDecoration).shape == BoxShape.circle,
+              ),
+            ),
+          );
+          expect(circle(send).left - circle(options).right, 8);
+          expect(tester.getSize(send), const Size(44, 48));
+          expect(tester.getSize(options), const Size(44, 48));
+          final nativeMenu = tester.widget<UiKitView>(
+            find.descendant(of: options, matching: find.byType(UiKitView)),
+          );
+          final params = nativeMenu.creationParams as Map;
+          expect(
+            (params['menu'] as List).map((e) => [e['label'], e['symbol']]),
+            [
+              ['Send now', 'arrow.up'],
+              ['Edit', 'tabler-pencil'],
+              ['Cancel', 'xmark'],
+            ],
+          );
+          return tester.getTopRight(surface).dx;
+        }
+
+        final collapsed = checkEdge();
+        await tester.tap(find.text('Message'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+        checkEdge();
+        await tester.pumpAndSettle();
+        expect(checkEdge(), greaterThan(collapsed));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
 
     testWidgets('notifies focus intent before attaching the focused field', (
       tester,
@@ -1048,10 +1139,10 @@ void main() {
       );
       expect(
         surface.padding,
-        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       );
       final preview = tester.widget<Text>(find.text(draft));
-      expect(preview.maxLines, isNull);
+      expect(preview.maxLines, greaterThan(1));
       expect(tester.getSize(find.text(draft)).height, greaterThan(40));
 
       restoreFocus!();
@@ -1061,6 +1152,83 @@ void main() {
       expect(find.byType(TextField), findsOneWidget);
       expect(focusNode.hasFocus, isTrue);
     });
+
+    testWidgets(
+      'previews a saved draft without a nested scroll view',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+        final signer = nostr.Keys.generate();
+        Widget composeBar() => _buildComposeBar(
+          uploadService: _testUploadService(signer.nsec),
+          currentPubkey: signer.public,
+          relayConfig: () => _SwitchableRelayConfigNotifier(
+            RelayConfig(baseUrl: 'https://relay.example', nsec: signer.nsec),
+          ),
+          onSend: (content, mentionPubkeys, {mediaTags = const []}) async {},
+        );
+        await tester.pumpWidget(composeBar());
+        // With no draft the button says the hint once, not once for its
+        // label and again for the text it shows.
+        expect(
+          tester.getSemantics(_collapsedInput),
+          isSemantics(label: 'Message', isButton: true),
+        );
+        await _expandComposer(tester);
+        final draft = List.generate(60, (i) => 'Draft line $i').join('\n');
+        await tester.enterText(find.byType(TextField), draft);
+        await tester.pumpAndSettle();
+
+        // Reopen the conversation so the composer starts from the saved draft.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(composeBar());
+        await tester.pumpAndSettle();
+
+        expect(find.byType(TextField), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(ComposeBar),
+            matching: find.byType(Scrollable),
+          ),
+          findsNothing,
+        );
+        final preview = find.text(draft);
+        expect(tester.widget<Text>(preview).overflow, TextOverflow.fade);
+        RenderParagraph paragraph(Finder text) => tester.renderObject(
+          find.descendant(of: text, matching: find.byType(RichText)),
+        );
+        // The draft is cut at a line break, where no ellipsis would show.
+        expect(paragraph(preview).debugHasOverflowShader, isTrue);
+        final screenHeight =
+            tester.view.physicalSize.height / tester.view.devicePixelRatio;
+        expect(
+          tester.getSize(preview).height,
+          lessThanOrEqualTo(screenHeight / 2),
+        );
+        expect(tester.getSize(preview).height, greaterThan(screenHeight / 3));
+        expect(
+          tester.getSemantics(preview),
+          isSemantics(label: 'Message\n$draft', isButton: true),
+        );
+
+        await tester.tap(preview);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Short draft');
+        await tester.pumpAndSettle();
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        expect(find.byType(TextField), findsNothing);
+        expect(
+          paragraph(find.text('Short draft')).debugHasOverflowShader,
+          isFalse,
+        );
+        semantics.dispose();
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+    );
 
     testWidgets('keeps hook order when the parent focus node changes', (
       tester,
@@ -1216,6 +1384,113 @@ void main() {
       }
     });
 
+    testWidgets('a restored draft opens the composer at its draft width', (
+      tester,
+    ) async {
+      Widget composer({String? threadHeadId}) => _buildComposeBar(
+        threadHeadId: threadHeadId,
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        onSend:
+            (
+              content,
+              mentionPubkeys, {
+              mediaTags = const <List<String>>[],
+            }) async {},
+      );
+      await tester.pumpWidget(composer(threadHeadId: 'thread-1'));
+      ProviderScope.containerOf(
+            tester.element(
+              find.byKey(const ValueKey('composer-width-transition')),
+            ),
+          )
+          .read(composeDraftsProvider.notifier)
+          .save(key: 'channel-1', channelId: 'channel-1', text: 'Saved');
+
+      // Opening the channel hydrates its draft while the composer builds.
+      await tester.pumpWidget(composer());
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<Padding>(
+              find.byKey(const ValueKey('composer-recording-outer-gutter')),
+            )
+            .padding,
+        EdgeInsets.zero,
+      );
+    });
+
+    testWidgets('collapses the Android composer as the IME starts hiding', (
+      tester,
+    ) async {
+      final previousPlatform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.reset);
+      try {
+        await tester.pumpWidget(
+          _buildComposeBar(
+            uploadService: _testUploadService(nostr.Keys.generate().nsec),
+            onSend:
+                (
+                  content,
+                  mentionPubkeys, {
+                  mediaTags = const <List<String>>[],
+                }) async {},
+          ),
+        );
+        final widthFinder = find.byKey(
+          const ValueKey('composer-width-transition'),
+        );
+        final compactWidth = tester.getSize(widthFinder).width;
+        await tester.tap(find.text('Message'));
+        await tester.pumpAndSettle();
+        final expandedWidth = tester.getSize(widthFinder).width;
+        expect(expandedWidth, greaterThan(compactWidth));
+
+        // Gboard's emoji panel and back moves the inset by a quarter; the
+        // keyboard stays up, so the composer does not dip.
+        for (final inset in [400.0, 300.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(
+            tester.getSize(widthFinder).width,
+            closeTo(expandedWidth, 0.1),
+          );
+        }
+
+        // Partway down, the composer is already collapsing.
+        tester.view.viewInsets = const FakeViewPadding(bottom: 200);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 100);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        final collapsingWidth = tester.getSize(widthFinder).width;
+        expect(collapsingWidth, lessThan(expandedWidth));
+
+        // A keyboard that turns back up re-expands at once.
+        tester.view.viewInsets = const FakeViewPadding(bottom: 140);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        final reopeningWidth = tester.getSize(widthFinder).width;
+        expect(reopeningWidth, greaterThan(collapsingWidth));
+
+        // A callback for another metric repeats the inset; it is still up.
+        tester.view.padding = const FakeViewPadding(top: 24);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(tester.getSize(widthFinder).width, greaterThan(reopeningWidth));
+
+        // So does one that settles above zero: that was a resize.
+        await tester.pumpAndSettle();
+        expect(tester.getSize(widthFinder).width, closeTo(expandedWidth, 0.1));
+      } finally {
+        debugDefaultTargetPlatformOverride = previousPlatform;
+      }
+    });
+
     testWidgets('expands Android composer when the IME is already visible', (
       tester,
     ) async {
@@ -1347,10 +1622,9 @@ void main() {
                   )
                   .decoration
               as BoxDecoration;
-      expect(
-        compactDecoration.borderRadius,
-        BorderRadius.circular(Radii.dialog + Grid.quarter),
-      );
+      // Android shares the iOS composer: fixed text corners, a capsule at
+      // its resting height.
+      expect(compactDecoration.borderRadius, BorderRadius.circular(22));
 
       await tester.tap(find.text('Message'));
       await tester.pumpAndSettle();
@@ -1414,6 +1688,10 @@ void main() {
         await tester.pumpWidget(
           _buildComposeBar(
             uploadService: _testUploadService(nostr.Keys.generate().nsec),
+            overrides: [relaySessionProvider.overrideWith(_ConnectedRelay.new)],
+            onQueueText: (_, _, _, _, _, {possiblySent}) async {
+              fail('A connected send should use the optimistic timeline.');
+            },
             onSend:
                 (
                   content,
@@ -1457,10 +1735,200 @@ void main() {
           '',
         );
 
-        delivery.complete();
+        delivery.completeError(
+          const RelayEventRejectedException('blocked: channel is archived'),
+        );
         await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(find.byType(TextField)).controller!.text,
+          draft,
+        );
+        expect(find.textContaining('Not sent'), findsOneWidget);
       },
     );
+
+    testWidgets('queued text clears only after a durable commit', (
+      tester,
+    ) async {
+      var write = Completer<void>();
+      var relay = _ConnectedRelay(status: SessionStatus.disconnected);
+      final ids = <String>[];
+      final viewer = 'f' * 64;
+      final agent = 'a' * 64;
+      var scope = <TimelineMessage>[];
+      ComposeDraft? savedDraft() =>
+          ProviderScope.containerOf(tester.element(find.byType(ComposeBar)))
+              .read(composeDraftsProvider.notifier)
+              .draftFor(composeDraftKey('channel-1'));
+      Widget composeBar() => _buildComposeBar(
+        overrides: [relaySessionProvider.overrideWith(() => relay)],
+        currentPubkey: viewer,
+        channels: [_makeCurrentChannel()],
+        members: [
+          ChannelMember(
+            pubkey: agent,
+            displayName: 'Scout',
+            role: 'bot',
+            joinedAt: DateTime(2025),
+          ),
+        ],
+        prefillScopeMessages: scope,
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        onSend: (_, _, {mediaTags = const []}) async {
+          fail('Plain text should use the queue.');
+        },
+        onQueueText: (id, text, content, recipients, tags, {possiblySent}) {
+          expect(text, scope.isEmpty ? 'keep this draft' : '@Scout ');
+          expect(content, text.trim());
+          expect(recipients, scope.isEmpty ? isEmpty : [agent]);
+          expect(savedDraft()?.outboxId, id);
+          expect(
+            savedDraft()?.mentions.map((mention) => mention.pubkey),
+            scope.isEmpty ? isEmpty : [agent],
+          );
+          expect(tags, isEmpty);
+          ids.add(id);
+          return write.future;
+        },
+      );
+      await tester.pumpWidget(composeBar());
+      await _expandComposer(tester);
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'keep this draft');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await tester.pump();
+      await tester.pump();
+      expect(ids, hasLength(1));
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'keep this draft',
+      );
+
+      write.completeError(StateError('local storage unavailable'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'keep this draft',
+      );
+
+      final messenger = tester.state<ScaffoldMessengerState>(
+        find.byType(ScaffoldMessenger),
+      );
+      messenger.removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      write = Completer<void>();
+      relay.setStatus(SessionStatus.connected);
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await tester.pump();
+      await tester.pump();
+      expect(ids, [ids.first, ids.first]);
+      write.complete();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+
+      // A prefill appears without saving a draft when opening a conversation.
+      scope = [
+        TimelineMessage(
+          id: 'latest',
+          pubkey: viewer,
+          createdAt: 20,
+          content: '@Scout',
+          tags: [
+            const ['h', 'channel-1'],
+            ['p', agent],
+          ],
+        ),
+      ];
+      await tester.pumpWidget(const SizedBox.shrink());
+      relay = _ConnectedRelay(status: SessionStatus.disconnected);
+      await tester.pumpWidget(composeBar());
+      await tester.pumpAndSettle();
+      expect(savedDraft(), isNull);
+      await _expandComposer(tester);
+      expect(tester.widget<TextField>(field).controller!.text, '@Scout ');
+      expect(savedDraft(), isNull);
+
+      write = Completer<void>();
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await tester.pump();
+      await tester.pump();
+      expect(ids, hasLength(3));
+      expect(ids.last, isNot(ids.first));
+      expect(tester.widget<TextField>(field).controller!.text, '@Scout ');
+      write.complete();
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      expect(ids, hasLength(3));
+      expect(savedDraft(), isNull);
+    });
+
+    testWidgets('an offline mention without a roster queues it addressed', (
+      tester,
+    ) async {
+      final agent = 'e' * 64;
+      final queued = <(List<String>, List<List<String>>)>[];
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: _testUploadService(nostr.Keys.generate().nsec),
+          overrides: [
+            relaySessionProvider.overrideWith(
+              () => _ConnectedRelay(status: SessionStatus.disconnected),
+            ),
+          ],
+          relayAgents: [_testAgent(agent)],
+          // A cold offline start has read no roster yet.
+          channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
+          onSend: (_, _, {mediaTags = const []}) async {
+            fail('Offline text should use the queue.');
+          },
+          onQueueText: (_, _, _, recipients, tags, {possiblySent}) async {
+            queued.add((recipients, tags));
+          },
+        ),
+      );
+
+      await _selectAndSendAgentMention(tester);
+
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(queued.single.$1, [agent]);
+      expect(queued.single.$2, isEmpty);
+    });
+
+    testWidgets('an offline image with a mention still asks about it', (
+      tester,
+    ) async {
+      final agent = 'e' * 64;
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: MediaUploadService(
+            baseUrl: 'https://relay.example',
+            nsec: nostr.Keys.generate().nsec,
+            pickGalleryImage: () async =>
+                XFile.fromData(_pngBytes, name: 'offline.png'),
+            pickGalleryVideo: () async => null,
+          ),
+          overrides: [
+            relaySessionProvider.overrideWith(
+              () => _ConnectedRelay(status: SessionStatus.disconnected),
+            ),
+          ],
+          relayAgents: [_testAgent(agent)],
+          channels: [_makeCurrentChannel(), _makeSharedMemberChannel()],
+          onSend: (_, _, {mediaTags = const []}) async {},
+          onQueueText: (_, _, _, _, _, {possiblySent}) async {
+            fail('An image is not queued.');
+          },
+        ),
+      );
+
+      await _openSystemPhotoPicker(tester);
+      await tester.pumpAndSettle();
+      await _selectAndSendAgentMention(tester);
+
+      // Only queued text skips the check; an image sends now.
+      expect(find.byType(AlertDialog), findsOneWidget);
+    });
 
     testWidgets('a failed send restores an untouched cleared draft', (
       tester,
@@ -1706,6 +2174,9 @@ void main() {
     testWidgets('smoothly resizes the text field when a new line is added', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         _buildComposeBar(
           uploadService: _testUploadService(nostr.Keys.generate().nsec),
@@ -1722,11 +2193,12 @@ void main() {
       await tester.enterText(find.byType(TextField), 'First line');
       await tester.pumpAndSettle();
 
-      final heightMotion = find.byKey(
-        const ValueKey('composer-text-height-motion'),
+      final heightMotion = find.descendant(
+        of: find.byKey(const ValueKey('composer-controls')),
+        matching: find.byType(AnimatedSize),
       );
       final animation = tester.widget<AnimatedSize>(heightMotion);
-      expect(animation.duration, const Duration(milliseconds: 140));
+      expect(animation.duration, const Duration(milliseconds: 240));
       expect(animation.curve, Curves.easeOutCubic);
       final oneLineHeight = tester.getSize(heightMotion).height;
 
@@ -1735,18 +2207,37 @@ void main() {
         'First line\nSecond line\nThird line',
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 70));
+      await tester.pump(const Duration(milliseconds: 120));
       final midResizeHeight = tester.getSize(heightMotion).height;
       await tester.pumpAndSettle();
       final threeLineHeight = tester.getSize(heightMotion).height;
 
       expect(midResizeHeight, greaterThan(oneLineHeight));
       expect(midResizeHeight, lessThan(threeLineHeight));
+
+      Future<double> heightAtLines(int lines) async {
+        await tester.enterText(
+          find.byType(TextField),
+          List.filled(lines, 'Line').join('\n'),
+        );
+        await tester.pumpAndSettle();
+        return tester.getSize(heightMotion).height;
+      }
+
+      final tenLines = await heightAtLines(10);
+      expect(tenLines, greaterThan(threeLineHeight));
+      expect(await heightAtLines(12), tenLines);
+      await tester.enterText(find.byType(TextField), 'Short');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(heightMotion).height, oneLineHeight);
     });
 
     testWidgets('skips composer height motion when animations are disabled', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         _buildComposeBar(
           uploadService: _testUploadService(nostr.Keys.generate().nsec),
@@ -1761,11 +2252,8 @@ void main() {
       );
 
       await _expandComposer(tester);
+      expect(find.byKey(const ValueKey('composer-controls')), findsOneWidget);
       expect(find.byType(AnimatedSize), findsNothing);
-      expect(
-        find.byKey(const ValueKey('composer-text-height-motion')),
-        findsOneWidget,
-      );
     });
 
     testWidgets('attachment control responds while the composer is expanding', (
@@ -1889,7 +2377,7 @@ void main() {
       navigator.pop();
       await tester.pumpAndSettle();
       if (find.byType(TextField).evaluate().isEmpty) {
-        await tester.tap(find.textContaining('@Scout').first);
+        await tester.tap(find.textContaining('Scout').first);
         await tester.pumpAndSettle();
       }
       expect(
@@ -2040,7 +2528,7 @@ void main() {
         offset: 6,
       );
 
-      await tester.tap(find.byIcon(BuzzIcons.smilePlus));
+      await tester.tap(find.byTooltip('Emoji'));
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(BuzzIcons.sparkles));
       await tester.pump();
@@ -2390,10 +2878,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(panel, findsOneWidget);
 
-        await tester.tap(find.byIcon(BuzzIcons.aLargeSmall));
-        await tester.pumpAndSettle();
-        await tester.tap(find.byIcon(BuzzIcons.bold));
-        await tester.pumpAndSettle();
+        tester.widget<TextField>(field).controller!.selection =
+            const TextSelection(baseOffset: 0, extentOffset: 3);
+        await tester.pump();
+        await _formatAndroidSelection(tester, 'Bold');
         expect(panel, findsNothing);
 
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
@@ -2704,21 +3192,10 @@ void main() {
       await _expandComposer(tester);
       hapticCalls.clear();
 
-      await tester.tap(find.byIcon(BuzzIcons.atSign));
-      tester.widget<TextField>(find.byType(TextField)).controller!.clear();
-      await tester.pump();
-      await tester.tap(find.byIcon(BuzzIcons.hash));
-      await tester.pump();
-      await tester.tap(find.byIcon(BuzzIcons.aLargeSmall));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(BuzzIcons.bold));
-      await tester.pump();
-      await tester.tap(find.byTooltip('Close formatting'));
-      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Add attachment'));
       await tester.pumpAndSettle();
 
-      expect(hapticCalls, hasLength(6));
+      expect(hapticCalls, hasLength(1));
       expect(
         hapticCalls.every(
           (call) => call.arguments == 'HapticFeedbackType.selectionClick',
@@ -2743,14 +3220,14 @@ void main() {
         ),
       );
       await _expandComposer(tester);
-      await tester.tap(find.byIcon(BuzzIcons.hash));
+      await tester.enterText(find.byType(TextField), '#');
       await tester.pumpAndSettle();
 
       final surface = find.byKey(const ValueKey('channel-suggestions-popover'));
       final material = tester.widget<Material>(surface);
       final shape = material.shape! as RoundedRectangleBorder;
       expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-      expect(shape.side.color, Colors.black.withValues(alpha: 0.04));
+      expect(shape.side.color, tester.element(surface).buzz.borderStandard);
       expect(material.elevation, appPopoverElevation);
       expect(
         material.shadowColor,
@@ -2809,7 +3286,7 @@ void main() {
       );
 
       await _expandComposer(tester);
-      await tester.tap(find.byIcon(BuzzIcons.atSign));
+      await tester.enterText(find.byType(TextField), '@');
       await tester.pump();
 
       expect(pendingMembers.isCompleted, isFalse);
@@ -2986,7 +3463,7 @@ void main() {
         await settleSearch(tester);
         expect(find.text('Saba Saba'), findsOneWidget);
         // The late row filled reserved space: nothing shown moved.
-        expect(tester.getTopLeft(find.text('Sam')).dy, samTop);
+        expect(tester.getTopLeft(find.text('Sam')).dy, closeTo(samTop, 0.1));
         expect(tester.getSize(popover()).height, height);
       });
 
@@ -3016,12 +3493,13 @@ void main() {
         await tester.enterText(find.byType(TextField), '@S');
         await tester.pump();
         expect(find.text('Saba Saba'), findsNothing);
+        await tester.pump(const Duration(milliseconds: 150));
         final samTop = tester.getTopLeft(find.text('Sam')).dy;
         final height = tester.getSize(popover()).height;
 
         await settleSearch(tester);
         expect(find.text('Saba Saba'), findsOneWidget);
-        expect(tester.getTopLeft(find.text('Sam')).dy, samTop);
+        expect(tester.getTopLeft(find.text('Sam')).dy, closeTo(samTop, 0.1));
         expect(tester.getSize(popover()).height, height);
       });
 
@@ -3187,6 +3665,54 @@ void main() {
           );
         }
       }
+
+      testWidgets('desktop formatting chords wrap the selection', (
+        tester,
+      ) async {
+        final controller = await pumpComposer(tester);
+        for (final (keys, expected) in [
+          ([LogicalKeyboardKey.keyB], '**hi**'),
+          ([LogicalKeyboardKey.keyI], '_hi_'),
+          ([LogicalKeyboardKey.shiftLeft, LogicalKeyboardKey.keyX], '~~hi~~'),
+          ([LogicalKeyboardKey.keyE], '`hi`'),
+          ([LogicalKeyboardKey.shiftLeft, LogicalKeyboardKey.keyC], '`hi`'),
+          (
+            [LogicalKeyboardKey.altLeft, LogicalKeyboardKey.keyC],
+            '```\nhi\n```',
+          ),
+        ]) {
+          await tester.enterText(find.byType(TextField), 'hi');
+          controller.selection = const TextSelection(
+            baseOffset: 0,
+            extentOffset: 2,
+          );
+          await tester.pump();
+          // The test platform is Android, so Mod is Control.
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          for (final key in keys.take(keys.length - 1)) {
+            await tester.sendKeyDownEvent(key);
+          }
+          await tester.sendKeyEvent(keys.last);
+          for (final key in keys.take(keys.length - 1).toList().reversed) {
+            await tester.sendKeyUpEvent(key);
+          }
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+          await tester.pump();
+          expect(controller.text, expected, reason: '$keys');
+        }
+        // Command is not Mod off Apple platforms; it leaves the draft alone.
+        await tester.enterText(find.byType(TextField), 'hi');
+        controller.selection = const TextSelection(
+          baseOffset: 0,
+          extentOffset: 2,
+        );
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.pump();
+        expect(controller.text, 'hi');
+        expect(sent, isEmpty);
+      });
 
       testWidgets('Tab and Enter accept the top mention suggestion', (
         tester,
@@ -3504,7 +4030,7 @@ void main() {
           final controller = await pumpComposer(tester);
           await tester.enterText(find.byType(TextField), 'hello');
           await tester.pumpAndSettle();
-          await tester.tap(find.byIcon(BuzzIcons.smilePlus));
+          await tester.tap(find.byTooltip('Emoji'));
           await tester.pumpAndSettle();
           expect(presented, isTrue);
           for (final key in [
@@ -3771,11 +4297,7 @@ void main() {
         find.byKey(const ValueKey('mention-suggestions-popover')),
         findsNothing,
       );
-      expect(find.byType(AnimatedSize), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('composer-text-height-motion')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('composer-controls')), findsOneWidget);
       final controller = tester
           .widget<TextField>(find.byType(TextField))
           .controller!;
@@ -4664,12 +5186,25 @@ void main() {
         tester
             .getSize(find.byKey(const ValueKey('attachment-surface-popover')))
             .width,
-        closeTo(compactComposerWidth / 0.85, 0.5),
+        closeTo(compactComposerWidth + 4 * Grid.twelve, 0.5),
       );
 
       await tester.tap(find.byKey(const ValueKey('recent-photo-two')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('recent-photo-one')));
+      await tester.pumpAndSettle();
+
+      final navigator = Navigator.of(tester.element(find.byType(ComposeBar)));
+      unawaited(
+        navigator.push<void>(
+          MaterialPageRoute(
+            builder: (_) => const Scaffold(body: Text('Another conversation')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Add 2 photos'), findsNothing);
+      navigator.pop();
       await tester.pumpAndSettle();
 
       expect(find.text('Add 2 photos'), findsOneWidget);
@@ -4688,6 +5223,15 @@ void main() {
         findsOneWidget,
       );
 
+      await tester.binding.setSurfaceSize(const Size(700, 215));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpAndSettle();
+      final addPhotos = find.text('Add 2 photos');
+      await tester.ensureVisible(addPhotos);
+      await tester.pumpAndSettle();
+      expect(addPhotos.hitTestable(), findsOneWidget);
+      await tester.binding.setSurfaceSize(null);
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('recent-photo-two')));
       await tester.pumpAndSettle();
 
@@ -4704,10 +5248,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('photo-gallery-picker')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('attachment-trigger-menu')).hitTestable(),
-        findsOneWidget,
-      );
+      expect(find.byTooltip('Close attachments').hitTestable(), findsOneWidget);
       expect(find.text('Camera'), findsOneWidget);
       expect(find.text('Photos'), findsOneWidget);
     });
@@ -4739,15 +5280,9 @@ void main() {
       final menuRect = tester.getRect(menu);
 
       final material = tester.widget<Material>(surface);
-      final shape = material.shape! as RoundedRectangleBorder;
-      expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-      expect(shape.side.color, Colors.black.withValues(alpha: 0.04));
-      expect(material.elevation, appPopoverElevation);
-      expect(
-        material.shadowColor,
-        appPopoverShadowColor(tester.element(surface)),
-      );
-      expect(menuRect.size, const Size(216, 264));
+      expect(material.borderRadius, BorderRadius.circular(24));
+      expect(material.elevation, 4);
+      expect(menuRect.size, const Size(280, 264));
       for (final row in rows) {
         expect(tester.getSize(row).height, 52);
         expect(tester.getRect(row).left - menuRect.left, Grid.xs);
@@ -4814,13 +5349,14 @@ void main() {
           ),
         );
 
+        await _expandComposer(tester);
+        tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+        addTearDown(tester.view.reset);
+        await tester.pumpAndSettle();
         await _openAttachmentMenu(tester);
         expect(find.byKey(const ValueKey('attachment-menu')), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('attachment-dismiss-barrier')),
-          findsOneWidget,
-        );
-
+        tester.view.viewInsets = FakeViewPadding.zero;
+        await tester.pumpAndSettle();
         await tester.tapAt(const Offset(24, 24));
         await tester.pumpAndSettle();
 
@@ -4829,10 +5365,8 @@ void main() {
           find.byKey(const ValueKey('attachment-dismiss-barrier')),
           findsNothing,
         );
-        expect(
-          find.byKey(const ValueKey('attachment-trigger-closed')).hitTestable(),
-          findsOneWidget,
-        );
+        expect(find.byType(TextField), findsNothing);
+        expect(find.byTooltip('Add attachment').hitTestable(), findsOneWidget);
       } finally {
         debugDefaultTargetPlatformOverride = previousPlatform;
       }
@@ -4861,13 +5395,8 @@ void main() {
           for (final label in ['camera', 'photos', 'voice note', 'files'])
             find.byKey(ValueKey('attachment-menu-item-$label')),
         ];
-        final scrollView = tester.widget<ListView>(
-          find.byKey(const ValueKey('attachment-menu-scroll')),
-        );
-
-        expect(tester.getSize(menu), const Size(216, 372));
+        expect(tester.getSize(menu), const Size(280, 372));
         expect(tester.getSize(rows.first).height, greaterThan(52));
-        expect(scrollView.physics, isA<AlwaysScrollableScrollPhysics>());
         await tester.drag(
           find.byKey(const ValueKey('attachment-menu-scroll')),
           const Offset(0, -300),
@@ -4923,7 +5452,7 @@ void main() {
           tester
               .getSize(find.byKey(const ValueKey('attachment-surface-popover')))
               .width,
-          closeTo(compactComposerWidth / 0.85, 0.5),
+          closeTo(compactComposerWidth + 4 * Grid.twelve, 0.5),
         );
       } finally {
         debugDefaultTargetPlatformOverride = previousPlatform;
@@ -5953,31 +6482,6 @@ void main() {
       );
     });
 
-    testWidgets('uses the primary color for formatting actions', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        _buildComposeBar(
-          uploadService: _testUploadService(nostr.Keys.generate().nsec),
-          onSend:
-              (
-                content,
-                mentionPubkeys, {
-                mediaTags = const <List<String>>[],
-              }) async {},
-        ),
-      );
-
-      await _expandComposer(tester);
-      await tester.tap(find.byIcon(BuzzIcons.aLargeSmall));
-      await tester.pumpAndSettle();
-
-      final boldFinder = find.byIcon(BuzzIcons.bold);
-      final boldIcon = tester.widget<Icon>(boldFinder);
-      final colors = tester.element(boldFinder).colors;
-      expect(boldIcon.color, colors.primary);
-    });
-
     testWidgets('pasted image follows the attachment preview and send path', (
       tester,
     ) async {
@@ -6501,6 +7005,58 @@ void main() {
       expect(find.textContaining('upload failed'), findsOneWidget);
       expect(find.text('Keep this draft'), findsOneWidget);
       expect(find.byTooltip('Remove attachment'), findsOneWidget);
+    });
+
+    testWidgets('toasts an upload error the keyboard leaves no room for', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(844, 390);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final uploadService = MediaUploadService(
+        baseUrl: 'https://relay.example',
+        nsec: nostr.Keys.generate().nsec,
+        httpClient: http_testing.MockClient(
+          (request) async => http.Response('bad upload', 401),
+        ),
+        pickGalleryVideo: () async => null,
+        pickGalleryImage: () async =>
+            XFile.fromData(_pngBytes, name: 'tiny.png'),
+      );
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: uploadService,
+          onSend:
+              (
+                content,
+                mentionPubkeys, {
+                mediaTags = const <List<String>>[],
+              }) async {},
+        ),
+      );
+      await _openSystemPhotoPicker(tester);
+      await tester.pumpAndSettle();
+      await _expandComposer(tester);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 285);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Keep this draft');
+      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+      await _pumpUntilUpload(
+        tester,
+        () => find.textContaining('upload failed').evaluate().isNotEmpty,
+      );
+      await tester.pump();
+
+      // Shown once, as a toast outside the squeezed composer.
+      expect(find.textContaining('upload failed'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('composer-width-transition')),
+          matching: find.textContaining('upload failed'),
+        ),
+        findsNothing,
+      );
+      await tester.pumpAndSettle(const Duration(seconds: 10));
     });
 
     testWidgets('shows a failed upload connection error with its name', (
@@ -7122,6 +7678,9 @@ void main() {
         tester,
       ) async {
         final signer = nostr.Keys.generate();
+        // The sent message renders in the same app, so its providers stay live.
+        final sentView = ValueNotifier<Widget?>(null);
+        addTearDown(sentView.dispose);
         String? sentContent;
         List<String>? sentRecipients;
         List<List<String>>? sentTags;
@@ -7138,6 +7697,10 @@ void main() {
               ),
             ],
             searchPeople: (query) async => [maryJane],
+            wrapPage: (page) => ValueListenableBuilder<Widget?>(
+              valueListenable: sentView,
+              builder: (context, sent, _) => sent ?? page,
+            ),
             onSend:
                 (
                   content,
@@ -7167,19 +7730,12 @@ void main() {
             avatarUrl: 'https://example.org/mary.png',
           ),
         ]);
-        await tester.pumpWidget(
-          UncontrolledProviderScope(
-            container: container,
-            child: MaterialApp(
-              home: Scaffold(
-                body: AppMarkdownTheme(
-                  child: MessageContent(
-                    content: sentContent!,
-                    tags: sentTags!,
-                    bubble: true,
-                  ),
-                ),
-              ),
+        sentView.value = Scaffold(
+          body: AppMarkdownTheme(
+            child: MessageContent(
+              content: sentContent!,
+              tags: sentTags!,
+              bubble: true,
             ),
           ),
         );
@@ -7678,15 +8234,24 @@ void main() {
     ) async {
       final recorder = _FakeVoiceNoteRecorder();
       final uploadService = _FakeVoiceNoteUploadService();
+      var playerCount = 0;
       String? sentContent;
       List<List<String>> sentMediaTags = const [];
+      // The recorder's gutters follow the device's own bottom inset.
+      tester.view.viewPadding = FakeViewPadding(
+        bottom: 34 * tester.view.devicePixelRatio,
+      );
+      addTearDown(tester.view.resetViewPadding);
 
       await tester.pumpWidget(
         _buildComposeBar(
           uploadService: uploadService,
           viewPadding: const EdgeInsets.only(bottom: 34),
           voiceNoteRecorderFactory: () => recorder,
-          voiceNotePlayerFactory: _FakeVoiceNotePlayer.new,
+          voiceNotePlayerFactory: () {
+            playerCount++;
+            return _FakeVoiceNotePlayer();
+          },
           onSend:
               (
                 content,
@@ -7749,10 +8314,7 @@ void main() {
       final recordingPosition = tester.widget<Transform>(
         find.byKey(const ValueKey('composer-position-transition')),
       );
-      expect(
-        recordingPosition.transform.getTranslation().y,
-        Grid.twelve + Grid.quarter,
-      );
+      expect(recordingPosition.transform.getTranslation().y, Grid.xxs);
       final composerDecoration =
           tester
                   .widget<Container>(
@@ -7771,7 +8333,10 @@ void main() {
         composerDecoration.borderRadius,
         BorderRadius.circular(Radii.full),
       );
-      expect(recordingComposer.padding, const EdgeInsets.all(Grid.twelve));
+      expect(
+        recordingComposer.padding,
+        const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      );
 
       final initialWaveform = tester.widget<VoiceNoteWaveform>(
         find.byType(VoiceNoteWaveform),
@@ -7798,6 +8363,7 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('voice-note-recorder-stop')));
       await tester.pumpAndSettle();
+      expect(playerCount, 1);
 
       expect(
         find.byKey(const ValueKey('composer-voice-note-remove')),
@@ -7838,7 +8404,12 @@ void main() {
       final previewComposer = tester.widget<Container>(
         find.byKey(const ValueKey('composer-surface')),
       );
-      expect(previewComposer.padding, const EdgeInsets.all(Grid.twelve));
+      // The default test view is landscape, where the preview drops its
+      // extra vertical inset.
+      expect(
+        previewComposer.padding,
+        const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      );
       final previewComposerDecoration =
           previewComposer.decoration! as BoxDecoration;
       final previewOuterRadius =
@@ -8782,7 +9353,7 @@ Future<void> _tapComposerControl(
   if (native.evaluate().isNotEmpty) {
     tester.widget<IosGlassNavigationButton>(native.at(index)).onPressed?.call();
   } else {
-    await tester.tap(find.byTooltip(semanticLabel));
+    await tester.tap(find.byTooltip(semanticLabel).at(index));
   }
 }
 
@@ -8825,4 +9396,30 @@ class _CountingCustomEmojiList extends ListBase<CustomEmoji> {
     iterations += 1;
     return super.iterator;
   }
+}
+
+class _ConnectedRelay extends RelaySessionNotifier {
+  _ConnectedRelay({this.status = SessionStatus.connected});
+
+  final SessionStatus status;
+
+  @override
+  SessionState build() => SessionState(status: status);
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => const [];
+
+  void setStatus(SessionStatus status) => state = SessionState(status: status);
+}
+
+Future<void> _formatAndroidSelection(WidgetTester tester, String style) async {
+  tester.state<EditableTextState>(find.byType(EditableText)).showToolbar();
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Format'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(style));
+  await tester.pumpAndSettle();
 }

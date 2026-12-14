@@ -17,10 +17,7 @@ extension _UnreadDeletions on ChannelsNotifier {
     final deleted = channelId == null
         ? _unscopedUnreadDeletedIds
         : _unreadDeletedIdsByChannel.putIfAbsent(channelId, () => {});
-    final targets = {
-      for (final tag in event.tags)
-        if (tag.length >= 2 && tag[0] == 'e') tag[1],
-    };
+    final targets = _deletionTargets(event);
     if (channelId != null) _removeSavedMessageTargets(channelId, targets);
     deleted.addAll(targets);
     while (deleted.length > _unreadCatchUpLimit) {
@@ -63,10 +60,12 @@ extension _UnreadDeletions on ChannelsNotifier {
 
   void _applySavedMessageEdit(NostrEvent event, String channelId) {
     if (event.kind != EventKind.streamMessageEdit) return;
-    _removeSavedMessageTargets(channelId, {
+    final targets = {
       for (final tag in event.tags)
         if (tag.length >= 2 && tag[0] == 'e') tag[1],
-    }, edited: true);
+    };
+    pruneHomeFeedTargets(_lifecycleRef, targets);
+    _removeSavedMessageTargets(channelId, targets, edited: true);
   }
 
   void _removeSavedMessageTargets(

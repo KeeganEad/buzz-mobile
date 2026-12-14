@@ -1,9 +1,14 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import 'ios_glass_navigation_button.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 
+import 'anchored_popover_menu.dart';
+import 'ios_glass_navigation_button.dart';
+import 'ios_message_create_button.dart';
+
+import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
 
 /// A single entry in a [FilterChipBar].
@@ -23,12 +28,39 @@ class FilterChipItem<T> {
   /// Keeps unread activity visible when its inventory is filtered out.
   final bool hasUnread;
 
+  /// Choices this chip opens, marked with a chevron. A pick reports through
+  /// its own callback instead of the bar's `onSelected`.
+  final List<({String label, VoidCallback onPressed})>? menu;
+
+  /// The menu choice currently in effect, shown checked.
+  final int? menuCheckedIndex;
+
+  /// Shows this chip's selected fill on its own terms, for rows of
+  /// independent filters; otherwise it's selected when it matches the bar's
+  /// `selected`.
+  final bool? selected;
+
+  /// Handles a tap instead of the bar's `onSelected`, as a toggle does.
+  final VoidCallback? onPressed;
+
+  /// Accessible name when it should say more than the label.
+  final String? semanticLabel;
+
+  /// Identifies the chip's control, for tests and focus.
+  final Key? key;
+
   const FilterChipItem({
     required this.id,
     required this.label,
     this.icon,
     this.count,
     this.hasUnread = false,
+    this.menu,
+    this.menuCheckedIndex,
+    this.selected,
+    this.onPressed,
+    this.semanticLabel,
+    this.key,
   });
 }
 
@@ -39,7 +71,9 @@ class FilterChipItem<T> {
 /// looks identical — do not hand-roll chip rows elsewhere.
 class FilterChipBar<T> extends StatelessWidget {
   final List<FilterChipItem<T>> items;
-  final T selected;
+
+  /// The chip shown selected; null when each item sets its own `selected`.
+  final T? selected;
   final ValueChanged<T> onSelected;
 
   /// When enabled, every chip shares the width rather than scrolling.
@@ -90,17 +124,7 @@ class FilterChipBar<T> extends StatelessWidget {
     if (useNativeGlass && defaultTargetPlatform == TargetPlatform.iOS) {
       final widths = [
         for (final item in items)
-          (TextPainter(
-                text: TextSpan(
-                  text: item.label,
-                  style: filterChipTextStyle.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                textScaler: MediaQuery.textScalerOf(context),
-                textDirection: Directionality.of(context),
-              )..layout()).width +
-              32,
+          nativeGlassChipWidth(context, item.label, menu: item.menu != null),
       ];
       final height = math.max(
         MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16,
@@ -126,27 +150,69 @@ class FilterChipBar<T> extends StatelessWidget {
               children: [
                 for (var index = 0; index < items.length; index++) ...[
                   if (index > 0) const SizedBox(width: Grid.xxs),
-                  Badge(
-                    isLabelVisible: items[index].hasUnread,
-                    alignment: Alignment.topRight,
-                    offset: const Offset(-6, 6),
-                    child: IosGlassNavigationButton(
-                      icon: IosGlassNavigationIcon.more,
+                  if (items[index].menu case final menu?)
+                    _RevealWhenSelected(
+                      selected: _isSelected(items[index]),
                       label: items[index].label,
-                      semanticLabel: items[index].hasUnread
-                          ? '${items[index].label}, unread'
-                          : items[index].label,
-                      onPressed: () => onSelected(items[index].id),
-                      isSelected: selected == items[index].id,
-                      width: widths[index] + extra,
-                      height: height,
-                      controlSize: math
-                          .max(height - 8, minControlHeight)
-                          .toDouble(),
-                      fillWidth: true,
-                      foregroundColor: context.colors.primary,
+                      margin: horizontalPadding,
+                      child: SizedBox(
+                        height: height,
+                        child: Center(
+                          child: IosMessageCreateButton(
+                            key: items[index].key,
+                            label: items[index].label,
+                            icon: 'chevronDown',
+                            iconSize: Grid.menuChevronSize,
+                            showIconWithLabel: true,
+                            eagerGestures: false,
+                            accessibilityLabel:
+                                items[index].semanticLabel ??
+                                items[index].label,
+                            width: widths[index] + extra,
+                            height: math
+                                .max(height - 8, minControlHeight)
+                                .toDouble(),
+                            plain: false,
+                            fillWidth: true,
+                            deferMenuActions: false,
+                            selected: _isSelected(items[index]),
+                            foregroundColor: context.colors.primary,
+                            selectedIndex: items[index].menuCheckedIndex,
+                            actions: [
+                              for (final choice in menu)
+                                (
+                                  label: choice.label,
+                                  symbol: '',
+                                  onPressed: choice.onPressed,
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    Badge(
+                      isLabelVisible: items[index].hasUnread,
+                      alignment: Alignment.topRight,
+                      offset: const Offset(-6, 6),
+                      child: IosGlassNavigationButton(
+                        key: items[index].key,
+                        icon: IosGlassNavigationIcon.more,
+                        label: items[index].label,
+                        semanticLabel: items[index].hasUnread
+                            ? '${items[index].semanticLabel ?? items[index].label}, unread'
+                            : items[index].semanticLabel ?? items[index].label,
+                        onPressed: () => _press(items[index]),
+                        isSelected: _isSelected(items[index]),
+                        width: widths[index] + extra,
+                        height: height,
+                        controlSize: math
+                            .max(height - 8, minControlHeight)
+                            .toDouble(),
+                        fillWidth: true,
+                        foregroundColor: context.colors.primary,
+                      ),
                     ),
-                  ),
                 ],
               ],
             ),
@@ -160,36 +226,43 @@ class FilterChipBar<T> extends StatelessWidget {
         if (expandItems)
           Expanded(child: _chip(context, items[index], fillWidth: true))
         else
-          _chip(context, items[index]),
+          _RevealWhenSelected(
+            selected: _isSelected(items[index]),
+            label: items[index].label,
+            margin: horizontalPadding,
+            child: _chip(context, items[index]),
+          ),
       ],
     ];
 
     if (expandItems) {
+      // Each chip carries the row's vertical padding inside its touch
+      // target, so taps above and below a chip still reach it.
       return Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: horizontalPadding,
-          vertical: barVerticalPadding,
-        ),
+        padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
         child: Row(children: chips),
       );
     }
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      padding: EdgeInsets.symmetric(
-        horizontal: horizontalPadding,
-        vertical: barVerticalPadding,
-      ),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
       child: Row(children: chips),
     );
   }
+
+  bool _isSelected(FilterChipItem<T> item) =>
+      item.selected ?? selected == item.id;
+
+  void _press(FilterChipItem<T> item) =>
+      item.onPressed != null ? item.onPressed!() : onSelected(item.id);
 
   Widget _chip(
     BuildContext context,
     FilterChipItem<T> item, {
     bool fillWidth = false,
   }) {
-    final isSelected = selected == item.id;
+    final isSelected = _isSelected(item);
     final text = item.count != null
         ? '${item.label} (${item.count})'
         : item.label;
@@ -203,7 +276,20 @@ class FilterChipBar<T> extends StatelessWidget {
           : null,
       fontWeight: isSelected ? FontWeight.w500 : FontWeight.w400,
     );
-    final label = item.icon != null
+    final label = item.menu != null
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(text, style: labelStyle),
+              const SizedBox(width: Grid.half),
+              Icon(
+                BuzzIcons.chevronDown,
+                size: Grid.menuChevronSize,
+                color: fg,
+              ),
+            ],
+          )
+        : item.icon != null
         ? Row(
             mainAxisSize: fillWidth ? MainAxisSize.max : MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
@@ -248,47 +334,141 @@ class FilterChipBar<T> extends StatelessWidget {
       heightFactor: 1,
       child: sizedLabel,
     );
-    final chip = FilterChip(
-      selected: isSelected,
-      showCheckmark: false,
-      shape: useNativeGlass || defaultTargetPlatform == TargetPlatform.android
-          ? const StadiumBorder()
-          : RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(Radii.lg),
-            ),
-      side: side,
-      label: fillWidth
-          ? SizedBox(width: double.infinity, child: centeredLabel)
-          : centeredLabel,
-      labelPadding: EdgeInsets.zero,
-      onSelected: (_) => onSelected(item.id),
-      padding: EdgeInsets.symmetric(
-        horizontal: fillWidth ? Grid.quarter : Grid.twelve,
-        vertical: chipVerticalPadding,
-      ),
-      visualDensity: minControlHeight > 0
-          ? VisualDensity.standard
-          : visualDensity,
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    );
-
-    final sizedChip = minControlHeight > 0
-        ? ConstrainedBox(
-            constraints: BoxConstraints(minHeight: minControlHeight),
-            child: chip,
-          )
-        : chip;
-    final control = fillWidth
-        ? SizedBox(width: double.infinity, child: sizedChip)
-        : sizedChip;
-    if (!item.hasUnread) return control;
-    return Semantics(
-      label: '$text, unread',
+    final semanticLabel = item.semanticLabel ?? text;
+    // A menu anchors to the painted chip, so keep its context.
+    late BuildContext chipContext;
+    void activate() =>
+        item.menu == null ? _press(item) : _openMenu(chipContext, item);
+    // The touch target takes in the row's vertical padding, so it grows
+    // without moving or resizing anything painted. The chip announces its
+    // own name, such as "Activity type, All", not only its label.
+    final chip = Semantics(
+      key: item.key,
+      label: item.hasUnread ? '$semanticLabel, unread' : semanticLabel,
       button: true,
       selected: isSelected,
-      onTap: () => onSelected(item.id),
+      onTap: activate,
       excludeSemantics: true,
-      child: Badge(child: control),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: activate,
+        child: Padding(
+          padding: EdgeInsets.symmetric(vertical: barVerticalPadding),
+          child: Align(
+            widthFactor: 1,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: minControlHeight),
+              child: Builder(
+                builder: (context) {
+                  chipContext = context;
+                  return FilterChip(
+                    selected: isSelected,
+                    showCheckmark: false,
+                    shape:
+                        useNativeGlass ||
+                            defaultTargetPlatform == TargetPlatform.android
+                        ? const StadiumBorder()
+                        : RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(Radii.lg),
+                          ),
+                    side: side,
+                    label: fillWidth
+                        ? SizedBox(width: double.infinity, child: centeredLabel)
+                        : centeredLabel,
+                    labelPadding: EdgeInsets.zero,
+                    onSelected: (_) => item.menu == null
+                        ? _press(item)
+                        : _openMenu(chipContext, item),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: fillWidth ? Grid.quarter : Grid.twelve,
+                      vertical: chipVerticalPadding,
+                    ),
+                    visualDensity: minControlHeight > 0
+                        ? VisualDensity.standard
+                        : visualDensity,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
     );
+
+    final control = fillWidth
+        ? SizedBox(width: double.infinity, child: chip)
+        : chip;
+    if (!item.hasUnread) return control;
+    return Badge(child: control);
+  }
+
+  Future<void> _openMenu(BuildContext context, FilterChipItem<T> item) async {
+    final menu = item.menu!;
+    final picked = await showAnchoredPopoverContent<int>(
+      context: context,
+      width: 240,
+      alignment: AnchoredPopoverAlignment.start,
+      menuPadding: const EdgeInsets.all(appMenuInset),
+      items: [
+        for (var index = 0; index < menu.length; index++)
+          // Rows close the menu through its own route.
+          Builder(
+            builder: (rowContext) => AppMenuRow(
+              label: menu[index].label,
+              selected: index == item.menuCheckedIndex,
+              onTap: () => Navigator.of(rowContext).pop(index),
+            ),
+          ),
+      ],
+    );
+    if (picked != null) menu[picked].onPressed();
+  }
+}
+
+/// Scrolls a chip fully into view when it becomes selected or its label
+/// changes while selected, as a menu chip's does when a choice renames it.
+class _RevealWhenSelected extends HookWidget {
+  const _RevealWhenSelected({
+    required this.selected,
+    required this.label,
+    required this.margin,
+    required this.child,
+  });
+
+  final bool selected;
+  final String label;
+
+  /// Space kept visible beside the chip once revealed.
+  final double margin;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    useEffect(() {
+      if (!selected) return null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        final box = context.findRenderObject();
+        if (box is! RenderBox || !box.hasSize) return;
+        // Reveal the chip with the bar's gutter beside it, so it never lands
+        // flush against the screen edge and the next control still peeks in.
+        box.showOnScreen(
+          rect: Rect.fromLTRB(
+            -margin,
+            0,
+            box.size.width + margin,
+            box.size.height,
+          ),
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
+      });
+      return null;
+    }, [selected, label]);
+    return child;
   }
 }

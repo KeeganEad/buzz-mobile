@@ -11,6 +11,8 @@ class MessageFooterLayout extends StatelessWidget {
     super.key,
     required this.child,
     required this.footer,
+    this.trailing,
+    this.footerEndPadding = 0,
     this.overlap = 0,
     this.animateSize = false,
   });
@@ -21,6 +23,12 @@ class MessageFooterLayout extends StatelessWidget {
   /// Controls attached to the bottom of the message.
   final Widget footer;
 
+  /// Optional right-aligned action below the body, beside or below reactions.
+  final Widget? trailing;
+
+  /// Empty space at the right edge of the reaction footer.
+  final double footerEndPadding;
+
   /// Vertical distance shared by the message and its controls.
   final double overlap;
 
@@ -29,7 +37,11 @@ class MessageFooterLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final layout = _FooterLayout(overlap: overlap, children: [child, footer]);
+    final layout = _FooterLayout(
+      overlap: overlap,
+      footerEndPadding: footerEndPadding,
+      children: [child, footer, ?trailing],
+    );
     if (!animateSize || MediaQuery.disableAnimationsOf(context)) return layout;
     return AnimatedSize(
       duration: const Duration(milliseconds: 200),
@@ -42,19 +54,26 @@ class MessageFooterLayout extends StatelessWidget {
 }
 
 class _FooterLayout extends MultiChildRenderObjectWidget {
-  const _FooterLayout({required this.overlap, required super.children});
+  const _FooterLayout({
+    required this.overlap,
+    required this.footerEndPadding,
+    required super.children,
+  });
   final double overlap;
+  final double footerEndPadding;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _RenderMessageFooter(overlap);
+      _RenderMessageFooter(overlap, footerEndPadding);
 
   @override
   void updateRenderObject(
     BuildContext context,
     covariant RenderBox renderObject,
   ) {
-    (renderObject as _RenderMessageFooter).overlap = overlap;
+    (renderObject as _RenderMessageFooter)
+      ..overlap = overlap
+      ..footerEndPadding = footerEndPadding;
   }
 }
 
@@ -68,7 +87,14 @@ class _RenderMessageFooter extends RenderBox
           RenderBox,
           ContainerBoxParentData<RenderBox>
         > {
-  _RenderMessageFooter(this._overlap);
+  _RenderMessageFooter(this._overlap, this._footerEndPadding);
+
+  double _footerEndPadding;
+  set footerEndPadding(double value) {
+    if (_footerEndPadding == value) return;
+    _footerEndPadding = value;
+    markNeedsLayout();
+  }
 
   double _overlap;
   double get overlap => _overlap;
@@ -87,7 +113,8 @@ class _RenderMessageFooter extends RenderBox
 
   Size _layout(BoxConstraints constraints, {required bool dry}) {
     final content = firstChild!;
-    final footer = lastChild!;
+    final footer = childAfter(content)!;
+    final trailing = childAfter(footer);
     final loose = constraints.loosen();
     Size measure(RenderBox child) {
       if (dry) return child.getDryLayout(loose);
@@ -97,19 +124,31 @@ class _RenderMessageFooter extends RenderBox
 
     final contentSize = measure(content);
     final footerSize = measure(footer);
-    final width = math.max(contentSize.width, footerSize.width);
+    final trailingSize = trailing == null ? Size.zero : measure(trailing);
+    final width = math.max(
+      math.max(contentSize.width, footerSize.width),
+      trailingSize.width,
+    );
     final footerOffset = Offset(0, math.max(0, contentSize.height - overlap));
+    final footerBottom = math.max(
+      contentSize.height,
+      footerOffset.dy + footerSize.height,
+    );
+    final trailingX = width - trailingSize.width;
+    final fitsBeside = trailingX >= footerSize.width - _footerEndPadding;
+    final trailingY = fitsBeside ? contentSize.height : footerBottom;
     if (!dry) {
+      if (trailing != null) {
+        (trailing.parentData! as ContainerBoxParentData<RenderBox>).offset =
+            Offset(trailingX, trailingY);
+      }
       (content.parentData! as ContainerBoxParentData<RenderBox>).offset =
-          Offset.zero;
+          trailing == null ? Offset.zero : Offset(width - contentSize.width, 0);
       (footer.parentData! as ContainerBoxParentData<RenderBox>).offset =
           footerOffset;
     }
     return constraints.constrain(
-      Size(
-        width,
-        math.max(contentSize.height, footerOffset.dy + footerSize.height),
-      ),
+      Size(width, math.max(footerBottom, trailingY + trailingSize.height)),
     );
   }
 

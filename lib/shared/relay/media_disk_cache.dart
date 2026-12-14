@@ -169,6 +169,11 @@ class MediaDiskCache {
   /// Whether the cache was disposed.
   bool get isClosed => _closed.isCompleted;
 
+  /// Whether a write now would be saved: the cache is open and its directory
+  /// resolved. False for a cache with no directory, or one whose directory
+  /// was slow to resolve or still held by a closing cache.
+  Future<bool> get canSave async => !isClosed && await _manager != null;
+
   /// The directory holding everything one community persists under [root].
   static Directory communityDirectory(Directory root, String communityId) =>
       Directory(
@@ -263,15 +268,39 @@ class MediaDiskCache {
     return (bytes: bytes, isStale: info.validTill.isBefore(_now()));
   }
 
+  /// The file holding [url]'s saved bytes, for a player that reads it from
+  /// disk itself, or null when they are not on disk. Marks it used, like
+  /// [read].
+  Future<File?> file(String url) async {
+    final manager = await _manager;
+    if (manager == null || isClosed) return null;
+    try {
+      final info = await manager.getFileFromCache(url, ignoreMemCache: true);
+      if (info == null) return null;
+      if (await info.file.length() > 0) return File(info.file.path);
+    } on FileSystemException {
+      // Purged by the OS under the index, as in [read].
+    }
+    unawaited(remove(url));
+    return null;
+  }
+
   /// Saves [bytes] for [url]. [immutable] bytes (relay media) are never
   /// refetched; others are refetched after [externalRefreshAge]. Failures are
   /// logged, never thrown: a missing entry only costs a later download.
-  Future<void> write(String url, Uint8List bytes, {required bool immutable}) {
+  /// A new entry's file gets [extension] (such as `mp4`), for a player that
+  /// picks a decoder by it.
+  Future<void> write(
+    String url,
+    Uint8List bytes, {
+    required bool immutable,
+    String extension = 'file',
+  }) {
     // Overlapping saves of one URL would each create a file, and the index
     // tracks only the last, so the other would stay on disk past eviction.
     // Each save waits for the one before it, then replaces its file.
     final saved = (_writes[url] ?? Future.value()).then(
-      (_) => _write(url, bytes, immutable: immutable),
+      (_) => _write(url, bytes, immutable: immutable, extension: extension),
     );
     _writes[url] = saved;
     return saved.whenComplete(() {
@@ -285,6 +314,7 @@ class MediaDiskCache {
     String url,
     Uint8List bytes, {
     required bool immutable,
+    required String extension,
   }) async {
     // A download that finishes after its account or community was retired
     // must not repopulate the cache.
@@ -300,7 +330,7 @@ class MediaDiskCache {
           (previous ??
                   CacheObject(
                     url,
-                    relativePath: '${const Uuid().v1()}.file',
+                    relativePath: '${const Uuid().v1()}.$extension',
                     validTill: _now(),
                   ))
               .copyWith(

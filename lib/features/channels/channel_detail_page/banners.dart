@@ -126,14 +126,14 @@ class _ReadOnlyNotice extends HookConsumerWidget {
   }
 }
 
-class _HeaderEphemeralBadge extends StatelessWidget {
+class _HeaderEphemeralBadge extends HookWidget {
   final Channel channel;
 
   const _HeaderEphemeralBadge({required this.channel});
 
   @override
   Widget build(BuildContext context) {
-    final display = ephemeralChannelDisplay(channel);
+    final display = useEphemeralChannelDisplay(channel);
     if (display == null) return const SizedBox.shrink();
 
     return Tooltip(
@@ -152,9 +152,14 @@ class _MessageTimelineSkeleton extends StatelessWidget {
   final List<TimelineMessage> messages;
   final double appBarTitleContentHeight;
 
+  /// Matches the timeline, which clears the live bottom safe area above the
+  /// composer dock.
+  final bool clearsBottomSafeArea;
+
   const _MessageTimelineSkeleton({
     required this.messages,
     required this.appBarTitleContentHeight,
+    this.clearsBottomSafeArea = false,
   });
 
   @override
@@ -171,7 +176,10 @@ class _MessageTimelineSkeleton extends StatelessWidget {
             ) +
             Grid.xs,
         Grid.gutter,
-        Grid.xs,
+        Grid.xs +
+            (clearsBottomSafeArea
+                ? MediaQuery.viewPaddingOf(context).bottom
+                : 0),
       ),
       itemBuilder: (_, index) => Padding(
         padding: const EdgeInsets.only(bottom: Grid.xs),

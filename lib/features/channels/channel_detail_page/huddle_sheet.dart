@@ -330,7 +330,8 @@ IosNavigationAction _huddleNavigationAction(
               );
               return;
             }
-            if (activeStart != null) {
+            // The invite was read at build; it may have expired since.
+            if (activeStart != null && _activeHuddleStart(events) != null) {
               await _openMobileHuddle(
                 context: context,
                 ref: ref,
@@ -338,6 +339,11 @@ IosNavigationAction _huddleNavigationAction(
               );
               return;
             }
+            final controller = ref.read(
+              mobileHuddleControllerProvider.notifier,
+            );
+            // A Start already waits for a left start's rollback.
+            if (controller.startQueued) return;
             // The header button is easy to hit by accident, so a new call asks first.
             final confirmed = await showConfirmation(
               context: context,
@@ -348,11 +354,14 @@ IosNavigationAction _huddleNavigationAction(
               confirmLabel: 'Start Huddle',
             );
             if (!confirmed || !context.mounted) return;
+            // Another confirmation may have queued one meanwhile.
+            if (controller.startQueued) return;
             try {
               if (!context.mounted) return;
-              await ref
-                  .read(mobileHuddleControllerProvider.notifier)
-                  .start(parentChannelId: channel.id, agentPubkey: voiceAgent);
+              await controller.start(
+                parentChannelId: channel.id,
+                agentPubkey: voiceAgent,
+              );
               if (!context.mounted) return;
               final started = ref.read(huddleSessionProvider);
               final ephemeralChannelId = started.ephemeralChannelId;
@@ -386,7 +395,7 @@ IosNavigationAction _huddleNavigationAction(
 class _HuddleJoinSurface extends HookConsumerWidget {
   const _HuddleJoinSurface({
     required this.message,
-    required this.allMessages,
+    required this.huddleEndedAt,
     required this.parentChannelId,
     required this.isMember,
     required this.isArchived,
@@ -394,7 +403,7 @@ class _HuddleJoinSurface extends HookConsumerWidget {
   });
 
   final TimelineMessage message;
-  final List<TimelineMessage> allMessages;
+  final int? huddleEndedAt;
   final String parentChannelId;
   final bool isMember;
   final bool isArchived;
@@ -412,11 +421,7 @@ class _HuddleJoinSurface extends HookConsumerWidget {
         isThisSession &&
         session.phase == HuddleSessionPhase.failed &&
         _isUnavailableHuddleError(session.error);
-    final ended = _huddleEnded(
-      start: message,
-      allMessages: allMessages,
-      ephemeralChannelId: ephemeralChannelId,
-    );
+    final ended = huddleEndedAt != null;
     final now = useState(DateTime.now());
     final stale =
         now.value.difference(
@@ -510,7 +515,7 @@ class _HuddleJoinSurface extends HookConsumerWidget {
                     ),
                     _HuddleCardSummary(
                       message: message,
-                      allMessages: allMessages,
+                      huddleEndedAt: huddleEndedAt,
                       parentChannelId: parentChannelId,
                       now: now.value,
                       finished: historyState || unavailable,
@@ -566,17 +571,6 @@ class _HuddleJoinSurface extends HookConsumerWidget {
     );
   }
 }
-
-bool _huddleEnded({
-  required TimelineMessage start,
-  required List<TimelineMessage> allMessages,
-  required String ephemeralChannelId,
-}) => allMessages.any((candidate) {
-  final event = candidate.systemEvent;
-  return candidate.createdAt >= start.createdAt &&
-      event?.type == SystemEventType.huddleEnded &&
-      event?.ephemeralChannelId == ephemeralChannelId;
-});
 
 Future<void> _startMobileHuddleFromChannel({
   required BuildContext context,
@@ -663,6 +657,7 @@ Future<void> _startReplacementHuddle({
   required WidgetRef ref,
   required String parentChannelId,
 }) async {
+  final messenger = ScaffoldMessenger.of(context);
   try {
     await ref
         .read(mobileHuddleControllerProvider.notifier)
@@ -687,15 +682,16 @@ Future<void> _startReplacementHuddle({
       ),
     );
   } catch (error) {
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showFeedbackSnackBar(
+    // A rolled-back start also closes this call page, so show the error on
+    // the page underneath.
+    messenger.showFeedbackSnackBar(
       SnackBar(content: Text(_huddleActionError(error))),
       kind: ToastKind.error,
     );
   }
 }
 
-class _MobileHuddleCallPage extends ConsumerWidget {
+class _MobileHuddleCallPage extends HookConsumerWidget {
   const _MobileHuddleCallPage({required this.invite});
 
   final _HuddleInvite invite;
@@ -710,6 +706,38 @@ class _MobileHuddleCallPage extends ConsumerWidget {
     final presentationController = ref.read(
       mobileHuddlePresentationProvider.notifier,
     );
+    // A start that fails before admission is rolled back, which returns its
+    // failed session straight to idle. This page then has no call to show,
+    // so it closes, unless the user has already left it.
+    void close() {
+      final route = ModalRoute.of(context);
+      if (route == null || !route.isActive) return;
+      presentationController.hide();
+      final navigator = Navigator.of(context, rootNavigator: true);
+      if (route.isCurrent) {
+        navigator.pop();
+      } else {
+        navigator.removeRoute(route);
+      }
+    }
+
+    ref.listen(huddleSessionProvider, (previous, next) {
+      if (previous?.phase == HuddleSessionPhase.failed &&
+          next.phase == HuddleSessionPhase.idle) {
+        close();
+      }
+    });
+    // The rollback can also finish before this page first builds. A page
+    // opened for a join reads that join as its admission target.
+    useEffect(() {
+      if (session.phase == HuddleSessionPhase.idle &&
+          lifecycleController.admissionTarget != invite.ephemeralChannelId) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) close();
+        });
+      }
+      return null;
+    }, const []);
 
     final connected =
         session.phase == HuddleSessionPhase.connected ||
@@ -765,7 +793,10 @@ class _MobileHuddleCallPage extends ConsumerWidget {
       profile: localPubkey == null ? null : profiles[localPubkey],
     );
 
-    final (retryTooltip, retryIcon, onRetry) = switch (true) {
+    // Retrying while a start is pending would race that start's own
+    // rollback, so the retry waits for it.
+    final startPending = ref.watch(mobileHuddleControllerProvider);
+    final (retryTooltip, retryIcon, retry) = switch (true) {
       _ when unavailable => (
         'Start a new Huddle',
         BuzzIcons.headphones,
@@ -852,7 +883,7 @@ class _MobileHuddleCallPage extends ConsumerWidget {
                   agentPubkeys: huddleBotPubkeys,
                   retryTooltip: retryTooltip,
                   retryIcon: retryIcon,
-                  onRetry: onRetry,
+                  onRetry: startPending ? null : retry,
                   onParticipantTap: (pubkey) {
                     final isSelf = pubkey == localPubkey || pubkey.isEmpty;
                     _showHuddleParticipantSpotlight(
@@ -1011,7 +1042,7 @@ _HuddleInvite? _activeHuddleStart(List<NostrEvent> events) {
   final starts =
       events.where((event) => event.kind == EventKind.huddleStarted).toList()
         ..sort((left, right) => right.createdAt.compareTo(left.createdAt));
-  final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  final now = clock.now().millisecondsSinceEpoch ~/ 1000;
   for (final event in starts) {
     if (now - event.createdAt > _huddleLifetime.inSeconds) continue;
     final parsed = SystemEvent.fromHuddleEvent(event);
@@ -1027,6 +1058,38 @@ _HuddleInvite? _activeHuddleStart(List<NostrEvent> events) {
     );
   }
   return null;
+}
+
+/// Rebuilds when the active Huddle in [events] expires, since
+/// [_activeHuddleStart] reads the clock at build. Checks again on resume,
+/// because timers stop while the device sleeps.
+void _useHuddleExpiry(List<NostrEvent> events) {
+  final startId = _activeHuddleStart(events)?.startedEventId;
+  final startedAt = startId == null
+      ? null
+      : events.firstWhere((event) => event.id == startId).createdAt;
+  final ticks = useState(0);
+  useEffect(() {
+    if (startedAt == null) return null;
+    // The first whole second [_activeHuddleStart] treats as expired.
+    final expiresAt = DateTime.fromMillisecondsSinceEpoch(
+      (startedAt + _huddleLifetime.inSeconds + 1) * 1000,
+    );
+    void expire() => ticks.value++;
+    var timer = Timer(expiresAt.difference(clock.now()), expire);
+    final lifecycle = AppLifecycleListener(
+      onResume: () {
+        final now = clock.now();
+        if (!now.isBefore(expiresAt)) return expire();
+        timer.cancel();
+        timer = Timer(expiresAt.difference(now), expire);
+      },
+    );
+    return () {
+      timer.cancel();
+      lifecycle.dispose();
+    };
+  }, [startedAt, ticks.value]);
 }
 
 String _huddleActionError(Object error) {

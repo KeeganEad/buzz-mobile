@@ -10,9 +10,9 @@ class _CountingReadState extends ReadStateState {
   int lookups = 0;
 
   @override
-  int? effectiveTimestamp(String contextId) {
+  int? effectiveTimestamp(String contextId, {int? now}) {
     lookups++;
-    return super.effectiveTimestamp(contextId);
+    return super.effectiveTimestamp(contextId, now: now);
   }
 }
 

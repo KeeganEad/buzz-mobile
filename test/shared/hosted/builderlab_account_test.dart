@@ -271,6 +271,48 @@ void main() {
     expect((await retry).subject, 'account-1');
   });
 
+  // A stalled conflict body must not hold the account queue: only community
+  // creation and verify read it, and only briefly.
+  for (final (suffix, wait) in [
+    ('known-communities/add', Duration.zero),
+    ('communities', BuilderlabAccountClient.conflictBodyTimeout),
+    ('nostr-identities/verify', BuilderlabAccountClient.conflictBodyTimeout),
+  ]) {
+    testWidgets('a stalled 409 body on $suffix releases the queue', (
+      tester,
+    ) async {
+      final path = '/v1/buzz/$suffix';
+      final transport = _StalledConflict('/api/goose$path', expiry);
+      final client = BuilderlabAccountClient(httpClient: transport);
+      addTearDown(client.dispose);
+      final exchange = client.exchange(code: 'code', verifier: verifier);
+      await tester.pump();
+      await exchange;
+      Object? rejection;
+      unawaited(
+        client
+            .post(path, {})
+            .then<void>(
+              (_) => fail('a conflict must fail'),
+              onError: (Object error) => rejection = error,
+            ),
+      );
+      var queuedDone = false;
+      unawaited(client.currentIdentity().then((_) => queuedDone = true));
+      await tester.pump();
+      await tester.pump(wait);
+      await tester.pump();
+      expect(rejection, AccountFailure.rejected);
+      expect(client.lastRejectedRequest, (
+        path: path,
+        status: 409,
+        reason: null,
+      ));
+      expect(queuedDone, isTrue);
+      await tester.pump(const Duration(seconds: 30));
+    });
+  }
+
   for (final (name, body) in [
     ('a body that is not JSON', '{"oops"'),
     ('a body that is not an object', '[]'),
@@ -723,6 +765,215 @@ void main() {
     expect(await stored(), isNull);
   });
 
+  test('a slow account request never holds back relay sign-in', () async {
+    final listing = Completer<void>();
+    var issued = 0;
+    final client = BuilderlabAccountClient(
+      httpClient: MockClient((request) async {
+        final credential = request.headers['X-BB-Session-Credential'];
+        if (request.url.path.endsWith('/exchange')) {
+          issued++;
+          return http.Response(
+            jsonEncode({
+              'session_credential': 'session-$issued',
+              'expires_at': expiry,
+            }),
+            200,
+          );
+        }
+        // The first session is revoked while its agent listing is pending.
+        if (credential == 'session-1' && listing.isCompleted) {
+          return http.Response('{}', 401);
+        }
+        if (request.url.path.contains('/beekeeper/')) {
+          await listing.future;
+          return http.Response('{}', 401);
+        }
+        if (request.url.path.endsWith('/current')) {
+          return http.Response(jsonEncode({'identity': null}), 200);
+        }
+        return http.Response(
+          jsonEncode({'subject': 'account-1', 'expires_at': expiry}),
+          200,
+        );
+      }),
+    );
+    await client.exchange(code: 'code', verifier: verifier);
+    final listed = client.post('/v3/beekeeper/list-agents', {});
+    // The relay's identity read answers while the listing is still pending.
+    await client.currentIdentity().timeout(const Duration(seconds: 1));
+
+    // Signing in again before the listing's rejection arrives keeps the new
+    // session: only the session the request used may be cleared.
+    await client.exchange(code: 'code', verifier: verifier);
+    listing.complete();
+    await expectLater(listed, throwsA(AccountFailure.signedOut));
+    expect(client.account, isNotNull);
+    expect(jsonDecode((await stored())!)['credential'], 'session-2');
+  });
+
+  test(
+    'a restore pending when a request ends the session cannot revive it',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({
+        storageKey: record('account-1', 'old'),
+      });
+      final listing = Completer<void>();
+      final restoring = Completer<void>();
+      final deleted = Completer<void>();
+      final storage = _SessionStorage();
+      var checks = 0;
+      final client = BuilderlabAccountClient(
+        storage: storage,
+        httpClient: MockClient((request) async {
+          if (request.url.path.contains('/beekeeper/')) {
+            await listing.future;
+            return http.Response('{}', 401);
+          }
+          final check = ++checks;
+          // The second check (a later restore) reaches Builderlab before the
+          // session is revoked and answers while the listing is clearing it.
+          if (check == 2) await restoring.future;
+          if (check == 3) return http.Response('{}', 401);
+          return http.Response(
+            jsonEncode({'subject': 'account-1', 'expires_at': expiry}),
+            200,
+          );
+        }),
+      );
+      expect(await client.restore(), isNotNull);
+      final listed = client.post('/v3/beekeeper/list-agents', {});
+      await pumpEventQueue();
+      final restored = client.restore();
+      await pumpEventQueue();
+      expect(checks, 2);
+      // The rejection fences the restore as soon as it is known, not only
+      // once its session is deleted.
+      storage.holdDelete = deleted.future;
+      listing.complete();
+      await pumpEventQueue();
+      expect(checks, 3);
+      restoring.complete();
+      await pumpEventQueue();
+      deleted.complete();
+      await expectLater(listed, throwsA(AccountFailure.signedOut));
+      expect(await restored, isNull);
+      expect(client.account, isNull);
+      expect(await stored(), isNull);
+    },
+  );
+
+  test(
+    'a pending restore finishes a rejected session clear that failed',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({
+        storageKey: record('account-1', 'old'),
+      });
+      final storage = _SessionStorage();
+      final listing = Completer<void>();
+      final restoring = Completer<void>();
+      var checks = 0;
+      final client = BuilderlabAccountClient(
+        storage: storage,
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/exchange')) {
+            return http.Response(
+              jsonEncode({'session_credential': 'new', 'expires_at': expiry}),
+              200,
+            );
+          }
+          if (request.headers['X-BB-Session-Credential'] == 'new') {
+            return http.Response(
+              jsonEncode({'subject': 'account-2', 'expires_at': expiry}),
+              200,
+            );
+          }
+          if (request.url.path.contains('/beekeeper/')) {
+            await listing.future;
+            return http.Response('{}', 401);
+          }
+          final check = ++checks;
+          // The second check (a later restore) reaches Builderlab before the
+          // session is revoked and answers only after the listing's clear failed.
+          if (check == 2) await restoring.future;
+          if (check == 3) return http.Response('{}', 401);
+          return http.Response(
+            jsonEncode({'subject': 'account-1', 'expires_at': expiry}),
+            200,
+          );
+        }),
+      );
+      expect(await client.restore(), isNotNull);
+      final listed = client.post('/v3/beekeeper/list-agents', {});
+      await pumpEventQueue();
+      final restored = client.restore();
+      await pumpEventQueue();
+      expect(checks, 2);
+      storage.failDelete = true;
+      listing.complete();
+      await expectLater(listed, throwsA(AccountFailure.storage));
+      storage.failDelete = false;
+      restoring.complete();
+      expect(await restored, isNull);
+      // The rejected session is gone, so another account can sign in.
+      expect(client.account, isNull);
+      expect(await stored(), isNull);
+      expect(
+        (await client.exchange(code: 'code', verifier: verifier)).subject,
+        'account-2',
+      );
+    },
+  );
+
+  test(
+    'an old session rejected during a fresh sign-in keeps the new session',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({
+        storageKey: record('account-1', 'old'),
+      });
+      final listing = Completer<void>();
+      final exchanging = Completer<void>();
+      final client = BuilderlabAccountClient(
+        httpClient: MockClient((request) async {
+          final credential = request.headers['X-BB-Session-Credential'];
+          if (request.url.path.endsWith('/exchange')) {
+            await exchanging.future;
+            return http.Response(
+              jsonEncode({
+                'session_credential': 'session-2',
+                'expires_at': expiry,
+              }),
+              200,
+            );
+          }
+          if (request.url.path.contains('/beekeeper/')) {
+            await listing.future;
+            return http.Response('{}', 401);
+          }
+          if (credential == 'old' && listing.isCompleted) {
+            return http.Response('{}', 401);
+          }
+          return http.Response(
+            jsonEncode({'subject': 'account-1', 'expires_at': expiry}),
+            200,
+          );
+        }),
+      );
+      expect(await client.restore(), isNotNull);
+      final listed = client.post('/v3/beekeeper/list-agents', {});
+      final exchanged = client.exchange(code: 'code', verifier: verifier);
+      await pumpEventQueue();
+      // The old session's rejection lands while the sign-in is pending; it
+      // must not cancel that sign-in the way a sign-out would.
+      listing.complete();
+      await expectLater(listed, throwsA(AccountFailure.signedOut));
+      exchanging.complete();
+      expect((await exchanged).subject, 'account-1');
+      expect(client.account, isNotNull);
+      expect(jsonDecode((await stored())!)['credential'], 'session-2');
+    },
+  );
+
   test('only agent listings may exceed the default response bound', () async {
     // 100 KB: past the 64 KB default, as a few full-length instructions are.
     final large = jsonEncode({'status': 1, 'padding': 'x' * 100000});
@@ -750,6 +1001,64 @@ void main() {
       throwsA(anything),
     );
   });
+
+  test(
+    'a conflict carries its error code, and an unreadable body none',
+    () async {
+      String verifyBody = '';
+      final client = BuilderlabAccountClient(
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/exchange')) {
+            return http.Response(
+              jsonEncode({
+                'session_credential': 'secret',
+                'expires_at': expiry,
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/verify')) {
+            return http.Response(verifyBody, 409);
+          }
+          return http.Response(
+            jsonEncode({'subject': 'account-1', 'expires_at': expiry}),
+            200,
+          );
+        }),
+      );
+      await client.exchange(code: 'one-use', verifier: verifier);
+      const path = '/v1/buzz/nostr-identities/verify';
+      // The server's BuzzNostrIdentityError(code, message) body.
+      verifyBody = jsonEncode({
+        'error': {
+          'code': 'pubkey_already_bound',
+          'message': 'Nostr public key is already bound.',
+        },
+        'correlation_id': 'c',
+      });
+      await expectLater(
+        client.post(path, {}),
+        throwsA(AccountFailure.rejected),
+      );
+      expect(client.lastRejectedRequest, (
+        path: path,
+        status: 409,
+        reason: 'pubkey_already_bound',
+      ));
+      for (final body in ['', 'not json', '{"error":"pubkey_already_bound"}']) {
+        verifyBody = body;
+        await expectLater(
+          client.post(path, {}),
+          throwsA(AccountFailure.rejected),
+        );
+        expect(client.lastRejectedRequest, (
+          path: path,
+          status: 409,
+          reason: null,
+        ));
+      }
+    },
+  );
 
   test('authenticated post accepts only Buzz account routes', () async {
     final client = BuilderlabAccountClient(
@@ -801,4 +1110,29 @@ class _RecordingDiagnostics extends NoopDiagnosticReporter {
     StackTrace? stackTrace, {
     required DiagnosticOperation operation,
   }) => errors.add((error.runtimeType, operation));
+}
+
+class _StalledConflict extends http.BaseClient {
+  _StalledConflict(this.path, this.expiry);
+  final String path;
+  final String expiry;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    await request.finalize().drain<void>();
+    if (request.url.path == path) {
+      late final StreamController<List<int>> stalled;
+      stalled = StreamController<List<int>>(
+        onCancel: () => unawaited(stalled.close()),
+      );
+      return http.StreamedResponse(stalled.stream, 409, contentLength: 128);
+    }
+    final body = request.url.path.endsWith('/exchange')
+        ? {'session_credential': 'secret', 'expires_at': expiry}
+        : {'subject': 'account-1', 'expires_at': expiry};
+    return http.StreamedResponse(
+      Stream.value(utf8.encode(jsonEncode(body))),
+      200,
+    );
+  }
 }

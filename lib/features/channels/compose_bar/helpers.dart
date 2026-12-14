@@ -1,15 +1,48 @@
 part of '../compose_bar.dart';
 
+class _ComposerAccessibilityObserver extends WidgetsBindingObserver {
+  _ComposerAccessibilityObserver(this.onChange);
+  final VoidCallback onChange;
+  @override
+  void didChangeAccessibilityFeatures() => onChange();
+}
+
+bool _useComposerReducedMotion(BuildContext context) {
+  final dispatcher = View.of(context).platformDispatcher;
+  final reduceMotion = useState(dispatcher.accessibilityFeatures.reduceMotion);
+  useEffect(() {
+    final observer = _ComposerAccessibilityObserver(() {
+      reduceMotion.value = dispatcher.accessibilityFeatures.reduceMotion;
+    });
+    WidgetsBinding.instance.addObserver(observer);
+    return () => WidgetsBinding.instance.removeObserver(observer);
+  }, [dispatcher]);
+  return MediaQuery.disableAnimationsOf(context) || reduceMotion.value;
+}
+
 String _composerDraftIdentity(WidgetRef ref) =>
     '${ref.watch(relayConfigProvider).baseUrl}'
     ':${ref.watch(myPubkeyProvider) ?? 'anon'}';
 
 void _useComposerFocusRestorer({
+  required bool focusOnOpen,
   required ValueChanged<VoidCallback>? onChanged,
   required ValueNotifier<bool> isExpanded,
   required FocusNode focusNode,
   required VoidCallback expand,
 }) {
+  final context = useContext();
+  final latestExpand = useRef(expand)..value = expand;
+  useEffect(() {
+    if (!focusOnOpen) return null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (context.mounted && ModalRoute.of(context)?.isCurrent == true) {
+        latestExpand.value();
+      }
+    });
+    return null;
+  }, [focusOnOpen]);
+
   useEffect(() {
     if (onChanged == null) return null;
 
@@ -26,30 +59,57 @@ void _useComposerFocusRestorer({
     onChanged(restoreFocus);
     return () => isCurrent = false;
   }, [onChanged, focusNode]);
+  // Mod+L on a hardware keyboard focuses the composer the same way.
+  useEffect(
+    () => registerShortcutComposer(context, () {
+      isExpanded.value ? focusNode.requestFocus() : latestExpand.value();
+    }),
+    [focusNode],
+  );
 }
 
 void _useComposerChannelNames(
   _MarkdownEditingController controller,
-  AsyncValue<List<Channel>> channelsAsync,
+  Map<String, String> channelIdsByName,
 ) {
-  // The composer rebuilds on every keystroke and keyboard frame, so build the
-  // name map and its key only when the channel list itself changes.
-  final channels = channelsAsync.asData?.value;
-  final (:channelNames, :channelNamesKey) = useMemoized(() {
-    final names = {
-      for (final channel in channels ?? const <Channel>[])
-        channel.name.toLowerCase(): channel.id,
-    };
-    final key = names.entries
-        .map((entry) => '${entry.key}\u0000${entry.value}')
-        .join('\u0001');
-    return (channelNames: names, channelNamesKey: key);
-  }, [channels]);
   useEffect(() {
-    controller.setChannelNames(channelNames);
+    controller.setChannelNames(channelIdsByName);
     return null;
-  }, [controller, channelNamesKey]);
+  }, [controller, channelIdsByName]);
 }
+
+List<ChannelMember> _watchCachedChannelMembers(
+  WidgetRef ref,
+  String channelId,
+) => ref.watch(
+  channelsProvider.select(
+    (async) => async.asData == null
+        ? const <ChannelMember>[]
+        : ref
+              .read(channelsProvider.notifier)
+              .cachedMembersForChannel(channelId),
+  ),
+);
+
+bool _watchOfferOwnedAgents(WidgetRef ref, String channelId) => ref.watch(
+  channelByIdProvider(channelId).select(
+    (channel) => channel != null && (channel.isStream || channel.isForum),
+  ),
+);
+
+List<Channel> _watchChannelSuggestions(WidgetRef ref, String? query) =>
+    query == null
+    ? const <Channel>[]
+    : filterChannels(
+        ref.watch(channelsProvider.select((async) => async.asData?.value)) ??
+            const <Channel>[],
+        query,
+      );
+
+Set<String> _readSharedChannelIds(WidgetRef ref) => {
+  for (final c in ref.read(channelsProvider).asData?.value ?? const <Channel>[])
+    if (c.isMember && !c.isArchived) c.id,
+};
 
 // Springs the composer between its capsule and expanded shapes. On Android
 // the expansion waits for the IME transition to start.
@@ -136,12 +196,70 @@ void _useComposerKeyboardMetrics({
   required ObjectRef<Timer?> androidImeFallbackTimer,
   required ValueNotifier<bool> androidImeTransitionStarted,
   required VoidCallback collapseComposer,
+  required ValueNotifier<_AttachmentSurface> attachmentSurface,
+  required ValueNotifier<bool> expanded,
   bool Function()? keepKeyboardSpace,
 }) {
-  final appView = View.of(context);
+  final dismissedBehindMenu = useRef(false);
   useEffect(() {
+    void finishDismissal() {
+      if (!dismissedBehindMenu.value ||
+          attachmentSurface.value != _AttachmentSurface.closed) {
+        return;
+      }
+      dismissedBehindMenu.value = false;
+      if (View.of(context).viewInsets.bottom != 0) return;
+      expanded.value = false;
+      focusNode.unfocus();
+    }
+
+    attachmentSurface.addListener(finishDismissal);
+    return () => attachmentSurface.removeListener(finishDismissal);
+  }, [attachmentSurface, focusNode]);
+  final appView = View.of(context);
+  // Hidden behind another tab, the composer ignores that tab's keyboard.
+  final shown = ConversationPaneScope.isShownOf(context);
+  useEffect(() {
+    if (!shown) return null;
+    // Android reports the IME inset frame by frame, and reaches 0 only when
+    // the keyboard is gone. Start the collapse once the inset drops well
+    // below its peak, so it runs with the keyboard instead of after it. An
+    // inset that settles above 0, or rises again, re-expands it.
+    var peakInset = appView.viewInsets.bottom;
+    var lastInset = peakInset;
+    var rising = false;
+    Timer? settle;
+    void followAndroidInset(double inset) {
+      settle?.cancel();
+      // A callback for another metric repeats the inset: keep its direction.
+      if (inset != lastInset) rising = inset > lastInset;
+      lastInset = inset;
+      if (inset <= 0) {
+        peakInset = 0;
+        return;
+      }
+      if (inset > peakInset) peakInset = inset;
+      final lowering =
+          !rising &&
+          inset < peakInset * 0.5 &&
+          !(keepKeyboardSpace?.call() ?? false);
+      if (lowering) {
+        androidImeFallbackTimer.value?.cancel();
+        androidImeTransitionStarted.value = false;
+        settle = Timer(androidImeMetricsSettleDelay, () {
+          peakInset = inset;
+          androidImeTransitionStarted.value = true;
+        });
+      } else {
+        androidImeTransitionStarted.value = true;
+      }
+    }
+
     final observer = _ComposerKeyboardMetricsObserver(
       view: appView,
+      onKeyboardInsetChanged: defaultTargetPlatform == TargetPlatform.android
+          ? followAndroidInset
+          : null,
       onKeyboardShown: () {
         androidImeFallbackTimer.value?.cancel();
         androidImeTransitionStarted.value = true;
@@ -151,6 +269,9 @@ void _useComposerKeyboardMetrics({
         if (defaultTargetPlatform == TargetPlatform.android) {
           androidImeTransitionStarted.value = false;
         }
+        dismissedBehindMenu.value =
+            defaultTargetPlatform == TargetPlatform.android &&
+            attachmentSurface.value == _AttachmentSurface.menu;
         if (keepKeyboardSpace?.call() ?? false) return;
         voiceNote.onKeyboardHidden();
         collapseComposer();
@@ -161,8 +282,9 @@ void _useComposerKeyboardMetrics({
     return () {
       WidgetsBinding.instance.removeObserver(observer);
       observer.dispose();
+      settle?.cancel();
     };
-  }, [appView, focusNode, voiceNote.isPreparing]);
+  }, [appView, focusNode, voiceNote.isPreparing, shown]);
 }
 
 class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
@@ -237,9 +359,11 @@ void _runComposerAction(VoidCallback action) {
 void _showComposerEmojiPicker(
   BuildContext context,
   ValueChanged<String> onSelect,
+  bool Function(ComposerGif) onGifSelected,
   VoidCallback onDismiss,
 ) {
   showEmojiPicker(
+    onGifSelected: onGifSelected,
     context: context,
     onSelect: (emoji) => _runComposerAction(() => onSelect(emoji)),
     onDismiss: onDismiss,
@@ -259,6 +383,7 @@ void _chooseComposerAttachment(
   ValueNotifier<_InputTool?>? inputTool,
   String? errorMessage,
 }) {
+  if (defaultTargetPlatform == TargetPlatform.android) inputTool?.value = null;
   attachmentSurface.value = _AttachmentSurface.closed;
   unawaited(() async {
     try {
@@ -520,32 +645,6 @@ List<MentionCandidate> _typedMemberCandidates({
   ownerByAgentPubkey: agentOwners ?? const {},
 );
 
-/// Insert [trigger] (e.g. `@` or `#`) at the cursor position, prefixed with
-/// a space if needed for word separation. Used by `triggerMention` and
-/// `triggerChannel`.
-void _insertTriggerAtCursor(
-  TextEditingController controller,
-  FocusNode focusNode,
-  String trigger,
-) {
-  final text = controller.text;
-  final cursor = controller.selection.isValid
-      ? controller.selection.baseOffset
-      : text.length;
-  final needsSpace =
-      cursor > 0 && text[cursor - 1] != ' ' && text[cursor - 1] != '\n';
-  final insert = needsSpace ? ' $trigger' : trigger;
-  // Inserted at the caret, never over a selection: a selected chip stays.
-  _replaceComposerRange(
-    controller,
-    start: cursor,
-    end: cursor,
-    replacement: insert,
-    caret: cursor + insert.length,
-  );
-  focusNode.requestFocus();
-}
-
 /// Outcome of the non-member mention prompt. `null` (dialog dismissed)
 /// cancels the send and keeps the draft.
 enum _NonMemberMentionChoice { invite, sendWithoutInviting }
@@ -758,7 +857,24 @@ Future<_NonMemberMentionScan> _scanNonMemberMentions(
   required String channelId,
   required List<MentionCandidate> selectedMentions,
   required String? currentPubkey,
+  List<ChannelMember>? draftMembers,
+  bool queuesOffline = false,
 }) async {
+  if (draftMembers != null) {
+    return _NonMemberMentionScan(
+      channelId: channelId,
+      outside: selectedMentions
+          .where(
+            (candidate) => !draftMembers.any(
+              (member) => member.pubkey == candidate.pubkey,
+            ),
+          )
+          .toList(),
+      canAddMembers: false,
+      isDm: true,
+    );
+  }
+
   final none = _NonMemberMentionScan(
     channelId: channelId,
     outside: const [],
@@ -787,6 +903,13 @@ Future<_NonMemberMentionScan> _scanNonMemberMentions(
     }
   } else {
     members = await ref.read(channelMembersProvider(channelId).future);
+    // Offline without a saved roster, nobody is known to be outside. The
+    // queued send checks membership when it is delivered.
+    if (queuesOffline &&
+        members.isEmpty &&
+        ref.read(relaySessionProvider).status != SessionStatus.connected) {
+      return none;
+    }
   }
   final memberPubkeys = {
     if (channel.isDm)
@@ -899,13 +1022,14 @@ VoidCallback _composerEmojiAction(
   ValueNotifier<_AttachmentSurface> attachmentSurface,
   ValueNotifier<bool> isEmojiPickerOpen,
   ValueChanged<String> insertEmoji,
+  bool Function(ComposerGif) onGifSelected,
 ) => () {
   if (isEmojiPickerOpen.value) return;
   _dismissComposerKeyboard(focusNode);
   inputTool.value = null;
   attachmentSurface.value = _AttachmentSurface.closed;
   isEmojiPickerOpen.value = true;
-  _showComposerEmojiPicker(context, insertEmoji, () {
+  _showComposerEmojiPicker(context, insertEmoji, onGifSelected, () {
     if (!context.mounted) return;
     isEmojiPickerOpen.value = false;
     focusNode.requestFocus();

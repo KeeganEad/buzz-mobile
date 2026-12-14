@@ -117,13 +117,11 @@ class AgeSignalNotifier extends Notifier<AgeSignalState> {
     }
   }
 
-  /// On Android a confirmed restriction lives in the process, which can
-  /// outlive this engine: reopening Buzz builds a new notifier that starts
-  /// allowed. So only a check that finishes here without restricting lifts
-  /// it, never the initial allowed state. iOS restores from the push
-  /// bootstrap instead.
+  /// A confirmed restriction lives in the process, which can outlive this
+  /// engine: reopening Buzz builds a new notifier that starts allowed. So
+  /// only a check that finishes here without restricting lifts it, never the
+  /// initial allowed state.
   void _releaseNativeRestriction() {
-    if (defaultTargetPlatform != TargetPlatform.android) return;
     unawaited(
       Future.sync(ref.read(ageAllowedNotificationRestorerProvider)).catchError(
         (Object error, StackTrace stackTrace) =>

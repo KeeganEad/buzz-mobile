@@ -1,3 +1,7 @@
+import '../../shared/widgets/use_scroll_to_top_on.dart';
+import '../../shared/widgets/navigation_button_group.dart';
+import '../../shared/widgets/navigation_icon_button.dart';
+import '../../shared/widgets/top_level_page_header.dart';
 import '../../shared/widgets/android_page_header.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 
@@ -23,8 +27,10 @@ import '../../shared/deeplink/deep_link.dart';
 import '../../shared/widgets/feedback_snackbar.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/default_agent.dart';
+import '../../shared/hosted/hosted_environment.dart';
 import '../../shared/hosted/hosted_flow.dart';
 import '../../shared/hosted/hosted_flow_provider.dart';
+import '../../shared/hosted/organization_sign_in.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
@@ -36,7 +42,7 @@ import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_welcome_storage.dart';
 import '../channels/channel.dart';
-import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_management_provider.dart';
 import '../profile/user_profile_sheet.dart';
 import 'agent_creation_draft.dart';
@@ -50,6 +56,8 @@ import 'agent_card_grid.dart';
 import 'delete_agent_action.dart';
 import 'agent_identity_sections.dart';
 import 'bestie_agent_action.dart';
+
+part 'agents_page/workspace.dart';
 
 Route<Channel>? _openAgentsRoute;
 
@@ -121,12 +129,69 @@ Future<void> showAgents(
   // The caller's context can be gone by now: iOS Home drops the Bestie
   // shortcut while another route covers it. The navigator outlives it.
   if (channel != null && navigator.mounted) {
-    await navigator.push<void>(
-      MaterialPageRoute(
+    await openConversation(
+      // The caller's context may be gone; the navigator is what opens it.
+      navigator.context,
+      ConversationTarget(channel: channel),
+      navigator: navigator,
+      routeBuilder: (builder) => MaterialPageRoute<void>(
         // Native glass and video layers must track the live route.
         allowSnapshotting: false,
-        builder: (_) => ChannelDetailPage(channel: channel),
+        builder: builder,
       ),
+    );
+  }
+}
+
+/// Agents as a top-level tab: the list with the shared top-level header.
+/// A chosen agent's conversation opens over everything, as it did from the
+/// full-page Agents screen, never in Messages' conversation pane.
+class AgentsTab extends HookConsumerWidget {
+  const AgentsTab({
+    this.leading,
+    this.actions = const [],
+    this.tabReselection,
+    this.shown = true,
+    super.key,
+  });
+
+  final Widget? leading;
+  final List<Widget> actions;
+
+  /// Fires when the tab already showing this page is tapped again.
+  final ValueListenable<int>? tabReselection;
+
+  /// Whether Home shows this tab. It stays open while hidden, so it refreshes
+  /// each time it shows, as when every visit opened it anew.
+  final bool shown;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final controller = ref.watch(remoteAgentControllerProvider);
+    useEffect(() {
+      if (!shown) return null;
+      // After the frame: the refresh notifies listeners still building.
+      var live = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (live) unawaited(controller.run(controller.refresh));
+      });
+      return () => live = false;
+    }, [controller, shown]);
+    return _AgentsNavigation(
+      controller: controller,
+      onOpenChannel: (channel) => openConversation(
+        context,
+        ConversationTarget(channel: channel),
+        usePane: false,
+        routeBuilder: (builder) => MaterialPageRoute<void>(
+          // Native glass and video layers must track the live route.
+          allowSnapshotting: false,
+          builder: builder,
+        ),
+      ),
+      leading: leading,
+      actions: actions,
+      tabReselection: tabReselection,
     );
   }
 }
@@ -139,9 +204,19 @@ class _AgentsNavigation extends HookConsumerWidget {
     this.initialAgent,
     this.mayOpenInitialAgent,
     this.onInitialAgentResult,
+    this.onOpenChannel,
+    this.leading,
+    this.actions = const [],
+    this.tabReselection,
   });
 
   final bool createOnOpen;
+  final ValueListenable<int>? tabReselection;
+
+  /// Set when hosted as a tab: opens a conversation instead of closing.
+  final ValueChanged<Channel>? onOpenChannel;
+  final Widget? leading;
+  final List<Widget> actions;
   final String? initialAgent;
   final bool Function()? mayOpenInitialAgent;
   final ValueChanged<String>? onInitialAgentResult;
@@ -164,15 +239,24 @@ class _AgentsNavigation extends HookConsumerWidget {
     if (identical(ModalRoute.of(context), _openAgentsRoute)) {
       _openAgentsNavigator = navigator;
     }
+    // A tab stays put and opens the conversation; the full-page stack closes
+    // and hands the conversation to its caller.
+    void finish(Channel channel) => onOpenChannel != null
+        ? onOpenChannel!(channel)
+        : Navigator.of(context).pop(channel);
     final toolbar = DuoToolbarScope.maybeOf(context);
+    final active =
+        (toolbar?.active ?? true) && (ModalRoute.isCurrentOf(context) ?? true);
     return DuoToolbarScope(
       strip: toolbar?.strip,
-      active:
-          (toolbar?.active ?? true) &&
-          (ModalRoute.isCurrentOf(context) ?? true),
+      active: active,
+      // Hidden behind another tab, a menu left open here owns no Back.
+      // Flutter still calls this when disabled and another scope refused the
+      // Back, so it pops only while active.
       child: NavigatorPopHandler<Channel>(
+        enabled: active,
         onPopWithResult: (result) {
-          if (navigator.currentState?.canPop() ?? false) {
+          if (active && (navigator.currentState?.canPop() ?? false)) {
             navigator.currentState!.pop(result);
           }
         },
@@ -192,7 +276,12 @@ class _AgentsNavigation extends HookConsumerWidget {
                     mayOpenInitialAgent: mayOpenInitialAgent,
                     onInitialAgentResult: onInitialAgentResult,
                     onInitialMatch: (key) => initialSelection.value = key,
-                    onClose: () => Navigator.of(context).pop(),
+                    onClose: onOpenChannel != null
+                        ? null
+                        : () => Navigator.of(context).pop(),
+                    leading: leading,
+                    headerActions: actions,
+                    tabReselection: tabReselection,
                     onCreated: (pubkey) async {
                       // Only a first agent becomes Bestie; continue into its chat.
                       final scope = ref.read(meSyncProvider);
@@ -239,20 +328,16 @@ class _AgentsNavigation extends HookConsumerWidget {
                       // Close only the Agents stack, never a route opened above it.
                       if (!context.mounted || !current()) return;
                       if (ModalRoute.of(context)?.isCurrent ?? false) {
-                        Navigator.of(context).pop(channel);
+                        finish(channel);
                       }
                     },
                     onSelect: (pubkey) async {
                       final strip = DuoToolbarScope.maybeOf(listContext)?.strip;
+                      // Decided from the size Home gives the tab, its whole
+                      // workspace, not the window: the rail may take some.
                       final wide =
                           defaultTargetPlatform == TargetPlatform.iOS &&
-                          usesConversationPanes(
-                            listContext,
-                            strip: strip,
-                            windowSize:
-                                View.of(listContext).physicalSize /
-                                View.of(listContext).devicePixelRatio,
-                          );
+                          usesConversationPanes(context, strip: strip);
                       Widget profile(
                         BuildContext profileContext, {
                         ValueChanged<Channel>? onOpenChannel,
@@ -328,9 +413,7 @@ class _AgentsNavigation extends HookConsumerWidget {
                                     paneContext,
                                     contentPadding: pane.contentInsets,
                                     onOpenChannel: (channel) {
-                                      if (context.mounted) {
-                                        Navigator.of(context).pop(channel);
-                                      }
+                                      if (context.mounted) finish(channel);
                                     },
                                   ),
                                 ),
@@ -342,16 +425,22 @@ class _AgentsNavigation extends HookConsumerWidget {
                       }
                       final channel = await showBuzzModalBottomSheet<Channel>(
                         context: listContext,
+                        // Over the tab bar and New too, which a tab tap
+                        // would otherwise destroy the sheet under.
+                        useRootNavigator: true,
                         isScrollControlled: true,
                         showDragHandle: false,
                         showCloseButton: false,
                         showRailCloseButton: true,
                         padHorizontal: false,
                         padBottom: false,
+                        // The artwork paints edge to edge; clip it to the
+                        // sheet's rounded top as the surface color would be.
+                        clipBehavior: Clip.antiAlias,
                         builder: (sheetContext) => profile(sheetContext),
                       );
                       if (channel != null && context.mounted) {
-                        Navigator.of(context).pop(channel);
+                        finish(channel);
                       }
                     },
                   ),
@@ -371,6 +460,8 @@ class AgentsPage extends HookConsumerWidget {
     required this.controller,
     required this.onClose,
     required this.onSelect,
+    this.leading,
+    this.headerActions = const [],
     this.onCreated,
     this.draft,
     this.createOnOpen = false,
@@ -378,8 +469,12 @@ class AgentsPage extends HookConsumerWidget {
     this.onInitialMatch,
     this.mayOpenInitialAgent,
     this.onInitialAgentResult,
+    this.tabReselection,
     super.key,
   });
+
+  /// Fires when the tab already showing this page is tapped again.
+  final ValueListenable<int>? tabReselection;
 
   /// Link-supplied draft to open in [CreateAgentPage] when permitted.
   final AgentCreationDeepLink? draft;
@@ -390,8 +485,14 @@ class AgentsPage extends HookConsumerWidget {
   final ValueChanged<String>? onInitialMatch;
   final bool Function()? mayOpenInitialAgent;
   final ValueChanged<String>? onInitialAgentResult;
-  final VoidCallback onClose;
+
+  /// Null when Agents is a tab, which has nothing to close.
+  final VoidCallback? onClose;
   final ValueChanged<String> onSelect;
+
+  /// With either set, the page shows the shared top-level tab header.
+  final Widget? leading;
+  final List<Widget> headerActions;
 
   /// With [createOnOpen], called with the agent a creation here finished.
   /// The list stays busy until it completes.
@@ -400,21 +501,43 @@ class AgentsPage extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final tab = leading != null || headerActions.isNotEmpty;
     useListenable(controller);
     useListenable(controller.account.subjectChanges);
+    final scrollController = useScrollController();
+    useScrollToTopOn(tabReselection, scrollController);
     final flow = ref.watch(hostedFlowProvider);
     useListenable(flow);
-    final signingIn =
-        flow.reconnecting &&
-        (flow.stage == HostedFlowStage.signIn ||
-            flow.stage == HostedFlowStage.working);
+    // An internal build's agents use its organization sign-in instead.
+    final organization = ref.watch(organizationSignInProvider);
+    useListenable(organization);
+    final signingIn = organization != null
+        ? organization.status == OrganizationSessionStatus.signingIn
+        : flow.reconnecting &&
+              (flow.stage == HostedFlowStage.signIn ||
+                  flow.stage == HostedFlowStage.working);
+    Future<void> signIn() =>
+        organization != null ? organization.signIn() : flow.reconnectAccount();
     // Account sign-in belongs to the shared hosted flow; reload once it lands.
     useEffect(() {
-      if (flow.reconnecting && flow.stage == HostedFlowStage.complete) {
+      if (organization == null &&
+          flow.reconnecting &&
+          flow.stage == HostedFlowStage.complete) {
         unawaited(controller.run(controller.refresh));
       }
       return null;
     }, [flow.stage]);
+    // Likewise once the organization sign-in started here completes.
+    final organizationStatus = useRef(organization?.status);
+    useEffect(() {
+      final previous = organizationStatus.value;
+      organizationStatus.value = organization?.status;
+      if (previous == OrganizationSessionStatus.signingIn &&
+          organization?.status == OrganizationSessionStatus.signedIn) {
+        unawaited(controller.run(controller.refresh));
+      }
+      return null;
+    }, [organization?.status]);
     final community = ref.watch(activeCommunityProvider).asData?.value;
     final bestie = ref.watch(defaultAgentProvider).asData?.value;
     final ownedDirectory = ref.watch(ownedAgentDirectoryProvider);
@@ -563,7 +686,9 @@ class AgentsPage extends HookConsumerWidget {
       if (community == null) return;
       creating.value = true;
       try {
-        final done = await Navigator.of(context).push<bool>(
+        // A tab's form covers the whole app, tab bar included, so switching
+        // tabs can't strand it behind another tab.
+        final done = await Navigator.of(context, rootNavigator: tab).push<bool>(
           MaterialPageRoute(
             builder: (_) => CreateAgentPage(
               controller: controller,
@@ -590,7 +715,7 @@ class AgentsPage extends HookConsumerWidget {
         ? null
         : () async {
             if (controller.account.account == null) {
-              await flow.reconnectAccount();
+              await signIn();
               return;
             }
             await openCreate();
@@ -646,21 +771,61 @@ class AgentsPage extends HookConsumerWidget {
           drop('Remote agents aren’t available in this community.');
           return null;
         }
+        // A build without agent cards can never open a card link, so it
+        // drops one before any sign-in.
+        if (link != null && HostedEnvironment.avatarsCdnOrigin == null) {
+          drop('Agent cards aren’t available in this build.');
+          return null;
+        }
         if (controller.account.account == null) {
+          String signedOut(String? code) => code == null
+              ? 'Sign in to Builderlab to create this agent. Reopen the link.'
+              : 'Builderlab sign-in failed ($code). Reopen the link.';
           if (draftStep.value == _DraftStep.wait) {
             draftStep.value = _DraftStep.signInRequested;
-            unawaited(
-              flow.reconnectAccount().catchError((Object error) {
-                debugPrint('agents: link sign-in failed: $error');
-                if (context.mounted) {
-                  drop('Couldn’t start Builderlab sign-in. Reopen the link.');
-                }
-              }),
+            void start() => unawaited(
+              signIn().then(
+                (_) {
+                  // The organization sign-in reports failure in its status
+                  // rather than by throwing, possibly before any frame sees
+                  // it running, so watch the status until it ends.
+                  final org = organization;
+                  if (org == null) return;
+                  void settled() {
+                    if (org.status == OrganizationSessionStatus.signingIn) {
+                      return;
+                    }
+                    org.removeListener(settled);
+                    if (!context.mounted ||
+                        draftStep.value == _DraftStep.done ||
+                        controller.account.account != null) {
+                      return;
+                    }
+                    drop(signedOut(org.failureCode));
+                  }
+
+                  org.addListener(settled);
+                  settled();
+                },
+                onError: (Object error) {
+                  debugPrint('agents: link sign-in failed: $error');
+                  if (context.mounted) {
+                    drop('Couldn’t start Builderlab sign-in. Reopen the link.');
+                  }
+                },
+              ),
             );
+            // The organization sign-in reports itself busy synchronously,
+            // which must not notify while this frame builds.
+            if (organization == null) {
+              start();
+            } else {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) start();
+              });
+            }
           } else if (draftStep.value == _DraftStep.signingIn) {
-            drop(
-              'Sign in to Builderlab to create this agent. Reopen the link.',
-            );
+            drop(signedOut(organization?.failureCode));
           }
           return null;
         }
@@ -767,7 +932,9 @@ class AgentsPage extends HookConsumerWidget {
             color: navigationPrimaryForeground(context),
           );
     final android = defaultTargetPlatform == TargetPlatform.android;
-    final topHeight = android
+    final topHeight = tab
+        ? topLevelPageContentTop(context)
+        : android
         ? 0.0
         : frostedAppBarHeight(
             context,
@@ -777,14 +944,18 @@ class AgentsPage extends HookConsumerWidget {
             titleStyle: headerStyle,
             bottomHeight: portrait ? 0 : Grid.xxs,
           );
+    // The cards scroll under the floating tab bar, ending above it, rather
+    // than stopping short of a blank band.
     final body = SafeArea(
       top: false,
+      bottom: false,
       child: Material(
         color: Colors.transparent,
         child: BeeRefreshIndicator(
           edgeOffset: topHeight,
           onRefresh: refresh,
           child: CustomScrollView(
+            controller: scrollController,
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
               SliverToBoxAdapter(child: SizedBox(height: topHeight)),
@@ -798,7 +969,9 @@ class AgentsPage extends HookConsumerWidget {
                     actionLabel: signingIn ? 'Cancel' : 'Sign in',
                     destructiveAction: signingIn,
                     onSignIn: () => unawaited(
-                      signingIn ? flow.leave() : flow.reconnectAccount(),
+                      signingIn
+                          ? (organization?.cancel() ?? flow.leave())
+                          : signIn(),
                     ),
                   ),
                 ),
@@ -895,11 +1068,29 @@ class AgentsPage extends HookConsumerWidget {
                   );
                 },
               ),
+              SliverToBoxAdapter(
+                child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
+              ),
             ],
           ),
         ),
       ),
     );
+    final close = onClose ?? () => Navigator.maybePop(context);
+    if (tab) {
+      return TopLevelPageScaffold(
+        title: 'Agents',
+        leading: leading,
+        actions: [
+          if (supportsRemoteAgents(community)) ...[
+            _AddAgentButton(onPressed: addAgent),
+            const SizedBox(width: Grid.xxs),
+          ],
+          ...headerActions,
+        ],
+        body: body,
+      );
+    }
     if (android) {
       return Scaffold(
         body: SafeArea(
@@ -915,7 +1106,7 @@ class AgentsPage extends HookConsumerWidget {
                   leading: IconButton(
                     tooltip: 'Close agents',
                     icon: const Icon(BuzzIcons.x),
-                    onPressed: onClose,
+                    onPressed: close,
                     style: androidNavigationButtonStyle(context),
                   ),
                   actions: [
@@ -955,18 +1146,18 @@ class AgentsPage extends HookConsumerWidget {
         nativeLeading: IosNavigationAction(
           label: 'Close agents',
           symbol: 'xmark',
-          onPressed: onClose,
+          onPressed: close,
         ),
         leading: portrait
             ? IosGlassNavigationButton(
                 icon: IosGlassNavigationIcon.close,
                 semanticLabel: 'Close agents',
-                onPressed: onClose,
+                onPressed: close,
               )
             : IconButton(
                 tooltip: 'Close agents',
                 icon: const Icon(BuzzIcons.x),
-                onPressed: onClose,
+                onPressed: close,
               ),
         horizontalInset: portrait ? Grid.xxs : Grid.gutter,
 
@@ -997,29 +1188,3 @@ class AgentsPage extends HookConsumerWidget {
 /// Progress of opening a link's draft: waiting on gates, sign-in requested,
 /// sign-in seen running, or done.
 enum _DraftStep { wait, signInRequested, signingIn, done }
-
-class _AgentsWorkspace extends StatelessWidget {
-  const _AgentsWorkspace({required this.child});
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) =>
-      defaultTargetPlatform != TargetPlatform.iOS
-      ? child
-      : AdaptiveConversationDestination(
-          emptyLabel: 'Select an agent',
-          preferredListWidth:
-              (DuoToolbarScope.maybeOf(context)?.strip ??
-                      FoldGeometry.of(context).strip) !=
-                  null
-              ? 375
-              : null,
-          listWidthFraction:
-              (DuoToolbarScope.maybeOf(context)?.strip ??
-                      FoldGeometry.of(context).strip) !=
-                  null
-              ? null
-              : .5,
-          child: child,
-        );
-}

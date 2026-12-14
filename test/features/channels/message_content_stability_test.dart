@@ -1,3 +1,4 @@
+import 'package:buzz/features/channels/channel_ids_by_name_provider.dart';
 import 'package:buzz/shared/widgets/buzz_agent_icon.dart';
 import 'package:buzz/features/channels/message_content.dart';
 import 'package:buzz/features/channels/media_viewer_page.dart';
@@ -340,5 +341,47 @@ void main() {
       tester.widget<CustomEmojiImage>(find.byType(CustomEmojiImage)).url,
       'https://relay.example/tag.png',
     );
+  });
+
+  testWidgets('shared channel names refresh labels and tap targets', (
+    tester,
+  ) async {
+    final snapshots = ValueNotifier(ChannelNameSnapshot({'sample': 'old'}));
+    addTearDown(snapshots.dispose);
+    String? tapped;
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: AppMarkdownTheme(
+            child: Scaffold(
+              body: ValueListenableBuilder<ChannelNameSnapshot>(
+                valueListenable: snapshots,
+                builder: (_, names, _) => MessageContent(
+                  content: 'Visit #sample!',
+                  channelNames: names,
+                  onChannelTap: (id) => tapped = id,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final chip = find.text('sample');
+    expect(chip, findsOneWidget);
+    await tester.tap(chip);
+    expect(tapped, 'old');
+
+    snapshots.value = ChannelNameSnapshot({'sample': 'new'});
+    await tester.pump();
+    await tester.tap(chip);
+    expect(tapped, 'new');
+
+    snapshots.value = ChannelNameSnapshot({'another': 'new'});
+    await tester.pump();
+    expect(chip, findsNothing);
+    expect(find.textContaining('#sample', findRichText: true), findsOneWidget);
   });
 }

@@ -5,13 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../../shared/animated_avatar.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
 import '../../shared/custom_emoji/custom_emoji_render.dart';
-import '../../shared/relay/media_image.dart';
+import '../../shared/theme/buzz_icons.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/anchored_popover_menu.dart';
@@ -39,11 +38,6 @@ class SettingsProfileHeader extends HookConsumerWidget {
         .firstOrNull;
     final presence = ref.watch(presenceProvider).value ?? 'offline';
     final animatedAvatar = parseAnimatedAvatarUrl(profile?.avatarUrl);
-    final animatedPosterUrl = animatedAvatar?.posterUrl;
-    final handoff = ref.watch(profileAvatarHandoffProvider);
-    final activeHandoff = handoff?.avatarUrl == profile?.avatarUrl
-        ? handoff
-        : null;
     final stoppedAnimationUrl = useState<String?>(null);
     final avatarUrl = animatedAvatar == null
         ? profile?.avatarUrl
@@ -84,65 +78,11 @@ class SettingsProfileHeader extends HookConsumerWidget {
                           key: ValueKey(animatedAvatar.animationUrl),
                           descriptor: animatedAvatar,
                           fallback: _AvatarFallback(initial: profile?.initial),
-                          loadingImage: activeHandoff == null
-                              ? null
-                              : MemoryImage(activeHandoff.animation),
-                          onAnimationReady: activeHandoff == null
-                              ? null
-                              : () => ref
-                                    .read(profileAvatarHandoffProvider.notifier)
-                                    .clear(activeHandoff.avatarUrl),
                         )
-                      : activeHandoff == null || animatedPosterUrl == null
-                      ? AvatarImageContent(
+                      : AvatarImageContent(
                           imageUrl: avatarUrl,
                           preferThumbnail: true,
                           fallback: _AvatarFallback(initial: profile?.initial),
-                        )
-                      : Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Image(
-                              image: MemoryImage(activeHandoff.poster),
-                              fit: BoxFit.cover,
-                              gaplessPlayback: true,
-                            ),
-                            Offstage(
-                              offstage: true,
-                              child: MediaImage(
-                                key: ValueKey(
-                                  'settings-profile-paused-handoff-${activeHandoff.avatarUrl}',
-                                ),
-                                url: animatedPosterUrl,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) =>
-                                    const SizedBox.shrink(),
-                                frameBuilder:
-                                    (
-                                      context,
-                                      child,
-                                      frame,
-                                      wasSynchronouslyLoaded,
-                                    ) {
-                                      if (wasSynchronouslyLoaded ||
-                                          frame != null) {
-                                        WidgetsBinding.instance
-                                            .addPostFrameCallback((_) {
-                                              ref
-                                                  .read(
-                                                    profileAvatarHandoffProvider
-                                                        .notifier,
-                                                  )
-                                                  .clear(
-                                                    activeHandoff.avatarUrl,
-                                                  );
-                                            });
-                                      }
-                                      return child;
-                                    },
-                              ),
-                            ),
-                          ],
                         ),
                 ),
               ),
@@ -274,51 +214,36 @@ class _PresencePill extends StatelessWidget {
               borderRadius: BorderRadius.circular(Radii.full),
               onTap: () async {
                 unawaited(HapticFeedback.selectionClick());
-                final selected = await showAnchoredPopover<String>(
+                final selected = await showAnchoredPopoverContent<String>(
                   context: buttonContext,
                   width: 176,
                   alignment: AnchoredPopoverAlignment.center,
                   offset: const Offset(0, Grid.half),
-                  menuPadding: const EdgeInsets.symmetric(vertical: Grid.half),
                   surfaceKey: const ValueKey('settings-presence-popover'),
+                  menuPadding: const EdgeInsets.all(appMenuInset),
                   items: [
                     for (final option in const ['online', 'away', 'offline'])
-                      PopupMenuItem<String>(
-                        key: ValueKey('settings-presence-$option'),
-                        value: option,
-                        height: Grid.xl,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: Grid.twelve,
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 10,
-                              height: 10,
-                              decoration: BoxDecoration(
-                                color: _presenceColor(context, option),
-                                shape: BoxShape.circle,
-                              ),
+                      // Rows close the menu through its own route, which
+                      // outlives the trigger if the list drops it.
+                      Builder(
+                        builder: (rowContext) => AppMenuRow(
+                          key: ValueKey('settings-presence-$option'),
+                          onTap: () => Navigator.of(rowContext).pop(option),
+                          label: _presenceLabel(option),
+                          selected: option == effectivePresence,
+                          // A checkmark marks the current status, as
+                          // iPhone's native menu does.
+                          trailing: option == effectivePresence
+                              ? const Icon(BuzzIcons.check)
+                              : null,
+                          leading: Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: _presenceColor(context, option),
+                              shape: BoxShape.circle,
                             ),
-                            const SizedBox(width: Grid.xxs),
-                            Expanded(
-                              child: Text(
-                                _presenceLabel(option),
-                                style: filterChipTextStyle.copyWith(
-                                  color: context.colors.onSurface,
-                                  fontWeight: option == effectivePresence
-                                      ? FontWeight.w500
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                            ),
-                            if (option == effectivePresence)
-                              Icon(
-                                BuzzIcons.check,
-                                size: 16,
-                                color: context.colors.primary,
-                              ),
-                          ],
+                          ),
                         ),
                       ),
                   ],
@@ -366,5 +291,5 @@ Color _presenceColor(BuildContext context, String presence) =>
     switch (presence) {
       'online' => context.appColors.success,
       'away' => context.appColors.warning,
-      _ => context.colors.outline,
+      _ => context.buzz.statusOffline,
     };

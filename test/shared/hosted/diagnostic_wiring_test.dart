@@ -18,6 +18,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
+import 'hosted_http_fixture.dart';
+
 // The sockets that check a community before it is joined belong to a member
 // who is not active yet, so what they report goes out only while reports name
 // that member or no one.
@@ -100,10 +102,37 @@ void main() {
             const {},
             diagnostics,
           ),
-          throwsA(isA<StateError>()),
+          throwsA(
+            isA<RelayEntryRefused>().having(
+              (error) => (error.failure, error.closeCode),
+              'how the connection ended',
+              (null, 1005),
+            ),
+          ),
         );
 
         expect(diagnostics.operations, [DiagnosticOperation.relayFrame]);
+      },
+    );
+
+    test(
+      'a relay error answering AUTH refuses entry as a relay error',
+      () async {
+        final server = await loopbackRelay(
+          authRefusal: 'error: internal error checking relay membership',
+        );
+        final keys = nostr.Keys.generate();
+
+        await expectLater(
+          SelfHostedEntry.probeRelay(community(server, keys)),
+          throwsA(
+            isA<RelayEntryRefused>().having(
+              (error) => error.failure,
+              'failure',
+              NetworkFailure.relayError,
+            ),
+          ),
+        );
       },
     );
   });
@@ -155,7 +184,7 @@ void main() {
           () => container
               .read(hostedFlowProvider)
               .enterCommunity(link, 'owner', keys.public, () => true),
-          _Loopback(server.port),
+          LoopbackHttpOverrides(server.port),
         );
 
         expect(diagnostics.operations, [
@@ -192,40 +221,6 @@ class _Account extends BuilderlabAccountClient {
   Future<Map<String, dynamic>> currentIdentity({String? signer}) async => {
     'identity': {'pubkey_hex': bound},
   };
-}
-
-/// Sends every connection to the loopback relay on [port], whatever address
-/// it was made for.
-class _Loopback extends HttpOverrides {
-  _Loopback(this.port);
-
-  final int port;
-
-  @override
-  HttpClient createHttpClient(SecurityContext? context) =>
-      _LoopbackClient(super.createHttpClient(context), port);
-}
-
-class _LoopbackClient extends Fake implements HttpClient {
-  _LoopbackClient(this._inner, this._port);
-
-  final HttpClient _inner;
-  final int _port;
-
-  @override
-  String? get userAgent => _inner.userAgent;
-
-  @override
-  set userAgent(String? value) => _inner.userAgent = value;
-
-  @override
-  Future<HttpClientRequest> openUrl(String method, Uri url) => _inner.openUrl(
-    method,
-    url.replace(scheme: 'http', host: '127.0.0.1', port: _port),
-  );
-
-  @override
-  void close({bool force = false}) => _inner.close(force: force);
 }
 
 /// A reporter that records the operation of each report. The member is
@@ -275,6 +270,7 @@ Future<HttpServer> loopbackRelay({
   void Function(WebSocket socket, List<dynamic> frame)? onFrame,
   bool challenge = true,
   bool closeAfterFirst = false,
+  String? authRefusal,
 }) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   addTearDown(() => server.close(force: true));
@@ -291,7 +287,7 @@ Future<HttpServer> loopbackRelay({
       final frame = jsonDecode(raw as String) as List<dynamic>;
       if (frame.first == 'AUTH') {
         final id = (frame[1] as Map<String, dynamic>)['id'];
-        ws.add(jsonEncode(['OK', id, true, '']));
+        ws.add(jsonEncode(['OK', id, authRefusal == null, authRefusal ?? '']));
       } else {
         onFrame?.call(ws, frame);
       }

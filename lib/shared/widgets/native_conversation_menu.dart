@@ -119,5 +119,3 @@ class IosConversationMenuRow extends HookWidget {
     );
   }
 }
-
-bool get usesAndroidConversationMenu => Platform.isAndroid;

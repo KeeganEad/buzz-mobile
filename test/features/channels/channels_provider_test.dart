@@ -15,6 +15,8 @@ import 'package:shared_preferences_platform_interface/shared_preferences_platfor
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -57,6 +59,7 @@ part 'channels_provider_follow_cases.dart';
 part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
 part 'channels_provider_unread_revision_cases.dart';
+part 'channels_provider_saved_page_cases.dart';
 
 /// Tests for [ChannelsNotifier] in the pure-Nostr world.
 ///
@@ -80,6 +83,7 @@ void main() {
   _confirmedJoinCases();
   _threadFollowCases();
   _savedDirectoryCases();
+  _savedPageCatchUpCases();
   _threadInterestCases();
   const myPk = 'me';
 
@@ -245,6 +249,62 @@ void main() {
       expect(channels.single.isMember, isFalse);
       expect(session.subscribeFilters, isEmpty);
       expect(session.directoryQueryFilters, isNotEmpty);
+    },
+  );
+
+  test(
+    'a channel is as old as its created_at tag, not its latest metadata',
+    () async {
+      // The relay republishes kind:39000 on every edit, membership change and
+      // repair; its event time is only a fallback for events without the tag.
+      final container = _buildContainer(
+        session: _FakeRelaySession(
+          memberships: [
+            _membership(_channelA, myPk),
+            _membership(_channelB, myPk),
+            _membership(_channelC, myPk),
+            _membership(_channelD, myPk),
+            _membership(_channelE, myPk),
+          ],
+          metadata: [
+            _meta(
+              id: _channelA,
+              name: 'edited',
+              createdAt: 500,
+              createdTag: '100',
+            ),
+            _meta(id: _channelB, name: 'untagged', createdAt: 200),
+            _meta(
+              id: _channelC,
+              name: 'hex tag',
+              createdAt: 300,
+              createdTag: '0x64',
+            ),
+            _meta(
+              id: _channelD,
+              name: 'out-of-range tag',
+              createdAt: 400,
+              createdTag: '9000000000000',
+            ),
+            _meta(
+              id: _channelE,
+              name: 'signed tag',
+              createdAt: 500,
+              createdTag: '-5',
+            ),
+          ],
+        ),
+      );
+      addTearDown(container.dispose);
+
+      final channels = await container.read(channelsProvider.future);
+      DateTime createdAt(String id) =>
+          channels.firstWhere((channel) => channel.id == id).createdAt;
+      expect(createdAt(_channelA), DateTime.utc(1970, 1, 1, 0, 1, 40));
+      expect(createdAt(_channelB), DateTime.utc(1970, 1, 1, 0, 3, 20));
+      expect(createdAt(_channelC), DateTime.utc(1970, 1, 1, 0, 5));
+      expect(createdAt(_channelD), DateTime.utc(1970, 1, 1, 0, 6, 40));
+      expect(createdAt(_channelE), DateTime.utc(1970, 1, 1, 0, 8, 20));
     },
   );
 
@@ -3788,6 +3848,41 @@ void main() {
       },
     );
 
+    test('a catch-up never asks past the cutoff of a stale floor', () async {
+      int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+      );
+      // An idle screen publishes the floor once an hour, so it can be an
+      // hour behind the cutoff.
+      final staleFloor = readStateFloor(now()) - 3600;
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          readStateProvider.overrideWith(
+            () => _FixedReadState(
+              ReadStateState(
+                isReady: true,
+                pubkey: myPk,
+                contexts: const {},
+                version: 1,
+                retentionFloor: staleFloor,
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final from = now();
+      await container.read(channelsProvider.future);
+      await _waitUntil(() => session.queryBatches.any(isUnread));
+      await _settle();
+      for (final filter in session.queryBatches.firstWhere(isUnread)) {
+        expect(filter.since, greaterThan(readStateFloor(from)));
+      }
+    });
+
     test('a channel whose fallback failed catches up over its whole window '
         'again', () async {
       int now() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -4769,6 +4864,7 @@ void main() {
 const _channelA = '11111111-1111-4111-8111-111111111111';
 const _channelB = '22222222-2222-4222-8222-222222222222';
 const _channelD = '44444444-4444-4444-8444-444444444444';
+const _channelE = '55555555-5555-4555-8555-555555555555';
 const _otherPk = 'someone-else';
 
 String _generatedChannelId(int index) =>
@@ -4819,6 +4915,7 @@ NostrEvent _meta({
   String channelType = 'stream',
   String visibility = 'open',
   int createdAt = 1,
+  String? createdTag,
   int? ttlSeconds,
   String? creator,
   String? description,
@@ -4834,6 +4931,7 @@ NostrEvent _meta({
     ['d', id],
     ['name', name],
     if (creator != null) ['P', creator],
+    if (createdTag != null) ['created_at', createdTag],
     if (description != null) ['about', description],
     ['t', channelType],
     [visibility == 'private' ? 'private' : 'public'],
@@ -4877,6 +4975,8 @@ class _TestMutes extends ChannelMutesNotifier {
   ChannelMutesState build() => _muted(initiallyMuted);
 
   void unmute() => state = _muted(const {});
+
+  void mute(String id) => state = _muted({id});
 
   static ChannelMutesState _muted(Set<String> channelIds) => ChannelMutesState(
     isReady: true,
@@ -5650,6 +5750,15 @@ class _BridgeDownRelaySession extends _FakeRelaySession {
   );
 }
 
+class _FixedReadState extends ReadStateNotifier {
+  _FixedReadState(this.fixed);
+
+  final ReadStateState fixed;
+
+  @override
+  ReadStateState build() => fixed;
+}
+
 class _ActivityReadState extends ReadStateNotifier {
   bool unavailable = false;
 
@@ -5664,6 +5773,7 @@ class _ActivityReadState extends ReadStateNotifier {
 }
 
 class _FakeAppLifecycleNotifier extends AppLifecycleNotifier {
+  void pause() => state = AppLifecycleState.paused;
   @override
   AppLifecycleState build() => AppLifecycleState.resumed;
 }

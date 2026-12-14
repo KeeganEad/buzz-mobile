@@ -9,8 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 void main() {
-  for (final rootSheet in [false, true]) {
-    testWidgets('covering route cancels recording (root sheet: $rootSheet)', (
+  for (final cover in _Cover.values) {
+    testWidgets('covering the chat cancels recording (${cover.name})', (
       tester,
     ) async {
       tester.view.devicePixelRatio = 1;
@@ -19,6 +19,9 @@ void main() {
       final pane = ConversationPaneController();
       final otherPane = ConversationPaneController();
       final recording = ValueNotifier(true);
+      // Home expanding over the chat, as a tab switch does.
+      final hidden = ValueNotifier(false);
+      addTearDown(hidden.dispose);
       addTearDown(pane.dispose);
       addTearDown(otherPane.dispose);
       addTearDown(recording.dispose);
@@ -54,16 +57,20 @@ void main() {
             navigatorObservers: [appRouteObserver],
             home: Stack(
               children: [
-                AdaptiveConversationPane(
-                  controller: pane,
-                  strip: const FoldStrip(
-                    side: FoldStripSide.right,
-                    rect: Rect.fromLTWH(924, 0, 76, 700),
-                    topClearance: 110,
-                    bottomClearance: 0,
-                    isClearanceEstimated: true,
+                ValueListenableBuilder<bool>(
+                  valueListenable: hidden,
+                  builder: (_, expandList, _) => AdaptiveConversationPane(
+                    controller: pane,
+                    expandList: expandList,
+                    strip: const FoldStrip(
+                      side: FoldStripSide.right,
+                      rect: Rect.fromLTWH(924, 0, 76, 700),
+                      topClearance: 110,
+                      bottomClearance: 0,
+                      isClearanceEstimated: true,
+                    ),
+                    list: const Text('Channels'),
                   ),
-                  list: const Text('Channels'),
                 ),
                 Offstage(
                   child: AdaptiveConversationPane(
@@ -93,20 +100,25 @@ void main() {
       expect(cancellations, 0);
       expect(recorder.cancelled, isFalse);
 
-      if (rootSheet) {
-        showBuzzModalBottomSheet<void>(
-          context: detailContext,
-          builder: (_) => const Text('Channel details'),
-        );
-      } else {
-        nested.push(
-          MaterialPageRoute<void>(
-            builder: (_) => const Scaffold(body: Text('Channel details')),
-          ),
-        );
+      switch (cover) {
+        case _Cover.rootSheet:
+          showBuzzModalBottomSheet<void>(
+            context: detailContext,
+            builder: (_) => const Text('Channel details'),
+          );
+        case _Cover.page:
+          nested.push(
+            MaterialPageRoute<void>(
+              builder: (_) => const Scaffold(body: Text('Channel details')),
+            ),
+          );
+        case _Cover.otherTab:
+          hidden.value = true;
       }
       await tester.pumpAndSettle();
-      expect(find.text('Channel details'), findsOneWidget);
+      if (cover != _Cover.otherTab) {
+        expect(find.text('Channel details'), findsOneWidget);
+      }
       expect(cancellations, 1);
       expect(recorder.cancelled, isTrue);
       expect(recorder.disposed, isTrue);
@@ -115,16 +127,26 @@ void main() {
         findsNothing,
       );
 
-      Navigator.of(detailContext, rootNavigator: rootSheet).pop();
+      switch (cover) {
+        case _Cover.otherTab:
+          hidden.value = false;
+        case _Cover.rootSheet || _Cover.page:
+          Navigator.of(
+            detailContext,
+            rootNavigator: cover == _Cover.rootSheet,
+          ).pop();
+      }
       await tester.pumpAndSettle();
       expect(find.text('Composer restored'), findsOneWidget);
-      expect(reveals, rootSheet ? 0 : 1);
+      expect(reveals, cover == _Cover.page ? 1 : 0);
       expect(cancellations, 1);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });
   }
 }
+
+enum _Cover { page, rootSheet, otherTab }
 
 class _Recorder implements VoiceNoteRecorder {
   bool started = false;

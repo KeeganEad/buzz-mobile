@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import '../../../shared/deeplink/deep_link.dart';
 
-/// The short label a Buzz channel, message, repo, pull request or issue link
+/// The short label a Buzz channel, repo, pull request or issue link
 /// shows in place of its URL, or null for any other link. [channelName] gives
 /// a channel's display name, or null when it is unknown.
 String? buzzLinkLabel(
@@ -10,8 +10,6 @@ String? buzzLinkLabel(
   String? Function(String channelId) channelName,
 ) => switch (link) {
   ChannelDeepLink(:final channelId) => buzzChannelLabel(channelId, channelName),
-  MessageDeepLink(:final channelId, :final messageId) =>
-    '${buzzChannelLabel(channelId, channelName)} · ${shortBuzzId(messageId)}',
   EntityDeepLink(type: 'repo', :final repository) => repository,
   EntityDeepLink(:final repository, :final eventId) =>
     '$repository · ${shortBuzzId(eventId ?? '')}',

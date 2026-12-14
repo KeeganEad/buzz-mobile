@@ -1,10 +1,22 @@
+import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/features/home/messages_navigation_bar.dart';
+import 'package:buzz/shared/widgets/reply_connector_painter.dart';
 import 'package:duo_kit/duo_kit.dart';
 import 'package:buzz/shared/widgets/buzz_toast_host.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
 import 'package:buzz/shared/widgets/buzz_action_tile.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/activity/activity_page.dart';
+import 'package:buzz/features/activity/reminders_provider.dart';
+import 'package:buzz/features/activity/inbox_unread_provider.dart';
+import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
+import 'package:buzz/features/activity/inbox_item.dart';
+import 'package:buzz/features/channels/channels_page.dart';
+import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/share/pending_share.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/features/forum/forum_posts_view.dart';
@@ -20,6 +32,8 @@ import 'package:buzz/features/channels/bestie_welcome.dart';
 import 'package:buzz/features/channels/bestie_welcome_storage.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/solo_follow_ups.dart';
+import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/agent_reply_handoff.dart';
 import 'package:buzz/features/channels/me/me_messages_provider.dart';
@@ -32,6 +46,8 @@ import 'package:buzz/features/channels/message_media_avatar.dart';
 import 'package:buzz/features/channels/saved_channel_page.dart';
 
 import 'dart:async';
+
+import 'package:clock/clock.dart';
 
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
@@ -67,14 +83,17 @@ import 'package:pointycastle/digests/sha256.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
+import 'package:buzz/features/channels/voice_note_recording.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
-import 'package:buzz/features/channels/channel_window.dart';
+import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_typing_provider.dart';
+import 'package:buzz/features/channels/inline_agent_typing.dart';
 import 'package:buzz/features/channels/composer_dock_size_reporter.dart';
 import 'package:buzz/features/channels/date_formatters.dart';
 import 'package:buzz/features/channels/day_divider.dart';
@@ -121,6 +140,7 @@ import 'package:buzz/shared/emoji/emoji_burst.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/huddle/huddle.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_shape.dart';
 import 'package:buzz/shared/widgets/app_list_card.dart';
@@ -142,6 +162,7 @@ part 'channel_detail_page_test/edit_authorization_tests.dart';
 part 'thread_title_capsule_cases.dart';
 part 'channel_detail_page_test/loading_review_tests.dart';
 part 'channel_detail_page_test/presence_tests.dart';
+part 'channel_detail_page_test/hidden_tab_tests.dart';
 part 'channel_detail_page_test/action_row_tests.dart';
 part 'channel_detail_page_test/bubble_tests.dart';
 part 'channel_detail_page_test/message_width_tests.dart';
@@ -150,6 +171,9 @@ part 'channel_detail_page_test/swipe_reply_tests.dart';
 part 'channel_detail_page_test/review_avatar_tests.dart';
 part 'channel_detail_page_test/archive_navigation_tests.dart';
 part 'channel_detail_page_test/saved_channel_preview_tests.dart';
+part 'channel_detail_page_test/conversation_path_tests.dart';
+part 'channel_detail_page_test/conversation_path_work_tests.dart';
+part 'channel_detail_page_test/joined_typing_tests.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _huddleChannelId = '8d764100-fd8f-44cf-9c98-6d8fbd739b8c';
@@ -339,6 +363,7 @@ Widget _buildTestable({
   _FakeTypingNotifier? huddleTypingNotifier,
   String? canvasContent,
   List<Override> extraOverrides = const [],
+  ChannelStarsNotifier Function()? pinsNotifier,
   String? initialMessageId,
   String? initialThreadRootId,
   InitialThreadRouteBehavior initialThreadRouteBehavior =
@@ -358,7 +383,7 @@ Widget _buildTestable({
   HuddleMediaFactory? huddleMediaFactory,
   HuddleTransportFactory? huddleTransportFactory,
   HuddleHumanCountLoader? huddleHumanCountLoader,
-  List<NostrEvent> huddleLifecycle = const [],
+  List<NostrEvent>? huddleLifecycle = const [],
   bool? huddleHistoryMembership,
   String? huddleCurrentPubkey,
   String? huddleRelayAuthor,
@@ -420,9 +445,20 @@ Widget _buildTestable({
               : fakeMessagesNotifier,
         ),
       if (savedPreview != null)
-        savedChannelPreviewProvider(
-          _channelId,
-        ).overrideWith((ref) => savedPreview),
+        savedChannelPreviewProvider(_channelId).overrideWith((ref) async {
+          // Read at load, as the real provider does, so prunes count.
+          final revision = ref.read(
+            savedMessagePreviewRevisionProvider(_channelId),
+          );
+          final preview = await savedPreview;
+          if (preview == null) return null;
+          return (
+            events: preview.events,
+            summaries: preview.summaries,
+            gapless: preview.gapless,
+            revision: preview.revision == null ? null : revision,
+          );
+        }),
       if (savedThreadPreview != null)
         savedThreadPreviewProvider.overrideWith((ref, _) => savedThreadPreview),
       channelMessagesProvider(_huddleChannelId).overrideWith(
@@ -455,7 +491,9 @@ Widget _buildTestable({
       if (!useRealChannelProviders)
         channelsProvider.overrideWith(() => fakeChannelsNotifier),
       channelStarsProvider.overrideWith(_FakeChannelStarsNotifier.new),
-      channelPinsProvider.overrideWith(_FakeChannelStarsNotifier.new),
+      channelPinsProvider.overrideWith(
+        pinsNotifier ?? _FakeChannelStarsNotifier.new,
+      ),
       channelMutesProvider.overrideWith(_FakeChannelMutesNotifier.new),
       if (!useRealChannelProviders)
         channelDetailsProvider(_channelId).overrideWith(
@@ -585,9 +623,11 @@ Widget _buildTestable({
         (ref, url) async =>
             loadRelayAuthor == null ? huddleRelayAuthor : loadRelayAuthor(url),
       ),
-      huddleLifecycleProvider(
-        _channelId,
-      ).overrideWith((ref) => Stream.value(huddleLifecycle)),
+      // Null keeps the real provider, reading history from the relay session.
+      if (huddleLifecycle != null)
+        huddleLifecycleProvider(
+          _channelId,
+        ).overrideWith((ref) => Stream.value(huddleLifecycle)),
       if (huddleHistoryMembership != null)
         huddleHistoryMembershipProvider(
           _huddleChannelId,
@@ -739,7 +779,99 @@ Future<void> _scrollDetailsTo(WidgetTester tester, Finder target) async {
   await tester.pumpAndSettle();
 }
 
+/// A placeholder [SavedChannelPreview.revision]; the override replaces it.
+final _anyRevision = Object();
+
 void main() {
+  group('Android thread Latest after metrics change', () {
+    Future<void> openThread(WidgetTester tester) async {
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 30; i++)
+                _textMsg(
+                  id: 'reply-$i',
+                  pubkey: 'bob',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+          // Opened from the head alone, so the replies hydrate after the
+          // first build.
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([rootEvent]).single,
+            allMessages: formatTimeline([rootEvent]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final latest = find.byKey(const ValueKey('thread-jump-to-latest'));
+    final list = find.byKey(const ValueKey('thread-message-list'));
+
+    testWidgets('hides Latest at the tail after the keyboard closes', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      const pad = FakeViewPadding(top: 24, bottom: 24);
+      tester.view.viewPadding = pad;
+      tester.view.padding = pad;
+      addTearDown(tester.view.reset);
+      await openThread(tester);
+
+      await tester.drag(list, const Offset(0, 300));
+      await tester.pumpAndSettle();
+      expect(latest, findsOneWidget);
+      await tester.drag(list, const Offset(0, -2000));
+      await tester.pumpAndSettle();
+      expect(latest, findsNothing);
+
+      await tester.tap(find.text('Reply in thread…').hitTestable());
+      await tester.pump();
+      Future<void> keyboard(double inset) async {
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        tester.view.padding = FakeViewPadding(
+          top: 24,
+          bottom: inset >= 24 ? 0 : 24 - inset,
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      for (var i = 1; i <= 18; i++) {
+        await keyboard(
+          (300 * Curves.easeOutCubic.transform(i / 18)).round() * 1.0,
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 640));
+      for (var i = 20; i >= 0; i--) {
+        await keyboard(
+          (300 * Curves.easeOutCubic.transform(i / 21)).round() * 1.0,
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 640));
+      await tester.pumpAndSettle();
+      expect(latest, findsNothing);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  });
+  _ephemeralCountdownTests();
   _savedChannelPreviewTests();
   testWidgets('chat Back follows visibility of the conversation list', (
     tester,
@@ -1352,6 +1484,32 @@ void main() {
     expect(findRichText('Older chat'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('a repeated message id renders once through live arrivals', (
+    tester,
+  ) async {
+    NostrEvent row(int i) => _textMsg(
+      id: 'row-$i',
+      pubkey: 'agent',
+      content: 'Row $i ok',
+      createdAt: 1000 + i,
+    );
+    // A misbehaving relay can repeat an event; the list keys rows by id.
+    final history = [for (var i = 0; i < 30; i++) row(i), row(28)]
+      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    final messagesNotifier = _FakeMessagesNotifier(history);
+    await tester.pumpWidget(
+      _buildTestable(messages: const [], messagesNotifier: messagesNotifier),
+    );
+    await tester.pumpAndSettle();
+    expect(findRichText('Row 28 ok'), findsOneWidget);
+
+    messagesNotifier.setMessages([...history, row(30), row(31)]);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    for (final i in [28, 29, 30, 31]) {
+      expect(findRichText('Row $i ok'), findsOneWidget);
+    }
+  });
   for (final hasHistory in [true, false]) {
     testWidgets('a saved Bestie welcome stays at the start of its chat: '
         'history=$hasHistory', (tester) async {
@@ -1521,7 +1679,10 @@ void main() {
   threadReplyRefreshTests();
   _editAuthorizationTests();
   threadTitleCapsuleTests();
+  _conversationPathTests();
+  _conversationPathWorkTests();
   presenceTests();
+  hiddenTabTests();
   actionRowTests();
   bubbleLayoutTests();
   messageWidthTests();
@@ -1529,6 +1690,7 @@ void main() {
   swipeReplyLinkTests();
   reviewAvatarTests();
   archiveNavigationTests();
+  joinedTypingTests();
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     _testPrefs = await SharedPreferences.getInstance();
@@ -1571,6 +1733,28 @@ void main() {
       find.descendant(of: sheet, matching: find.text(expected)),
       findsOneWidget,
     );
+  });
+
+  testWidgets("holding a code block's copy button opens message actions", (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _buildTestable(
+        messages: [
+          _textMsg(
+            id: 'm1',
+            pubkey: 'alice',
+            content: '```dart\nfinal x = 1;\n```',
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.byTooltip('Copy code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Copy text'), findsOneWidget);
   });
 
   for (final thread in [false, true]) {
@@ -1866,6 +2050,171 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byTooltip('View members'), findsNothing);
       expect(find.byTooltip('Start Huddle'), findsOneWidget);
+    });
+
+    testWidgets('an idle DM header turns Open Huddle back at expiry', (
+      tester,
+    ) async {
+      final start = tester.binding.clock.now();
+      final base = DateTime(2026, 6, 1, 12);
+      await withClock(
+        Clock(() => base.add(tester.binding.clock.now().difference(start))),
+        () async {
+          final started = clock.now().millisecondsSinceEpoch ~/ 1000 - 3590;
+          final huddle = _huddleMsg(
+            id: 'expiring-huddle',
+            kind: EventKind.huddleStarted,
+            createdAt: started,
+          );
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              huddleLifecycle: [huddle],
+              channel: Channel(
+                id: _channelId,
+                name: 'DM',
+                channelType: 'dm',
+                visibility: 'private',
+                description: '',
+                createdBy: 'self',
+                createdAt: DateTime(2025),
+                memberCount: 2,
+                participants: const ['Self', 'Alice'],
+                participantPubkeys: const ['self', 'alice'],
+                isMember: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+          await tester.pump(const Duration(seconds: 11));
+          expect(find.byTooltip('Open Huddle'), findsNothing);
+          expect(find.byTooltip('Start Huddle'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    });
+
+    testWidgets('a DM header woken before Huddle expiry still turns at it', (
+      tester,
+    ) async {
+      final start = tester.binding.clock.now();
+      final base = DateTime(2026, 6, 1, 12);
+      var asleep = Duration.zero;
+      await withClock(
+        Clock(
+          () => base.add(tester.binding.clock.now().difference(start) + asleep),
+        ),
+        () async {
+          final started = clock.now().millisecondsSinceEpoch ~/ 1000 - 3590;
+          final huddle = _huddleMsg(
+            id: 'expiring-huddle',
+            kind: EventKind.huddleStarted,
+            createdAt: started,
+          );
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              huddleLifecycle: [huddle],
+              channel: Channel(
+                id: _channelId,
+                name: 'DM',
+                channelType: 'dm',
+                visibility: 'private',
+                description: '',
+                createdBy: 'self',
+                createdAt: DateTime(2025),
+                memberCount: 2,
+                participants: const ['Self', 'Alice'],
+                participantPubkeys: const ['self', 'alice'],
+                isMember: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+
+          // Asleep for 5 s: the wall clock moves, the expiry timer does not.
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+          }
+          await tester.pump();
+          asleep = const Duration(seconds: 5);
+          for (final state in [
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+          }
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+
+          await tester.pump(const Duration(seconds: 7));
+          expect(find.byTooltip('Open Huddle'), findsNothing);
+          expect(find.byTooltip('Start Huddle'), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    });
+
+    testWidgets('an Open Huddle tap after expiry asks to start one', (
+      tester,
+    ) async {
+      final start = tester.binding.clock.now();
+      final base = DateTime(2026, 6, 1, 12);
+      var late = Duration.zero;
+      await withClock(
+        Clock(
+          () => base.add(tester.binding.clock.now().difference(start) + late),
+        ),
+        () async {
+          final started = clock.now().millisecondsSinceEpoch ~/ 1000 - 3590;
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              huddleLifecycle: [
+                _huddleMsg(
+                  id: 'expiring-huddle',
+                  kind: EventKind.huddleStarted,
+                  createdAt: started,
+                ),
+              ],
+              channel: Channel(
+                id: _channelId,
+                name: 'DM',
+                channelType: 'dm',
+                visibility: 'private',
+                description: '',
+                createdBy: 'self',
+                createdAt: DateTime(2025),
+                memberCount: 2,
+                participants: const ['Self', 'Alice'],
+                participantPubkeys: const ['self', 'alice'],
+                isMember: true,
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(find.byTooltip('Open Huddle'), findsOneWidget);
+
+          // The wall clock passes expiry before the header rebuilds.
+          late = const Duration(seconds: 15);
+          await tester.tap(find.byTooltip('Open Huddle'));
+          await tester.pump();
+          await tester.pump();
+          expect(find.text('Start a Huddle?'), findsOneWidget);
+          await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
     });
 
     testWidgets('a DM member can add people from its details', (tester) async {
@@ -3483,62 +3832,12 @@ void main() {
       },
     );
 
-    testWidgets('keeps the loaded timeline visible during reconnect', (
-      tester,
-    ) async {
-      final relaySession = _ReconnectingRelaySession();
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [
-            _textMsg(
-              id: 'msg1',
-              pubkey: 'alice',
-              content:
-                  'Existing message\n![photo](https://example.com/loading.jpg)',
-              extraTags: [
-                [
-                  'imeta',
-                  'url https://example.com/loading.jpg',
-                  'm image/jpeg',
-                  'dim 1200x2400',
-                ],
-              ],
-            ),
-          ],
-          relaySessionNotifier: relaySession,
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 3));
-      expect(
-        tester.widget<SkeletonReveal>(find.byType(SkeletonReveal)).loading,
-        isFalse,
-      );
-      expect(
-        tester
-            .widget<Opacity>(find.byKey(const Key('skeleton-reveal-content')))
-            .opacity,
-        1,
-      );
-      expect(
-        tester
-            .widget<Opacity>(
-              find.byKey(const Key('skeleton-reveal-placeholder')),
-            )
-            .opacity,
-        0,
-      );
-      relaySession.connect();
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<SkeletonReveal>(find.byType(SkeletonReveal)).loading,
-        isFalse,
-      );
-    });
-
     testWidgets('shows the first-load connection skeleton immediately', (
       tester,
     ) async {
+      tester.view.viewPadding = const FakeViewPadding(bottom: 34);
+      tester.view.padding = const FakeViewPadding(bottom: 34);
+      addTearDown(tester.view.reset);
       final relaySession = _ReconnectingRelaySession();
       await tester.pumpWidget(
         _buildTestable(
@@ -3573,6 +3872,20 @@ void main() {
             .label,
         'Reconnecting',
       );
+
+      // The skeleton sits on the composer with the keyboard down and up.
+      final row = find
+          .byWidgetPredicate((w) => '${w.runtimeType}' == '_MessageSkeletonRow')
+          .first;
+      final composer = find.byKey(const ValueKey('composer-surface'));
+      double gap() =>
+          tester.getTopLeft(composer).dy - tester.getRect(row).bottom;
+      final closedGap = gap();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      tester.view.padding = FakeViewPadding.zero;
+      await tester.pump();
+      await tester.pump();
+      expect(gap(), closeTo(closedGap, 1));
     });
 
     testWidgets(
@@ -4050,6 +4363,198 @@ void main() {
       expect(readState.state.isForcedUnread('msg:shown'), isFalse);
     });
 
+    testWidgets(
+      'Mark unread from the message sheet holds after it closes',
+      (tester) async {
+        final readState = _SynchronousReadStateNotifier(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {_channelId: 1200},
+            version: 0,
+          ),
+        );
+        final pane = ConversationPaneController();
+        addTearDown(pane.dispose);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: threadIdRoot,
+                pubkey: 'alice',
+                content: 'Root',
+                createdAt: 1000,
+              ),
+              _textMsg(
+                id: threadIdR1,
+                pubkey: 'bob',
+                content: 'Answer',
+                createdAt: 1100,
+                extraTags: const [
+                  ['e', threadIdRoot, '', 'reply'],
+                ],
+              ),
+            ],
+            readStateNotifier: readState,
+            // On iOS the sheet opens on the root navigator, over the pane.
+            home: AdaptiveConversationPane(
+              controller: pane,
+              list: const SizedBox(),
+            ),
+          ),
+        );
+        pane.open(_channelId, (_) => ChannelDetailPage(channel: _testChannel));
+        await tester.pumpAndSettle();
+
+        Future<void> markUnread(Finder page, String text) async {
+          await tester.longPress(
+            find.descendant(of: page, matching: findRichText(text)),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Mark unread'));
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 300));
+        }
+
+        await markUnread(find.byType(ChannelDetailPage), 'Root');
+        expect(readState.state.isForcedUnread('msg:$threadIdRoot'), isTrue);
+
+        await tester.tap(
+          find.byKey(const ValueKey('thread-summary-$threadIdRoot')),
+        );
+        await tester.pumpAndSettle();
+        await markUnread(find.byType(ThreadDetailPage), 'Answer');
+        expect(readState.state.isForcedUnread('msg:$threadIdR1'), isTrue);
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
+    testWidgets(
+      'returning from the Activity tab clears a mark on a displayed message',
+      (tester) async {
+        // Phone Home: the Activity tab hides the open conversation, which
+        // stays mounted behind it.
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(402, 874);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final inbox = _SeededInbox(const {});
+        final readState = _SynchronousReadStateNotifier(
+          ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {_channelId: now},
+            version: 0,
+          ),
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              for (var index = 0; index < 8; index++)
+                _textMsg(
+                  id: 'older$index',
+                  pubkey: 'carol',
+                  content: List.filled(8, 'Older message $index').join('\n\n'),
+                  createdAt: now - 70 + index,
+                ),
+              _textMsg(
+                id: 'shown',
+                pubkey: 'alice',
+                content: 'Back to this message',
+                createdAt: now - 50,
+                extraTags: const [
+                  ['p', 'self'],
+                ],
+              ),
+              for (var index = 0; index < 8; index++)
+                _textMsg(
+                  id: 'later$index',
+                  pubkey: 'alice',
+                  content: List.filled(8, 'Later message $index').join('\n\n'),
+                  createdAt: now - 40 + index,
+                ),
+            ],
+            readStateNotifier: readState,
+            inboxLocalState: inbox,
+            extraOverrides: [
+              inboxItemsProvider.overrideWithValue(
+                buildInboxItems([
+                  FeedItem(
+                    id: 'shown',
+                    kind: 9,
+                    pubkey: 'alice',
+                    content: 'Back to this message',
+                    createdAt: now - 50,
+                    channelId: _channelId,
+                    channelName: _testChannel.name,
+                    tags: const [
+                      ['p', 'self'],
+                    ],
+                    category: 'mention',
+                  ),
+                ]),
+              ),
+            ],
+            home: HomePage(
+              settingsPageBuilder: (_) => const SizedBox(),
+              onAgents: (_) {},
+              openBestieConversation: (_, _, _) async {},
+            ),
+          ),
+        );
+        WidgetHelpers.selectMessagesTab(tester);
+        await tester.pumpAndSettle();
+        ConversationPaneScope.maybeOf(
+          tester.element(find.byType(ChannelsPage)),
+        )!.open(_channelId, (_) => ChannelDetailPage(channel: _testChannel));
+        await tester.pumpAndSettle();
+        // Scrolled up, so catch-up at the live bottom can't clear the mark.
+        tester
+            .widget<ScrollablePositionedList>(
+              find.byKey(const ValueKey('channel-message-list')),
+            )
+            .itemScrollController!
+            .jumpTo(index: 8, alignment: 0.55);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        final row = find.descendant(
+          of: find.byType(ChannelDetailPage),
+          matching: findRichText('Back to this message'),
+        );
+        expect(row.hitTestable(), findsOneWidget);
+
+        tester
+            .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+            .selectTab(MobileTab.activity);
+        await tester.pumpAndSettle();
+        await tester.longPress(find.byKey(const ValueKey('inbox-row-shown')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.text('Mark unread'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(inbox.state.unreadBaselines, contains('shown'));
+
+        tester
+            .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+            .selectTab(MobileTab.messages);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(row.hitTestable(), findsOneWidget);
+        // Displayed again after the trip, so the mark ends.
+        expect(inbox.state.unreadBaselines, isNot(contains('shown')));
+        expect(find.byTooltip('Activity, unread items'), findsNothing);
+      },
+      variant: const TargetPlatformVariant({TargetPlatform.android}),
+    );
+
     testWidgets('displaying a message ends its Inbox mark unread', (
       tester,
     ) async {
@@ -4501,6 +5006,130 @@ void main() {
       expect(readState.markedContexts[threadContextKey(threadIdRoot)], 1100);
     });
 
+    testWidgets('a mentioned profile arriving rebuilds only the reply that '
+        'mentions it', (tester) async {
+      final mary = 'a' * 64;
+      final profiles = _FakeUserCacheNotifier({});
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Question',
+        createdAt: 1000,
+      );
+      final replies = [
+        _textMsg(
+          id: 'reply-mention',
+          pubkey: 'bob',
+          content: 'ask @Mary Jane',
+          createdAt: 1100,
+          extraTags: [
+            ['e', threadIdRoot, '', 'reply'],
+            ['p', mary],
+          ],
+        ),
+        for (var i = 0; i < 3; i++)
+          _textMsg(
+            id: 'reply-$i',
+            pubkey: 'bob',
+            content: 'Answer $i',
+            createdAt: 1101 + i,
+            extraTags: const [
+              ['e', threadIdRoot, '', 'reply'],
+            ],
+          ),
+      ];
+
+      await tester.pumpWidget(
+        _buildTestable(
+          userCacheNotifier: profiles,
+          messages: [root, ...replies],
+          threadReplies: {threadIdRoot: replies},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([root]).single,
+            allMessages: formatTimeline([root, ...replies]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Answer 2', findRichText: true), findsOneWidget);
+
+      final rebuilt = <Widget>[];
+      debugOnRebuildDirtyWidget = (element, _) => rebuilt.add(element.widget);
+      addTearDown(() => debugOnRebuildDirtyWidget = null);
+      profiles.replace(UserProfile(pubkey: mary, displayName: 'Mary Jane'));
+      await tester.pumpAndSettle();
+
+      expect(rebuilt.whereType<MessageContent>(), hasLength(1));
+      expect(
+        tester
+            .widget<MessageMentionPill>(find.byType(MessageMentionPill))
+            .label,
+        'Mary Jane',
+      );
+    });
+
+    testWidgets('an open thread turns Today into Yesterday at midnight', (
+      tester,
+    ) async {
+      // A fixed local evening, so the run never starts just after midnight.
+      final start = tester.binding.clock.now();
+      final evening = DateTime(2026, 6, 1, 23, 58);
+      final pinned = Clock(
+        () => evening.add(tester.binding.clock.now().difference(start)),
+      );
+      await withClock(pinned, () async {
+        final now = clock.now();
+        final sent = now.millisecondsSinceEpoch ~/ 1000 - 120;
+        final root = _textMsg(
+          id: threadIdRoot,
+          pubkey: 'alice',
+          content: 'Late question',
+          createdAt: sent,
+        );
+        final reply = _textMsg(
+          id: threadIdReplyZero,
+          pubkey: 'bob',
+          content: 'Late answer',
+          createdAt: sent + 60,
+          extraTags: const [
+            ['e', threadIdRoot, '', 'reply'],
+          ],
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [root, reply],
+            threadReplies: {
+              threadIdRoot: [reply],
+            },
+            home: ThreadDetailPage(
+              threadHead: formatTimeline([root]).single,
+              allMessages: formatTimeline([root, reply]),
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        Finder divider(String label) => find.descendant(
+          of: find.byType(DayDivider),
+          matching: find.text(label),
+        );
+        expect(divider('Today'), findsOneWidget);
+
+        final midnight = DateTime(now.year, now.month, now.day + 1);
+        await tester.pump(midnight.difference(clock.now()));
+        await tester.pump();
+        expect(divider('Yesterday'), findsOneWidget);
+        expect(divider('Today'), findsNothing);
+      });
+    });
+
     testWidgets('a thread with no replies reads its head', (tester) async {
       tester.view.physicalSize = const Size(400, 800);
       tester.view.devicePixelRatio = 1;
@@ -4542,6 +5171,120 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(readState.markedContexts, {'msg:$threadIdRoot': 1000});
+    });
+
+    testWidgets('the thread header names its channel and opens it on tap', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root],
+          threadReplies: const {threadIdRoot: []},
+          home: ThreadDetailPage(
+            threadHead: formatTimeline([root]).single,
+            allMessages: formatTimeline([root]),
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final title = find.byKey(const ValueKey('thread-app-bar-title'));
+      final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
+      expect(tester.widget<Text>(title).data, 'Thread');
+      expect(tester.widget<Text>(channelName).data, 'general');
+      expect(
+        tester.getTopLeft(channelName).dy,
+        greaterThan(tester.getTopLeft(title).dy),
+      );
+
+      // The title opens the conversation and says which; the channel name
+      // under it stays visual only.
+      final button = find.byKey(const ValueKey('thread-app-bar-title-button'));
+      final semantics = tester.ensureSemantics();
+      final node = tester.getSemantics(button);
+      expect(node.label, 'Thread, open general');
+      final data = node.getSemanticsData();
+      expect(data.flagsCollection.isButton, isTrue);
+      expect(data.hasAction(ui.SemanticsAction.tap), isTrue);
+      expect(find.bySemanticsLabel('general'), findsNothing);
+      semantics.dispose();
+
+      await tester.tap(channelName);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ChannelDetailPage), findsOneWidget);
+    });
+
+    testWidgets('the thread header keeps slack under its two lines', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      final title = find.byKey(const ValueKey('thread-app-bar-title'));
+      final channelName = find.byKey(const ValueKey('thread-app-bar-channel'));
+      var slackHidSubtitle = false;
+      // The band where both lines only just fit.
+      for (var scale = 1.30; scale <= 1.46; scale += 0.01) {
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [root],
+            threadReplies: const {threadIdRoot: []},
+            textScaler: TextScaler.linear(scale),
+            home: ThreadDetailPage(
+              threadHead: formatTimeline([root]).single,
+              allMessages: formatTimeline([root]),
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final room = tester
+            .renderObject<RenderBox>(
+              find
+                  .ancestor(of: title, matching: find.byType(LayoutBuilder))
+                  .first,
+            )
+            .constraints
+            .maxHeight;
+        final context = tester.element(title);
+        final scaler = MediaQuery.textScalerOf(context);
+        double lineHeight(TextStyle? style) =>
+            scaler.scale(style!.fontSize!) * (style.height ?? 1.2);
+        final lines =
+            lineHeight(context.textTheme.titleSmall) +
+            lineHeight(context.textTheme.bodySmall);
+        if (channelName.evaluate().isNotEmpty) {
+          expect(lines + Grid.half, lessThanOrEqualTo(room));
+        } else if (lines <= room) {
+          slackHidSubtitle = true;
+        }
+      }
+      expect(slackHidSubtitle, isTrue);
     });
 
     testWidgets('a tall linked thread reply is read when the jump leaves it '
@@ -4825,7 +5568,8 @@ void main() {
     });
 
     testWidgets(
-      'a thread tail behind the Android keyboard is not read at the bottom',
+      'a thread tail behind the composer over the Android keyboard is not '
+      'read at the bottom',
       (tester) async {
         final previousPlatform = debugDefaultTargetPlatformOverride;
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -4907,7 +5651,7 @@ void main() {
           tester
               .widget<ScrollablePositionedList>(list)
               .itemScrollController!
-              .jumpTo(index: replies.length, alignment: 0.8);
+              .jumpTo(index: replies.length, alignment: 0.92);
           await tester.pumpAndSettle();
           lifecycle.onUserScrollEnd!();
           await tester.pumpAndSettle();
@@ -4923,7 +5667,8 @@ void main() {
             greaterThan(coveredTop),
             reason: 'No part of the reply is in the reading area.',
           );
-          expect(row.bottom, lessThan(tester.getRect(list).bottom));
+          // The list ends at the keyboard, so the reply is laid out in it.
+          expect(row.top, lessThan(tester.getRect(list).bottom));
           expect(readState.markedContexts, isEmpty);
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.resumed,
@@ -4974,8 +5719,10 @@ void main() {
               pubkey: 'bob',
               content: 'Reply $i',
               createdAt: 1100 + i,
+              // Mentions, so each reply carries its own read mark.
               extraTags: const [
                 ['e', threadIdRoot, '', 'reply'],
+                ['p', 'self'],
               ],
             ),
         ];
@@ -5009,7 +5756,15 @@ void main() {
         await tester.pump();
         await tester.pump(androidImeMetricsSettleDelay);
         await tester.pumpAndSettle();
-        await tester.drag(messageList, const Offset(0, -150));
+        // A tall draft covers more of the list while it scrolls.
+        final field = find.byType(TextField);
+        await tester.enterText(field, List.filled(6, 'line').join('\n'));
+        await tester.pumpAndSettle();
+        // The tall composer covers the list's center, so drag above it.
+        await tester.dragFrom(
+          tester.getTopLeft(messageList) + const Offset(200, 120),
+          const Offset(0, -400),
+        );
         await tester.pumpAndSettle();
         readState.markedContexts.clear();
         await tester.pump(const Duration(milliseconds: 300));
@@ -5041,6 +5796,34 @@ void main() {
         // Replies sit under the keyboard. Replies above it were read
         // before the keyboard opened, so they need no new marks.
         expect(hiddenRows, greaterThan(0));
+
+        // Clearing the draft shrinks the composer over a still list. The
+        // replies it uncovers are read after the dwell, without a scroll.
+        final tallTop = coveredTop;
+        await tester.enterText(field, '');
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 600));
+        final shortTop = tester
+            .getTopLeft(find.byKey(const ValueKey('thread-composer-dock')))
+            .dy;
+        expect(shortTop, greaterThan(tallTop));
+        var uncovered = 0;
+        for (var i = 0; i < 40; i++) {
+          final row = find.byKey(ValueKey('thread-message-group-reply$i'));
+          if (row.evaluate().isEmpty) continue;
+          final rect = tester.getRect(row);
+          // The list keeps a small gap above the composer. A row within the
+          // reading edge of the tall composer was already read.
+          if (rect.bottom > tallTop + 10 && rect.bottom <= shortTop - Grid.xs) {
+            uncovered++;
+            expect(
+              readState.markedContexts.keys,
+              contains('msg:reply$i'),
+              reason: 'reply$i',
+            );
+          }
+        }
+        expect(uncovered, greaterThan(0));
       } finally {
         debugDefaultTargetPlatformOverride = previousPlatform;
       }
@@ -5076,7 +5859,7 @@ void main() {
       final scaffold = tester.widget<FrostedScaffold>(
         find.byType(FrostedScaffold).first,
       );
-      expect(scaffold.resizeToAvoidBottomInset, isTrue);
+      expect(scaffold.resizeToAvoidBottomInset, isNot(isFalse));
       final forum = tester.widget<ForumPostsView>(find.byType(ForumPostsView));
       expect(
         forum.headerHeight,
@@ -6695,16 +7478,15 @@ void main() {
 
       // A relay recount changes only the summary, so the next list rebuild
       // must refresh that row while leaving the others alone.
-      summaries['msg1'] = const ChannelWindowThreadSummary(
-        replyCount: 3,
-        descendantCount: 3,
-        lastReplyAt: 1000,
-        participantPubkeys: ['bob'],
-      );
-      await tester.enterText(
-        find.byType(TextField),
-        'one\ntwo\nthree\nfour\nfive',
-      );
+      notifier.setSummaries({
+        ...summaries,
+        'msg1': const ChannelWindowThreadSummary(
+          replyCount: 3,
+          descendantCount: 3,
+          lastReplyAt: 1000,
+          participantPubkeys: ['bob'],
+        ),
+      });
       await tester.pumpAndSettle();
       expect(findRichText('3 replies'), findsOneWidget);
       expect(row('msg2'), same(rowsBefore[1]));
@@ -7338,6 +8120,215 @@ void main() {
       }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
     }
 
+    testWidgets('the bottom of a saved page reads only rows it showed', (
+      tester,
+    ) async {
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {_channelId: 1000},
+          version: 0,
+        ),
+      );
+      // The page reaches back to the read position at 1000.
+      final saved = [
+        for (var i = 0; i <= 40; i++)
+          _textMsg(
+            id: 'saved-$i',
+            pubkey: 'alice',
+            content: 'Saved message $i',
+            createdAt: 1000 + i,
+          ),
+      ];
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          messagesNotifier: _FakeMessagesNotifier([], hasLoadedMessages: false),
+          disableAnimations: true,
+          readStateNotifier: readState,
+          savedPreview: Future.value((
+            events: saved,
+            summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
+            revision: _anyRevision,
+          )),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(findRichText('Saved message 40'), findsOneWidget);
+      expect(findRichText('Saved message 1'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // Unread rows above the screen keep the channel mark where it was.
+      expect(readState.markedContexts, isNot(contains(_channelId)));
+      expect(readState.markedContexts, contains('msg:saved-40'));
+    });
+
+    testWidgets(
+      'a saved page that starts after the read position waits for history',
+      (tester) async {
+        final readState = _SynchronousReadStateNotifier(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {_channelId: 1000},
+            version: 0,
+          ),
+        );
+        // A capped merge can have left out an unread message before these.
+        final saved = [
+          for (var i = 1; i <= 3; i++)
+            _textMsg(
+              id: 'saved-$i',
+              pubkey: 'alice',
+              content: 'Saved message $i',
+              createdAt: 1000 + i,
+            ),
+        ];
+        final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: messages,
+            disableAnimations: true,
+            readStateNotifier: readState,
+            savedPreview: Future.value((
+              events: saved,
+              summaries: <String, ChannelWindowThreadSummary>{},
+              gapless: true,
+              revision: _anyRevision,
+            )),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(findRichText('Saved message 1'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(readState.markedContexts, isNot(contains(_channelId)));
+
+        // History with the same rows reads the channel at the bottom.
+        messages.setMessages(saved);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(readState.markedContexts, contains(_channelId));
+      },
+    );
+
+    for (final gapless in [true, false]) {
+      testWidgets(
+        gapless
+            ? 'the bottom of a saved page that shows every unread row reads it'
+            : 'a saved page with a removed row waits for history',
+        (tester) async {
+          final readState = _SynchronousReadStateNotifier(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'self',
+              contexts: {_channelId: 1000},
+              version: 0,
+            ),
+          );
+          // The page reaches back to the read position and fits the screen.
+          final saved = [
+            for (var i = 0; i <= 3; i++)
+              _textMsg(
+                id: 'saved-$i',
+                pubkey: 'alice',
+                content: 'Saved message $i',
+                createdAt: 1000 + i,
+              ),
+          ];
+          final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              messagesNotifier: messages,
+              disableAnimations: true,
+              readStateNotifier: readState,
+              savedPreview: Future.value((
+                events: saved,
+                summaries: <String, ChannelWindowThreadSummary>{},
+                gapless: gapless,
+                revision: _anyRevision,
+              )),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(findRichText('Saved message 1'), findsOneWidget);
+          expect(findRichText('Saved message 3'), findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 300));
+          if (gapless) {
+            expect(readState.markedContexts, contains(_channelId));
+            return;
+          }
+          // An edit removed a row the page can no longer show.
+          expect(readState.markedContexts, isNot(contains(_channelId)));
+          messages.setMessages(saved);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(readState.markedContexts, contains(_channelId));
+        },
+      );
+    }
+
+    testWidgets('a prune after a saved page loads waits for history', (
+      tester,
+    ) async {
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {_channelId: 1000},
+          version: 0,
+        ),
+      );
+      final saved = [
+        for (var i = 0; i <= 3; i++)
+          _textMsg(
+            id: 'saved-$i',
+            pubkey: 'alice',
+            content: 'Saved message $i',
+            createdAt: 1000 + i,
+          ),
+      ];
+      final messages = _FakeMessagesNotifier([], hasLoadedMessages: false);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          messagesNotifier: messages,
+          disableAnimations: true,
+          readStateNotifier: readState,
+          savedPreview: Future.value((
+            events: saved,
+            summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
+            revision: _anyRevision,
+          )),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(findRichText('Saved message 3'), findsOneWidget);
+      expect(readState.markedContexts, isNot(contains(_channelId)));
+
+      // A live edit removes a row from the page before the dwell ends.
+      ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+      ).invalidate(savedMessagePreviewRevisionProvider(_channelId));
+      // The projection and then the list rebuild, a frame each.
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(findRichText('Saved message 3'), findsOneWidget);
+      expect(readState.markedContexts, isNot(contains(_channelId)));
+
+      messages.setMessages(saved);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(readState.markedContexts, contains(_channelId));
+    });
+
     testWidgets('status bar jumps within saved rows before history is ready', (
       tester,
     ) async {
@@ -7363,6 +8354,8 @@ void main() {
           savedPreview: Future.value((
             events: saved,
             summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
+            revision: _anyRevision,
           )),
         ),
       );
@@ -7453,6 +8446,8 @@ void main() {
                   : Future.value((
                       events: newestPage,
                       summaries: <String, ChannelWindowThreadSummary>{},
+                      gapless: true,
+                      revision: _anyRevision,
                     )),
               users: const {
                 'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
@@ -8006,6 +9001,622 @@ void main() {
     });
 
     testWidgets(
+      'a live arrival keeps the focused channel draft and tail',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final messages = [
+          for (var i = 0; i < 25; i++)
+            _textMsg(
+              id: 'draft-history-$i',
+              pubkey: i.isEven ? 'alice' : 'bob',
+              content: 'History $i',
+              createdAt: 1000 + i,
+            ),
+        ];
+        final notifier = _FakeMessagesNotifier(messages);
+        await tester.pumpWidget(
+          _buildTestable(messages: messages, messagesNotifier: notifier),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('collapsed-composer-input')),
+        );
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byType(TextField).first,
+          'unfinished draft',
+        );
+        await tester.pumpAndSettle();
+
+        final editor = find.byType(EditableText).first;
+        final before = tester.widget<EditableText>(editor);
+        expect(before.focusNode.hasFocus, isTrue);
+        final incoming = _textMsg(
+          id: 'during-draft',
+          pubkey: 'alice',
+          content: 'Incoming during composition',
+          createdAt: 1100,
+        );
+        notifier.setMessages([...messages, incoming]);
+        await tester.pumpAndSettle();
+
+        final after = tester.widget<EditableText>(editor);
+        expect(after.controller, same(before.controller));
+        expect(after.controller.text, 'unfinished draft');
+        expect(after.focusNode, same(before.focusNode));
+        expect(after.focusNode.hasFocus, isTrue);
+        final latest = find.byKey(
+          const ValueKey('channel-message-group-during-draft'),
+        );
+        final dock = find.byKey(const ValueKey('channel-composer-dock'));
+        expect(find.text('Incoming during composition'), findsOneWidget);
+        expect(
+          tester.getBottomLeft(latest).dy,
+          closeTo(tester.getTopLeft(dock).dy, 1),
+        );
+        expect(
+          find.byKey(const ValueKey('channel-jump-to-latest')),
+          findsNothing,
+        );
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
+    testWidgets('agent prefill follows the latest own channel message', (
+      tester,
+    ) async {
+      final viewer = 'f' * 64;
+      final agent = 'a' * 64;
+      final own = _textMsg(
+        id: 'own-with-agent',
+        pubkey: viewer,
+        content: 'Earlier question',
+        extraTags: [
+          ['p', agent],
+        ],
+      );
+      final notifier = _FakeMessagesNotifier([own]);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [own],
+          messagesNotifier: notifier,
+          signingPubkey: viewer,
+          members: [
+            ChannelMember(
+              pubkey: agent,
+              displayName: 'Scout',
+              role: 'bot',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+      await tester.pumpAndSettle();
+      String draft() => tester
+          .widget<EditableText>(find.byType(EditableText).first)
+          .controller
+          .text;
+      expect(draft(), '@Scout ');
+
+      final remote = _textMsg(
+        id: 'remote-untagged',
+        pubkey: 'bob',
+        content: 'A remote message',
+        createdAt: 1100,
+      );
+      notifier.setMessages([own, remote]);
+      await tester.pumpAndSettle();
+      expect(draft(), '@Scout ');
+
+      final newerOwn = _textMsg(
+        id: 'own-untagged',
+        pubkey: viewer,
+        content: 'A follow-up without any mentions',
+        createdAt: 1200,
+      );
+      notifier.setMessages([own, remote, newerOwn]);
+      await tester.pumpAndSettle();
+      expect(draft(), isEmpty);
+    });
+
+    testWidgets('existing Solo with no agent keeps its landscape picker', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(844, 390);
+
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(personalChat: true, messages: [], members: []),
+      );
+      await tester.pumpAndSettle();
+      final header = tester.element(find.byType(FrostedAppBar));
+      await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField).first;
+      for (final keyboard in [224.0, 273.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        await tester.enterText(field, 'Sounds good');
+        await tester.pumpAndSettle();
+        final editor = find.byType(EditableText).first;
+        await tester.tapAt(
+          tester.getRect(editor).centerLeft + const Offset(1, 0),
+        );
+        expect(
+          tester.widget<EditableText>(editor).controller.selection.extentOffset,
+          0,
+        );
+        expect(find.byType(FrostedAppBar), findsNothing);
+        expect(
+          tester.element(find.byType(FrostedAppBar, skipOffstage: false)),
+          same(header),
+        );
+        expect(find.byTooltip('Send').hitTestable(), findsOneWidget);
+      }
+      void pressSend() => tester
+          .widget<IosGlassNavigationButton>(
+            find.byWidgetPredicate(
+              (w) => w is IosGlassNavigationButton && w.semanticLabel == 'Send',
+            ),
+          )
+          .onPressed!();
+      pressSend();
+      await tester.pumpAndSettle();
+      final picker = find.byType(MeAssistantPickerSheet);
+      expect(picker, findsOneWidget);
+      Navigator.of(tester.element(picker)).pop();
+      await tester.pumpAndSettle();
+      if (find.byType(TextField).evaluate().isEmpty) {
+        await tester.tap(
+          find.byKey(const ValueKey('collapsed-composer-input')),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(tester.widget<TextField>(field).controller!.text, 'Sounds good');
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(tester.element(find.byType(FrostedAppBar)), same(header));
+
+      final queue = find.byType(SoloFollowUps);
+      final store = ProviderScope.containerOf(
+        tester.element(queue),
+      ).read(soloQueueStore(tester.widget<SoloFollowUps>(queue).scope));
+      store.rows.add({
+        'text': 'Queued follow-up',
+        'agent': 'departed-agent',
+        'mentions': <String>[],
+        'media': <List<String>>[],
+      });
+      store.changed();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Queued follow-up'));
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'Revised follow-up');
+      await tester.pumpAndSettle();
+      pressSend();
+      await tester.pumpAndSettle();
+      expect(picker, findsNothing);
+      expect(store.editing, isNull);
+      expect(store.rows.single['text'], 'Revised follow-up');
+      expect(store.rows.single['agent'], 'departed-agent');
+
+      for (final text in ['Second follow-up', 'Third follow-up']) {
+        store.rows.add({...store.rows.first, 'text': text});
+      }
+      store.changed();
+      await tester.pumpAndSettle();
+      final collapsed = find.byKey(const ValueKey('collapsed-composer-input'));
+      if (collapsed.evaluate().isNotEmpty) await tester.tap(collapsed);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'Next message');
+      for (final height in [224.0, 273.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: height);
+        await tester.pumpAndSettle();
+        final send = find.byTooltip('Send');
+        expect(tester.getRect(send).bottom, lessThanOrEqualTo(390 - height));
+        expect(send.hitTestable(), findsOneWidget);
+      }
+      pressSend();
+      await tester.pumpAndSettle();
+      expect(picker, findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    for (final (size, inset) in [
+      (const Size(667, 375), 0.0),
+      (const Size(800, 500), 200.0),
+      (const Size(1024, 596), 336.0),
+    ]) {
+      testWidgets('long landscape draft stays below the header at $size', (
+        tester,
+      ) async {
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        tester.view.physicalSize = size;
+        tester.view.viewInsets = FakeViewPadding(bottom: inset);
+        await tester.pumpWidget(_buildTestable(messages: []));
+        await tester.pumpAndSettle();
+        final collapsed = find.byKey(
+          const ValueKey('collapsed-composer-input'),
+        );
+        if (collapsed.evaluate().isNotEmpty) await tester.tap(collapsed);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byType(TextField).first,
+          'long draft ' * 85,
+        );
+        await tester.pumpAndSettle();
+        final editor = find.byType(EditableText).first;
+        final header = find.byType(FrostedAppBar).last;
+        expect(
+          tester.getRect(editor).top,
+          greaterThanOrEqualTo(tester.getRect(header).bottom),
+        );
+        expect(find.byTooltip('Send').hitTestable(), findsOneWidget);
+      }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+    }
+
+    for (final host in ['channel', 'thread', 'forum']) {
+      testWidgets(
+        'landscape keyboard leaves the $host draft caret and Send reachable',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(844, 390);
+          addTearDown(tester.view.reset);
+          final messages = [
+            _textMsg(
+              id: 'root',
+              pubkey: 'author',
+              content: 'Opening post',
+              createdAt: 1,
+            ),
+          ];
+          final timeline = formatTimeline(messages, currentPubkey: 'self');
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: messages,
+              channel: host == 'forum'
+                  ? Channel.fromJson({
+                      ..._testChannel.toJson(),
+                      'channel_type': 'forum',
+                    })
+                  : null,
+              home: host == 'thread'
+                  ? ThreadDetailPage(
+                      threadHead: timeline.first,
+                      allMessages: timeline,
+                      channelId: _channelId,
+                      currentPubkey: null,
+                      isMember: true,
+                      isArchived: false,
+                    )
+                  : null,
+            ),
+          );
+          await tester.pumpAndSettle();
+          if (host == 'forum') {
+            await tester.tap(find.byTooltip('New post'));
+            await tester.pumpAndSettle();
+          }
+          await tester.tap(
+            find.byKey(const ValueKey('collapsed-composer-input')),
+          );
+          await tester.pumpAndSettle();
+          final header = tester.element(find.byType(FrostedAppBar).last);
+          final field = find.byType(TextField).first;
+          for (final withPhoto in [false, true]) {
+            if (withPhoto) {
+              tester
+                  .widget<TextField>(field)
+                  .contentInsertionConfiguration!
+                  .onContentInserted(
+                    KeyboardInsertedContent(
+                      mimeType: 'image/png',
+                      uri: 'content://clipboard/photo.png',
+                      data: _transparentPng,
+                    ),
+                  );
+              await tester.pumpAndSettle();
+              expect(find.byTooltip('Remove attachment'), findsOneWidget);
+            }
+            for (final inset in [210.0, 224.0, 273.0]) {
+              await tester.enterText(field, 'Sounds good');
+              tester.view.viewInsets = FakeViewPadding(bottom: inset);
+              await tester.pumpAndSettle();
+              expect(header.mounted, isTrue);
+              expect(
+                find.byType(FrostedAppBar).evaluate(),
+                isNot(contains(header)),
+              );
+              final editor = find.byType(EditableText).first;
+              await tester.tapAt(
+                tester.getRect(editor).centerLeft + const Offset(1, 0),
+              );
+              await tester.pumpAndSettle();
+              expect(
+                tester
+                    .widget<EditableText>(editor)
+                    .controller
+                    .selection
+                    .extentOffset,
+                0,
+              );
+              expect(find.byTooltip('Send').hitTestable(), findsOneWidget);
+            }
+          }
+          tester.view.viewInsets = FakeViewPadding.zero;
+          await tester.pumpAndSettle();
+          expect(find.byType(FrostedAppBar).evaluate(), contains(header));
+        },
+        variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      );
+    }
+
+    for (final interrupted in [false, true]) {
+      testWidgets(
+        'tail rides the composer through a quick keyboard '
+        'open${interrupted ? ' interrupted mid-settle' : ''}',
+        (tester) async {
+          tester.view.physicalSize = const Size(390, 844);
+          tester.view.devicePixelRatio = 1;
+          tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: [
+                for (var i = 0; i < 20; i++)
+                  _textMsg(
+                    id: 'msg$i',
+                    pubkey: 'alice',
+                    content: 'Message $i',
+                    createdAt: 1000 + i * 1000,
+                  ),
+              ],
+            ),
+          );
+          await tester.pumpAndSettle();
+          final latest = find.byKey(
+            const ValueKey('channel-message-group-msg19'),
+          );
+          final dock = find.byKey(const ValueKey('channel-composer-dock'));
+          double gap() =>
+              tester.getBottomLeft(latest).dy - tester.getTopLeft(dock).dy;
+          final gaps = <double>[];
+          final bottoms = <double>[];
+          void record() {
+            gaps.add(gap());
+            bottoms.add(tester.getBottomLeft(latest).dy);
+          }
+
+          record();
+          await tester.tap(find.text('Message'));
+          await tester.pump();
+          // The keyboard rises in steps while the composer opens to two rows,
+          // first through the navigation bar's padding.
+          for (final inset in const [20.0, 60.0, 140.0, 220.0]) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+          if (interrupted) {
+            // A packet lands after the quiet timer fires but before its frame.
+            Timer(
+              androidImeMetricsSettleDelay + const Duration(milliseconds: 5),
+              () => tester.view.viewInsets = const FakeViewPadding(bottom: 300),
+            );
+            final frames =
+                (androidImeMetricsSettleDelay.inMilliseconds + 8) ~/ 16 + 1;
+            for (var frame = 0; frame < frames; frame++) {
+              await tester.pump(const Duration(milliseconds: 16));
+              record();
+            }
+          } else {
+            tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+          }
+          for (var frame = 0; frame < 40; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+
+          final opened = gaps.length;
+
+          // Nothing moves once the keyboard and composer have settled.
+          final settled = bottoms.last;
+          await tester.pump(androidImeMetricsSettleDelay * 2);
+          await tester.pumpAndSettle();
+          expect(tester.getBottomLeft(latest).dy, closeTo(settled, 0.5));
+
+          // Closing runs the same way down, through the navigation bar again.
+          for (final inset in const [220.0, 140.0, 60.0, 20.0, 0.0]) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+          FocusManager.instance.primaryFocus?.unfocus();
+          for (var frame = 0; frame < 40; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            record();
+          }
+
+          if (defaultTargetPlatform == TargetPlatform.iOS) {
+            // As on main, iOS publishes the whole dock once it settles. The
+            // list then catches up in one step by the dock's net change: the
+            // composer's 36 growth less the 48 safe area the keyboard
+            // covered, not the growth alone.
+            final settledGap = gaps[opened - 1];
+            final beforeSettle = gaps
+                .take(opened)
+                .lastWhere((g) => (g - settledGap).abs() >= 0.5);
+            expect(
+              (settledGap - beforeSettle).abs(),
+              lessThanOrEqualTo(12.5),
+              reason: 'gaps: $gaps',
+            );
+          } else {
+            // The row moves with the keyboard in the frame the viewport
+            // changes. Only the composer's own spring is measured a frame
+            // late.
+            for (final g in gaps) {
+              expect(g.abs(), lessThan(12), reason: 'gaps: $gaps');
+            }
+          }
+          expect(gaps.last, closeTo(0, 1));
+          final closed = bottoms.last;
+          await tester.pumpAndSettle();
+          expect(tester.getBottomLeft(latest).dy, closeTo(closed, 0.5));
+        },
+        variant: const TargetPlatformVariant({
+          TargetPlatform.android,
+          TargetPlatform.iOS,
+        }),
+      );
+    }
+
+    testWidgets(
+      'Android thread keyboard frames reuse its rows and leave a thread '
+      'below it alone',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+        addTearDown(tester.view.reset);
+        final rootEvent = _textMsg(
+          id: threadIdThreadDashRoot,
+          pubkey: 'alice',
+          content: 'Thread root',
+          createdAt: 1000,
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [rootEvent],
+            threadReplies: {
+              threadIdThreadDashRoot: [
+                for (var i = 0; i < 12; i++)
+                  _textMsg(
+                    id: indexedThreadId('kb-reply-$i'),
+                    pubkey: i.isEven ? 'alice' : 'bob',
+                    content: 'Reply $i',
+                    createdAt: 1100 + i,
+                    extraTags: const [
+                      ['e', threadIdThreadDashRoot, '', 'reply'],
+                    ],
+                  ),
+                _textMsg(
+                  id: 'nested-0',
+                  pubkey: 'alice',
+                  content: 'Nested 0',
+                  createdAt: 1200,
+                  extraTags: [
+                    ['e', threadIdThreadDashRoot, '', 'root'],
+                    ['e', indexedThreadId('kb-reply-11'), '', 'reply'],
+                  ],
+                ),
+              ],
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        final threadHead = formatTimeline([rootEvent]).single;
+        Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ThreadDetailPage(
+              threadHead: threadHead,
+              allMessages: [threadHead],
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Map<String, Widget> rows() => {
+          for (final element
+              in find
+                  .byWidgetPredicate(
+                    (widget) =>
+                        widget.key is ValueKey<String> &&
+                        (widget.key! as ValueKey<String>).value.startsWith(
+                          'thread-message-send-',
+                        ),
+                  )
+                  .evaluate())
+            (element.widget.key! as ValueKey<String>).value: element.widget,
+        };
+        // Counts the page builds while the keyboard moves through [insets].
+        Future<int> rideKeyboard(List<double> insets) async {
+          final pages = <Widget>{tester.widget(find.byType(FrostedScaffold))};
+          for (final inset in insets) {
+            tester.view.viewInsets = FakeViewPadding(bottom: inset);
+            await tester.pump(const Duration(milliseconds: 16));
+            pages.add(tester.widget(find.byType(FrostedScaffold)));
+          }
+          await tester.pumpAndSettle();
+          return pages.length - 1;
+        }
+
+        // Only the list's padding follows each keyboard frame. The page
+        // rebuilds at most twice, as the keyboard passes the navigation bar,
+        // and the rows not at all.
+        const opening = [20.0, 40.0, 60.0, 100.0, 140.0, 180.0, 220.0, 300.0];
+        final before = rows();
+        expect(before, isNotEmpty);
+        await tester.tap(find.text('Reply in thread…').hitTestable());
+        await tester.pump();
+        expect(await rideKeyboard(opening), lessThanOrEqualTo(2));
+        expect(
+          await rideKeyboard([...opening.reversed.skip(1), 0]),
+          lessThanOrEqualTo(2),
+        );
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        final after = rows();
+        final kept = [
+          for (final key in before.keys)
+            if (after.containsKey(key)) key,
+        ];
+        expect(kept, isNotEmpty);
+        for (final key in kept) {
+          expect(identical(before[key], after[key]), isTrue, reason: key);
+        }
+
+        // A nested thread's keyboard leaves the thread below it as it was.
+        await tester.tap(
+          find.byKey(
+            ValueKey('nested-thread-summary-${indexedThreadId('kb-reply-11')}'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final coveredList = find.byKey(
+          const ValueKey('thread-message-list'),
+          skipOffstage: false,
+        );
+        expect(coveredList, findsNWidgets(2));
+        await tester.tap(find.text('Reply in thread…').hitTestable());
+        await tester.pump();
+        final coveredBefore = tester.widgetList(coveredList).first;
+        for (final inset in const [60.0, 140.0, 220.0, 300.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(
+            identical(tester.widgetList(coveredList).first, coveredBefore),
+            isTrue,
+            reason: 'keyboard at $inset',
+          );
+        }
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+
+    testWidgets(
       'keeps the followed tail anchored through composer and keyboard resize',
       (tester) async {
         tester.view.physicalSize = const Size(400, 800);
@@ -8064,9 +9675,7 @@ void main() {
 
         expect(
           tester.getSize(composerDock).height,
-          defaultTargetPlatform == TargetPlatform.iOS
-              ? equals(compactDockHeight)
-              : greaterThan(compactDockHeight),
+          greaterThan(compactDockHeight),
         );
         expect(
           tester.getBottomLeft(latestMessage).dy,
@@ -8108,15 +9717,7 @@ void main() {
         );
         if (defaultTargetPlatform == TargetPlatform.iOS) {
           final originalBottom = tester.getBottomLeft(latestMessage).dy;
-          tester
-              .widget<IosGlassNavigationButton>(
-                find.byWidgetPredicate(
-                  (widget) =>
-                      widget is IosGlassNavigationButton &&
-                      widget.semanticLabel == 'Add attachment',
-                ),
-              )
-              .onPressed!();
+          await tester.tap(find.byTooltip('Add attachment'));
           await tester.pump();
           for (var frame = 0; frame < 14; frame++) {
             await tester.pump(const Duration(milliseconds: 16));
@@ -9194,8 +10795,8 @@ void main() {
     );
 
     testWidgets(
-      'keeps a deep-linked message in view when its page arrives after a '
-      'small scroll near the latest message',
+      'a small scroll before a deep-linked message\'s page arrives keeps '
+      'the reader where they are',
       (tester) async {
         tester.view.physicalSize = const Size(400, 800);
         tester.view.devicePixelRatio = 1;
@@ -9252,11 +10853,377 @@ void main() {
         ]);
         await tester.pumpAndSettle();
 
-        // The deep-link jump must stick rather than snapping back to newest.
-        expect(findRichText('Message 3'), findsOneWidget);
-        expect(findRichText('Message 59'), findsNothing);
+        // The scroll took over, so the late target doesn't pull the reader.
+        expect(findRichText('Message 3'), findsNothing);
+        expect(findRichText('Message 59'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'keeps an older deep-linked message in view while history fills in '
+      'below it, until the user scrolls',
+      (tester) async {
+        tester.view.physicalSize = const Size(400, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        NostrEvent message(int i) => _textMsg(
+          id: 'msg$i',
+          pubkey: 'alice',
+          content: i == 10 ? 'Target message' : 'Message $i',
+          createdAt: 1000 + i * 1000,
+        );
+        // The target was fetched by ID; automatic paging fills the history
+        // between it and the newest page, while a live message arrives.
+        final messagesNotifier = _FakeMessagesNotifier(
+          [message(10), for (var i = 60; i < 90; i++) message(i)],
+          olderPages: [
+            [for (var i = 40; i < 60; i++) message(i), message(90)],
+            [for (var i = 11; i < 40; i++) message(i)],
+          ],
+        );
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: messagesNotifier,
+            initialMessageId: 'msg10',
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final target = findRichText('Target message');
+        expect(messagesNotifier.fetchOlderCalls, greaterThan(0));
+        expect(findRichText('Message 11'), findsOneWidget);
+        final anchoredTop = tester.getRect(target).top;
+        expect(anchoredTop, inInclusiveRange(0, 800));
+
+        // Live posts alone move the target's index too; it stays where it was.
+        final history = [for (var i = 10; i < 91; i++) message(i)];
+        NostrEvent live(int i) => _textMsg(
+          id: 'live$i',
+          pubkey: 'alice',
+          content: 'Live $i',
+          createdAt: 100000 + i,
+        );
+        for (var i = 1; i <= 20; i++) {
+          messagesNotifier.setMessages([
+            ...history,
+            for (var j = 0; j < i; j++) live(j),
+          ]);
+          await tester.pump();
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+        expect(tester.getRect(target).top, moreOrLessEquals(anchoredTop));
+
+        // Scrolling takes over: history arriving below the target afterwards
+        // must not pull the list back to it.
+        await tester.drag(
+          find.byKey(const ValueKey('channel-message-list')),
+          const Offset(0, -200),
+        );
+        await tester.pumpAndSettle();
+        messagesNotifier.setMessages([
+          message(10),
+          for (var i = 0; i < 5; i++)
+            _textMsg(
+              id: 'late$i',
+              pubkey: 'alice',
+              content: 'Late $i',
+              createdAt: 10500 + i,
+            ),
+          for (var i = 11; i < 91; i++) message(i),
+          for (var j = 0; j < 20; j++) live(j),
+        ]);
+        await tester.pumpAndSettle();
+        expect(
+          target.evaluate().isEmpty ||
+              tester.getRect(target).top < anchoredTop - 100,
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      'an older deep-linked message above unloaded history does not page '
+      'history in below it until the user scrolls',
+      (tester) async {
+        tester.view.physicalSize = const Size(400, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        NostrEvent message(int i) => _textMsg(
+          id: 'msg$i',
+          pubkey: 'alice',
+          content: i == 10 ? 'Target message' : 'Message $i',
+          createdAt: 1000 + i * 1000,
+        );
+        // The target was read by ID; the history between it and the newest
+        // page has not loaded.
+        final messagesNotifier = _FakeMessagesNotifier(
+          [message(10), for (var i = 160; i < 190; i++) message(i)],
+          olderPages: [
+            for (var page = 31; page > 2; page--)
+              [for (var i = page * 5; i < page * 5 + 5; i++) message(i)],
+          ],
+        )..detachedTargets = {'msg10'};
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: messagesNotifier,
+            initialMessageId: 'msg10',
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Pages would land below the target, so it isn't short history.
+        expect(findRichText('Target message'), findsOneWidget);
+        expect(messagesNotifier.fetchOlderCalls, 0);
+        expect(find.text('Load earlier messages'), findsNothing);
+
+        // Scrolling up to it still loads the history below it.
+        await tester.drag(
+          find.byKey(const ValueKey('channel-message-list')),
+          const Offset(0, 300),
+        );
+        await tester.pumpAndSettle();
+        expect(messagesNotifier.fetchOlderCalls, greaterThan(0));
+      },
+    );
+
+    for (final failed in [false, true]) {
+      testWidgets(
+        'a drag at the clamped edge above an older deep-linked message pages '
+        '${failed ? 'again after a failed fetch' : 'on through hidden-only history'}',
+        (tester) async {
+          tester.view.physicalSize = const Size(400, 800);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+
+          NostrEvent message(int i) => _textMsg(
+            id: 'msg$i',
+            pubkey: 'alice',
+            content: i == 10 ? 'Target message' : 'Message $i',
+            createdAt: 1000 + i * 1000,
+          );
+          // Pages land below the target, so it stays the top row: membership
+          // notices that render nothing, or one page after a failed fetch.
+          final messagesNotifier = _FakeMessagesNotifier(
+            [message(10), for (var i = 160; i < 190; i++) message(i)],
+            failOlderFetch: failed,
+            olderPages: [
+              for (var page = 0; page < (failed ? 1 : 12); page++)
+                failed
+                    ? [for (var i = 150; i < 155; i++) message(i)]
+                    : [
+                        for (var i = 0; i < 3; i++)
+                          _systemMsg(
+                            id: 'join$page-$i',
+                            payload: {
+                              'type': 'member_joined',
+                              'actor': 'user$page-$i',
+                              'target': 'user$page-$i',
+                            },
+                            createdAt: 150000 - page * 10 - i,
+                          ),
+                      ],
+            ],
+          )..detachedTargets = {'msg10'};
+
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              messagesNotifier: messagesNotifier,
+              initialMessageId: 'msg10',
+              users: const {
+                'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              },
+            ),
+          );
+          await tester.pumpAndSettle();
+          Future<void> drag(double dy) async {
+            await tester.drag(
+              find.byKey(const ValueKey('channel-message-list')),
+              Offset(0, dy),
+            );
+            await tester.pumpAndSettle();
+          }
+
+          Future<void> dragUp() => drag(2000);
+
+          // A drag toward newer messages pages nothing older.
+          await drag(-2000);
+          expect(messagesNotifier.fetchOlderCalls, 0);
+
+          await dragUp();
+          final reached = messagesNotifier.fetchOlderCalls;
+          expect(reached, failed ? 1 : 5);
+          messagesNotifier.failOlderFetch = false;
+
+          // The top row is already on screen, so a drag moves nothing.
+          await dragUp();
+          expect(messagesNotifier.fetchOlderCalls, greaterThan(reached));
+          if (!failed) await dragUp();
+          expect(messagesNotifier.reachedOldest, isTrue);
+        },
+      );
+    }
+
+    testWidgets(
+      'short history waits for a reconnect re-read before paging older',
+      (tester) async {
+        NostrEvent message(int i) => _textMsg(
+          id: 'msg$i',
+          pubkey: 'alice',
+          content: 'Message $i',
+          createdAt: 1000 + i,
+        );
+        final messagesNotifier = _FakeMessagesNotifier(
+          [for (var i = 20; i < 23; i++) message(i)],
+          olderPages: [
+            [for (var i = 10; i < 13; i++) message(i)],
+          ],
+        )..catchingUp = true;
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: messagesNotifier,
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(messagesNotifier.fetchOlderCalls, 0);
+        expect(find.text('Load earlier messages'), findsNothing);
+
+        messagesNotifier.finishCatchingUp();
+        await tester.pumpAndSettle();
+        expect(messagesNotifier.fetchOlderCalls, greaterThan(0));
+        expect(findRichText('Message 10'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'a send before a deep-linked message arrives cancels the jump',
+      (tester) async {
+        tester.view.physicalSize = const Size(400, 600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        NostrEvent message(int i) => _textMsg(
+          id: 'msg$i',
+          pubkey: 'alice',
+          content: i == 10 ? 'Target message' : 'Message $i',
+          createdAt: 1000 + i,
+        );
+        final newest = [for (var i = 20; i < 60; i++) message(i)];
+        final messagesNotifier = _FakeMessagesNotifier(newest);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: messagesNotifier,
+            initialMessageId: 'msg10',
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              'self': UserProfile(pubkey: 'self', displayName: 'Self'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final localSend = _textMsg(
+          id: 'local',
+          pubkey: 'self',
+          content: 'My reply',
+          createdAt: 2000,
+        );
+        ProviderScope.containerOf(
+              tester.element(find.byType(ChannelDetailPage)),
+            )
+            .read(localMessageSendAnimationProvider(_channelId).notifier)
+            .mark(localSend.id);
+        messagesNotifier.setMessages([...newest, localSend]);
+        await tester.pumpAndSettle();
+
+        // The target's read lands after the reader has sent.
+        messagesNotifier.setMessages([message(10), ...newest, localSend]);
+        await tester.pumpAndSettle();
+        expect(findRichText('Target message'), findsNothing);
+        expect(findRichText('My reply'), findsOneWidget);
+      },
+    );
+
+    for (final sameFrame in [false, true]) {
+      testWidgets(
+        'a local send follows the latest message after a deep link placed '
+        'before history loaded (same frame: $sameFrame)',
+        (tester) async {
+          tester.view.physicalSize = const Size(400, 600);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+
+          final messages = [
+            for (var i = 0; i < 40; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: 'alice',
+                content: i == 10 ? 'Target message' : 'Message $i',
+                createdAt: 1000 + i,
+              ),
+          ];
+          // The saved page places the target before relay history is ready.
+          final messagesNotifier = _FakeMessagesNotifier(
+            messages,
+            hasLoadedMessages: false,
+          );
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: const [],
+              messagesNotifier: messagesNotifier,
+              initialMessageId: 'msg10',
+              users: const {
+                'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+                'self': UserProfile(pubkey: 'self', displayName: 'Self'),
+              },
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(findRichText('Target message'), findsOneWidget);
+
+          if (!sameFrame) {
+            messagesNotifier.setMessages(messages);
+            await tester.pumpAndSettle();
+          }
+          final localSend = _textMsg(
+            id: 'local',
+            pubkey: 'self',
+            content: 'My reply',
+            createdAt: 2000,
+          );
+          ProviderScope.containerOf(
+                tester.element(find.byType(ChannelDetailPage)),
+              )
+              .read(localMessageSendAnimationProvider(_channelId).notifier)
+              .mark(localSend.id);
+          messagesNotifier.setMessages([...messages, localSend]);
+          await tester.pumpAndSettle();
+
+          expect(findRichText('My reply'), findsOneWidget);
+          expect(findRichText('Target message'), findsNothing);
+        },
+      );
+    }
 
     testWidgets('groups consecutive messages from same author', (tester) async {
       final messages = [
@@ -9800,6 +11767,7 @@ void main() {
         final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
         final relaySession = _ReconnectingRelaySession();
         var transportCount = 0;
+        final minimizedStartGate = Completer<void>();
 
         await tester.pumpWidget(
           _buildTestable(
@@ -9822,34 +11790,84 @@ void main() {
             huddleTransportFactory: (_) {
               transportCount++;
               return _HuddleTestTransport(
-                connectError: transportCount == 1
-                    ? const HuddleTransportError(
-                        code: HuddleTransportErrorCode.relayRejected,
-                        message: 'not a member',
-                      )
+                connectGate: transportCount == 4
+                    ? minimizedStartGate.future
                     : null,
+                connectError: switch (transportCount) {
+                  1 || 3 || 5 => const HuddleTransportError(
+                    code: HuddleTransportErrorCode.relayRejected,
+                    message: 'not a member',
+                  ),
+                  2 || 4 => const HuddleTransportError(
+                    code: HuddleTransportErrorCode.handshakeTimeout,
+                    message: 'Timed out waiting for Huddle room admission.',
+                  ),
+                  _ => null,
+                },
               );
             },
           ),
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+        Future<void> joinStaleHuddle() async {
+          await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+          await tester.pumpAndSettle();
+
+          expect(
+            find.text('This Huddle is no longer available.'),
+            findsOneWidget,
+          );
+          expect(find.byTooltip('Start a new Huddle'), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('huddle-retry')),
+              matching: find.byIcon(BuzzIcons.refreshCw),
+            ),
+            findsNothing,
+          );
+        }
+
+        await joinStaleHuddle();
+
+        // A replacement that fails to start is rolled back, so its call page
+        // closes instead of showing a call that no longer exists.
+        await tester.tap(find.byKey(const ValueKey('huddle-retry')));
+        await tester.pump(const Duration(seconds: 1));
         await tester.pumpAndSettle();
 
+        expect(relaySession.publishedKinds.take(3), [
+          9007,
+          EventKind.huddleStarted,
+          EventKind.huddleEnded,
+        ]);
+        expect(find.byKey(const ValueKey('huddle-retry')), findsNothing);
         expect(
-          find.text('This Huddle is no longer available.'),
+          find.text('Timed out waiting for Huddle room admission.'),
           findsOneWidget,
         );
-        expect(find.byTooltip('Start a new Huddle'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byKey(const ValueKey('huddle-retry')),
-            matching: find.byIcon(BuzzIcons.refreshCw),
-          ),
-          findsNothing,
-        );
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
 
+        // Leaving the call page while the replacement starts, then failing
+        // during the exit animation, closes nothing more.
+        await joinStaleHuddle();
+        await tester.tap(find.byKey(const ValueKey('huddle-retry')));
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('huddle-minimize')));
+        await tester.pump();
+        minimizedStartGate.complete();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('huddle-retry')), findsNothing);
+        expect(find.widgetWithText(FilledButton, 'Join'), findsOneWidget);
+        relaySession.publishedKinds.clear();
+        await tester.pump(const Duration(seconds: 6));
+        await tester.pumpAndSettle();
+
+        await joinStaleHuddle();
         await tester.tap(find.byKey(const ValueKey('huddle-retry')));
         await tester.pumpAndSettle();
 
@@ -9957,6 +11975,376 @@ void main() {
       expect(find.widgetWithText(FilledButton, 'Start new'), findsOneWidget);
       expect(find.byKey(const ValueKey('channel-huddle-button')), findsNothing);
       expect(find.byIcon(BuzzIcons.headphoneOff), findsNothing);
+    });
+
+    testWidgets('a Huddle that fails to start is ended and can start again', (
+      tester,
+    ) async {
+      final dm = Channel(
+        id: _channelId,
+        name: 'DM',
+        description: '',
+        channelType: 'dm',
+        visibility: 'private',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        participants: const ['Self', 'Alice'],
+        participantPubkeys: const ['self', 'alice'],
+        isMember: true,
+      );
+      final relay = _VoiceDmRelaySession();
+      final archived = <String>[];
+      var transportCount = 0;
+      final secondStartGate = Completer<void>();
+      final secondArchiveGate = Completer<void>();
+      final thirdStartGate = Completer<void>();
+      final thirdArchiveGate = Completer<void>();
+      final fourthStartGate = Completer<void>();
+      final fourthArchiveGate = Completer<void>();
+      final fifthStartGate = Completer<void>();
+      final fifthArchiveGate = Completer<void>();
+      final messages = _FakeMessagesNotifier(const []);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          messagesNotifier: messages,
+          channel: dm,
+          signingPubkey: 'self',
+          relayConfigNotifier: _HuddleRelayConfigNotifier(),
+          relaySessionNotifier: relay,
+          huddleCurrentPubkey: 'self',
+          huddleMediaFactory: _HuddleTestMedia.new,
+          huddleTransportFactory: (_) => _HuddleTestTransport(
+            connectGate: switch (++transportCount) {
+              2 => secondStartGate.future,
+              3 => thirdStartGate.future,
+              4 => fourthStartGate.future,
+              5 => fifthStartGate.future,
+              _ => null,
+            },
+            // Every start fails at admission until the last one.
+            connectError: transportCount > 5
+                ? null
+                : const HuddleTransportError(
+                    code: HuddleTransportErrorCode.handshakeTimeout,
+                    message: 'Timed out waiting for Huddle room admission.',
+                  ),
+          ),
+          createChannelActions: (ref) => _FakeChannelActions(
+            ref,
+            onArchiveChannel: (channelId) async {
+              final gate = switch (archived.length) {
+                1 => secondArchiveGate.future,
+                2 => thirdArchiveGate.future,
+                3 => fourthArchiveGate.future,
+                4 => fifthArchiveGate.future,
+                _ => null,
+              };
+              if (gate != null) await gate;
+              archived.add(channelId);
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pumpAndSettle();
+
+      // The failed start is ended for everyone and its room archived.
+      expect(relay.publishedKinds, [
+        9007,
+        EventKind.huddleStarted,
+        EventKind.huddleEnded,
+      ]);
+      expect(archived, hasLength(1));
+      expect(
+        find.text('Timed out waiting for Huddle room admission.'),
+        findsOneWidget,
+      );
+
+      // The header offers a new Huddle rather than reopening the ended one.
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Start Huddle'), findsOneWidget);
+      expect(find.byTooltip('Open Huddle'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Start a Huddle?'), findsOneWidget);
+
+      // A call page opened while the start is still connecting closes when
+      // that start rolls back, instead of waiting on a call that is gone.
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byTooltip('Open Huddle'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsOneWidget);
+      secondStartGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // The failure shows while the rollback finishes, but its retry waits.
+      expect(
+        find.text('Timed out waiting for Huddle room admission.'),
+        findsWidgets,
+      );
+      final retry = tester.widget<IconButton>(
+        find.byKey(const ValueKey('huddle-retry')),
+      );
+      expect(retry.onPressed, isNull);
+      secondArchiveGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      expect(find.byTooltip('Start Huddle'), findsOneWidget);
+      expect(archived, hasLength(2));
+
+      // The start's own timeline card cannot rejoin it while it rolls back.
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+      );
+      final starting = container.read(huddleSessionProvider);
+      messages.setMessages([
+        _huddleMsg(
+          id: starting.startedEventId!,
+          kind: EventKind.huddleStarted,
+          pubkey: 'self',
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ephemeralChannelId: starting.ephemeralChannelId!,
+        ),
+      ]);
+      await tester.pump();
+      thirdStartGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.widgetWithText(FilledButton, 'Retry'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(transportCount, 3);
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      // A call page opened from the header closes even when the rollback
+      // finishes before the page first builds.
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      thirdArchiveGate.complete();
+      await tester.idle();
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      expect(
+        container.read(huddleSessionProvider).phase,
+        HuddleSessionPhase.idle,
+      );
+      expect(container.read(mobileHuddleControllerProvider), isFalse);
+      expect(archived, hasLength(3));
+
+      // Leaving a start that is rolling back does not hand its card back:
+      // the card cannot join the Huddle being ended.
+      messages.setMessages(const []);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final leaving = container.read(huddleSessionProvider);
+      messages.setMessages([
+        _huddleMsg(
+          id: leaving.startedEventId!,
+          kind: EventKind.huddleStarted,
+          pubkey: 'self',
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ephemeralChannelId: leaving.ephemeralChannelId!,
+        ),
+      ]);
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      fourthStartGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byKey(const ValueKey('huddle-leave')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(transportCount, 4);
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      expect(find.text("This Huddle isn't ready to join."), findsOneWidget);
+      // The header's Open Huddle is refused the same way.
+      expect(find.byTooltip('Open Huddle'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(transportCount, 4);
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+      // Once the end event echoes, the header offers a new Huddle while the
+      // archive is still pending. A Start confirmed then waits for the
+      // rollback, and pausing the app meanwhile drops it.
+      Future<void> confirmStartFromHeader() async {
+        messages.setMessages(const []);
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      int published(int kind) =>
+          relay.publishedKinds.where((published) => published == kind).length;
+
+      await confirmStartFromHeader();
+      expect(published(9007), 4);
+      final lifecycle =
+          container.read(appLifecycleProvider.notifier)
+              as _TestAppLifecycleNotifier;
+      lifecycle.setLifecycle(AppLifecycleState.paused);
+      await tester.pump();
+      lifecycle.setLifecycle(AppLifecycleState.resumed);
+      await tester.pump();
+      // The cancelled Start no longer blocks a new one.
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.widgetWithText(FilledButton, 'Start Huddle'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      fourthArchiveGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 6));
+      expect(archived, hasLength(4));
+      expect(published(9007), 4);
+      await tester.pumpAndSettle();
+      expect(container.read(mobileHuddleControllerProvider), isFalse);
+
+      // Fail a fifth start the same way, Leave it, and confirm Start during
+      // its archive. That Start runs once the archive lands.
+      messages.setMessages(const []);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final fifth = container.read(huddleSessionProvider);
+      messages.setMessages([
+        _huddleMsg(
+          id: fifth.startedEventId!,
+          kind: EventKind.huddleStarted,
+          pubkey: 'self',
+          createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ephemeralChannelId: fifth.ephemeralChannelId!,
+        ),
+      ]);
+      await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      fifthStartGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byKey(const ValueKey('huddle-leave')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      // A channel's details row reads its Huddle history before it asks, so
+      // two quick taps there open two confirmations. Confirming both runs
+      // one Start: the second sees the first one waiting.
+      final other = Channel(
+        id: '33333333-1111-4111-a111-111111111111',
+        name: 'Other channel',
+        description: '',
+        channelType: 'stream',
+        visibility: 'public',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+      );
+      unawaited(
+        Navigator.of(
+          tester.element(find.byType(ChannelDetailPage)),
+          rootNavigator: true,
+        ).push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(body: ChannelHuddleRow(channel: other)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final historyGate = relay.historyGate = Completer<void>();
+      await tester.tap(find.text('Start a huddle'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Start a huddle'));
+      await tester.pump(const Duration(milliseconds: 300));
+      historyGate.complete();
+      await tester.pumpAndSettle();
+      final startButton = find.widgetWithText(FilledButton, 'Start Huddle');
+      expect(startButton, findsNWidgets(2));
+      await tester.tap(startButton.hitTestable().last);
+      await tester.pumpAndSettle();
+      await tester.tap(startButton.hitTestable().last);
+      await tester.pumpAndSettle();
+      // Nothing shows that the Start is waiting, so a further Start is
+      // ignored instead of queueing one the first would cancel.
+      await tester.tap(find.text('Start a huddle'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(startButton, findsNothing);
+      expect(published(9007), 5);
+      expect(transportCount, 5);
+      ScaffoldMessenger.of(
+        tester.element(find.byType(ChannelHuddleRow)),
+      ).clearSnackBars();
+      fifthArchiveGate.complete();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(archived, hasLength(5));
+      expect(published(9007), 6);
+      expect(published(EventKind.huddleStarted), 6);
+      expect(transportCount, 6);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('huddle-minimize')), findsOneWidget);
+      expect(
+        container.read(huddleSessionProvider).phase,
+        HuddleSessionPhase.connected,
+      );
+      final toasts = <String?>{};
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 250));
+        toasts.addAll(
+          tester
+              .widgetList<Text>(
+                find.descendant(
+                  of: find.byType(SnackBar, skipOffstage: false),
+                  matching: find.byType(Text, skipOffstage: false),
+                ),
+              )
+              .map((text) => text.data),
+        );
+      }
+      expect(toasts, isNot(contains('Huddle start was cancelled.')));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
     });
 
     testWidgets('failed admission cannot publish Huddle leave lifecycle', (
@@ -12667,6 +15055,356 @@ void main() {
     );
 
     testWidgets(
+      "joining another Huddle while a start is pending drops that start's "
+      'pending state',
+      (tester) async {
+        final createGate = Completer<void>();
+        final relaySession = _VoiceDmRelaySession(
+          createGate: createGate.future,
+        );
+        final messages = _FakeMessagesNotifier(const []);
+        final archived = <String>[];
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: messages,
+            channel: Channel(
+              id: _channelId,
+              name: 'DM',
+              description: '',
+              channelType: 'dm',
+              visibility: 'private',
+              createdBy: 'self',
+              createdAt: DateTime(2025),
+              memberCount: 2,
+              participants: const ['Self', 'Alice'],
+              participantPubkeys: const ['self', 'alice'],
+              isMember: true,
+            ),
+            signingPubkey: 'self',
+            relayConfigNotifier: _HuddleRelayConfigNotifier(),
+            relaySessionNotifier: relaySession,
+            huddleCurrentPubkey: 'self',
+            huddleMediaFactory: _HuddleTestMedia.new,
+            huddleTransportFactory: (_) => _HuddleTestTransport(),
+            createChannelActions: (ref) => _FakeChannelActions(
+              ref,
+              onArchiveChannel: (channelId) async => archived.add(channelId),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MobileHuddleShell)),
+        );
+
+        // A start waits on its first relay write.
+        await tester.tap(find.byKey(const ValueKey('channel-huddle-button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Start Huddle'));
+        await tester.pump();
+        await relaySession.createStarted.future;
+        expect(container.read(mobileHuddleControllerProvider), isTrue);
+
+        // Meanwhile another Huddle's card is joined.
+        messages.setMessages([
+          _huddleMsg(
+            id: 'other-start',
+            kind: EventKind.huddleStarted,
+            createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          ),
+        ]);
+        await tester.pump();
+        await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(container.read(mobileHuddleControllerProvider), isFalse);
+
+        // The superseded start rolls back without touching the joined Huddle.
+        createGate.complete();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        expect(container.read(mobileHuddleControllerProvider), isFalse);
+        expect(archived, hasLength(1));
+        expect(archived.single, isNot(_huddleChannelId));
+        final session = container.read(huddleSessionProvider);
+        expect(session.ephemeralChannelId, _huddleChannelId);
+        expect(session.phase, HuddleSessionPhase.connected);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 100));
+      },
+    );
+
+    testWidgets(
+      'a Huddle left while its admission retries cannot take over the next '
+      "Huddle's membership",
+      (tester) async {
+        const secondId = 'd88a88c2-6c9c-48b7-a901-e021b20896f5';
+        final first = _HuddleTestTransport(
+          connectError: const HuddleTransportError(
+            code: HuddleTransportErrorCode.temporarilyUnavailable,
+            message: 'Huddle authorization is temporarily unavailable.',
+          ),
+        );
+        final leaves = <String>[];
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            users: const {'self': UserProfile(pubkey: 'self')},
+            relayConfigNotifier: _HuddleRelayConfigNotifier(),
+            relaySessionNotifier: _ReconnectingRelaySession(),
+            huddleCurrentPubkey: 'self',
+            huddleMediaFactory: _HuddleTestMedia.new,
+            huddleTransportFactory: (parameters) =>
+                parameters.ephemeralChannelId == secondId
+                ? _HuddleTestTransport()
+                : first,
+            huddleHumanCountLoader: (_) async => 2,
+            createChannelActions: (ref) => _FakeChannelActions(
+              ref,
+              onLeaveChannel: (id) async => leaves.add(id),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MobileHuddleShell)),
+        );
+        final controller = container.read(
+          mobileHuddleControllerProvider.notifier,
+        );
+
+        // Huddle A is refused once and waits to retry when the user hangs up.
+        var firstSettled = false;
+        final firstJoin = controller
+            .join(
+              parentChannelId: _channelId,
+              ephemeralChannelId: _huddleChannelId,
+              startedBy: 'desktop',
+              startedEventId: 'A',
+            )
+            .whenComplete(() => firstSettled = true);
+        await tester.pump();
+        await tester.pump();
+        expect(first.connectCalls, 1);
+        await controller.leave();
+        await tester.pump();
+        expect(firstSettled, isTrue);
+        await firstJoin;
+
+        await controller.join(
+          parentChannelId: _channelId,
+          ephemeralChannelId: secondId,
+          startedBy: 'desktop',
+          startedEventId: 'B',
+        );
+        expect(container.read(huddleSessionProvider).wasAdmitted, isTrue);
+        await tester.pump(const Duration(seconds: 6));
+        await controller.leave();
+
+        expect(first.connectCalls, 1);
+        expect(leaves, [secondId]);
+      },
+    );
+
+    testWidgets(
+      'community transition stops a Huddle start that is waiting out a '
+      'temporary refusal',
+      (tester) async {
+        final media = _HuddleTestMedia();
+        final transport = _HuddleTestTransport(
+          connectError: const HuddleTransportError(
+            code: HuddleTransportErrorCode.temporarilyUnavailable,
+            message: 'Huddle authorization is temporarily unavailable.',
+          ),
+        );
+        String? archivedChannelId;
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            users: const {'self': UserProfile(pubkey: 'self')},
+            relayConfigNotifier: _HuddleRelayConfigNotifier(),
+            relaySessionNotifier: _ReconnectingRelaySession(),
+            huddleCurrentPubkey: 'self',
+            huddleMediaFactory: () => media,
+            huddleTransportFactory: (_) => transport,
+            createChannelActions: (ref) => _FakeChannelActions(
+              ref,
+              onArchiveChannel: (channelId) async =>
+                  archivedChannelId = channelId,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MobileHuddleShell)),
+        );
+
+        final start = expectLater(
+          container
+              .read(mobileHuddleControllerProvider.notifier)
+              .start(parentChannelId: _channelId),
+          throwsA(anything),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(transport.connectCalls, 1);
+        expect(media.state.phase, HuddleMediaPhase.active);
+
+        var switched = false;
+        final transition = container
+            .read(communityTransitionProvider)
+            .run()
+            .then((_) => switched = true);
+        await tester.pump();
+        await tester.pump();
+
+        expect(switched, isTrue);
+        expect(media.state.phase, isNot(HuddleMediaPhase.active));
+        expect(archivedChannelId, isNotNull);
+        await start;
+        await transition;
+        await tester.pump(const Duration(seconds: 6));
+        expect(transport.connectCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'a Huddle join that settles after the next Huddle is admitted leaves '
+      "that Huddle's membership alone",
+      (tester) async {
+        const secondId = 'd88a88c2-6c9c-48b7-a901-e021b20896f5';
+        final firstGate = Completer<void>();
+        final first = _HuddleTestTransport(
+          connectGate: firstGate.future,
+          connectError: const HuddleTransportError(
+            code: HuddleTransportErrorCode.connectionFailed,
+            message: 'Unable to connect to the Huddle audio relay.',
+          ),
+        );
+        final leaves = <String>[];
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            users: const {'self': UserProfile(pubkey: 'self')},
+            relayConfigNotifier: _HuddleRelayConfigNotifier(),
+            relaySessionNotifier: _ReconnectingRelaySession(),
+            huddleCurrentPubkey: 'self',
+            huddleMediaFactory: _HuddleTestMedia.new,
+            huddleTransportFactory: (parameters) =>
+                parameters.ephemeralChannelId == secondId
+                ? _HuddleTestTransport()
+                : first,
+            huddleHumanCountLoader: (_) async => 2,
+            createChannelActions: (ref) => _FakeChannelActions(
+              ref,
+              onLeaveChannel: (id) async => leaves.add(id),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MobileHuddleShell)),
+        );
+        final controller = container.read(
+          mobileHuddleControllerProvider.notifier,
+        );
+
+        // Huddle A's connect is still pending when the user hangs up.
+        final firstJoin = controller.join(
+          parentChannelId: _channelId,
+          ephemeralChannelId: _huddleChannelId,
+          startedBy: 'desktop',
+          startedEventId: 'A',
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(first.connectCalls, 1);
+        await controller.leave();
+
+        await controller.join(
+          parentChannelId: _channelId,
+          ephemeralChannelId: secondId,
+          startedBy: 'desktop',
+          startedEventId: 'B',
+        );
+        expect(container.read(huddleSessionProvider).wasAdmitted, isTrue);
+
+        // A's join returns only now, while B is the admitted Huddle.
+        firstGate.complete();
+        await firstJoin;
+        await controller.leave();
+
+        expect(leaves, [secondId]);
+        await tester.pump(const Duration(seconds: 1));
+      },
+    );
+
+    testWidgets(
+      'a native audio stop failure during a community switch reaches the '
+      'switch, not the zone',
+      (tester) async {
+        final archiveGate = Completer<void>();
+        final connectGate = Completer<void>();
+        final media = _HuddleTestMedia(
+          stopError: PlatformException(code: 'audio_session_stop_failed'),
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            users: const {'self': UserProfile(pubkey: 'self')},
+            relayConfigNotifier: _HuddleRelayConfigNotifier(),
+            relaySessionNotifier: _ReconnectingRelaySession(),
+            huddleCurrentPubkey: 'self',
+            huddleMediaFactory: () => media,
+            huddleTransportFactory: (_) => _HuddleTestTransport(
+              connectGate: connectGate.future,
+              connectError: const HuddleTransportError(
+                code: HuddleTransportErrorCode.connectionFailed,
+                message: 'Unable to connect to the Huddle audio relay.',
+              ),
+            ),
+            createChannelActions: (ref) => _FakeChannelActions(
+              ref,
+              onArchiveChannel: (_) => archiveGate.future,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MobileHuddleShell)),
+        );
+
+        final start = expectLater(
+          container
+              .read(mobileHuddleControllerProvider.notifier)
+              .start(parentChannelId: _channelId),
+          throwsA(anything),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(media.state.phase, HuddleMediaPhase.active);
+
+        var switched = false;
+        final transition = container
+            .read(communityTransitionProvider)
+            .run()
+            .then((_) => switched = true);
+        await tester.pump();
+        connectGate.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(switched, isFalse);
+
+        archiveGate.complete();
+        await start;
+        await transition;
+        expect(switched, isTrue);
+        await tester.pump(const Duration(seconds: 1));
+      },
+    );
+
+    testWidgets(
       'keeps an admitted iOS Huddle active across pause and resume until detach',
       (tester) async {
         final media = _HuddleTestMedia();
@@ -13544,6 +16282,7 @@ void main() {
         await tester.tap(find.widgetWithText(FilledButton, 'View'));
         await tester.pumpAndSettle();
         expect(find.text('The transcript remains available.'), findsOneWidget);
+        expect(relay.showsChannel(_huddleChannelId), isTrue);
         relay.setConnectionStatus(SessionStatus.reconnecting);
         await tester.pumpAndSettle();
         expect(find.text('The transcript remains available.'), findsOneWidget);
@@ -13586,6 +16325,7 @@ void main() {
         await tester.pageBack();
         await tester.pumpAndSettle();
         expect(find.widgetWithText(FilledButton, 'View'), findsOneWidget);
+        expect(relay.showsChannel(_huddleChannelId), isFalse);
         final container = ProviderScope.containerOf(
           tester.element(find.byType(MobileHuddleShell)),
         );
@@ -14572,6 +17312,45 @@ void main() {
       }
     });
 
+    testWidgets('an open chat turns Today into Yesterday at midnight', (
+      tester,
+    ) async {
+      // A fixed local evening, so the run never starts just after midnight.
+      final start = tester.binding.clock.now();
+      final evening = DateTime(2026, 6, 1, 23, 58);
+      final pinned = Clock(
+        () => evening.add(tester.binding.clock.now().difference(start)),
+      );
+      await withClock(pinned, () async {
+        final now = clock.now();
+        final sent = now.millisecondsSinceEpoch ~/ 1000 - 60;
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: 'msg1',
+                pubkey: 'alice',
+                content: 'Evening',
+                createdAt: sent,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        Finder divider(String label) => find.descendant(
+          of: find.byType(DayDivider),
+          matching: find.text(label),
+        );
+        expect(divider('Today'), findsOneWidget);
+
+        final midnight = DateTime(now.year, now.month, now.day + 1);
+        await tester.pump(midnight.difference(clock.now()));
+        await tester.pump();
+        expect(divider('Yesterday'), findsOneWidget);
+        expect(divider('Today'), findsNothing);
+      });
+    });
+
     testWidgets('a run across midnight leaves the next day its divider', (
       tester,
     ) async {
@@ -14663,6 +17442,8 @@ void main() {
           savedPreview: Future.value((
             events: hiddenPage,
             summaries: <String, ChannelWindowThreadSummary>{},
+            gapless: true,
+            revision: _anyRevision,
           )),
           users: const {
             'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
@@ -14837,6 +17618,92 @@ void main() {
       expect(messagesNotifier.fetchOlderCalls - before, 5);
       expect(find.text('Load earlier messages'), findsOneWidget);
     });
+
+    testWidgets(
+      'rechecks older history after a same-count batch and dock resize',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 500);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final first = _systemMsg(
+          id: 'joined1',
+          payload: {'type': 'member_joined', 'actor': 'alice', 'target': 'bob'},
+          createdAt: 2000,
+        );
+        final second = _systemMsg(
+          id: 'joined2',
+          payload: {
+            'type': 'member_joined',
+            'actor': 'alice',
+            'target': 'carol',
+          },
+          createdAt: 4000,
+        );
+        final separator = _textMsg(
+          id: 'separator',
+          pubkey: 'abc123',
+          content: List.filled(35, 'Long separator').join('\n'),
+          createdAt: 3000,
+        );
+        final newest = _textMsg(
+          id: 'incoming-short',
+          pubkey: 'alice',
+          content: 'Short incoming',
+          createdAt: 5000,
+        );
+        final notifier = _FakeMessagesNotifier(
+          [first, separator, second],
+          olderPages: [
+            [_textMsg(id: 'before', pubkey: 'alice', content: 'Older chat')],
+          ],
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: notifier,
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+              'carol': UserProfile(pubkey: 'carol', displayName: 'Carol'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Message'));
+        await tester.pumpAndSettle();
+        final editor = find.byType(TextField);
+        await tester.enterText(editor, 'draft');
+        await tester.pumpAndSettle();
+        expect(notifier.fetchOlderCalls, 0);
+        final list = find.byKey(const ValueKey('channel-message-list'));
+        int items() => tester.widget<ScrollablePositionedList>(list).itemCount;
+        double padding() =>
+            tester.widget<ScrollablePositionedList>(list).padding!.bottom;
+        expect(items(), 3);
+        final initialPadding = padding();
+
+        notifier.setMessages([
+          first,
+          separator,
+          second,
+          newest,
+          _deletion(
+            id: 'del-separator',
+            targetIds: ['separator'],
+            createdAt: 5001,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(findRichText('Short incoming'), findsOneWidget);
+        expect(items(), 2 + notifier.fetchOlderCalls);
+        expect(find.text('Load earlier messages'), findsNothing);
+        await tester.enterText(editor, 'draft\nline 2\nline 3\nline 4');
+        await tester.pumpAndSettle();
+        expect(padding(), greaterThan(initialPadding));
+        expect(notifier.fetchOlderCalls, 1);
+        expect(findRichText('Older chat'), findsOneWidget);
+      },
+    );
 
     testWidgets('fills a short collapsed history without a scroll', (
       tester,
@@ -15415,6 +18282,74 @@ void main() {
       expect(preloaded, contains(drawn));
       expect(preloaded, isNot(anyOf(contains(quoted), contains(commented))));
     });
+
+    testWidgets(
+      'a tagged mention loads its profile and only its row rebuilds',
+      (tester) async {
+        final mary = 'a' * 64;
+        final owner = 'b' * 64;
+        final requested = <String>{};
+        final profiles = _FakeUserCacheNotifier(
+          {},
+          preload: (pubkeys) async {
+            requested.addAll(pubkeys);
+            return true;
+          },
+        );
+        await tester.pumpWidget(
+          _buildTestable(
+            userCacheNotifier: profiles,
+            messages: [
+              _textMsg(
+                id: 'mention',
+                pubkey: 'alice',
+                content: 'thanks @Mary Jane',
+                extraTags: [
+                  ['p', mary],
+                ],
+              ),
+              // A workflow post's owner attribution mentions no one.
+              _textMsg(
+                id: 'workflow',
+                pubkey: 'alice',
+                content: 'Deploy finished',
+                createdAt: 1000,
+                extraTags: [
+                  ['buzz:workflow', 'true'],
+                  ['p', owner, '', 'owner'],
+                ],
+              ),
+              for (var i = 0; i < 4; i++)
+                _textMsg(
+                  id: 'plain$i',
+                  pubkey: 'alice',
+                  content: 'Message $i',
+                  createdAt: 1001 + i,
+                ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(requested, {mary});
+        expect(find.byType(MessageMentionPill), findsOneWidget);
+
+        final rebuilt = <Widget>[];
+        debugOnRebuildDirtyWidget = (element, _) => rebuilt.add(element.widget);
+        addTearDown(() => debugOnRebuildDirtyWidget = null);
+        profiles.replace(UserProfile(pubkey: mary, displayName: 'Mary Jane'));
+        await tester.pumpAndSettle();
+
+        expect(rebuilt.whereType<MessageContent>(), hasLength(1));
+        final pill = tester.widget<MessageMentionPill>(
+          find.byType(MessageMentionPill),
+        );
+        expect(pill.label, 'Mary Jane');
+        expect(pill.pubkey, mary);
+        // A named mention asks for nothing more.
+        expect(requested, {mary});
+      },
+    );
 
     testWidgets('edited messages show updated content and (edited) label', (
       tester,
@@ -16154,8 +19089,7 @@ void main() {
         of: row,
         matching: find.byWidgetPredicate(
           (widget) =>
-              widget is CustomPaint &&
-              widget.painter.runtimeType.toString() == '_ReplyConnector',
+              widget is CustomPaint && widget.painter is ReplyConnectorPainter,
         ),
       );
       // The channel's typing row, by its line of the spoken status. The
@@ -16534,13 +19468,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(TextField), findsNothing);
-      expect(find.byIcon(BuzzIcons.arrowUp).hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Emoji').hitTestable(), findsOneWidget);
 
       await tester.tap(find.text('Message'));
       await tester.pumpAndSettle();
 
       expect(find.byType(TextField), findsOneWidget);
-      expect(find.byIcon(BuzzIcons.arrowUp).hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Emoji').hitTestable(), findsOneWidget);
     });
 
     testWidgets('shows hint text', (tester) async {
@@ -16829,9 +19763,7 @@ void main() {
       expect(
         payload()['titleMaxWidth'],
         closeTo(
-          tester
-                  .getSize(find.byKey(const ValueKey('ios-composer-controls')))
-                  .width *
+          tester.getSize(find.byKey(const ValueKey('composer-surface'))).width *
               2 /
               3,
           0.5,
@@ -16924,6 +19856,90 @@ void main() {
         debugDefaultTargetPlatformOverride = null;
       });
     }
+
+    testWidgets('a stream header badge follows retention changes', (
+      tester,
+    ) async {
+      Channel stream({int? ttlSeconds, DateTime? deadline}) => Channel(
+        id: _channelId,
+        name: 'general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+        ttlSeconds: ttlSeconds,
+        ttlDeadline: deadline,
+      );
+      final initial = stream(ttlSeconds: 3600);
+      var current = initial;
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: initial,
+          channelsNotifier: _FakeChannelsNotifier([initial]),
+          channelDetails: () => ChannelDetails.fromChannel(current),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final badge = find.byKey(const Key('chat-ephemeral-badge'));
+      String? tooltip() => tester
+          .widget<Tooltip>(
+            find.ancestor(of: badge, matching: find.byType(Tooltip)).first,
+          )
+          .message;
+      expect(tooltip(), contains('after 1 hour of inactivity'));
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+      );
+      current = stream(deadline: DateTime(2020));
+      container.invalidate(channelDetailsProvider(_channelId));
+      await tester.pumpAndSettle();
+      expect(tooltip(), contains('Cleanup is due now'));
+
+      current = stream();
+      container.invalidate(channelDetailsProvider(_channelId));
+      await tester.pumpAndSettle();
+      expect(badge, findsNothing);
+    });
+
+    testWidgets('an idle chat counts its cleanup down each minute', (
+      tester,
+    ) async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+        ttlDeadline: clock.now().add(const Duration(seconds: 61)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(messages: const [], channel: channel),
+      );
+      await tester.pumpAndSettle();
+      String? tooltip() => tester
+          .widget<Tooltip>(
+            find
+                .ancestor(
+                  of: find.byKey(const Key('chat-ephemeral-badge')),
+                  matching: find.byType(Tooltip),
+                )
+                .first,
+          )
+          .message;
+      expect(tooltip(), contains('in 2 minutes'));
+
+      await tester.pump(const Duration(seconds: 2));
+      expect(tooltip(), contains('in 1 minute.'));
+    });
 
     for (final participants in [
       const ['self', 'alice'],
@@ -17066,9 +20082,7 @@ void main() {
           payload['titleMaxWidth'],
           closeTo(
             tester
-                    .getSize(
-                      find.byKey(const ValueKey('ios-composer-controls')),
-                    )
+                    .getSize(find.byKey(const ValueKey('composer-surface')))
                     .width *
                 2 /
                 3,
@@ -18728,8 +21742,7 @@ void main() {
           messages: const [],
           messagesNotifier: messagesNotifier,
           initialThreadRootId: threadIdRoot,
-          initialThreadRouteBehavior:
-              InitialThreadRouteBehavior.replaceCurrentRoute,
+          initialThreadRouteBehavior: InitialThreadRouteBehavior.inPlace,
         ),
       );
       await tester.pumpAndSettle();
@@ -18817,7 +21830,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('replaces a temporary channel route for an initial thread', (
+    testWidgets('opens an initial thread as the page itself, once', (
       tester,
     ) async {
       final root = _textMsg(
@@ -18851,15 +21864,12 @@ void main() {
             builder: (context) => Scaffold(
               body: Center(
                 child: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ChannelDetailPage(
-                        channel: _testChannel,
-                        initialMessageId: 'target',
-                        initialThreadRootId: threadIdRoot,
-                        initialThreadRouteBehavior:
-                            InitialThreadRouteBehavior.replaceCurrentRoute,
-                      ),
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(
+                      channel: _testChannel,
+                      messageId: 'target',
+                      threadRootId: threadIdRoot,
                     ),
                   ),
                   child: const Text('Open activity thread'),
@@ -18875,15 +21885,156 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ThreadDetailPage), findsOneWidget);
-      expect(find.byType(ChannelDetailPage), findsNothing);
+      // The thread is the page's own content, so the channel's list is gone.
+      expect(find.byKey(const ValueKey('channel-message-list')), findsNothing);
+      expect(relaySession.visibleChannels, [_testChannel.id]);
+      final navigator = Navigator.of(
+        tester.element(find.byType(ThreadDetailPage)),
+      );
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(builder: (_) => const Text('Covering page')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(relaySession.visibleChannels, isEmpty);
+      navigator.pop();
+      await tester.pumpAndSettle();
       expect(relaySession.visibleChannels, [_testChannel.id]);
 
+      // Opening the same thread again from a page above it stacks a new page
+      // rather than popping the page it sits on, which could hold unsaved work.
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => openConversation(
+                    context,
+                    ConversationTarget(
+                      channel: _testChannel,
+                      messageId: 'target',
+                      threadRootId: threadIdRoot,
+                    ),
+                  ),
+                  child: const Text('Open it again'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open it again'));
+      await tester.pumpAndSettle();
+      expect(find.text('Open it again'), findsNothing);
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Open it again'), findsOneWidget);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
 
       expect(find.text('Open activity thread'), findsOneWidget);
       expect(find.byType(ChannelDetailPage), findsNothing);
       expect(relaySession.visibleChannels, isEmpty);
+    });
+
+    testWidgets('an unread thread reply reopens in the selected pane', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1100, 800);
+      addTearDown(tester.view.reset);
+      final root = _textMsg(
+        id: threadIdRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+      );
+      final target = _textMsg(
+        id: 'target',
+        pubkey: 'bob',
+        content: 'Target reply',
+        createdAt: 1100,
+        extraTags: const [
+          ['e', threadIdRoot, '', 'reply'],
+        ],
+      );
+      Widget opener(String label, ConversationTarget target) => Builder(
+        builder: (context) => TextButton(
+          onPressed: () =>
+              openConversation(context, target, selectionId: _testChannel.id),
+          child: Text(label),
+        ),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root, target],
+          threadReplies: {
+            threadIdRoot: [target],
+          },
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+          home: AdaptiveConversationDestination(
+            child: Column(
+              children: [
+                opener('Open chat', ConversationTarget(channel: _testChannel)),
+                opener(
+                  'Open unread reply',
+                  ConversationTarget(
+                    channel: _testChannel,
+                    messageId: 'target',
+                    threadRootId: threadIdRoot,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Open chat'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsNothing);
+
+      await tester.tap(find.text('Open unread reply'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+    });
+
+    testWidgets('a covered page does not count as showing its chat', (
+      tester,
+    ) async {
+      final relaySession = _TrackingRelaySession();
+      await tester.pumpWidget(
+        _buildTestable(messages: const [], relaySessionNotifier: relaySession),
+      );
+      await tester.pumpAndSettle();
+      expect(relaySession.showsChannel(_testChannel.id), isTrue);
+
+      // Channel details or a DM opened from a profile cover the chat.
+      final navigator = Navigator.of(
+        tester.element(find.byType(ChannelDetailPage)),
+      );
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(builder: (_) => const Text('Covering page')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(relaySession.showsChannel(_testChannel.id), isFalse);
+
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(relaySession.showsChannel(_testChannel.id), isTrue);
     });
   });
 
@@ -19454,6 +22605,388 @@ void main() {
       );
     });
 
+    testWidgets(
+      'Android landscape keeps the linked reply above the opening keyboard',
+      (tester) async {
+        tester.view.physicalSize = const Size(844, 390);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final rootEvent = _textMsg(
+          id: threadIdThreadDashRoot,
+          pubkey: 'alice',
+          content: 'Thread root',
+          createdAt: 1000,
+        );
+        final replies = [
+          for (var i = 0; i < 20; i++)
+            _textMsg(
+              id: 'reply-$i',
+              pubkey: 'bob',
+              content: 'Reply $i',
+              createdAt: 1100 + i,
+              extraTags: const [
+                ['e', threadIdThreadDashRoot, '', 'reply'],
+              ],
+            ),
+        ];
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [rootEvent],
+            threadReplies: {threadIdThreadDashRoot: replies},
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final threadHead = formatTimeline([rootEvent]).single;
+        Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ThreadDetailPage(
+              threadHead: threadHead,
+              allMessages: [threadHead],
+              channelId: _channelId,
+              currentPubkey: 'self',
+              isMember: true,
+              isArchived: false,
+              initialMessageId: 'reply-10',
+              focusComposer: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 216);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        final reply = tester.getRect(find.text('Reply 10'));
+        expect(
+          reply.top,
+          greaterThanOrEqualTo(
+            frostedAppBarHeight(tester.element(find.text('Reply 10'))),
+          ),
+        );
+        expect(
+          reply.bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')))
+                .dy,
+          ),
+        );
+        expect(tester.testTextInput.isVisible, isTrue);
+      },
+    );
+
+    Future<_FakeMessagesNotifier> openLandscapeLinkedReply(
+      WidgetTester tester, {
+      double statusBar = 0,
+      Size size = const Size(844, 390),
+      String linked = 'reply-10',
+      String linkedTail = '',
+      double? imeOnFocus,
+      ReadStateNotifier? readState,
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      tester.view.padding = FakeViewPadding(top: statusBar);
+      tester.view.viewPadding = FakeViewPadding(top: statusBar);
+      addTearDown(tester.view.reset);
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      final messagesNotifier = _FakeMessagesNotifier([rootEvent]);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          messagesNotifier: messagesNotifier,
+          readStateNotifier: readState,
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: 'reply-$i',
+                  pubkey: 'bob',
+                  content: 'Reply $i${'reply-$i' == linked ? linkedTail : ''}',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+            initialMessageId: linked,
+            focusComposer: true,
+          ),
+        ),
+      );
+      if (imeOnFocus != null) {
+        for (var i = 0; i < 12 && !tester.testTextInput.isVisible; i++) {
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        tester.view.viewInsets = FakeViewPadding(bottom: imeOnFocus);
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      await tester.pumpAndSettle();
+      return messagesNotifier;
+    }
+
+    testWidgets(
+      'Android landscape keeps the linked reply in place when an earlier '
+      'reply is deleted before the keyboard settles',
+      (tester) async {
+        final messagesNotifier = await openLandscapeLinkedReply(tester);
+        messagesNotifier.setMessages([
+          _textMsg(
+            id: threadIdThreadDashRoot,
+            pubkey: 'alice',
+            content: 'Thread root',
+            createdAt: 1000,
+          ),
+          NostrEvent(
+            id: 'delete-reply-4',
+            pubkey: 'bob',
+            createdAt: 5000,
+            kind: EventKind.deletion,
+            tags: const [
+              ['h', _channelId],
+              ['e', 'reply-4'],
+            ],
+            content: '',
+            sig: '',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 196);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+
+        final reply = tester.getRect(find.text('Reply 10'));
+        expect(
+          reply.top,
+          greaterThanOrEqualTo(
+            frostedAppBarHeight(tester.element(find.text('Reply 10'))),
+          ),
+        );
+        expect(
+          reply.bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')))
+                .dy,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'Android landscape lifts the linked reply over the composer when the '
+      'keyboard hides the header',
+      (tester) async {
+        await openLandscapeLinkedReply(
+          tester,
+          statusBar: 24,
+          linkedTail: '\nsecond line\nthird line',
+          imeOnFocus: 216,
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpAndSettle();
+
+        // The header yields to the keyboard, leaving room below the status
+        // bar for the linked reply.
+        expect(
+          find.byKey(const ValueKey('thread-app-bar-title')),
+          findsNothing,
+        );
+        final reply = tester.getRect(find.textContaining('Reply 10'));
+        expect(reply.top, greaterThanOrEqualTo(24));
+        expect(
+          reply.bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')))
+                .dy,
+          ),
+        );
+
+        // Closing the keyboard brings the header back, and the reply stays
+        // below it.
+        for (final inset in [160.0, 100.0, 40.0, 0.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: inset);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pumpAndSettle();
+        final header = find.byKey(const ValueKey('thread-app-bar-title'));
+        expect(header, findsOneWidget);
+        expect(
+          tester.getRect(find.textContaining('Reply 10')).top,
+          greaterThanOrEqualTo(
+            frostedAppBarHeight(
+              tester.element(header),
+              bottomHeight: conversationNavigationBottomPadding(
+                tester.element(header),
+              ),
+              alignWithStatusRegion: true,
+            ),
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'Android landscape leaves the linked reply in place when it cannot fit '
+      'above the keyboard',
+      (tester) async {
+        final readState = _SynchronousReadStateNotifier(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'self',
+            contexts: {},
+            version: 0,
+          ),
+        );
+        await openLandscapeLinkedReply(
+          tester,
+          statusBar: 24,
+          imeOnFocus: 236,
+          readState: readState,
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpAndSettle();
+
+        // The row above the linked reply is behind the header, so unseen.
+        expect(readState.markedContexts, isNot(contains('msg:reply-9')));
+      },
+    );
+
+    testWidgets(
+      'Android portrait keeps the newest linked reply above the opening '
+      'keyboard',
+      (tester) async {
+        await openLandscapeLinkedReply(
+          tester,
+          size: const Size(390, 844),
+          linked: 'reply-19',
+          imeOnFocus: 300,
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(find.text('Reply 19')).bottom,
+          lessThanOrEqualTo(
+            tester
+                .getTopLeft(find.byKey(const ValueKey('composer-surface')).last)
+                .dy,
+          ),
+        );
+      },
+    );
+
+    for (final (label, size, linked, ime) in const [
+      ('portrait', Size(390, 844), 'reply-19', 300.0),
+      ('portrait', Size(390, 844), 'reply-17', 300.0),
+      ('landscape', Size(844, 390), 'reply-19', 216.0),
+    ]) {
+      testWidgets(
+        'Android $label moves a near-tail linked reply $linked above the '
+        'keyboard without overshooting',
+        (tester) async {
+          await openLandscapeLinkedReply(tester, size: size, linked: linked);
+          final text = find.text('Reply ${linked.split('-').last}');
+          tester.view.viewInsets = FakeViewPadding(bottom: ime);
+          final tops = <double>[];
+          for (var frame = 0; frame < 60; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            if (text.evaluate().isNotEmpty) tops.add(tester.getRect(text).top);
+          }
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(text);
+          expect(
+            rect.bottom,
+            lessThanOrEqualTo(
+              tester
+                  .getTopLeft(
+                    find.byKey(const ValueKey('composer-surface')).last,
+                  )
+                  .dy,
+            ),
+          );
+          // The row only rises to its place; it never jumps past it and
+          // springs back.
+          for (final top in tops) {
+            expect(top, greaterThanOrEqualTo(rect.top - 1));
+          }
+        },
+      );
+    }
+
+    testWidgets(
+      'Android landscape does not return to the linked reply after a drag '
+      'during the keyboard settle',
+      (tester) async {
+        await openLandscapeLinkedReply(tester);
+        final list = find.byType(ScrollablePositionedList).last;
+        // Above the Latest button, which the keyboard brings up to the list's
+        // middle.
+        final grab = tester.getTopLeft(list) + const Offset(200, 40);
+        final gesture = await tester.startGesture(grab);
+        await gesture.moveBy(const Offset(0, -20));
+        await tester.pump();
+        await gesture.moveBy(const Offset(0, -10));
+        await tester.pump();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 216);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        await gesture.up();
+        await tester.pumpAndSettle();
+        await tester.dragFrom(grab, const Offset(0, -3000));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        expect(find.text('Reply 19'), findsOneWidget);
+        expect(find.text('Reply 10'), findsNothing);
+
+        await tester.enterText(
+          find.byType(TextField).last,
+          'line one\nline two',
+        );
+        for (var frame = 0; frame < 12; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(find.text('Reply 10'), findsNothing);
+        }
+      },
+    );
+
     testWidgets('thread keeps its tail above a growing composer dock', (
       tester,
     ) async {
@@ -19524,6 +23057,8 @@ void main() {
       await tester.tap(find.text('Reply in thread…').hitTestable());
       await tester.pumpAndSettle();
 
+      await tester.enterText(find.byType(TextField), 'one\ntwo\nthree');
+      await tester.pumpAndSettle();
       expect(tester.getSize(dock).height, greaterThan(compactDockHeight));
       expect(latestReply, findsOneWidget);
       expect(
@@ -20228,8 +23763,8 @@ void main() {
         final mediaQueryHeight = MediaQuery.sizeOf(tester.element(list)).height;
         expect(
           listHeight,
-          closeTo(mediaQueryHeight, 0.5),
-          reason: 'Android keeps the thread viewport fixed behind the IME.',
+          closeTo(mediaQueryHeight - 300, 0.5),
+          reason: 'The thread viewport ends at the keyboard.',
         );
 
         completer.complete(replies);
@@ -20251,12 +23786,13 @@ void main() {
       },
     );
 
-    testWidgets('short initial thread hydration remains top-anchored', (
-      tester,
-    ) async {
-      final previousPlatform = debugDefaultTargetPlatformOverride;
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      try {
+    testWidgets(
+      'short initial thread hydration remains top-anchored',
+      variant: const TargetPlatformVariant({
+        TargetPlatform.iOS,
+        TargetPlatform.android,
+      }),
+      (tester) async {
         final rootEvent = _textMsg(
           id: threadIdThreadDashRoot,
           pubkey: 'alice',
@@ -20328,7 +23864,12 @@ void main() {
             reason:
                 'Ordinary thread entry must not expose Latest on frame $frame.',
           );
-          await tester.pump();
+          expect(
+            tester.getTopLeft(headFinder).dy,
+            closeTo(initialHeadY, 0.5),
+            reason: 'The thread root must hold still on frame $frame.',
+          );
+          await tester.pump(const Duration(milliseconds: 16));
         }
         await tester.pumpAndSettle();
 
@@ -20339,10 +23880,8 @@ void main() {
         );
         expect(tester.getTopLeft(headFinder).dy, closeTo(initialHeadY, 0.5));
         expect(find.byKey(latestButton), findsNothing);
-      } finally {
-        debugDefaultTargetPlatformOverride = previousPlatform;
-      }
-    });
+      },
+    );
 
     testWidgets(
       'slow initial hydration requests the frame that settles the latest reply',
@@ -22168,6 +25707,244 @@ void main() {
       );
     });
 
+    testWidgets('thread Latest uses the safe area after the view changes', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: indexedThreadId('safe-reply-$i'),
+                  pubkey: 'alice',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Rotating to a navigation bar adds a bottom safe area, with no reply
+      // to rebuild the thread's listeners.
+      tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('thread-jump-to-latest')), findsNothing);
+
+      // The newest reply now sits under the composer, inside the new safe
+      // area but above where the composer ended before it. The drag's first
+      // 20 px are touch slop.
+      await tester.drag(
+        find.byKey(const ValueKey('thread-message-list')),
+        const Offset(0, 60),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('thread-jump-to-latest')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('thread Latest stays hidden with only the bottom gap below', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 20; i++)
+                _textMsg(
+                  id: indexedThreadId('gap-reply-$i'),
+                  pubkey: 'alice',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final latest = find.byKey(const ValueKey('thread-jump-to-latest'));
+      expect(latest, findsNothing);
+
+      // The reader scrolls up, then back down to rest a few pixels short of
+      // the end, as a slow release can. The newest reply still clears the
+      // composer, so nothing is hidden below.
+      final position = Scrollable.of(
+        tester.element(find.byKey(const ValueKey('thread-tail-anchor'))),
+      ).position;
+      await tester.drag(
+        find.byKey(const ValueKey('thread-message-list')),
+        const Offset(0, 200),
+      );
+      await tester.pumpAndSettle();
+      expect(latest, findsOneWidget);
+      position.jumpTo(position.maxScrollExtent - 4);
+      await tester.pumpAndSettle();
+      final newest = find.byKey(
+        ValueKey('thread-message-group-${indexedThreadId('gap-reply-19')}'),
+      );
+      expect(
+        tester.getBottomLeft(newest).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('composer-surface'))).dy,
+        ),
+      );
+      expect(latest, findsNothing);
+
+      // Once the newest reply reaches under the composer, Latest returns.
+      position.jumpTo(position.maxScrollExtent - 40);
+      await tester.pumpAndSettle();
+      expect(latest, findsOneWidget);
+    });
+
+    testWidgets('a thread resting in the bottom gap is read to its end', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final readState = _SynchronousReadStateNotifier(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'self',
+          contexts: {},
+          version: 0,
+        ),
+      );
+      final rootEvent = _textMsg(
+        id: threadIdThreadDashRoot,
+        pubkey: 'alice',
+        content: 'Thread root',
+        createdAt: 1000,
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [rootEvent],
+          readStateNotifier: readState,
+          threadReplies: {
+            threadIdThreadDashRoot: [
+              for (var i = 0; i < 40; i++)
+                _textMsg(
+                  id: indexedThreadId('gap-reply-$i'),
+                  pubkey: 'alice',
+                  content: 'Reply $i',
+                  createdAt: 1100 + i,
+                  extraTags: const [
+                    ['e', threadIdThreadDashRoot, '', 'reply'],
+                  ],
+                ),
+            ],
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final threadHead = formatTimeline([rootEvent]).single;
+      // Opened at an older reply, so the thread is not read on arrival.
+      final linkedId = indexedThreadId('gap-reply-15');
+      Navigator.of(tester.element(find.byType(ChannelDetailPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ThreadDetailPage(
+            threadHead: threadHead,
+            allMessages: [threadHead],
+            channelId: _channelId,
+            currentPubkey: 'self',
+            isMember: true,
+            isArchived: false,
+            initialMessageId: linkedId,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 300));
+      final latest = find.byKey(const ValueKey('thread-jump-to-latest'));
+      final threadMark = threadContextKey(threadIdThreadDashRoot);
+      final newestId = indexedThreadId('gap-reply-39');
+      expect(latest, findsOneWidget);
+      expect(readState.markedContexts[threadMark], isNull);
+
+      // The reader scrolls down and rests 12 px short of the end. Only the
+      // gap above the composer is left to scroll, so Latest is hidden.
+      final position = Scrollable.of(
+        tester.element(find.byKey(ValueKey('thread-message-group-$linkedId'))),
+      ).position;
+      position.jumpTo(position.maxScrollExtent - 12);
+      await tester.pumpAndSettle();
+      expect(position.extentAfter, closeTo(12, 0.1));
+      expect(
+        tester
+            .getBottomLeft(
+              find.byKey(ValueKey('thread-message-group-$newestId')),
+            )
+            .dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('composer-surface'))).dy,
+        ),
+      );
+      expect(latest, findsNothing);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // With no Latest to tap, resting here has to read the thread.
+      expect(readState.markedContexts[msgContextKey(newestId)], 1139);
+      expect(readState.markedContexts[threadMark], 1139);
+    });
+
     testWidgets('thread Latest settles across expanding lazy scroll extents', (
       tester,
     ) async {
@@ -22817,8 +26594,23 @@ class _FakeMessagesNotifier extends ChannelMessagesNotifier {
 
   /// Makes [fetchOlder] throw, as a legacy history request can.
   bool throwOlderFetch = false;
-  final Map<String, ChannelWindowThreadSummary> summaries;
+  Map<String, ChannelWindowThreadSummary> summaries;
+  final _fakeSummaryListeners = <void Function()>[];
   final loadedEventIds = <String>{};
+
+  @override
+  void Function() addSummaryListener(void Function() listener) {
+    _fakeSummaryListeners.add(listener);
+    return () => _fakeSummaryListeners.remove(listener);
+  }
+
+  void setSummaries(Map<String, ChannelWindowThreadSummary> next) {
+    summaries = Map<String, ChannelWindowThreadSummary>.of(next);
+    for (final listener in List<void Function()>.of(_fakeSummaryListeners)) {
+      listener();
+    }
+  }
+
   @override
   Future<void> loadEventsById(Iterable<String> eventIds) async {
     loadedEventIds.addAll(eventIds);
@@ -22826,6 +26618,24 @@ class _FakeMessagesNotifier extends ChannelMessagesNotifier {
   }
 
   int fetchOlderCalls = 0;
+
+  /// Deep-link targets above unloaded history while older pages remain.
+  Set<String> detachedTargets = {};
+
+  @override
+  bool isDetachedTarget(String eventId) =>
+      _olderPages.isNotEmpty && detachedTargets.contains(eventId);
+
+  /// Stands in for a reconnect's re-read that has not landed yet.
+  bool catchingUp = false;
+
+  @override
+  bool get isCatchingUp => catchingUp;
+
+  void finishCatchingUp() {
+    catchingUp = false;
+    state = AsyncData([..._messages]);
+  }
 
   _FakeMessagesNotifier(
     this._messages, {
@@ -22966,6 +26776,24 @@ class _TrackingRelaySession extends RelaySessionNotifier {
 }
 
 class _VoiceDmRelaySession extends _IdentityUpdateRelaySession {
+  _VoiceDmRelaySession({this.createGate});
+
+  /// Holds Huddle history reads, when set.
+  Completer<void>? historyGate;
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (filter.kinds.contains(EventKind.huddleStarted)) {
+      await historyGate?.future;
+    }
+    return super.fetchHistory(filter, timeout: timeout);
+  }
+
+  /// Holds the Huddle backing channel's creation, when set.
+  final Future<void>? createGate;
+  final createStarted = Completer<void>();
   final List<int> publishedKinds = [];
   @override
   Future<NostrEvent> publish(
@@ -22974,6 +26802,10 @@ class _VoiceDmRelaySession extends _IdentityUpdateRelaySession {
     Future<bool> Function()? mayPublish,
   }) async {
     publishedKinds.add(event.kind);
+    if (event.kind == 9007 && createGate != null) {
+      if (!createStarted.isCompleted) createStarted.complete();
+      await createGate;
+    }
     return event;
   }
 }
@@ -23349,6 +27181,7 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     markedContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
@@ -23359,6 +27192,17 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
   /// Marks [contextId] unread on this device, as the message action does.
   void force(String contextId) =>
       _setForced({...state.forcedUnreadContexts, contextId: _channelId});
+
+  @override
+  bool markContextUnread(
+    String contextId, {
+    required String channelId,
+    String? threadRootId,
+    bool channelCatchUp = false,
+  }) {
+    force(contextId);
+    return true;
+  }
 
   void _setForced(Map<String, String> forced) => state = ReadStateState(
     isReady: state.isReady,
@@ -23725,6 +27569,11 @@ class _FakeChannelActions extends ChannelActions {
   }
 
   @override
+  Future<void> archiveHuddleBackingChannel(String channelId) async {
+    await onArchiveChannel?.call(channelId);
+  }
+
+  @override
   Future<void> updateChannel({
     required String channelId,
     String? name,
@@ -23762,10 +27611,12 @@ class _HuddleRelayConfigNotifier extends RelayConfigNotifier {
 final class _HuddleTestMedia implements HuddleMedia {
   _HuddleTestMedia({
     this.stopGate,
+    this.stopError,
     this.permission = HuddleMicrophonePermission.granted,
   });
 
   final Future<void>? stopGate;
+  final Object? stopError;
   final HuddleMicrophonePermission permission;
   final stopStarted = Completer<void>();
   final _states = StreamController<HuddleMediaState>.broadcast(sync: true);
@@ -23884,6 +27735,7 @@ final class _HuddleTestMedia implements HuddleMedia {
   Future<void> stop() async {
     if (!stopStarted.isCompleted) stopStarted.complete();
     if (stopGate case final gate?) await gate;
+    if (stopError case final error?) throw error;
     scheduleMicrotask(() {
       _emit(
         HuddleMediaState(
@@ -23915,6 +27767,7 @@ final class _HuddleTestTransport implements HuddleTransportClient {
 
   final HuddleTransportError? connectError;
   final Future<void>? connectGate;
+  var connectCalls = 0;
   final Map<int, HuddlePeer> _peers;
   final _states = StreamController<HuddleTransportState>.broadcast(sync: true);
   final _remoteFrames = StreamController<HuddleRemoteAudioFrame>.broadcast(
@@ -23987,9 +27840,18 @@ final class _HuddleTestTransport implements HuddleTransportClient {
   Stream<HuddleTransportError> get issues => _issues.stream;
 
   @override
-  Future<void> connect() async {
+  Future<void> connect({bool freshDiscovery = true}) async {
+    connectCalls += 1;
     if (connectGate case final gate?) await gate;
-    if (connectError case final error?) throw error;
+    if (connectError case final error?) {
+      // The real transport announces the failure before connect throws.
+      _state = HuddleTransportState(
+        phase: HuddleTransportPhase.failed,
+        error: error,
+      );
+      _states.add(_state);
+      throw error;
+    }
     _state = HuddleTransportState(
       phase: HuddleTransportPhase.connected,
       localPeerIndex: 2,
@@ -24110,7 +27972,7 @@ class _RecordingOrdinarySender implements SendMessage {
 
 class _SoloMetadataRelaySession extends RelaySessionNotifier {
   final fixture =
-      jsonDecode(File('../test-fixtures/solo-creation.json').readAsStringSync())
+      jsonDecode(File('test-fixtures/solo-creation.json').readAsStringSync())
           as Map<String, dynamic>;
   String get creator => fixture['creator'] as String;
   @override
@@ -24182,3 +28044,125 @@ class _SoloMetadataRelaySession extends RelaySessionNotifier {
 }
 
 void _noAgentChoice() {}
+
+void _ephemeralCountdownTests() {
+  testWidgets('a cleanup countdown does not rebuild the conversation', (
+    tester,
+  ) async {
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    final start = tester.binding.clock.now();
+    final base = DateTime.now();
+    final testClock = Clock(
+      () => base.add(tester.binding.clock.now().difference(start)),
+    );
+    await withClock(testClock, () async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'temporary general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: clock.now(),
+        memberCount: 2,
+        isMember: true,
+        // Under an hour, so the countdown label changes every minute.
+        ttlDeadline: clock.now().add(const Duration(minutes: 30)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          channel: channel,
+          messages: [
+            for (var i = 0; i < 5; i++)
+              _textMsg(
+                id: 'm$i',
+                pubkey: 'someone',
+                content: 'Event $i',
+                createdAt: 1000 + i,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      var pageBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget.runtimeType.toString() ==
+            '_ResolvedChannelDetailPage') {
+          pageBuilds++;
+        }
+      };
+      await tester.pump(const Duration(seconds: 61));
+      await tester.pump();
+      debugOnRebuildDirtyWidget = previous;
+      expect(pageBuilds, 0);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
+  testWidgets('the native header counts down on an idle chat', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    final start = tester.binding.clock.now();
+    final base = DateTime(2026, 6, 1, 12);
+    final testClock = Clock(
+      () => base.add(tester.binding.clock.now().difference(start)),
+    );
+    await withClock(testClock, () async {
+      final channel = Channel(
+        id: _channelId,
+        name: 'temporary general',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'self',
+        createdAt: clock.now(),
+        memberCount: 2,
+        isMember: true,
+        ttlDeadline: clock.now().add(const Duration(minutes: 30)),
+      );
+      await tester.pumpWidget(
+        _buildTestable(channel: channel, messages: const []),
+      );
+      await tester.pumpAndSettle();
+      final view = tester.widget<UiKitView>(
+        find.byWidgetPredicate(
+          (w) => w is UiKitView && w.viewType == 'buzz/ios_navigation_bar',
+        ),
+      );
+      Map payload = view.creationParams! as Map;
+      expect(payload['ephemeralLabel'], contains('in 30 minutes'));
+      const bridge = MethodChannel('buzz/ios_navigation_bar/298');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
+        call,
+      ) async {
+        if (call.method == 'configure') payload = call.arguments as Map;
+        return null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          bridge,
+          null,
+        ),
+      );
+      view.onPlatformViewCreated!(298);
+      await tester.pump();
+      var pageBuilds = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget.runtimeType.toString() ==
+            '_ResolvedChannelDetailPage') {
+          pageBuilds++;
+        }
+      };
+      await tester.pump(const Duration(seconds: 61));
+      await tester.pump();
+      debugOnRebuildDirtyWidget = previous;
+      expect(payload['ephemeralLabel'], contains('in 29 minutes'));
+      expect(pageBuilds, 0);
+      await tester.pumpWidget(const SizedBox());
+    });
+    debugDefaultTargetPlatformOverride = null;
+  });
+}

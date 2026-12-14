@@ -3,7 +3,6 @@ import 'dart:async';
 
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
@@ -127,7 +126,10 @@ Map<String, int> readingMarks({
 /// the `onCatchUp` for [readingMarks], which ends every mark the catch-up
 /// scope covers even when no frontier moves. A row already shown at the
 /// previous dwell, as when it was marked unread in place, keeps its mark;
-/// that guard resets whenever the page stops being [active].
+/// that guard resets whenever the page stops being [active]. Pages stay
+/// active while they are current and in front, and while their own message
+/// actions sheet is open, so a mark unread made from that sheet holds; any
+/// other route over the page resets the guard.
 void Function(String scope) Function(Iterable<TimelineMessage> visible)
 useClearsCoveredUnread(WidgetRef ref, {required bool active}) {
   final previous = useRef<Set<String>>(const {});
@@ -151,17 +153,21 @@ useClearsCoveredUnread(WidgetRef ref, {required bool active}) {
 /// Whether a row at [position] counts as read: it lies inside the reading
 /// area from [start] to [end], or it is taller than that area and covers all
 /// of it. A [linked] row, the message a link opened, counts once any part of
-/// it is inside: the jump can leave a long one cut off.
+/// it is inside: the jump can leave a long one cut off. An empty area, where
+/// the header and the composer leave no room between them, reads nothing.
 bool isReadableRow(
   ItemPosition position, {
   required double start,
   required double end,
   bool linked = false,
-}) => linked
-    ? position.itemLeadingEdge < end && position.itemTrailingEdge > start
-    : (position.itemLeadingEdge >= start && position.itemTrailingEdge <= end) ||
-          (position.itemLeadingEdge <= start &&
-              position.itemTrailingEdge >= end);
+}) =>
+    start < end &&
+    (linked
+        ? position.itemLeadingEdge < end && position.itemTrailingEdge > start
+        : (position.itemLeadingEdge >= start &&
+                  position.itemTrailingEdge <= end) ||
+              (position.itemLeadingEdge <= start &&
+                  position.itemTrailingEdge >= end));
 
 /// Whether [bottom] is the live bottom. A loaded message newer than the
 /// bottom row means the list does not show it, for example after a jump
@@ -255,7 +261,7 @@ bool isAppInUse(AppLifecycleState? state) =>
 /// the route coming back to the front. The wait is cancelled while
 /// [active] is false. [onDwell] reads the current state when it runs.
 void useReadingDwell({
-  required ValueListenable<Object?> positions,
+  required Listenable positions,
   required bool active,
   required VoidCallback onDwell,
   List<Object?> keys = const [],

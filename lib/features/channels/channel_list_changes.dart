@@ -74,8 +74,12 @@ extension _ChannelListChanges on ChannelsNotifier {
               },
               limit: 0,
             ),
-            (_) {
-              if (generation == _listNoticesGeneration) _noteListChanged();
+            (event) {
+              if (generation != _listNoticesGeneration) return;
+              _noteListChanged();
+              if (event.kind == EventKind.memberAddedNotification) {
+                _recheckRefusedChannel(event.channelId);
+              }
             },
             onClosed: (message) {
               if (generation != _listNoticesGeneration) return;
@@ -119,6 +123,21 @@ extension _ChannelListChanges on ChannelsNotifier {
       if (generation != _listNoticesGeneration || _listNoticesRefused) return;
       debugPrint('[ChannelsNotifier] channel list notices failed: $error');
       _retryChannelListNotices(myPk);
+    }
+  }
+
+  /// A refused chat stays refused until a read succeeds. Being added back
+  /// reads it again, as Retry would; a refusal still in force shows again.
+  void _recheckRefusedChannel(String? channelId) {
+    if (channelId == null) return;
+    // A chat the reader left stays cached, and reading it would rebuild it
+    // and subscribe again. It reads afresh when it is opened.
+    final session = _lifecycleRef.read(relaySessionProvider.notifier);
+    if (!session.showsChannel(channelId)) return;
+    final messages = channelMessagesProvider(channelId);
+    if (_lifecycleRef.exists(messages) &&
+        _lifecycleRef.read(messages.notifier).isAccessDenied) {
+      _lifecycleRef.invalidate(messages);
     }
   }
 

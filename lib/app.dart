@@ -1,6 +1,6 @@
+import 'features/channels/text_outbox_provider.dart';
 import 'features/activity/activity_provider.dart';
 import 'features/channels/bestie_conversation.dart';
-import 'features/channels/default_agent_launcher.dart';
 import 'features/channels/quick_send_host.dart';
 import 'features/agents/agents_page.dart';
 
@@ -13,6 +13,7 @@ import 'shared/share/signed_out_share_notice.dart';
 import 'shared/hosted/organization_environment.dart';
 import 'shared/widgets/ios_navigation_metrics.dart';
 import 'shared/widgets/ios_composition_layer.dart';
+import 'shared/widgets/orphaned_keyboard_guard.dart';
 import 'shared/community/paired_community_landing.dart';
 import 'shared/community/community_loading_surface.dart';
 
@@ -359,6 +360,7 @@ class App extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    useOrphanedKeyboardGuard();
     final ageSignalState = ref.watch(ageSignalProvider);
     ref.listen(ageSignalProvider, (_, next) {
       if (next == AgeSignalState.restricted) {
@@ -372,10 +374,10 @@ class App extends HookConsumerWidget {
     final themeMode = restricted
         ? defaultCommunityTheme.mode
         : ref.watch(appearanceModeProvider);
-    // The app rebuilds on every lifecycle change. A new ThemeData never
-    // equals the last one, so MaterialApp would animate between identical
-    // themes, and each frame of that makes every message re-parse its
-    // markdown. Build the themes only when the accent changes.
+    // A new ThemeData never equals the last one, so on any App rebuild
+    // MaterialApp would animate between identical themes, and each frame of
+    // that makes every message re-parse its markdown. Build the themes only
+    // when the accent changes.
     final accent = communityTheme.accent;
     final lightTheme = useMemoized(
       () => mobileAppearanceTheme(Brightness.light, accent),
@@ -389,10 +391,31 @@ class App extends HookConsumerWidget {
     final pairedCommunity = ref.watch(pairedCommunityLandingProvider);
 
     useEffect(() {
+      // A launch with no scene still draws a first frame, but has nothing to
+      // show the age check on, and the check runs once. Ask once the app is
+      // first in front.
+      AppLifecycleListener? untilForeground;
+      void request() =>
+          unawaited(ref.read(ageSignalProvider.notifier).request());
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        unawaited(ref.read(ageSignalProvider.notifier).request());
+        final lifecycle = WidgetsBinding.instance.lifecycleState;
+        if (lifecycle == null || lifecycle == AppLifecycleState.resumed) {
+          request();
+          return;
+        }
+        untilForeground = AppLifecycleListener(
+          onResume: () => Future.microtask(() {
+            if (untilForeground == null || !isSettledResume()) return;
+            untilForeground?.dispose();
+            untilForeground = null;
+            request();
+          }),
+        );
       });
-      return null;
+      return () {
+        untilForeground?.dispose();
+        untilForeground = null;
+      };
     }, const []);
 
     // A quick action menu can outlive its session (the app stopped during
@@ -408,11 +431,16 @@ class App extends HookConsumerWidget {
     // authenticated. These providers connect and manage the websocket.
     if (ageSignalState != AgeSignalState.restricted &&
         authState.value?.status == AuthStatus.authenticated) {
-      ref.watch(relaySessionProvider);
+      // Listen, not watch: an App rebuild rebuilds every route, and resume
+      // changes both the lifecycle and the session.
+      ref.listen(relaySessionProvider, (_, _) {});
+      if (ref.watch(textOutboxSupportedProvider)) {
+        ref.listen(textOutboxRunnerProvider, (_, _) {});
+      }
       // Listen, not watch: these publish often, and an App rebuild rebuilds
       // every route, including an open chat.
       ref.listen(observerRelayProvider, (_, _) {});
-      ref.watch(appLifecycleProvider);
+      ref.listen(appLifecycleProvider, (_, _) {});
       ref.listen(userStatusCacheProvider, (_, _) {});
       // Presence heartbeats run only while something holds this provider.
       ref.listen(presenceProvider, (_, _) {});
@@ -448,7 +476,15 @@ class App extends HookConsumerWidget {
       });
     }
 
-    final voiceNavigation = useMemoized(HomeVoiceNavigation.new);
+    const voiceHome = bool.fromEnvironment(
+      'BUZZ_VOICE_HOME',
+      defaultValue:
+          bool.fromEnvironment('BUZZ_HOME_DIRECT_NOVA') ||
+          String.fromEnvironment('BUZZ_HOME_CONVERSATION_URL') != '',
+    );
+    final voiceNavigation = useMemoized(
+      () => voiceHome ? HomeVoiceNavigation() : null,
+    );
     final home = authState.when(
       loading: () => const _SplashScreen(),
       // An internal build never offers pairing, even when auth state is
@@ -464,9 +500,19 @@ class App extends HookConsumerWidget {
               child: HomePage(
                 voiceNavigation: voiceNavigation,
                 onAgents: showAgents,
-                defaultAgentBuilder: (context) => DefaultAgentLauncher(
-                  onChooseAgent: () => showAgents(context, createOnOpen: true),
-                ),
+                agentsTabBuilder:
+                    (
+                      _, {
+                      required leading,
+                      required actions,
+                      required reselected,
+                      required shown,
+                    }) => AgentsTab(
+                      leading: leading,
+                      actions: actions,
+                      tabReselection: reselected,
+                      shown: shown,
+                    ),
                 openBestieConversation: openBestieConversation,
                 mePageBuilder: (_, chat, workspace) => MePage(
                   sliver: true,
@@ -517,7 +563,7 @@ class App extends HookConsumerWidget {
 
     return MaterialApp(
       navigatorKey: _mobileRootNavigatorKey,
-      navigatorObservers: [appRouteObserver, screenObserver, voiceNavigation],
+      navigatorObservers: [appRouteObserver, screenObserver, ?voiceNavigation],
       title: 'Buzz',
       debugShowCheckedModeBanner: false,
       theme: lightTheme,
@@ -543,7 +589,8 @@ class App extends HookConsumerWidget {
                           child: child ?? const SizedBox.shrink(),
                         ),
                       ),
-                      if (homeKind == AuthStatus.authenticated &&
+                      if (voiceNavigation != null &&
+                          homeKind == AuthStatus.authenticated &&
                           pairedCommunity == null)
                         IosCompositionLayer(
                           child: HomeLauncher(

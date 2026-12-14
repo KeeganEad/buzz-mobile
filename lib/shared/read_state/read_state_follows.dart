@@ -280,7 +280,11 @@ extension ReadStateFollows on ReadStateManager {
     }
   }
 
-  void _mergeFollowEvent(NostrEvent event, String slot) {
+  void _mergeFollowEvent(
+    NostrEvent event,
+    String slot,
+    ReadStateDecrypt decrypt,
+  ) {
     final index = _followSlots.indexOf(slot);
     // Only the coordinate's newest head counts (created_at, then lowest id),
     // but an older echo of a retained packet still acknowledges that packet.
@@ -294,7 +298,7 @@ extension ReadStateFollows on ReadStateManager {
     }
     ThreadFollowsBlob? blob;
     try {
-      blob = decodeThreadFollowsBlob(_crypto.decrypt(event.content));
+      blob = decodeThreadFollowsBlob(decrypt(event.content));
     } catch (_) {}
     if (blob == null) {
       _followHeads[slot] = (createdAt: event.createdAt, id: event.id);

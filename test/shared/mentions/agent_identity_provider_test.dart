@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
 import 'package:buzz/features/channels/agent_activity/working_bots_provider.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
@@ -292,6 +293,100 @@ void main() {
       ['b' * 64],
     );
   });
+
+  test('a reconnect that rereads the same names does not notify', () async {
+    final session = _DirectorySession();
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    var notifications = 0;
+    final sub = container.listen(
+      agentDirectoryDisplayNamesProvider,
+      (_, _) => notifications++,
+    );
+    addTearDown(sub.close);
+    await container.read(agentDirectoryProvider.future);
+    expect(container.read(agentDirectoryDisplayNamesProvider), {
+      'a' * 64: 'Helper',
+    });
+    notifications = 0;
+
+    // Every visible message watches these names.
+    session.drop();
+    await container.read(agentDirectoryProvider.future);
+    await _pumpEventQueue();
+    session.goOnline();
+    await container.read(agentDirectoryProvider.future);
+    await _pumpEventQueue();
+    container.read(agentDirectoryDisplayNamesProvider);
+    expect(session.fetches, 2);
+    expect(notifications, 0);
+
+    session.agentKey = 'b' * 64;
+    session.drop();
+    session.goOnline();
+    await container.read(agentDirectoryProvider.future);
+    await _pumpEventQueue();
+    expect(container.read(agentDirectoryDisplayNamesProvider), {
+      'b' * 64: 'Helper',
+    });
+    expect(notifications, 1);
+    expect(
+      () => container.read(agentDirectoryDisplayNamesProvider)['c'] = 'x',
+      throwsUnsupportedError,
+    );
+  });
+
+  test(
+    'names, pictures and agent keys hold while a reconnect rereads',
+    () async {
+      final session = _DirectorySession();
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final agent = 'a' * 64;
+      final seen = <String, List<Object?>>{};
+      void track<T>(String name, ProviderListenable<T> provider) {
+        final sub = container.listen(
+          provider,
+          (_, next) => seen.putIfAbsent(name, () => []).add(next),
+        );
+        addTearDown(sub.close);
+      }
+
+      track('name', agentDirectoryDisplayNamesProvider.select((m) => m[agent]));
+      track('picture', agentDirectoryPicturesProvider.select((m) => m[agent]));
+      track(
+        'agent',
+        knownAgentPubkeysProvider.select((s) => s.contains(agent)),
+      );
+      await container.read(agentDirectoryProvider.future);
+      await _pumpEventQueue();
+      expect(
+        container.read(agentDirectoryDisplayNamesProvider)[agent],
+        'Helper',
+      );
+      expect(container.read(knownAgentPubkeysProvider), contains(agent));
+      seen.clear();
+
+      // Hold the reread, so the directory is still loading when they rebuild.
+      session.drop();
+      await _pumpEventQueue();
+      final held = session.holdNext();
+      session.goOnline();
+      await _pumpEventQueue();
+      expect(container.read(agentDirectoryProvider).isLoading, isTrue);
+      expect(seen, isEmpty);
+      held.complete();
+      await container.read(agentDirectoryProvider.future);
+      await _pumpEventQueue();
+      expect(seen, isEmpty);
+      // Two directory reads, and the owner reads the agent keys wait on.
+      expect(session.fetches, 4);
+    },
+  );
 
   test('blank profile labels defer to the directory label', () {
     const pubkey = 'deadbeef0123456789';

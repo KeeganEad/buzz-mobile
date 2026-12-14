@@ -453,6 +453,7 @@ void main() {
           ['public'],
           ['ttl', '86400'],
           ['ttl_deadline', '2026-05-14T19:54:06.989151+00:00'],
+          ['created_at', '1600000000'],
         ],
         content: '',
         sig: 'sig',
@@ -462,6 +463,7 @@ void main() {
     expect(details.ttlSeconds, 86400);
     expect(details.ttlDeadline, isNotNull);
     expect(details.ttlDeadline!.isUtc, isTrue);
+    expect(details.createdAt.millisecondsSinceEpoch, 1600000000 * 1000);
   });
 
   group('buildCreateChannelTags', () {
@@ -722,67 +724,81 @@ void main() {
   );
 
   group('Huddle channel lifecycle', () {
-    test(
-      'starts from accepted signed events without refreshing all channels',
-      () async {
-        final keys = nostr.Keys.generate();
-        final session = _RecordingPublishRelaySession();
-        final actionsProvider = Provider<ChannelActions>((ref) {
-          return ChannelActions(
-            ref: ref,
-            session: session,
-            signedEventRelay: SignedEventRelay(
-              session: session,
-              nsec: keys.nsec,
-            ),
-            currentPubkey: keys.public,
-          );
-        });
-        final container = ProviderContainer(
-          retry: (_, _) => null,
-          overrides: [
-            relaySessionProvider.overrideWith(() => session),
-            myPubkeyProvider.overrideWithValue(keys.public),
-          ],
+    test('starts and rolls back from accepted signed events without refreshing '
+        'all channels', () async {
+      final keys = nostr.Keys.generate();
+      final session = _RecordingPublishRelaySession();
+      final actionsProvider = Provider<ChannelActions>((ref) {
+        return ChannelActions(
+          ref: ref,
+          session: session,
+          signedEventRelay: SignedEventRelay(session: session, nsec: keys.nsec),
+          currentPubkey: keys.public,
         );
-        addTearDown(container.dispose);
+      });
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          relaySessionProvider.overrideWith(() => session),
+          myPubkeyProvider.overrideWithValue(keys.public),
+        ],
+      );
+      addTearDown(container.dispose);
 
-        final actions = container.read(actionsProvider);
-        final backingChannelId = await actions.createHuddleBackingChannel(
-          parentChannelId: _channelId,
-        );
-        final started = await actions.announceHuddleStarted(
-          parentChannelId: _channelId,
-          ephemeralChannelId: backingChannelId,
-        );
+      final actions = container.read(actionsProvider);
+      final backingChannelId = await actions.createHuddleBackingChannel(
+        parentChannelId: _channelId,
+      );
+      final started = await actions.announceHuddleStarted(
+        parentChannelId: _channelId,
+        ephemeralChannelId: backingChannelId,
+      );
 
-        expect(session.historyQueryCount, 0);
-        expect(session.publishedEvents, hasLength(2));
-        final create = session.publishedEvents.first;
-        expect(create.kind, 9007);
-        expect(create.tags, contains(equals(['h', backingChannelId])));
-        expect(create.tags, contains(equals(['visibility', 'private'])));
-        expect(create.tags, contains(equals(['channel_type', 'stream'])));
-        expect(create.tags, contains(equals(['ttl', '3600'])));
-        expect(
-          create.tags,
-          contains(
-            equals([
-              'about',
-              'Buzz Huddle (buzz.huddles/v1)\nparent:$_channelId',
-            ]),
-          ),
-        );
+      expect(session.historyQueryCount, 0);
+      expect(session.publishedEvents, hasLength(2));
+      final create = session.publishedEvents.first;
+      expect(create.kind, 9007);
+      expect(create.tags, contains(equals(['h', backingChannelId])));
+      expect(create.tags, contains(equals(['visibility', 'private'])));
+      expect(create.tags, contains(equals(['channel_type', 'stream'])));
+      expect(create.tags, contains(equals(['ttl', '3600'])));
+      expect(
+        create.tags,
+        contains(
+          equals([
+            'about',
+            'Buzz Huddle (buzz.huddles/v1)\nparent:$_channelId',
+          ]),
+        ),
+      );
 
-        final start = session.publishedEvents.last;
-        expect(start.kind, EventKind.huddleStarted);
-        expect(start.tags, [
-          ['h', _channelId],
-        ]);
-        expect(start.content, '{"ephemeral_channel_id":"$backingChannelId"}');
-        expect(started.id, start.id);
-      },
-    );
+      final start = session.publishedEvents.last;
+      expect(start.kind, EventKind.huddleStarted);
+      expect(start.tags, [
+        ['h', _channelId],
+      ]);
+      expect(start.content, '{"ephemeral_channel_id":"$backingChannelId"}');
+      expect(started.id, start.id);
+
+      // Rolling a failed start back ends it and archives its hidden room,
+      // still without a channel-list refresh.
+      await actions.announceHuddleEnded(
+        parentChannelId: _channelId,
+        ephemeralChannelId: backingChannelId,
+      );
+      await actions.archiveHuddleBackingChannel(backingChannelId);
+      expect(session.historyQueryCount, 0);
+      expect(session.publishedEvents.map((event) => event.kind), [
+        9007,
+        EventKind.huddleStarted,
+        EventKind.huddleEnded,
+        9002,
+      ]);
+      expect(
+        session.publishedEvents.last.tags,
+        buildSetChannelArchivedTags(backingChannelId, archived: true),
+      );
+    });
 
     test(
       'publishes ephemeral Huddle reactions on the backing channel',

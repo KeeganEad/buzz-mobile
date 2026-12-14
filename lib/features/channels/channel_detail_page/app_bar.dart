@@ -355,3 +355,161 @@ class _ConversationAppBarTitle extends StatelessWidget {
           ),
   );
 }
+
+FrostedAppBar _useChannelAppBar(
+  BuildContext context,
+  WidgetRef ref, {
+  required Channel resolvedChannel,
+  required bool stableStreamChrome,
+  required ValueListenable<bool> messageActionBackdropActive,
+  required ({String label, List<IosNavigationAction> avatars}) dmHeader,
+  required double appBarTitleContentHeight,
+  required bool refreshing,
+  required List<NostrEvent>? huddleEvents,
+  required String? voiceAgent,
+  required Future<void> Function() openChannelDetails,
+}) {
+  final openDetailsAction = useRef(openChannelDetails);
+  openDetailsAction.value = openChannelDetails;
+  final openLatestChannelDetails = useCallback(
+    () => openDetailsAction.value(),
+    [openDetailsAction],
+  );
+  // Ticks in the native header alone, so a countdown does not rebuild the
+  // conversation.
+  final retentionLabel = useEphemeralTooltipLabel(resolvedChannel);
+
+  final androidHeader = Theme.of(context).platform == TargetPlatform.android;
+  final headerBottom = conversationNavigationBottomPadding(context);
+  final headerInsets = duoContentInsetsOf(context);
+  final implyLeading = ConversationPaneScope.showsBackOf(context);
+  final headerTitleMaxWidth = conversationTitleMaxWidth(
+    MediaQuery.sizeOf(context).width,
+  );
+  final centerTitle = defaultTargetPlatform != TargetPlatform.android;
+  final headerIconColor = context.colors.primary;
+  final openDetails = stableStreamChrome
+      ? openLatestChannelDetails
+      : openChannelDetails;
+  FrostedAppBar buildHeader() => FrostedAppBar(
+    horizontalInset: androidHeader ? Grid.gutter : Grid.xxs,
+    bottomHeight: headerBottom,
+    nativePaneSoftEdge: true,
+    nativeTitleInsets: headerInsets,
+    alignWithStatusRegion: true,
+    automaticallyImplyLeading: implyLeading,
+    alwaysFrosted: true,
+    nativeViewSuppressed: messageActionBackdropActive,
+    nativeTitle: dmHeader.label,
+    nativeSubtitle: '',
+    nativeEphemeralLabel: retentionLabel,
+    nativeTitleAvatars: dmHeader.avatars,
+    nativeTitleMaxWidth: headerTitleMaxWidth,
+    // Loaded content stays readable while it reconnects and catches up;
+    // the title capsule shows that it is not current yet.
+    nativeTitleRefreshing: refreshing,
+    onNativeTitlePressed: openDetails,
+    nativeActions: [
+      if (huddleEvents != null)
+        _huddleNavigationAction(
+          context,
+          ref,
+          resolvedChannel,
+          huddleEvents,
+          voiceAgent: voiceAgent,
+        ),
+    ],
+    iconColor: headerIconColor,
+    titleContentHeight: appBarTitleContentHeight,
+    titleStyle: channelTitleTextStyle,
+    centerTitle: centerTitle,
+    title: _ConversationAppBarTitle(
+      channel: resolvedChannel,
+      avatars: dmHeader.avatars,
+      label: dmHeader.label,
+      subtitle: '',
+      presence: null,
+      onTap: openDetails,
+    ),
+    actions: [
+      if (huddleEvents != null)
+        _HuddleButton(
+          voiceAgent: voiceAgent,
+          channel: resolvedChannel,
+          events: huddleEvents,
+        ),
+    ],
+  );
+  final stableHeader =
+      useMemoized(() => stableStreamChrome ? buildHeader() : null, [
+        stableStreamChrome,
+        androidHeader,
+        headerBottom,
+        headerInsets,
+        implyLeading,
+        messageActionBackdropActive,
+        dmHeader.label,
+        resolvedChannel.visibility,
+        if (stableStreamChrome)
+          for (final avatar in dmHeader.avatars)
+            (
+              avatar.label,
+              avatar.avatarIdentity,
+              avatar.avatarInitial,
+              avatar.imageUrl,
+              avatar.avatarIsAgent,
+            ),
+        resolvedChannel.ttlSeconds,
+        resolvedChannel.ttlDeadline,
+        headerTitleMaxWidth,
+        refreshing,
+        centerTitle,
+        headerIconColor,
+        appBarTitleContentHeight,
+      ]);
+  return stableHeader ?? buildHeader();
+}
+
+Widget? _useStickyDateOverlay(
+  BuildContext context, {
+  required bool visible,
+  required bool stableStreamChrome,
+  required double appBarTitleContentHeight,
+  required ValueNotifier<StickyDateHeaderState> stickyDateHeaderState,
+  required DateHeaderScrollActivity dateScrollActivity,
+}) {
+  final foregroundTop = visible
+      ? _conversationHeaderHeight(
+              context,
+              titleContentHeight: appBarTitleContentHeight,
+            ) +
+            Grid.twelve
+      : null;
+  Widget? buildForeground() => foregroundTop == null
+      ? null
+      : Stack(
+          children: [
+            Positioned(
+              left: 0,
+              right: 0,
+              top: foregroundTop,
+              child: StickyDateHeader(
+                key: const ValueKey('channel-sticky-date-header'),
+                state: stickyDateHeaderState,
+                scrollVisible: dateScrollActivity,
+              ),
+            ),
+          ],
+        );
+  final stableForeground = useMemoized(
+    () => stableStreamChrome ? buildForeground() : null,
+    [
+      stableStreamChrome,
+      foregroundTop,
+      stickyDateHeaderState,
+      dateScrollActivity,
+    ],
+  );
+
+  return stableForeground ?? buildForeground();
+}

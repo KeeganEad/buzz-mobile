@@ -15,8 +15,7 @@ const _popoverExitDuration = Duration(milliseconds: 110);
 const appPopoverElevation = 8.0;
 
 /// Returns the translucent surface color shared by app popovers.
-Color appPopoverColor(BuildContext context) =>
-    context.colors.surface.withValues(alpha: 0.98);
+Color appPopoverColor(BuildContext context) => context.buzz.surfacePopover;
 
 /// Returns the shadow color shared by app popovers.
 Color appPopoverShadowColor(BuildContext context) =>
@@ -26,8 +25,105 @@ Color appPopoverShadowColor(BuildContext context) =>
 RoundedRectangleBorder appPopoverShape(BuildContext context) =>
     RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(Radii.popover),
-      side: BorderSide(color: Colors.black.withValues(alpha: 0.04), width: 1),
+      side: BorderSide(color: context.buzz.borderStandard),
     );
+
+/// Space between a menu's edge and its rows, equal on every side so a
+/// selected row's fill sits evenly inside the menu.
+const double appMenuInset = Grid.half;
+
+/// One menu row: an optional leading mark, a label, an optional trailing
+/// mark such as a checkmark, and a fill when [selected]. Its corners follow
+/// the menu's, inset by
+/// [appMenuInset]. Show rows with [showAnchoredPopoverContent] and a
+/// `menuPadding` of that inset.
+class AppMenuRow extends StatelessWidget {
+  const AppMenuRow({
+    required this.label,
+    required this.onTap,
+    this.leading,
+    this.trailing,
+    this.selected = false,
+    super.key,
+  });
+
+  final String label;
+  final Widget? leading;
+  final Widget? trailing;
+  final bool selected;
+
+  final VoidCallback onTap;
+
+  static const _radius = BorderRadius.all(
+    Radius.circular(Radii.popover - appMenuInset),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    // Ink paints the selected fill beneath the press and focus highlight.
+    final row = Ink(
+      decoration: BoxDecoration(
+        color: selected ? context.buzz.affordanceFloatingSelected : null,
+        borderRadius: _radius,
+      ),
+      // At least a touch target tall, growing with large text.
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: Grid.xl),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.twelve,
+            vertical: Grid.half,
+          ),
+          child: IconTheme.merge(
+            data: IconThemeData(
+              size: Grid.inventoryIconSize,
+              color: context.colors.onSurface,
+            ),
+            child: Row(
+              children: [
+                if (leading != null) ...[
+                  leading!,
+                  const SizedBox(width: Grid.twelve),
+                ],
+                // The label wraps rather than hiding text at large sizes.
+                Expanded(
+                  child: Text(
+                    label,
+                    style: context.textTheme.labelLarge?.copyWith(
+                      color: context.colors.onSurface,
+                    ),
+                  ),
+                ),
+                if (trailing != null) ...[
+                  const SizedBox(width: Grid.twelve),
+                  trailing!,
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    // Reads as a menu item, as Material's PopupMenuItem does, and says
+    // which row is current.
+    return MergeSemantics(
+      child: Semantics(
+        role: SemanticsRole.menuItem,
+        enabled: true,
+        button: true,
+        selected: selected,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: _radius,
+          // A quiet rounded fill while pressed, no ripple.
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: context.buzz.affordanceFloatingHover,
+          child: row,
+        ),
+      ),
+    );
+  }
+}
 
 /// The horizontal edge a popover aligns to on its triggering control.
 enum AnchoredPopoverAlignment {
@@ -53,7 +149,7 @@ Future<T?> showAnchoredPopover<T>({
   double elevation = appPopoverElevation,
   Color? shadowColor,
   Offset offset = Offset.zero,
-  EdgeInsetsGeometry menuPadding = EdgeInsets.zero,
+  EdgeInsetsGeometry menuPadding = const EdgeInsets.all(appMenuInset),
   Clip clipBehavior = Clip.antiAlias,
   Key? surfaceKey,
 }) => showAnchoredPopoverContent<T>(

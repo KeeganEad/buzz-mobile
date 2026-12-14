@@ -1,6 +1,244 @@
 part of 'message_content_test.dart';
 
 void stackJourneyTests() {
+  testWidgets(
+    'opening a single iOS photo reuses its in-flight and cached preview',
+    (tester) async {
+      const zoom = MethodChannel('buzz/native_photo_zoom');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final presented = Completer<Object?>();
+      messenger.setMockMethodCallHandler(zoom, (call) {
+        if (call.method == 'present') return presented.future;
+        return Future.value();
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(zoom, null));
+      final response = Completer<http.Response>();
+      var requests = 0;
+      final client = MockClient((_) {
+        requests++;
+        return response.future;
+      });
+      await tester.pumpWidget(
+        _testable(
+          const MessageContent(
+            bubble: true,
+            content: '![Coast](https://example.com/ios-single-cache.png)',
+          ),
+          disableAnimations: true,
+          overrides: [mediaHttpClientProvider.overrideWithValue(client)],
+        ),
+      );
+      await tester.pump();
+      final card = find.byKey(const ValueKey('stack-card:0'));
+      final viewer = find.byType(MediaImageViewerPage);
+      await tester.tap(card);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(viewer, findsOneWidget);
+      response.complete(
+        http.Response.bytes(
+          base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR4nGNgaPj/H4xhDABS0gn5PEa22gAAAABJRU5ErkJggg==',
+          ),
+          200,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(requests, 1);
+      Navigator.of(tester.element(viewer)).pop();
+      await tester.pumpAndSettle();
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(viewer, findsOneWidget);
+      expect(requests, 1);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets('single photo announces loading and failure on its button', (
+    tester,
+  ) async {
+    final response = Completer<http.Response>();
+    await tester.pumpWidget(
+      _testable(
+        const MessageContent(
+          bubble: true,
+          content: '![Beach](https://example.com/state-test.jpg)',
+        ),
+        overrides: [
+          mediaHttpClientProvider.overrideWithValue(
+            MockClient((_) => response.future),
+          ),
+        ],
+      ),
+    );
+    void expectStatus(String status) {
+      final node = tester.getSemantics(find.bySemanticsLabel(RegExp(status)));
+      expect(node.label, contains('Beach'));
+      expect(node.flagsCollection.isLiveRegion, isTrue);
+      expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    }
+
+    expectStatus('Loading image');
+    response.complete(http.Response('', 404));
+    await tester.pumpAndSettle();
+    expectStatus('Image unavailable');
+  });
+
+  testWidgets('single photo keeps its spacing and neutral dark rim', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _testable(
+        const MessageContent(
+          bubble: true,
+          content: '![Image](https://example.com/photo.jpg)',
+        ),
+        dark: true,
+      ),
+    );
+    final card = find.byKey(const ValueKey('stack-card:0'));
+    final decoration = find
+        .descendant(of: card, matching: find.byType(DecoratedBox))
+        .first;
+    final box = tester.renderObject<RenderBox>(decoration);
+    final bounds = MatrixUtils.transformRect(
+      box.getTransformTo(null),
+      Offset.zero & box.size,
+    );
+    final preview = tester.getRect(
+      find.ancestor(of: card, matching: find.byType(InkWell)).first,
+    );
+    expect(bounds.top - preview.top, closeTo(6, .001));
+    expect(preview.bottom - bounds.bottom, closeTo(2, .001));
+    final frame =
+        tester.widget<DecoratedBox>(decoration).decoration as ShapeDecoration;
+    expect(frame.color, AppTheme.dark().colorScheme.surfaceContainer);
+    expect(frame.shadows, isNull);
+  });
+
+  testWidgets('single photo is upright and opens from either side', (
+    tester,
+  ) async {
+    for (final own in [false, true]) {
+      await tester.pumpWidget(
+        _testable(
+          MessageContent(
+            key: ValueKey(own),
+            bubble: true,
+            ownMessage: own,
+            content: 'Caption\n![Beach](https://example.com/beach.jpg)',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = find.byKey(const ValueKey('stack-card:0'));
+      expect(card, findsOneWidget);
+      expect(find.text('Caption'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('message-media-stack-count')),
+        findsNothing,
+      );
+      final rotation = tester
+          .widgetList<Transform>(
+            find.descendant(of: card, matching: find.byType(Transform)),
+          )
+          .elementAt(1)
+          .transform;
+      expect(rotation.isIdentity(), isTrue);
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      final viewer = find.byType(MediaImageViewerPage);
+      expect(viewer, findsOneWidget);
+      Navigator.of(tester.element(viewer)).pop();
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets(
+    'single video tilts by URL, mirrors when own, and keeps its spacing',
+    (tester) async {
+      for (final own in [false, true]) {
+        final tilts = <double>{};
+        for (var i = 0; i < 100 && tilts.length < 3; i++) {
+          await tester.pumpWidget(
+            _testable(
+              MessageContent(
+                key: ValueKey(own),
+                bubble: true,
+                ownMessage: own,
+                content: '![Clip](https://example.com/clip-$i.mp4)',
+              ),
+              disableAnimations: true,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final card = find.byKey(const ValueKey('stack-card:0'));
+          final rotation = tester
+              .widgetList<Transform>(
+                find.descendant(of: card, matching: find.byType(Transform)),
+              )
+              .elementAt(1)
+              .transform;
+          final tilt = rotation.entry(1, 0) * (own ? 1 : -1);
+          expect(tilt, inInclusiveRange(.0174, .0974));
+          tilts.add(tilt);
+          final box = tester.renderObject<RenderBox>(
+            find
+                .descendant(of: card, matching: find.byType(DecoratedBox))
+                .first,
+          );
+          final bounds = MatrixUtils.transformRect(
+            box.getTransformTo(null),
+            Offset.zero & box.size,
+          );
+          final preview = tester.getRect(
+            find.ancestor(of: card, matching: find.byType(InkWell)).first,
+          );
+          expect(bounds.top - preview.top, closeTo(6, .001));
+          expect(preview.bottom - bounds.bottom, closeTo(2, .001));
+          expect(bounds.left, greaterThanOrEqualTo(preview.left - .001));
+          expect(bounds.right, lessThanOrEqualTo(preview.right + .001));
+        }
+        final sorted = tilts.toList()..sort();
+        expect(sorted, hasLength(3));
+        expect(sorted[0], closeTo(.01745, .0001));
+        expect(sorted[1], closeTo(.05234, .0001));
+        expect(sorted[2], closeTo(.09730, .0001));
+      }
+    },
+  );
+
+  testWidgets('single video uses the photo card and opens the video player', (
+    tester,
+  ) async {
+    const clip = 'https://example.com/clip.mp4';
+    await tester.pumpWidget(
+      _testable(
+        const MessageContent(bubble: true, content: '![Clip]($clip)'),
+        disableAnimations: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('stack-card:0')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('message-media-stack-video:$clip')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('message-media-stack-count')),
+      findsNothing,
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('message-media-video-preview:$clip')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('message-media-video-viewer')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('mixed stacks keep video order and return from the fallback player', (
     tester,
   ) async {
@@ -59,6 +297,100 @@ void stackJourneyTests() {
       find.byKey(const ValueKey('message-media-video-viewer')),
       findsOneWidget,
     );
+    final surface = find.byKey(
+      const ValueKey('message-media-video-viewer-gesture'),
+    );
+    final width = tester.getSize(surface).width;
+    final drag = await tester.startGesture(
+      tester.getCenter(surface) + const Offset(0, 60),
+    );
+    await drag.moveBy(const Offset(-30, 0));
+    await tester.pump();
+    await drag.moveBy(Offset(-width * 0.3, 0));
+    await tester.pump();
+    final pages = find.byType(MediaVideoViewerPage);
+    expect(pages, findsOneWidget);
+    final outgoing = tester.getRect(pages.first);
+    final incoming = tester.getRect(
+      find.byKey(const ValueKey('https://example.com/second.mov')),
+    );
+    expect(outgoing.right, inExclusiveRange(0, width));
+    expect(incoming.left, closeTo(outgoing.right, 0.01));
+    expect(
+      tester.widget<MediaVideoViewerPage>(pages.first).pageOpacity,
+      inExclusiveRange(0, 1),
+    );
+    expect(requested, isNot(contains('https://example.com/second.mov')));
+    await drag.moveBy(Offset(-width * 0.25, 0));
+    await tester.pump();
+    final secondFinger = await tester.startGesture(Offset(width * 0.4, 80));
+    await tester.pump();
+    await secondFinger.up();
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(pages).left, closeTo(0, 0.01));
+    expect(tester.widget<MediaVideoViewerPage>(pages).pageOpacity, 1);
+    expect(requested, isNot(contains('https://example.com/second.mov')));
+    await tester.dragFrom(
+      tester.getCenter(surface) + const Offset(0, 60),
+      Offset(-width * 0.4, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<MediaVideoViewerPage>(find.byType(MediaVideoViewerPage))
+          .videoUrl,
+      'https://example.com/second.mov',
+    );
+    await tester.dragFrom(
+      tester.getCenter(surface) + const Offset(0, 60),
+      const Offset(180, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<MediaVideoViewerPage>(find.byType(MediaVideoViewerPage))
+          .videoUrl,
+      clip,
+    );
+    Future<void> performVideoAction(CustomSemanticsAction action) async {
+      final video = tester.getSemantics(
+        find.bySemanticsLabel('Hide video controls'),
+      );
+      final actionId = CustomSemanticsAction.getIdentifier(action);
+      expect(video.getSemanticsData().customSemanticsActionIds, [actionId]);
+      video.owner!.performAction(
+        video.id,
+        SemanticsAction.customAction,
+        actionId,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pump();
+      await performVideoAction(
+        const CustomSemanticsAction(label: 'Next video'),
+      );
+      expect(
+        tester
+            .widget<MediaVideoViewerPage>(find.byType(MediaVideoViewerPage))
+            .videoUrl,
+        'https://example.com/second.mov',
+      );
+      await performVideoAction(
+        const CustomSemanticsAction(label: 'Previous video'),
+      );
+      expect(
+        tester
+            .widget<MediaVideoViewerPage>(find.byType(MediaVideoViewerPage))
+            .videoUrl,
+        clip,
+      );
+    } finally {
+      semantics.dispose();
+    }
     await tester.tap(
       find.byKey(const ValueKey('message-media-video-viewer-close')),
     );

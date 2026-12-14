@@ -468,6 +468,26 @@ void main() {
       expect(linked(-1, 0.1), isFalse);
       expect(linked(0.9, 2), isFalse);
     });
+
+    test('reads nothing when the header and composer leave no room', () {
+      // A landscape keyboard can leave the header's bottom below the
+      // composer's top, so the area runs backwards.
+      for (final linked in [false, true]) {
+        bool readable(double leading, double trailing) => isReadableRow(
+          ItemPosition(
+            index: 0,
+            itemLeadingEdge: leading,
+            itemTrailingEdge: trailing,
+          ),
+          start: 0.6,
+          end: 0.4,
+          linked: linked,
+        );
+        expect(readable(0.1, 0.5), isFalse);
+        expect(readable(0.45, 0.55), isFalse);
+        expect(readable(-1, 2), isFalse);
+      }
+    });
   });
 
   group('thread', () {

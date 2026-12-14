@@ -1,6 +1,25 @@
 part of 'channels_provider.dart';
 
 extension _ChannelSnapshots on ChannelsNotifier {
+  Future<List<Channel>> _loadInitialChannels(
+    Future<void>? connection,
+    int buildGeneration,
+  ) async {
+    if (connection != null) await connection;
+    if (!_lifecycleRef.mounted || buildGeneration != _buildGeneration) {
+      throw const StaleChannelRefresh();
+    }
+    final channels = await _fetch(subscribeLive: true);
+    if (_lifecycleRef.mounted) _listenThreadFollows();
+    // As on resume, retry a failed part of the cold read, such as hidden DMs.
+    if (_lifecycleRef.mounted &&
+        buildGeneration == _buildGeneration &&
+        _channelListChangesRead < _channelListChanges) {
+      _listReadRetry.schedule(_readListIfChanged);
+    }
+    return channels;
+  }
+
   ChannelListSnapshotStorage? _snapshotStorage() =>
       _lifecycleRef.read(channelListSnapshotStorageProvider);
 

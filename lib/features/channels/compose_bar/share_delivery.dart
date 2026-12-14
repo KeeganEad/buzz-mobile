@@ -17,6 +17,14 @@ void _useComposerShareDelivery({
     composerShareInboxProvider.select((shares) => shares[draftKey]?.first.id),
   );
   final delivering = useRef(false);
+  // A share taken from the inbox stages nothing until its files are copied,
+  // so the page counts as holding work from delivery until it lands.
+  usePinPopGuard(
+    context,
+    () =>
+        delivering.value ||
+        ref.read(composerShareInboxProvider)[draftKey]?.isNotEmpty == true,
+  );
   useEffect(() {
     if (waiting == null || delivering.value) return null;
     // Runs after the draft lifecycle restores this composer's saved text.

@@ -63,8 +63,8 @@ final class ProfileSetupRecoveryTests: XCTestCase {
     XCTAssertFalse(submit.isEnabled)
     #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *) {
-      XCTAssertEqual(cancel.axisBehavior, .verticalPreferred)
-      XCTAssertEqual(submit.axisBehavior, .verticalPreferred)
+      XCTAssertEqual(cancel.axisBehavior, keptVerticalPreference)
+      XCTAssertEqual(submit.axisBehavior, keptVerticalPreference)
     }
     #endif
     XCTAssertEqual(editor.tableView(editor.tableView, numberOfRowsInSection: 1), 2)
@@ -117,8 +117,8 @@ final class ProfileSetupRecoveryTests: XCTestCase {
       let submit = try XCTUnwrap(editor.navigationItem.rightBarButtonItem)
       #if canImport(UIKit, _version: 9127.0.85)
       if #available(iOS 27.1, *) {
-        XCTAssertEqual(cancel.axisBehavior, .verticalPreferred)
-        XCTAssertEqual(submit.axisBehavior, .verticalPreferred)
+        XCTAssertEqual(cancel.axisBehavior, keptVerticalPreference)
+        XCTAssertEqual(submit.axisBehavior, keptVerticalPreference)
       }
       #endif
       XCTAssertTrue(cancel.isEnabled)
@@ -363,3 +363,15 @@ private final class SheetPlacementPresenter: UIViewController {
     completion?()
   }
 }
+
+#if canImport(UIKit, _version: 9127.0.85)
+// UIKit keeps `.verticalPreferred` only on devices with vertical bars, such as
+// iPhone Duo, and reads back `.automatic` elsewhere.
+@available(iOS 27.1, *)
+@MainActor
+private var keptVerticalPreference: UIBarButtonItem.AxisBehavior {
+  let probe = UIBarButtonItem()
+  probe.axisBehavior = .verticalPreferred
+  return probe.axisBehavior
+}
+#endif

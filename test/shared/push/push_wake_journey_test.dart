@@ -1,18 +1,32 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/push/foreground_shown_recorder.dart';
+import 'package:buzz/shared/push/push_avatar_cache.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
+import 'package:buzz/shared/push/shown_message_store.dart';
 
 import 'package:buzz/shared/push/push_wake_runner.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
 import '../../helpers/push_wake_fixture.dart';
+
+// Payload and pagination assertions allow for a busy test runner.
+// The deadline scenarios below supply their own short budgets.
+const _contentTimeouts = PushWakeTimeouts(
+  request: Duration(seconds: 15),
+  metadata: Duration(seconds: 10),
+  total: Duration(seconds: 30),
+);
 
 void main() {
   late Directory directory;
@@ -38,6 +52,247 @@ void main() {
       ),
       isTrue,
     );
+  }
+
+  group('a message the app received in the foreground', () {
+    ForegroundShownRecorder appRecorder(FakePushRelay relay) =>
+        ForegroundShownRecorder(
+          communityId: relay.communityId,
+          myPubkey: relay.me.pubkey,
+          subscriptions: relay.community.pushSubscriptionState.authoritative,
+          isForeground: () => true,
+          openStore: () async => fixture.openStore(),
+          reporter: const NoopDiagnosticReporter(),
+        );
+
+    test('does not notify on the first wake, which still looks back one '
+        'reorder window from now', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      relay.message(dm, friend, 'history', age: const Duration(minutes: 25));
+      final seen = relay.message(
+        dm,
+        friend,
+        'seen in the app',
+        age: const Duration(minutes: 14),
+      );
+      final missed = relay.message(dm, friend, 'arrived with the app closed');
+
+      final recording = appRecorder(relay)..observe(seen);
+      await recording.idle;
+      final result = await fixture.wake();
+
+      expect(result.notifications.map((n) => n.eventId), [missed.id]);
+    });
+
+    test('past the bound on its records still does not notify, and a '
+        'message it never received still does', () async {
+      const kept = DirectoryShownMessageStore.maxRecorded;
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      // Received in the app over days during which no wake ran.
+      final store = fixture.openStore();
+      for (var n = 0; n < kept + 600; n++) {
+        await store.recordShown(
+          relay.communityId,
+          n.toRadixString(16).padLeft(64, '0'),
+          pushWakeClock.subtract(Duration(minutes: 30 + n)),
+        );
+      }
+      final seen = relay.message(
+        dm,
+        friend,
+        'seen in the app',
+        age: const Duration(minutes: 1),
+      );
+      final missed = relay.message(dm, friend, 'arrived with the app closed');
+
+      final recording = appRecorder(relay)..observe(seen);
+      await recording.idle;
+      final claims = [
+        for (final entry in directory.listSync(recursive: true))
+          if (entry is File && entry.uri.pathSegments.last.startsWith('c-'))
+            entry,
+      ];
+      expect(
+        claims.length,
+        lessThanOrEqualTo(kept + DirectoryShownMessageStore.maxPrunedPerWake),
+      );
+      final result = await fixture.wake();
+
+      expect(result.notifications.map((n) => n.eventId), [missed.id]);
+    });
+
+    test('does not hide an older one it never received', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      // The last wake was two hours ago.
+      final old = relay.message(
+        dm,
+        friend,
+        'old',
+        age: const Duration(hours: 2),
+      );
+      expect(
+        await fixture.openStore().claim(
+          relay.communityId,
+          old.id,
+          DateTime.fromMillisecondsSinceEpoch(
+            old.createdAt * 1000,
+            isUtc: true,
+          ),
+        ),
+        isTrue,
+      );
+      final missed = relay.message(
+        dm,
+        friend,
+        'sent while the phone was offline',
+        age: const Duration(minutes: 50),
+      );
+      final seen = relay.message(
+        dm,
+        friend,
+        'seen in the app',
+        age: const Duration(minutes: 1),
+      );
+
+      final recording = appRecorder(relay)..observe(seen);
+      await recording.idle;
+      final result = await fixture.wake();
+
+      expect(result.notifications.map((n) => n.eventId), [missed.id]);
+      // The wake fetched both, so the next one starts after them.
+      expect((await fixture.wake()).notifications, isEmpty);
+    });
+
+    // Records [count] DMs as received in the app, one every [spacing] and
+    // ending now, after a wake two hours ago.
+    Future<List<NostrEvent>> receivedInApp(
+      FakePushRelay relay,
+      int count,
+      Duration spacing,
+    ) async {
+      await shownAgo(relay, const Duration(hours: 2));
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      final received = [
+        for (var i = count - 1; i >= 0; i--)
+          relay.message(
+            dm,
+            friend,
+            'seen in the app',
+            at: pushWakeClock.subtract(spacing * i),
+          ),
+      ];
+      final recording = appRecorder(relay);
+      received.forEach(recording.observe);
+      await recording.idle;
+      return received;
+    }
+
+    test('more than one fetch can read moves the next fetch past them, '
+        'with one generic notification', () async {
+      final relay = fixture.addCommunity();
+      final received = await receivedInApp(
+        relay,
+        260,
+        const Duration(seconds: 15),
+      );
+
+      final first = await fixture.wake();
+      expect(first.incomplete, isTrue);
+      expect(first.notifications, isEmpty);
+
+      final before = messageQueries(relay).length;
+      final second = await fixture.wake();
+      expect(second.incomplete, isFalse);
+      expect(second.notifications, isEmpty);
+      expect(messageQueries(relay).length - before, lessThanOrEqualTo(2));
+      expect(
+        (await fixture.openStore().newestShown(relay.communityId))?.at,
+        DateTime.fromMillisecondsSinceEpoch(
+          received.last.createdAt * 1000,
+          isUtc: true,
+        ),
+      );
+    });
+
+    test('a fetch that reads them all moves the next fetch past them and '
+        'prunes the old records', () async {
+      final relay = fixture.addCommunity();
+      await receivedInApp(relay, 60, const Duration(minutes: 1));
+
+      final first = await fixture.wake();
+      expect(first.incomplete, isFalse);
+      expect(first.notifications, isEmpty);
+
+      final before = messageQueries(relay).length;
+      expect((await fixture.wake()).notifications, isEmpty);
+      expect(messageQueries(relay).length - before, 1);
+
+      final cutoff =
+          pushWakeClock.millisecondsSinceEpoch ~/ 1000 -
+          shownMessageReorderWindow.inSeconds;
+      final markers = [
+        for (final entry in directory.listSync(recursive: true))
+          if (entry is File) entry.uri.pathSegments.last,
+      ];
+      expect(markers, isNotEmpty);
+      for (final marker in markers) {
+        expect(
+          int.parse(marker.split('-')[1]),
+          greaterThanOrEqualTo(cutoff),
+          reason: marker,
+        );
+      }
+    });
+  });
+
+  for (final upgraded in [false, true]) {
+    test('a future-dated DM fetched again does not hide an older one'
+        '${upgraded ? ', after the first claim in the layout before watermarks '
+                  'had their own directory' : ''}', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      // Sent from a phone whose clock runs 12 minutes fast.
+      final stamp = pushWakeClock.add(const Duration(minutes: 12));
+      final ahead = relay.message(dm, friend, 'from the future', at: stamp);
+      final later = pushWakeClock.add(const Duration(minutes: 6));
+
+      if (upgraded) {
+        // As the release before claimed it: a claim marker at the stamp and a
+        // watermark beside it, capped at the claim time.
+        String name(String kind, DateTime time) =>
+            '$kind-${(time.millisecondsSinceEpoch ~/ 1000).toString().padLeft(12, '0')}-${ahead.id}';
+        final community = Directory(
+          '${directory.path}/${sha256.convert(relay.communityId.codeUnits)}',
+        )..createSync(recursive: true);
+        File('${community.path}/${name('c', stamp)}').createSync();
+        File('${community.path}/${name('w', pushWakeClock)}').createSync();
+      } else {
+        expect((await fixture.wake()).notifications.map((n) => n.eventId), [
+          ahead.id,
+        ]);
+      }
+      expect((await fixture.wake(at: later)).notifications, isEmpty);
+      // Inside the first wake's window, but committed after the second read
+      // it, or on a page that read failed.
+      final unseen = relay.message(
+        dm,
+        friend,
+        'arrived late',
+        at: pushWakeClock.subtract(const Duration(minutes: 10)),
+      );
+
+      final result = await fixture.wake(at: later);
+      expect(result.notifications.map((n) => n.eventId), [unseen.id]);
+      expect((await fixture.wake(at: later)).notifications, isEmpty);
+    });
   }
 
   test('a DM and a mention notify, and nothing else does', () async {
@@ -155,6 +410,285 @@ void main() {
     expect(unnamed.title, shortPubkey(stranger.pubkey));
     expect(unnamed.conversationTitle, isNull);
   });
+
+  test('a channel title is taken only from the relay key', () async {
+    final relay = fixture.addCommunity();
+    final friend = relay.person('Friend');
+    final real = relay.channel();
+    // Validly signed, but by a key that is not the relay's.
+    final lookalike = relay.channel(signedBy: nostr.Keys.generate());
+    // A relay that ignores the `authors` it was asked for still can't pass
+    // another key's channel name off as its own.
+    relay.ignoresAuthors = true;
+    final fromReal = relay.message(real, friend, 'one', mention: relay.me);
+    final fromLookalike = relay.message(
+      lookalike,
+      friend,
+      'two',
+      mention: relay.me,
+    );
+
+    final result = await fixture.wake();
+    final titles = {
+      for (final n in result.notifications) n.eventId: n.conversationTitle,
+    };
+    expect(titles, {fromReal.id: '#${real.name}', fromLookalike.id: isNull});
+    final lookup = relay.queries
+        .expand((filters) => filters)
+        .singleWhere((filter) => (filter['kinds'] as List).contains(39000));
+    expect(lookup['authors'], [relay.relayKey.public]);
+  });
+
+  test('without a known relay key, channel titles are not looked up', () async {
+    final relay = fixture.addCommunity();
+    final friend = relay.person('Friend');
+    final channel = relay.channel();
+    final message = relay.message(channel, friend, 'one', mention: relay.me);
+
+    final result = await fixture.wake(relayMetadataKey: (_) async => null);
+
+    final notification = result.notifications.single;
+    expect(notification.eventId, message.id);
+    expect(notification.conversationTitle, isNull);
+    // The sender's name is still looked up and still verified.
+    expect(notification.title, 'Friend');
+    expect(
+      relay.queries.expand((filters) => filters),
+      everyElement(
+        predicate<Map<String, dynamic>>(
+          (filter) => !(filter['kinds'] as List).contains(39000),
+        ),
+      ),
+    );
+  });
+
+  test('a relay key that fails to read costs no sender name', () async {
+    final relay = fixture.addCommunity();
+    final friend = relay.person('Friend');
+    final message = relay.message(relay.dmChannel(), friend, 'hi');
+
+    final result = await fixture.wake(
+      relayMetadataKey: (_) async => throw const FormatException('corrupt'),
+    );
+
+    final notification = result.notifications.single;
+    expect(notification.eventId, message.id);
+    expect(notification.title, 'Friend');
+    expect(result.incomplete, isFalse);
+  });
+
+  group('sender avatars', () {
+    Uint8List bytes(String text) => Uint8List.fromList(utf8.encode(text));
+    String? avatarOf(PushWakeResult result, String title) {
+      final avatar = result.notifications
+          .singleWhere((n) => n.title == title)
+          .avatar;
+      return avatar == null ? null : utf8.decode(avatar);
+    }
+
+    test('a notification shows the avatar the app saved, and a sender the '
+        'app never showed gets their letter', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      // The app saved this picture, animated fragment and all; a wake finds it
+      // under the same key.
+      final picture = 'https://${relay.host}/media/${'ab' * 32}.png#still';
+      await PushAvatarCache(
+        fixture.avatarDirectory(relay.community),
+      ).write(pushAvatarCacheKey(picture)!, bytes('saved'));
+      relay.message(dm, relay.person('Friend', picture: picture), 'hi');
+      relay.message(
+        relay.dmChannel(),
+        relay.person('Stranger', picture: 'https://cdn.example.org/a.png'),
+        'hello',
+      );
+
+      final result = await fixture.wake();
+
+      expect(avatarOf(result, 'Friend'), 'saved');
+      expect(avatarOf(result, 'Stranger'), isNull);
+    });
+
+    test(
+      'slow storage costs the avatars, never the names or the time',
+      () async {
+        final relay = fixture.addCommunity();
+        final dm = relay.dmChannel();
+        final picture = 'data:image/png;base64,${base64.encode(bytes('png'))}';
+        final friend = relay.person('Friend', picture: picture);
+        await PushAvatarCache(
+          fixture.avatarDirectory(relay.community),
+        ).write(picture, bytes('thumb:png'));
+        relay.message(dm, friend, 'one');
+
+        // The cache never answers, so the notification goes out named, with
+        // the letter, once the short avatar read gives up, long before the
+        // wake's budget, and the community counts as read.
+        final held = fixture.cacheHold = Completer<void>();
+        final result = await fixture.wake(
+          timeouts: const PushWakeTimeouts(avatars: Duration(milliseconds: 20)),
+        );
+        expect(held.isCompleted, isFalse);
+        expect(result.notifications.single.title, 'Friend');
+        expect(avatarOf(result, 'Friend'), isNull);
+        expect(result.failedCommunityIds, isEmpty);
+
+        // Names ready inside the last moments before the generic notification
+        // go out at once, with the letter: the read would end too late for
+        // its answer to arrive first, so it never starts.
+        relay.message(dm, friend, 'two');
+        final reads = fixture.cacheReads;
+        final early = await fixture.wake(
+          timeouts: const PushWakeTimeouts(untilGeneric: pushWakeAnswerMargin),
+        );
+        expect(fixture.cacheReads, reads);
+        expect(early.notifications.single.body, 'two');
+        expect(avatarOf(early, 'Friend'), isNull);
+        expect(early.incomplete, isFalse);
+
+        // A pass with less than a rerun's time plus the read's cap left keeps
+        // the rerun's time, so a wake that joins it still gets its pass.
+        const minimumPass = Duration(seconds: 1);
+        final started = Completer<void>();
+        final runner = PushWakeRunner((timeouts) {
+          if (!started.isCompleted) started.complete();
+          return fixture.wake(timeouts: timeouts);
+        }, minimumPass: minimumPass);
+        relay.message(dm, friend, 'three');
+        final fetch = relay.hold = Completer<void>();
+        // No generic notification is coming, so only the reserve keeps the
+        // held read from taking the rerun's time.
+        final first = runner.wake(
+          remaining: minimumPass + pushWakeAnswerMargin,
+        );
+        await started.future.timeout(const Duration(seconds: 1));
+        final four = relay.message(dm, friend, 'four');
+        final joined = runner.wake();
+        relay.hold = null;
+        fetch.complete();
+        final run = await first;
+        expect(await joined, same(run));
+        expect(run.notifications.map((n) => n.body), ['four', 'three']);
+        expect(run.notifications.first.eventId, four.id);
+        expect(run.incomplete, isFalse);
+        held.complete();
+        fixture.cacheHold = null;
+
+        // Read in time, the same cache gives the next notification its avatar.
+        relay.message(dm, friend, 'five');
+        expect(avatarOf(await fixture.wake(), 'Friend'), 'thumb:png');
+      },
+    );
+
+    test('from the generic notification on, a wake reads no avatars', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final picture = 'data:image/png;base64,${base64.encode(bytes('png'))}';
+      final friend = relay.person('Friend', picture: picture);
+      await PushAvatarCache(
+        fixture.avatarDirectory(relay.community),
+      ).write(picture, bytes('thumb:png'));
+
+      // Due now, or already past: the real timer may fire a little after the
+      // time native code gave, so the read never starts.
+      for (final untilGeneric in [
+        Duration.zero,
+        const Duration(milliseconds: -500),
+      ]) {
+        final message = relay.message(dm, friend, '$untilGeneric');
+        final reads = fixture.cacheReads;
+        final result = await fixture.wake(
+          timeouts: PushWakeTimeouts(untilGeneric: untilGeneric),
+        );
+        expect(fixture.cacheReads, reads);
+        expect(result.notifications.single.eventId, message.id);
+        expect(avatarOf(result, 'Friend'), isNull);
+      }
+
+      // With no generic notification coming, the read runs.
+      relay.message(dm, friend, 'later');
+      final reads = fixture.cacheReads;
+      final result = await fixture.wake();
+      expect(fixture.cacheReads, reads + 1);
+      expect(avatarOf(result, 'Friend'), 'thumb:png');
+    });
+  });
+
+  test('a direct message does not wait for the relay key', () async {
+    final relay = fixture.addCommunity();
+    final friend = relay.person('Friend');
+    final message = relay.message(relay.dmChannel(), friend, 'hi');
+
+    final result = await fixture.wake(
+      relayMetadataKey: (_) => Completer<String?>().future,
+    );
+
+    final notification = result.notifications.single;
+    expect(notification.eventId, message.id);
+    expect(notification.title, 'Friend');
+    expect(result.incomplete, isFalse);
+  });
+
+  test('the names step does not wait for the relay key', () async {
+    final relay = fixture.addCommunity();
+    final friend = relay.person('Friend');
+    final mention = relay.message(
+      relay.channel(),
+      friend,
+      'hi',
+      mention: relay.me,
+    );
+    final dm = relay.message(relay.dmChannel(), friend, 'hello');
+
+    final watch = Stopwatch()..start();
+    final result = await fixture.wake(
+      relayMetadataKey: (_) => Completer<String?>().future,
+      timeouts: const PushWakeTimeouts(
+        metadata: Duration(seconds: 3),
+        total: Duration(seconds: 5),
+      ),
+    );
+
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+    final byId = {for (final n in result.notifications) n.eventId: n};
+    expect(byId.keys, unorderedEquals([mention.id, dm.id]));
+    expect(byId[mention.id]!.title, 'Friend');
+    expect(byId[dm.id]!.title, 'Friend');
+    expect(byId[mention.id]!.conversationTitle, isNull);
+    expect(result.incomplete, isFalse);
+  });
+
+  test(
+    'a pending relay key leaves a short names budget to the profiles',
+    () async {
+      final relay = fixture.addCommunity();
+      final friend = relay.person('Friend');
+      final mention = relay.message(
+        relay.channel(),
+        friend,
+        'hi',
+        mention: relay.me,
+      );
+      final dm = relay.message(relay.dmChannel(), friend, 'hello');
+
+      final result = await fixture.wake(
+        relayMetadataKey: (_) => Completer<String?>().future,
+        timeouts: const PushWakeTimeouts(metadata: Duration(milliseconds: 100)),
+      );
+
+      final profileQueries = relay.queries.where(
+        (filters) => filters.any(
+          (filter) => (filter['kinds'] as List).contains(EventKind.profile),
+        ),
+      );
+      expect(profileQueries, hasLength(1));
+      final byId = {for (final n in result.notifications) n.eventId: n};
+      expect(byId.keys, unorderedEquals([mention.id, dm.id]));
+      expect(byId[mention.id]!.title, 'Friend');
+      expect(byId[dm.id]!.title, 'Friend');
+      expect(result.incomplete, isFalse);
+    },
+  );
 
   test('shown messages stay shown, and a missed wake is recovered', () async {
     final relay = fixture.addCommunity();
@@ -313,7 +847,7 @@ void main() {
     for (var i = 0; i < pushWakeMessagePageSize + 5; i++) {
       overlap.message(noisyDm, pal, 'muted $i', mention: overlap.me);
     }
-    final untangled = await fixture.wake();
+    final untangled = await fixture.wake(timeouts: _contentTimeouts);
     expect(untangled.incomplete, isFalse);
     expect(
       untangled.notifications
@@ -415,6 +949,13 @@ void main() {
     );
 
     test('return what they have inside the budget, and recover', () async {
+      // Room for the healthy relay to answer on a busy runner. The silent
+      // one is still cut by the request budget, and the dead one at once.
+      const budget = PushWakeTimeouts(
+        request: Duration(seconds: 2),
+        metadata: Duration(seconds: 1),
+        total: Duration(seconds: 3),
+      );
       final slow = fixture.addCommunity();
       final healthy = fixture.addCommunity();
       final dead = fixture.addCommunity();
@@ -432,9 +973,10 @@ void main() {
       dead.unreachable = true;
 
       final watch = Stopwatch()..start();
-      final result = await fixture.wake(timeouts: timeouts);
+      final result = await fixture.wake(timeouts: budget);
 
-      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      // It gives up on the silent relay rather than waiting for it.
+      expect(watch.elapsed, lessThan(budget.total * 2));
       expect(result.notifications.map((n) => n.eventId), [healthyMessage.id]);
       expect(result.incomplete, isTrue);
       expect(
@@ -446,50 +988,80 @@ void main() {
       // wake finds their messages once they answer.
       slow.silent = false;
       dead.unreachable = false;
-      final next = await fixture.wake(timeouts: timeouts);
+      final next = await fixture.wake(timeouts: budget);
       expect(next.incomplete, isFalse);
       expect(next.notifications.map((n) => n.eventId), [slowMessage.id]);
+    });
 
-      // A relay that answers with more than a wake will buffer, inflate or
-      // verify costs only its own community, and its messages are still
-      // there once it behaves.
-      final hostile = fixture.addCommunity();
-      final hostileMessage = hostile.message(
-        hostile.dmChannel(),
-        hostile.person('Friend'),
-        'hostile',
-      );
-      final signed = jsonEncode(hostileMessage.toJson());
-      final hostileAnswers = <String, http.Response Function()>{
-        // Tiny on the wire, huge once inflated.
-        'a gzip bomb': () => http.Response.bytes(
-          gzip.encode(utf8.encode('[${' ' * (pushWakeMaxResponseBytes + 1)}]')),
-          200,
-          headers: {'content-type': 'application/json'},
-        ),
-        'an oversized body': () => http.Response(
-          '[${' ' * (pushWakeMaxResponseBytes + 1)}]',
-          200,
-          headers: {'content-type': 'application/json'},
-        ),
-        'more events than asked for': () => http.Response(
-          '[${List.filled(1000, signed).join(',')}]',
-          200,
-          headers: {'content-type': 'application/json'},
-        ),
-      };
-      for (final MapEntry(:key, :value) in hostileAnswers.entries) {
-        hostile.hostileResponse = value;
-        final attempt = await fixture.wake(timeouts: timeouts);
-        expect(attempt.failedCommunityIds, [hostile.communityId], reason: key);
-        expect(attempt.notifications, isEmpty, reason: key);
-      }
-      hostile.hostileResponse = null;
-      final recovered = await fixture.wake(timeouts: timeouts);
-      expect(recovered.notifications.map((n) => n.eventId), [
-        hostileMessage.id,
-      ]);
+    // The scenarios below each get their own fixture and the roomy budgets,
+    // so a busy runner can't push a wake over the deadline they don't test.
+    test(
+      'a relay that answers with too much costs only its community',
+      () async {
+        // A relay that answers with more than a wake will buffer, inflate or
+        // verify costs only its own community, and its messages are still
+        // there once it behaves.
+        final hostile = fixture.addCommunity();
+        final hostileMessage = hostile.message(
+          hostile.dmChannel(),
+          hostile.person('Friend'),
+          'hostile',
+        );
+        final signed = jsonEncode(hostileMessage.toJson());
+        // A healthy community beside it, so a failure that spread would show.
+        final neighbour = fixture.addCommunity();
+        final neighbourMessage = neighbour.message(
+          neighbour.dmChannel(),
+          neighbour.person('Friend'),
+          'fine',
+        );
+        final hostileAnswers = <String, http.Response Function()>{
+          // Tiny on the wire, huge once inflated.
+          'a gzip bomb': () => http.Response.bytes(
+            gzip.encode(
+              utf8.encode('[${' ' * (pushWakeMaxResponseBytes + 1)}]'),
+            ),
+            200,
+            headers: {'content-type': 'application/json'},
+          ),
+          'an oversized body': () => http.Response(
+            '[${' ' * (pushWakeMaxResponseBytes + 1)}]',
+            200,
+            headers: {'content-type': 'application/json'},
+          ),
+          'more events than asked for': () => http.Response(
+            '[${List.filled(1000, signed).join(',')}]',
+            200,
+            headers: {'content-type': 'application/json'},
+          ),
+        };
+        final shown = <String>[];
+        for (final MapEntry(:key, :value) in hostileAnswers.entries) {
+          hostile.hostileResponse = value;
+          final attempt = await fixture.wake(timeouts: _contentTimeouts);
+          expect(attempt.failedCommunityIds, [
+            hostile.communityId,
+          ], reason: key);
+          expect(
+            attempt.notifications.where(
+              (n) => n.target.communityId == hostile.communityId,
+            ),
+            isEmpty,
+            reason: key,
+          );
+          shown.addAll(attempt.notifications.map((n) => n.eventId));
+        }
+        // The neighbour's message was shown by the first wake, and only once.
+        expect(shown, [neighbourMessage.id]);
+        hostile.hostileResponse = null;
+        final recovered = await fixture.wake(timeouts: _contentTimeouts);
+        expect(recovered.notifications.map((n) => n.eventId), [
+          hostileMessage.id,
+        ]);
+      },
+    );
 
+    test('a page too big to take is asked for again, halved', () async {
       // A page too big to take is asked for again with half the events, and
       // the fetch carries on at that size.
       final heavy = fixture.addCommunity();
@@ -507,14 +1079,16 @@ void main() {
       for (var i = 0; i < 60; i++) {
         heavy.message(heavyDm, bulky, bulk, mention: heavy.me);
       }
-      final halved = await fixture.wake();
+      final halved = await fixture.wake(timeouts: _contentTimeouts);
       expect(halved.incomplete, isFalse);
       expect(halved.notifications.map((n) => n.eventId), [small.id]);
       expect(
         [for (final query in messageQueries(heavy)) query.first['limit']],
         [pushWakeMessagePageSize, 25, 25, 25],
       );
+    });
 
+    test('more history than the page cap leaves it unfinished', () async {
       // A relay with more history than the page cap allows still shows the
       // newest messages, and leaves its community unfinished.
       final endless = fixture.addCommunity();
@@ -534,8 +1108,21 @@ void main() {
         'newest',
         mention: endless.me,
       );
-      final capped = await fixture.wake();
+      // A healthy community beside it, so a cap that spread would show.
+      final neighbour = fixture.addCommunity();
+      final neighbourMessage = neighbour.message(
+        neighbour.dmChannel(),
+        neighbour.person('Friend'),
+        'fine',
+      );
+      final capped = await fixture.wake(timeouts: _contentTimeouts);
       expect(capped.failedCommunityIds, [endless.communityId]);
+      expect(
+        capped.notifications
+            .where((n) => n.target.communityId == neighbour.communityId)
+            .map((n) => n.eventId),
+        [neighbourMessage.id],
+      );
       expect(
         capped.notifications
             .where((n) => n.target.communityId == endless.communityId)
@@ -543,7 +1130,9 @@ void main() {
         [newest.id],
       );
       expect(messageQueries(endless), hasLength(pushWakeMaxMessagePages));
+    });
 
+    test('a later page failing leaves it unfinished, and resumes', () async {
       // A later page failing leaves the community unfinished too, and the
       // next wake reads on from what was shown.
       final flaky = fixture.addCommunity();
@@ -567,7 +1156,7 @@ void main() {
         mention: flaky.me,
       );
       flaky.unreachableAfter = 1;
-      final cut = await fixture.wake();
+      final cut = await fixture.wake(timeouts: _contentTimeouts);
       expect(cut.failedCommunityIds, contains(flaky.communityId));
       expect(
         cut.notifications
@@ -576,14 +1165,16 @@ void main() {
         [latest.id],
       );
       flaky.unreachableAfter = null;
-      final resumed = await fixture.wake();
+      final resumed = await fixture.wake(timeouts: _contentTimeouts);
       expect(
         resumed.notifications
             .where((n) => n.target.communityId == flaky.communityId)
             .map((n) => n.eventId),
         [older.id],
       );
+    });
 
+    test('a full page inside one second stops the fetch', () async {
       // A full page inside one second can't be paged by time: the next
       // request would answer the same page. The fetch stops there, leaving
       // the community unfinished, rather than spending its pages on repeats.
@@ -608,7 +1199,7 @@ void main() {
           at: second,
         );
       }
-      final repeated = await fixture.wake();
+      final repeated = await fixture.wake(timeouts: _contentTimeouts);
       expect(repeated.failedCommunityIds, contains(stuck.communityId));
       expect(messageQueries(stuck), hasLength(2));
     });
@@ -635,8 +1226,8 @@ void main() {
 
       // The runner passes that on, so the caller still falls back.
       final run = await PushWakeRunner(
-        (budget) => fixture.wake(
-          timeouts: PushWakeTimeouts(total: budget),
+        (timeouts) => fixture.wake(
+          timeouts: timeouts,
           loadCommunities: () => Completer<List<Community>>().future,
         ),
       ).wake(remaining: Duration.zero).timeout(const Duration(seconds: 2));
@@ -849,9 +1440,9 @@ void main() {
       final before = relay.message(dm, friend, 'before the fetch');
       final release = relay.hold = Completer<void>();
       var passes = 0;
-      final runner = PushWakeRunner((budget) {
+      final runner = PushWakeRunner((timeouts) {
         passes++;
-        return fixture.wake(timeouts: PushWakeTimeouts(total: budget));
+        return fixture.wake(timeouts: timeouts);
       });
 
       final first = runner.wake();
@@ -879,9 +1470,9 @@ void main() {
       // what it found, and is incomplete, since the later wake's message was
       // never looked for and the caller must fall back for it.
       final short = PushWakeRunner(
-        (budget) {
+        (timeouts) {
           passes++;
-          return fixture.wake(timeouts: PushWakeTimeouts(total: budget));
+          return fixture.wake(timeouts: timeouts);
         },
         budget: const Duration(seconds: 5),
         minimumPass: const Duration(seconds: 10),
@@ -905,9 +1496,9 @@ void main() {
       // reports the run incomplete, so an empty first pass still ends in the
       // generic notification.
       var failingPasses = 0;
-      final failing = PushWakeRunner((budget) {
+      final failing = PushWakeRunner((timeouts) {
         if (++failingPasses > 1) throw StateError('storage unreadable');
-        return fixture.wake(timeouts: PushWakeTimeouts(total: budget));
+        return fixture.wake(timeouts: timeouts);
       });
       final kept = relay.message(dm, friend, 'before a failed rerun');
       final held = relay.hold = Completer<void>();
@@ -941,10 +1532,8 @@ void main() {
       // A message lost by one pass stays lost, so a clean rerun still
       // reports it.
       var lostPasses = 0;
-      final losing = PushWakeRunner((budget) async {
-        final result = await fixture.wake(
-          timeouts: PushWakeTimeouts(total: budget),
-        );
+      final losing = PushWakeRunner((timeouts) async {
+        final result = await fixture.wake(timeouts: timeouts);
         return ++lostPasses > 1
             ? result
             : PushWakeResult(
@@ -964,6 +1553,217 @@ void main() {
         expect(result.unreported, isTrue);
       }
       expect(lostPasses, 2);
+    });
+  });
+
+  test('a first wake long after enrollment finds the message that caused it, '
+      'and nothing older than a wake can be', () async {
+    final relay = fixture.addCommunity();
+    final dm = relay.dmChannel();
+    final friend = relay.person('Friend');
+    // Sent well before push was set up, and while the phone was unreachable.
+    final before = relay.message(
+      dm,
+      friend,
+      'before',
+      age: const Duration(hours: 5),
+    );
+    // Sent after enrollment, but its wake expired at the relay long ago.
+    final expired = relay.message(
+      dm,
+      friend,
+      'expired',
+      age: const Duration(hours: 2),
+    );
+    final missed = relay.message(
+      dm,
+      friend,
+      'while the phone was away',
+      age: const Duration(minutes: 50),
+    );
+    // Push was set up three hours ago, and no wake has run since.
+    await fixture.openStore().recordBaseline(
+      relay.communityId,
+      pushWakeClock.subtract(const Duration(hours: 3)),
+    );
+
+    final result = await fixture.wake();
+    expect(result.incomplete, isFalse);
+    expect(result.notifications.map((n) => n.eventId), [missed.id]);
+    expect(
+      result.notifications.map((n) => n.eventId),
+      isNot(anyOf(contains(before.id), contains(expired.id))),
+    );
+    // Shown now, so the next wake does not repeat it.
+    expect((await fixture.wake()).notifications, isEmpty);
+  });
+
+  test('a community whose messages never notify reads only the last hour '
+      'on every wake', () async {
+    final relay = fixture.addCommunity();
+    final dm = relay.dmChannel();
+    // Push was set up two days ago, and since then only I have written, from
+    // another device, more than the wake reads in its pages.
+    await fixture.openStore().recordBaseline(
+      relay.communityId,
+      pushWakeClock.subtract(const Duration(days: 2)),
+    );
+    for (var i = 0; i < 300; i++) {
+      relay.message(
+        dm,
+        relay.me,
+        'from my laptop $i',
+        at: pushWakeClock.subtract(Duration(hours: 2, minutes: i)),
+      );
+    }
+
+    for (var wake = 0; wake < 2; wake++) {
+      final before = relay.queries.length;
+      final result = await fixture.wake();
+      // Complete, so no generic alert is posted for it.
+      expect(result.incomplete, isFalse);
+      expect(result.notifications, isEmpty);
+      expect(relay.queries.length - before, lessThan(3));
+    }
+  });
+
+  group('a baseline written while the phone clock ran fast', () {
+    // Turned on while the clock was 40 minutes fast; it has since been
+    // corrected.
+    Future<void> enableFast(FakePushRelay relay) =>
+        DirectoryShownMessageStore(
+          fixture.directory,
+          now: () => pushWakeClock.add(const Duration(minutes: 40)),
+        ).recordBaseline(
+          relay.communityId,
+          pushWakeClock.add(const Duration(minutes: 40)),
+          restart: true,
+        );
+
+    test('does not hide the message that caused a wake', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      await enableFast(relay);
+      final cause = relay.message(
+        dm,
+        friend,
+        'just now',
+        age: const Duration(minutes: 1),
+      );
+
+      final result = await fixture.wake();
+      expect(result.notifications.map((n) => n.eventId), [cause.id]);
+      expect((await fixture.wake()).notifications, isEmpty);
+    });
+
+    test('turned back on 90 seconds fast, through a wake that reaches no '
+        'relay, does not show a notified message again', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      final notified = relay.message(
+        dm,
+        friend,
+        'notified',
+        age: const Duration(minutes: 14),
+      );
+      expect((await fixture.wake()).notifications.map((n) => n.eventId), [
+        notified.id,
+      ]);
+      // Push turned off and back on with the clock 90 seconds fast.
+      final ahead = pushWakeClock.add(const Duration(seconds: 90));
+      await DirectoryShownMessageStore(
+        fixture.directory,
+        now: () => ahead,
+      ).recordBaseline(relay.communityId, ahead, restart: true);
+      relay.unreachable = true;
+      await fixture.wake(at: ahead);
+      relay.unreachable = false;
+      // The clock has since been corrected.
+      final fresh = relay.message(
+        dm,
+        friend,
+        'just now',
+        age: const Duration(minutes: 1),
+      );
+
+      final result = await fixture.wake();
+      expect(result.notifications.map((n) => n.eventId), [fresh.id]);
+    });
+
+    test('turned back on a few seconds fast does not bring back the earlier '
+        'opt-in', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      // Push was set up two days ago and nothing has been shown since.
+      await fixture.openStore().recordBaseline(
+        relay.communityId,
+        pushWakeClock.subtract(const Duration(days: 2)),
+      );
+      // Sent while push was off.
+      final whileOff = relay.message(
+        dm,
+        friend,
+        'while off',
+        age: const Duration(minutes: 40),
+      );
+      // Turned back on with the clock 3 seconds fast; it has since been
+      // corrected.
+      final ahead = pushWakeClock.add(const Duration(seconds: 3));
+      await DirectoryShownMessageStore(
+        fixture.directory,
+        now: () => ahead,
+      ).recordBaseline(relay.communityId, ahead, restart: true);
+      final fresh = relay.message(
+        dm,
+        friend,
+        'just now',
+        age: const Duration(minutes: 1),
+      );
+
+      final result = await fixture.wake();
+      expect(result.notifications.map((n) => n.eventId), [fresh.id]);
+      expect(
+        result.notifications.map((n) => n.eventId),
+        isNot(contains(whileOff.id)),
+      );
+    });
+
+    test('does not outrank a message shown after the correction', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      await enableFast(relay);
+      // A wake after the correction showed this one.
+      final shown = relay.message(
+        dm,
+        friend,
+        'shown',
+        age: const Duration(minutes: 30),
+      );
+      expect(
+        await fixture.openStore().claim(
+          relay.communityId,
+          shown.id,
+          DateTime.fromMillisecondsSinceEpoch(
+            shown.createdAt * 1000,
+            isUtc: true,
+          ),
+        ),
+        isTrue,
+      );
+      // Its wake arrives 25 minutes late.
+      final delayed = relay.message(
+        dm,
+        friend,
+        'delayed',
+        age: const Duration(minutes: 25),
+      );
+
+      final result = await fixture.wake();
+      expect(result.notifications.map((n) => n.eventId), [delayed.id]);
     });
   });
 }

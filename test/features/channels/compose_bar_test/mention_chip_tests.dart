@@ -7,8 +7,15 @@ void mentionChipTests() {
   final bob = 'b' * 64;
   final alice = 'a' * 64;
   final agent = 'f' * 64;
+  final carol = '7' * 64;
+  const longName =
+      'Carol Montgomery Fitzwilliam Alexander Harrington Worthington';
   final members = [
-    for (final (key, name) in [(bob, 'Bob'), (alice, 'Alice')])
+    for (final (key, name) in [
+      (bob, 'Bob'),
+      (alice, 'Alice'),
+      (carol, longName),
+    ])
       ChannelMember(
         pubkey: key,
         displayName: name,
@@ -125,6 +132,109 @@ void mentionChipTests() {
       expect(field, findsNothing);
       checkChips();
     },
+  );
+
+  testWidgets(
+    'a collapsed draft with a chip previews without a nested scroll view',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final controller = await mount(
+        tester,
+        onSend: (_, _, {mediaTags = const []}) async {},
+      );
+      final field = find.byType(TextField);
+      await tester.enterText(field, '@bo');
+      await tester.pumpAndSettle();
+      await tester.tap(row('Bob'));
+      await tester.pumpAndSettle();
+      final lines = List.generate(60, (i) => 'Draft line $i').join('\n');
+      await tester.enterText(field, '${controller.text}$lines');
+      await tester.pumpAndSettle();
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+
+      expect(field, findsNothing);
+      expect(personChip, findsOneWidget);
+      final composer = find.byType(ComposeBar);
+      expect(
+        find.descendant(of: composer, matching: find.byType(Scrollable)),
+        findsNothing,
+      );
+      final preview = find.descendant(
+        of: find.byKey(const ValueKey('collapsed-composer-input')),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Text && widget.textSpan != null,
+        ),
+      );
+      expect(tester.widget<Text>(preview).overflow, TextOverflow.fade);
+      final screenHeight =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio;
+      expect(
+        tester.getSize(preview).height,
+        lessThanOrEqualTo(screenHeight / 2),
+      );
+      expect(tester.getSize(preview).height, greaterThan(screenHeight / 3));
+      final node = tester.getSemantics(preview);
+      expect(
+        node.label,
+        allOf(
+          startsWith('Message\n'),
+          contains('Bob'),
+          endsWith('Draft line 59'),
+        ),
+      );
+      expect(node, isSemantics(label: node.label, isButton: true));
+      semantics.dispose();
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
+  );
+
+  testWidgets(
+    'a collapsed draft of chips taller than the preview fades out',
+    (tester) async {
+      tester.view.physicalSize = const Size(390 * 3, 844 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      final controller = await mount(
+        tester,
+        onSend: (_, _, {mediaTags = const []}) async {},
+        textScaler: const TextScaler.linear(2),
+      );
+      final field = find.byType(TextField);
+      for (var i = 0; i < 4; i++) {
+        await tester.enterText(field, '${controller.text}@car');
+        await tester.pumpAndSettle();
+        await tester.tap(row(longName));
+        await tester.pumpAndSettle();
+      }
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+
+      expect(field, findsNothing);
+      expect(personChip, findsNWidgets(4));
+      final preview = find.descendant(
+        of: find.byKey(const ValueKey('collapsed-composer-input')),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Text && widget.textSpan != null,
+        ),
+      );
+      // The chips' own labels are RichTexts below the preview's.
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: preview, matching: find.byType(RichText)).first,
+      );
+      // The chips' labels wrap, so the box clips the paragraph before the
+      // line limit, where no ellipsis would show.
+      expect(paragraph.didExceedMaxLines, isFalse);
+      expect(paragraph.textSize.height, greaterThan(paragraph.size.height));
+      expect(paragraph.debugHasOverflowShader, isTrue);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
   );
 
   testWidgets('chips keep the field at the plain line height', (tester) async {
@@ -485,16 +595,8 @@ void mentionChipTests() {
       await tester.pump();
     }
 
-    Future<void> format(IconData icon) async {
-      await tester.tap(find.byIcon(BuzzIcons.aLargeSmall));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(icon));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Close formatting'));
-      await tester.pumpAndSettle();
-    }
-
     Future<void> send() async {
+      await tester.pumpAndSettle();
       await tester.tap(find.byIcon(BuzzIcons.arrowUp));
       await tester.pumpAndSettle();
     }
@@ -504,7 +606,7 @@ void mentionChipTests() {
     await pickRow('@quinn', row('Quinn'));
     expect(controller.text, '@Quinn ');
     await select(0, 6);
-    await format(BuzzIcons.bold);
+    await _formatAndroidSelection(tester, 'Bold');
     expect(controller.text, '**@Quinn** ');
     expect(personChip, findsOneWidget);
     expect(saved(), [
@@ -531,14 +633,11 @@ void mentionChipTests() {
     // The other wrapping formats keep a member's chip bound too: the saved
     // binding moves inside the delimiters. Italic writes `_`, which closes
     // emphasis after the chip rather than continuing its name.
-    for (final (icon, mark) in [
-      (BuzzIcons.italic, '_'),
-      (BuzzIcons.strikethrough, '~~'),
-    ]) {
+    for (final (style, mark) in [('Italic', '_'), ('Strikethrough', '~~')]) {
       sent = null;
       await pickRow('@bo', row('Bob'));
       await select(0, 4);
-      await format(icon);
+      await _formatAndroidSelection(tester, style);
       expect(controller.text, '$mark@Bob$mark ');
       expect(saved(), [
         ComposeDraftMention(
@@ -556,15 +655,15 @@ void mentionChipTests() {
     // goes dormant, so the composer shows what the send does: nobody is
     // notified, and a person outside the channel raises no prompt. The
     // saved draft keeps the dormant binding.
-    for (final (icon, open, close) in [
-      (BuzzIcons.code, '`', '`'),
-      (BuzzIcons.squareCode, '```\n', '\n```'),
+    for (final (style, open, close) in [
+      ('Code', '`', '`'),
+      ('Code block', '```\n', '\n```'),
     ]) {
       sent = sentTags = null;
       await pickRow('@bo', row('Bob'));
       expect(personChip, findsOneWidget);
       await select(0, 4);
-      await format(icon);
+      await _formatAndroidSelection(tester, style);
       expect(controller.text, '$open@Bob$close ');
       expect(personChip, findsNothing, reason: open);
       expect(saved(), [
@@ -582,7 +681,7 @@ void mentionChipTests() {
       sent = sentTags = null;
       await pickRow('@quinn', row('Quinn'));
       await select(0, 6);
-      await format(icon);
+      await _formatAndroidSelection(tester, style);
       expect(controller.text, '$open@Quinn$close ');
       expect(personChip, findsNothing, reason: open);
       await send();
@@ -646,7 +745,7 @@ void mentionChipTests() {
         ComposeDraftMention(start: 0, end: end, pubkey: key),
       ], reason: name);
       await select(0, end);
-      await format(BuzzIcons.code);
+      await _formatAndroidSelection(tester, 'Code');
       expect(controller.text, '`@$name` ', reason: name);
       expect(personChip, findsNothing, reason: name);
       expect(saved(), [
@@ -792,12 +891,12 @@ void mentionChipTests() {
     expect(sentText, '@Bob ($bob)-bot');
     expect(sent, [bob]);
 
-    // An emoji and the at-sign button go in at the caret end of a
+    // An emoji goes in at the caret end of a
     // selection; the selected chip is not replaced.
     sent = null;
     await pickRow('@bo', row('Bob'));
     await select(0, 4);
-    await tester.tap(find.byIcon(BuzzIcons.smilePlus));
+    await tester.tap(find.byTooltip('Emoji'));
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(BuzzIcons.sparkles));
     await tester.pump();
@@ -808,8 +907,7 @@ void mentionChipTests() {
     await send();
     expect(sent, [bob]);
     await pickRow('@bo', row('Bob'));
-    await select(5, 0);
-    await tester.tap(find.byIcon(BuzzIcons.atSign));
+    await tester.enterText(field, '@Bob @');
     await tester.pumpAndSettle();
     expect(controller.text, '@Bob @');
     expect(personChip, findsOneWidget);

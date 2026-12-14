@@ -1,4 +1,7 @@
+import '../../../shared/widgets/unread_count_badge.dart';
+import '../../../shared/widgets/inventory_status_slot.dart';
 import '../channel_sections/section_show_more.dart';
+import '../channel_mutes/channel_mutes_provider.dart';
 import '../channel_stars/channel_stars_provider.dart';
 import '../../../shared/widgets/native_conversation_menu.dart';
 
@@ -11,6 +14,9 @@ import '../channel_sort/channel_sort_storage.dart';
 import '../channel_filter/channel_filter_provider.dart';
 import '../channel_filter/channel_filter_store.dart';
 import '../channels_page/filters.dart';
+import '../channels_page/messages_activity.dart';
+import '../channels_page/messages_row_unread.dart';
+import '../conversation_row_icon.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -21,6 +27,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../shared/profile/user_cache_provider.dart';
+import '../../../shared/read_state/read_state_provider.dart';
 import '../../../shared/widgets/concentric_sheet_surface.dart';
 import '../../../shared/widgets/bee_refresh_indicator.dart';
 import 'me_section.dart';
@@ -53,8 +60,10 @@ import 'new_me_project.dart';
 import 'me_workspace_picker.dart';
 import 'me_recovery_dialog.dart';
 import '../channel_actions_sheet.dart';
+import '../../../shared/widgets/swipe_read_action.dart';
 import '../../../shared/share/share_suggestions.dart';
 import '../channel_detail_page.dart';
+import '../open_conversation.dart';
 import '../channel_management_provider.dart';
 import '../channels_provider.dart';
 import '../channel_sections/channel_sections_provider.dart';
@@ -392,7 +401,7 @@ class MePage extends HookConsumerWidget {
         automaticallyImplyLeading: false,
         nativeActions: [
           IosNavigationAction(
-            label: 'New project',
+            label: 'New workspace',
             icon: BuzzIcons.workspace,
             onPressed: newProject,
           ),
@@ -418,7 +427,7 @@ class MePage extends HookConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      tooltip: 'New project',
+                      tooltip: 'New workspace',
                       icon: const Icon(BuzzIcons.workspace, size: 20),
                       onPressed: newProject,
                     ),
@@ -484,10 +493,44 @@ class _SoloFilterSection extends HookConsumerWidget {
     );
     final sortMode = display.sort ?? sectionSortMode;
     final limit = display.limitFor(manager?.store, group);
+    final targets = display.messages
+        ? ref.watch(messagesActivityTargetsProvider)
+        : const <String, MessagesActivityTarget>{};
+    final muted = display.messages
+        ? mutedChannelIdsOf(ref.watch(channelMutesProvider))
+        : const <String>{};
+    final pins = display.messages
+        ? ref.watch(channelPinsProvider).store.channels
+        : null;
+    final forced = display.messages
+        ? ref.watch(forcedUnreadChannelIdsProvider)
+        : const <String>{};
+    // A chat that looks unread, as its row shows it, stays listed however old
+    // its last message and past the preview limit.
+    bool looksUnread(Channel chat) =>
+        display.messages &&
+        messagesRowUnread(
+          chat,
+          unread: unread.contains(chat.id),
+          rowUnread: unread.contains(chat.id),
+          attention: false,
+          muted: muted.contains(chat.id),
+          markedUnread: forced.contains(chat.id),
+          confirmedMuted: false,
+          target: targets[chat.id],
+          solo: true,
+        ).looksUnread;
+    // A pinned chat leaves the list for Pins, which shows no unread, so it
+    // stays here while it looks unread. A muted chat is listed like any other.
+    final sectionChats = chats.where((c) {
+      if (!display.messages) return true;
+      return pins?[c.id]?.enabled != true || looksUnread(c);
+    }).toList();
     final orderedChats =
         display.sort != null || sortMode == ChannelSortMode.alpha
-        ? sortChannelsForList(chats.toList(), sortMode)
-        : chats.toList();
+        ? sortChannelsForList(sectionChats, sortMode)
+        : sectionChats;
+    final listed = <Channel>[];
     for (final chat in orderedChats) {
       final activity = mode == ChannelFilterMode.active
           ? ref
@@ -507,16 +550,23 @@ class _SoloFilterSection extends HookConsumerWidget {
       }
       if (channelMatchesFilter(
         mode: mode,
-        unread: unread.contains(chat.id),
+        unread: unread.contains(chat.id) || targets.containsKey(chat.id),
         activitySeconds: at,
         activityKnown: activity != null,
         nowSeconds: now,
         windowSeconds: window,
-        selected: selected == chat.id,
+        selected: selected == chat.id || looksUnread(chat),
       )) {
-        if (limit == null || rows.length < limit) rows.add(row(chat));
+        listed.add(chat);
       }
     }
+    rows.addAll(
+      messagesPreview(
+        listed,
+        limit,
+        (chat) => selected == chat.id || looksUnread(chat),
+      ).map(row),
+    );
     useEffect(() {
       if (nextExpiry == null) return null;
       return Timer(
@@ -524,24 +574,24 @@ class _SoloFilterSection extends HookConsumerWidget {
         () => tick.value++,
       ).cancel;
     }, [nextExpiry, tick.value]);
-    Widget buildDetail(Channel channel) {
+    ConversationTarget conversationFor(Channel channel) {
       final viewer = ref.read(myPubkeyProvider);
       final legacy =
           ref.read(meGroupsProvider).value?.channels ?? const <String>[];
-      return ChannelDetailPage(
+      return ConversationTarget(
         channel: channel,
         personalChat: channel.isPersonalChat(viewer, legacy),
       );
     }
 
-    if (rows.length < orderedChats.length) {
+    if (rows.length < chats.length) {
       rows.add(
         SectionShowMore(
           leadingInset: MessagesSectionOptions.leadingInset(context),
           buildRow: row,
           title: label,
-          channels: orderedChats,
-          buildDetail: buildDetail,
+          channels: sortChannelsForList(chats.toList(), sortMode),
+          conversationFor: conversationFor,
           liveContent: (routeRef) {
             final organization = routeRef.watch(meGroupsProvider).value;
             final layout = routeRef.watch(sidebarLayoutProvider);
@@ -581,7 +631,7 @@ class _SoloFilterSection extends HookConsumerWidget {
                 mode,
               ),
               buildRow: row,
-              buildDetail: (c) => ChannelDetailPage(
+              conversationFor: (c) => ConversationTarget(
                 channel: c,
                 personalChat: c.isPersonalChat(viewer, legacy),
               ),
@@ -590,7 +640,12 @@ class _SoloFilterSection extends HookConsumerWidget {
         ),
       );
     }
+    final solo = group == 'solo';
     return MeSection(
+      expanded: solo ? ref.watch(soloSectionExpandedProvider) : null,
+      onToggle: solo
+          ? ref.read(soloSectionExpandedProvider.notifier).toggle
+          : null,
       compactHeaderGap: MessagesSectionOptions.active(context),
       label: label,
       sliver: true,

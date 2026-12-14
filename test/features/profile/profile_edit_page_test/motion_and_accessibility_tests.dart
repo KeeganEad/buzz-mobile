@@ -1,7 +1,7 @@
 part of '../profile_edit_page_test.dart';
 
 void runProfileEditMotionAndAccessibilityTests() {
-  testWidgets('photo modes remain usable on a compact large-type viewport', (
+  testWidgets('photo editor remains usable on a compact large-type viewport', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -29,116 +29,7 @@ void runProfileEditMotionAndAccessibilityTests() {
       const Offset(0, 1000),
     );
     await tester.pump();
-    final animatedMode = find.byKey(const ValueKey('avatar-mode-animated'));
-    await Scrollable.ensureVisible(
-      animatedMode.evaluate().single,
-      alignment: 0.2,
-    );
-    await tester.tap(animatedMode);
-    await tester.pump(const Duration(milliseconds: 250));
     expect(tester.takeException(), isNull);
-    expect(
-      find.byKey(const ValueKey('animated-avatar-capture-preview')),
-      findsOneWidget,
-    );
-  });
-
-  testWidgets('exposes the selected avatar mode on Android', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        overrides: [profileProvider.overrideWith(_FakeProfileNotifier.new)],
-        child: const ProfileEditPage(),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Edit Photo'));
-    await tester.pumpAndSettle();
-
-    Iterable<Semantics> modeSemantics(String label) =>
-        tester.widgetList<Semantics>(
-          find.byWidgetPredicate(
-            (widget) =>
-                widget is Semantics &&
-                widget.properties.label == label &&
-                widget.child is ExcludeSemantics,
-          ),
-        );
-
-    expect(modeSemantics('Image'), isNotEmpty);
-    expect(
-      modeSemantics('Image').every((node) => node.properties.selected == true),
-      isTrue,
-    );
-    expect(
-      modeSemantics(
-        'Animated',
-      ).every((node) => node.properties.selected == false),
-      isTrue,
-    );
-    await tester.tap(find.byKey(const ValueKey('avatar-mode-animated')));
-    await tester.pump();
-    expect(
-      modeSemantics('Image').every((node) => node.properties.selected == false),
-      isTrue,
-    );
-    expect(
-      modeSemantics(
-        'Animated',
-      ).every((node) => node.properties.selected == true),
-      isTrue,
-    );
-    debugDefaultTargetPlatformOverride = null;
-  });
-
-  testWidgets('image content returns from animated mode', (tester) async {
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        overrides: [profileProvider.overrideWith(_FakeProfileNotifier.new)],
-        child: const ProfileEditPage(startInPhotoEditor: true),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Animated'));
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(
-      find.byKey(const ValueKey('animated-avatar-capture-preview')),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Image'));
-    await tester.pump();
-    final transform = tester.widget<Transform>(
-      find.byKey(const ValueKey('avatar-mode-transition-transform')),
-    );
-    expect(transform.transform.getTranslation().x, lessThan(0));
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(
-      find.byKey(const ValueKey('avatar-editor-fixed-preview')),
-      findsOneWidget,
-    );
-  });
-
-  testWidgets('retains the preview while animated mode initializes', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        overrides: [profileProvider.overrideWith(_FakeProfileNotifier.new)],
-        child: const ProfileEditPage(startInPhotoEditor: true),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final imageCenter = tester
-        .getCenter(find.byKey(const ValueKey('avatar-editor-fixed-preview')))
-        .dy;
-    await tester.tap(find.text('Animated'));
-    await tester.pump();
-    final retained = find.byKey(const ValueKey('avatar-mode-retained-preview'));
-    expect(retained, findsOneWidget);
-    expect(tester.getCenter(retained).dy, closeTo(imageCenter, 0.01));
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(retained, findsNothing);
   });
 
   testWidgets('plays an animated avatar on the profile and image editor', (
@@ -322,98 +213,6 @@ void runProfileEditMotionAndAccessibilityTests() {
       tester.getRect(find.text('Background')).top -
           tester.getRect(surface).bottom,
       avatarEditorOptionLabelGap,
-    );
-  });
-
-  testWidgets('uses liquid glass for animated capture and review on iOS', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-    addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        child: SizedBox(
-          height: 500,
-          child: AnimatedAvatarCapture(
-            key: ValueKey('animated-capture-glass-test'),
-            height: 500,
-            onPrepareChanged: (_) {},
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-
-    var nativeControls = tester
-        .widgetList<UiKitView>(find.byType(UiKitView))
-        .map((view) => view.creationParams as Map<String, Object>)
-        .toList();
-    expect(
-      nativeControls.any(
-        (params) => params['icon'] == 'shutter' && params['label'] == 'Record',
-      ),
-      isTrue,
-    );
-
-    final frame = Uint8List.fromList(
-      image.encodePng(image.Image(width: 8, height: 8)),
-    );
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        child: SizedBox(
-          height: 500,
-          child: AnimatedAvatarCapture(
-            key: ValueKey('animated-review-glass-test'),
-            height: 500,
-            initialFrames: [frame, frame],
-            onPrepareChanged: (_) {},
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-
-    nativeControls = tester
-        .widgetList<UiKitView>(find.byType(UiKitView))
-        .map((view) => view.creationParams as Map<String, Object>)
-        .toList();
-    final reviewIcons = nativeControls
-        .map((params) => params['icon'])
-        .whereType<String>()
-        .toList();
-    expect(reviewIcons, containsAll(['person', 'palette', 'frame', 'camera']));
-    debugDefaultTargetPlatformOverride = null;
-  });
-
-  testWidgets('background colors remain reachable in compact layouts', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      WidgetHelpers.testable(
-        child: SizedBox(
-          height: 150,
-          child: AvatarBackgroundGrid(
-            selectedColor: emojiAvatarColors.first,
-            onColorSelected: (_) {},
-          ),
-        ),
-      ),
-    );
-
-    final scrollable = tester.state<ScrollableState>(
-      find.byType(Scrollable).first,
-    );
-    expect(scrollable.position.maxScrollExtent, greaterThan(0));
-
-    await tester.drag(find.byType(AvatarBackgroundGrid), const Offset(0, -400));
-    await tester.pumpAndSettle();
-
-    expect(scrollable.position.pixels, greaterThan(0));
-    expect(
-      find.byKey(
-        ValueKey('avatar-background-color-${emojiAvatarColors.length - 1}'),
-      ),
-      findsOneWidget,
     );
   });
 }

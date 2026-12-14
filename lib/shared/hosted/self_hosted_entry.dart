@@ -12,6 +12,7 @@ import 'account_identity_store.dart';
 import 'community_entry_requirements.dart';
 import 'device_identity_source.dart';
 import '../diagnostics/diagnostic_reporter.dart';
+import '../http/app_http_client.dart';
 
 /// A self-hosted attempt keeps its key before any network operation. Retrying
 /// after a refused connection or process death never rotates that identity.
@@ -169,12 +170,13 @@ class SelfHostedEntry {
     Map<String, String> headers = const {},
     DiagnosticReporter diagnostics = const NoopDiagnosticReporter(),
   ]) async {
+    Object? lost;
     final socket = RelaySocket(
       wsUrl: community.relayUrl,
       nsec: community.nsec,
       onMessage: (_) {},
       onConnected: () {},
-      onDisconnected: (_) {},
+      onDisconnected: (error) => lost = error ?? lost,
     );
     try {
       socket.headers = headers;
@@ -185,10 +187,29 @@ class SelfHostedEntry {
       );
       await socket.connect().timeout(const Duration(seconds: 20));
       if (socket.state != SocketState.connected) {
-        throw StateError('Community refused entry');
+        throw RelayEntryRefused(
+          failure: switch (lost) {
+            RelayAuthRejectedException() => NetworkFailure.authRefused,
+            RelayAuthErrorException() => NetworkFailure.relayError,
+            _ => classifyTransportError(lost),
+          },
+          closeCode: socket.closeCode,
+        );
       }
     } finally {
       socket.dispose();
     }
   }
+}
+
+/// The relay check ended without an authenticated connection. [failure] is
+/// how the socket failed, from the same classification as the app's network
+/// counts, or null when it closed without an error; [closeCode] is the close
+/// code the relay sent, if any.
+class RelayEntryRefused extends StateError {
+  RelayEntryRefused({this.failure, this.closeCode})
+    : super('Community refused entry');
+
+  final NetworkFailure? failure;
+  final int? closeCode;
 }

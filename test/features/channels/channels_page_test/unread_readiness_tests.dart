@@ -22,7 +22,8 @@ void _communityUnreadLandingTests(
     ];
     final communitiesNotifier = _FakeCommunityListNotifier(communities);
     final session = _UnreadDeadlineLandingSession(communitiesNotifier);
-    // The header avatar's own profile never arrives. It must not gate landing.
+    // The profile never arrives after the switch. It must not gate landing;
+    // the page takes the viewer's key from the signing key, not the profile.
     final profile = _StalledProfileNotifier();
     await tester.pumpWidget(
       buildTestable(
@@ -73,7 +74,6 @@ void _communityUnreadLandingTests(
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(session.destinationUnreadRequests, greaterThan(0));
-    expect(profile.stalled, isTrue);
     expect(find.byKey(const Key('community-switcher-page')), findsNothing);
     expect(find.byKey(const Key('community-switch-loading')), findsNothing);
     expect(find.text('bravo'), findsNothing);
@@ -169,16 +169,11 @@ class _LandingSort extends ChannelSortNotifier {
 }
 
 class _StalledProfileNotifier extends _FakeProfileNotifier {
-  bool stalled = false;
-  int _builds = 0;
-
   @override
   Future<UserProfile?> build() {
-    // Rebuild on the community switch, as the real profile does per relay.
-    ref.watch(activeCommunityProvider);
-    // Origin Home loads normally; every later rebuild hangs forever.
-    if (_builds++ == 0) return super.build();
-    stalled = true;
+    // Origin Home loads normally; the destination's profile never arrives.
+    final active = ref.watch(activeCommunityProvider).value;
+    if (active?.id != 'bravo') return super.build();
     return Completer<UserProfile?>().future;
   }
 }

@@ -1,9 +1,10 @@
+import '../../../helpers/widget_helpers.dart';
+
 import 'dart:async';
 
 import 'package:buzz/features/channels/channel_typing_provider.dart';
 import 'package:buzz/features/channels/me/solo_working_dots.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
-import 'package:buzz/features/channels/default_agent_launcher.dart';
 import 'package:buzz/features/agents/agents_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -95,6 +96,13 @@ class _Reads extends ReadStateNotifier {
     pubkey: 'owner',
     contexts: empty ? {} : {'solo': 10},
     version: 0,
+  );
+  void failLoading() => state = ReadStateState(
+    isReady: true,
+    loadPending: true,
+    pubkey: state.pubkey,
+    contexts: state.contexts,
+    version: state.version + 1,
   );
   void finishLoading() => state = ReadStateState(
     isReady: true,
@@ -233,6 +241,29 @@ void main() {
     );
   }
 
+  test('a saved mark still badges Solo after a failed load', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final reads = _Reads();
+    final container = ProviderContainer(
+      overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        channelsProvider.overrideWith(_Channels.new),
+        readStateProvider.overrideWith(() => reads),
+        meGroupsProvider.overrideWith((ref) => Stream.value(organization)),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.listen(channelsProvider, (_, _) {});
+    await container.read(channelsProvider.future);
+    container.read(readStateProvider);
+    reads.failLoading();
+    container.listen(meUnreadChannelIdsProvider, (_, _) {});
+    await container.pump();
+    expect(container.read(meUnreadChannelIdsProvider), {'solo'});
+    expect(container.read(readStateProvider).effectiveTimestamp('solo'), 10);
+  });
+
   for (final duringSeed in [false, true]) {
     test(
       'fresh Solo history is gated; new reply during seeding=$duringSeed badges',
@@ -329,9 +360,6 @@ void main() {
                   return HomePage(
                     onAgents: showAgents,
                     openBestieConversation: (_, _, _) async {},
-                    defaultAgentBuilder: (context) => DefaultAgentLauncher(
-                      onChooseAgent: () => showAgents(context),
-                    ),
                     settingsPageBuilder: (_) => const SizedBox(),
                     mePageBuilder: (_, action, workspace) => MePage(
                       sliver: true,
@@ -344,6 +372,7 @@ void main() {
             ),
           ),
         );
+        WidgetHelpers.selectMessagesTab(tester);
         await tester.pumpAndSettle();
         final container = ProviderScope.containerOf(
           tester.element(find.byType(HomePage)),
@@ -356,6 +385,13 @@ void main() {
             isNull,
           );
           channels.reply();
+          await tester.pumpAndSettle();
+          expect(container.read(meUnreadChannelIdsProvider), isEmpty);
+          expect(
+            container.read(readStateProvider).effectiveTimestamp('solo'),
+            isNull,
+          );
+          reads.failLoading();
           await tester.pumpAndSettle();
           expect(container.read(meUnreadChannelIdsProvider), isEmpty);
           expect(
@@ -376,15 +412,21 @@ void main() {
           FontWeight.w600,
         );
         expect(find.bySemanticsLabel('solo, unread'), findsOneWidget);
-        await tester.tap(find.text('Project'));
-        await tester.pumpAndSettle();
-        expect(find.text('solo').hitTestable(), findsNothing);
+        // The section heading, beside the Workspace filter chip.
+        expect(find.text('Project'), findsOneWidget);
+        expect(find.text('Workspace'), findsOneWidget);
+        // The unread chat stays in its own section; there is no Unread one.
+        expect(find.bySemanticsLabel('See all Project'), findsNothing);
+        expect(find.text('Unread'), findsNothing);
+        expect(find.text('solo').hitTestable(), findsOneWidget);
         expect(
           find.byKey(const ValueKey('solo-section-unread-Project')),
           findsNothing,
         );
         reads.read('msg:reply', channels.timestamp);
         await tester.pumpAndSettle();
+        expect(find.text('Project'), findsOneWidget);
+        expect(find.text('Unread'), findsNothing);
         expect(
           find.byKey(const ValueKey('solo-section-unread-Project')),
           findsNothing,

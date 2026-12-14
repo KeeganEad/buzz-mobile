@@ -1,4 +1,10 @@
+import '../../shared/outbox/text_outbox_store.dart';
+import 'text_outbox_provider.dart';
+import 'text_outbox_rows.dart';
+import 'solo_follow_ups.dart';
+import 'solo_queue_store.dart';
 import '../../shared/widgets/app_list.dart';
+
 import 'package:duo_kit/duo_kit.dart';
 
 import '../../shared/widgets/ios_navigation_bar.dart';
@@ -28,6 +34,7 @@ import 'dart:convert';
 import 'dart:math' show cos, max, min, pi;
 import 'dart:ui' show FontFeature, ImageFilter, lerpDouble;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent, ScrollDirection;
@@ -66,6 +73,7 @@ import '../../shared/widgets/bouncing_dots_indicator.dart';
 import '../../shared/widgets/covered_route_keyboard_insets.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
+import '../../shared/widgets/use_clock.dart';
 import '../../shared/widgets/flapping_bee.dart';
 import '../../shared/widgets/keyboard_dismiss_on_drag.dart';
 import '../../shared/widgets/load_error_view.dart';
@@ -74,8 +82,8 @@ import '../../shared/widgets/skeleton.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
 import '../forum/forum_posts_view.dart';
+import '../forum/forum_thread_page.dart';
 import '../forum/forum_provider.dart';
-import 'android_ime_lift.dart';
 import 'channel.dart';
 import 'channel_actions_sheet.dart';
 import 'channel_identity_names_provider.dart';
@@ -130,6 +138,7 @@ import 'thread_detail_page.dart';
 import 'thread_replies_provider.dart';
 import 'open_channel_routes.dart';
 import 'reading_marks.dart';
+import 'message_row_cache.dart';
 import 'timeline_message.dart';
 import 'edit_authority.dart';
 
@@ -141,8 +150,10 @@ part 'channel_detail_page/placement_route.dart';
 part 'channel_detail_page/empty_messages.dart';
 part 'channel_detail_page/hidden_history_paging.dart';
 part 'channel_detail_page/oldest_navigation.dart';
+part 'channel_detail_page/latest_navigation.dart';
 part 'channel_detail_page/system_rows.dart';
 part 'channel_detail_page/thread_working.dart';
+part 'channel_detail_page/typing_row.dart';
 part 'channel_detail_page/activity_members_sheet.dart';
 part 'channel_detail_page/huddle_sheet.dart';
 part 'channel_detail_page/huddle_card_summary.dart';
@@ -159,32 +170,14 @@ part 'channel_detail_page/huddle_reactions.dart';
 part 'channel_detail_page/message_bubble.dart';
 part 'channel_detail_page/banners.dart';
 part 'channel_detail_page/app_bar.dart';
+part 'channel_detail_page/composer_dock.dart';
 part 'channel_detail_page/dm_identity.dart';
-
-/// Fetch deep-link targets that may be outside the loaded channel window.
-Future<void> _loadDeepLinkEvents(
-  ChannelMessagesNotifier notifier,
-  Set<String> eventIds,
-) async {
-  try {
-    await notifier.loadEventsById(eventIds);
-  } catch (error) {
-    debugPrint('deep-link: failed to load target messages: $error');
-  }
-}
+part 'channel_detail_page/deep_link_targets.dart';
+part 'channel_detail_page/unread_coverage.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
 /// Returns whether identity resolution completed successfully.
-/// Controls how a hydrated initial thread is added to the navigation stack.
-enum InitialThreadRouteBehavior {
-  /// Keep the channel route beneath the thread.
-  push,
-
-  /// Replace the temporary channel route so Back returns to its origin.
-  replaceCurrentRoute,
-}
-
 double _conversationHeaderHeight(
   BuildContext context, {
   double titleContentHeight = 0,
@@ -205,6 +198,13 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final String? initialAssistant;
   final String? initialMessageId;
   final String? initialThreadRootId;
+  final ChannelMessageTarget? messageTarget;
+  final ChannelMessageTarget? pendingTarget;
+
+  /// Hands this page over to a thread that takes it over in place.
+  final ValueChanged<Widget> showThreadInPlace;
+  final bool focusComposer;
+  final bool targetsAwaitWindow;
 
   /// How the automatically opened initial thread affects the route stack.
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
@@ -217,12 +217,22 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     required this.placementKnown,
     this.initialAssistant,
     this.initialMessageId,
+    this.focusComposer = false,
     this.initialThreadRootId,
+    this.messageTarget,
+    this.pendingTarget,
+    required this.showThreadInPlace,
+    this.targetsAwaitWindow = false,
     this.initialThreadRouteBehavior = InitialThreadRouteBehavior.push,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final messageTarget = this.messageTarget;
+    final initialMessageId = messageTarget?.messageId ?? this.initialMessageId;
+    final initialThreadRootId = messageTarget == null
+        ? this.initialThreadRootId
+        : messageTarget.threadRootId;
     final messagesProvider = personalChat
         ? meMessagesProvider(channel.id)
         : channelMessagesProvider(channel.id);
@@ -231,7 +241,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       StickyDateHeaderState.hidden,
       [channel.id],
     );
-    final composerDockHeight = useState(0.0);
+    final composerDockHeight = useValueNotifier(0.0);
     final composerFocusNode = useFocusNode();
     final restoreComposerFocus = useRef<VoidCallback?>(null);
     // Stable, so the message list can keep reusing its rows.
@@ -239,9 +249,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       () => restoreComposerFocus.value?.call(),
       const [],
     );
-    final sendMessage = ref.read(
-      personalChat ? meSendMessageProvider : sendMessageProvider,
-    );
+    final outboxSupported = ref.watch(textOutboxSupportedProvider);
+    final outboxScope = outboxSupported
+        ? ref.watch(textOutboxScopeProvider)
+        : null;
     final relayMessagesState = ref.watch(messagesProvider);
     final workspace = useMeWorkspace(
       context,
@@ -257,26 +268,28 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       initial: initialAssistant,
       messages: relayMessagesState.value ?? const [],
     );
-    final mePlacement = personalChat ? ref.watch(meGroupsProvider) : null;
     final detailsAsync = ref.watch(channelDetailsProvider(channel.id));
-    // Only this channel's entry: the list republishes on every live event.
-    final listedChannel = ref.watch(
-      channelsProvider.select(
-        (channels) => channels.value
-            ?.where((candidate) => candidate.id == channel.id)
-            .firstOrNull,
-      ),
+    final isOrdinaryStream = channel.isStream && !personalChat;
+    final listedChannel = _watchListedChannel(
+      ref,
+      channel.id,
+      ignoreStreamActivity: isOrdinaryStream,
     );
     final huddleLifecycle =
         ref.watch(huddleLifecycleProvider(channel.id)).value ?? const [];
     final sessionStatus = ref.watch(relaySessionProvider).status;
-    final readState = ref.watch(readStateProvider);
+    final (readStateReady, channelForcedUnread) = ref.watch(
+      readStateProvider.select(
+        (state) => (state.isReady, state.isForcedUnread(channel.id)),
+      ),
+    );
     final channelsNotifier = ref.read(channelsProvider.notifier);
     final initialOrdinaryUnreadMessageIdsRef = useRef<Set<String>>(const {});
     final initialOldestOrdinaryUnreadMessageIdRef = useRef<String?>(null);
     final initialForcedUnreadMessageIdsRef = useRef<Set<String>>(const {});
     final didCaptureInitialReadAt = useRef(false);
-    if (readState.isReady && !didCaptureInitialReadAt.value) {
+    if (readStateReady && !didCaptureInitialReadAt.value) {
+      final readState = ref.read(readStateProvider);
       final ordinaryUnreadEvents = [
         for (final event
             in channelsNotifier
@@ -316,6 +329,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final baseChannel = listedChannel ?? channel;
     final resolvedChannel =
         detailsAsync.whenData(baseChannel.mergeDetails).value ?? baseChannel;
+    final stableStreamChrome = isOrdinaryStream && resolvedChannel.isStream;
     final participantCount = resolvedChannel.participantPubkeys
         .map((pubkey) => pubkey.trim().toLowerCase())
         .where((pubkey) => pubkey.isNotEmpty)
@@ -423,11 +437,12 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
           ),
         )
         .entries;
+    // A DM hidden behind another tab drops its live identity subscription.
+    final identityLive =
+        sessionStatus == SessionStatus.connected &&
+        ConversationPaneScope.isShownOf(context);
     useEffect(() {
-      if (sessionStatus != SessionStatus.connected ||
-          identitySubscriptionPubkeys.isEmpty) {
-        return null;
-      }
+      if (!identityLive || identitySubscriptionPubkeys.isEmpty) return null;
       var disposed = false;
       var subscriptionFailed = false;
       void markFailed() {
@@ -467,7 +482,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         disposed = true;
         unsubscribe?.call();
       };
-    }, [sessionStatus, resolvedChannel.id, identitySubscriptionKey]);
+    }, [identityLive, resolvedChannel.id, identitySubscriptionKey]);
     final isAgentIdentityUnresolved =
         isOneToOneDm &&
         (sessionStatus != SessionStatus.connected ||
@@ -506,6 +521,11 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       )),
     );
     final messagesState = timeline.messages;
+    _useHuddleExpiry(
+      resolvedChannel.isDm
+          ? [...messagesState.value ?? const [], ...huddleLifecycle]
+          : const [],
+    );
     final refreshNotice = timeline.isShowingPreview
         ? _PreviewRefreshNotice(
             onRetry:
@@ -559,11 +579,13 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       messagesState: relayMessagesState,
     );
 
+    // A page covered by another route is paused, so it isn't shown.
+    final shown = TickerMode.valuesOf(context).enabled;
     useEffect(() {
+      if (!shown) return null;
       final session = ref.read(relaySessionProvider.notifier);
       return session.registerVisibleChannel(channel.id);
-    }, [channel.id]);
-    useOpenChannelRoute(ref, channel.id);
+    }, [channel.id, shown]);
     useEffect(() {
       if (!resolvedChannel.isForum && messagesNotifier.hasLoadedMessages) {
         final scope = ref.read(savedMessageScopeProvider);
@@ -579,27 +601,16 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return null;
     }, [channel.id]);
 
-    useEffect(
-      () {
-        if (channel.isForum) return null;
-        final eventIds = {
-          ?initialMessageId,
-          ?initialThreadRootId,
-          ?initialOldestOrdinaryUnreadMessageId,
-          ...initialForcedUnreadMessageIds,
-        };
-        if (eventIds.isEmpty) return null;
-        final notifier = ref.read(messagesProvider.notifier);
-        unawaited(_loadDeepLinkEvents(notifier, eventIds));
-        return () => notifier.releaseDeepLinkEvents(eventIds);
-      },
-      [
-        channel.id,
-        initialMessageId,
-        initialThreadRootId,
-        initialOldestOrdinaryUnreadMessageId,
-        initialForcedUnreadMessageIds,
-      ],
+    _useDeepLinkTargets(
+      channel: channel,
+      notifier: ref.read(messagesProvider.notifier),
+      targetsAwaitWindow: targetsAwaitWindow,
+      messageTarget: messageTarget,
+      initialMessageId: initialMessageId,
+      initialThreadRootId: initialThreadRootId,
+      initialOldestOrdinaryUnreadMessageId:
+          initialOldestOrdinaryUnreadMessageId,
+      initialForcedUnreadMessageIds: initialForcedUnreadMessageIds,
     );
 
     // Opening reads only while this page is in front and the app is in use.
@@ -610,7 +621,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         (ModalRoute.of(context)?.isCurrent ?? true) &&
         ConversationPaneScope.isActiveOf(context);
     useEffect(() {
-      if (!readState.isReady || !openReadActive || openReadTimestamp == null) {
+      if (!readStateReady || !openReadActive || openReadTimestamp == null) {
         return null;
       }
       return deferReadStateUpdate(context, () {
@@ -621,7 +632,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
             .read(channelsProvider.notifier)
             .clearObservedUnreadCoveredByRead(channel.id, openReadTimestamp);
       });
-    }, [channel.id, readState.isReady, openReadActive, openReadTimestamp]);
+    }, [channel.id, readStateReady, openReadActive, openReadTimestamp]);
 
     final headerMembers = ref.watch(
       latestChannelMembersProvider(resolvedChannel.id),
@@ -701,23 +712,31 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       }
     }
 
-    final retention = ephemeralChannelDisplay(resolvedChannel);
-
     // The page also rebuilds for read state, presence, roster and layout
     // changes. Reformat only when events, reaction identity, or trusted edit
     // authorship changes; the notifier publishes a new list for event changes.
     final events = messagesState.value ?? const <NostrEvent>[];
+    final outboxRows = outboxScope == null || resolvedChannel.isForum
+        ? null
+        : TextOutboxRows(
+            scope: outboxScope,
+            channelId: channel.id,
+            visibleEventIds: events.map((event) => event.id),
+            atBottom: !showsComposer && resolvedChannel.isDm,
+          );
     final editAuthority = useEditAuthority(ref, events);
+    final timelineFormatter = useMemoized(TimelineFormatter.new, [channel.id]);
     final timelineMessages = useMemoized(
       () => resolvedChannel.isForum
           ? <TimelineMessage>[]
-          : formatTimeline(
+          : timelineFormatter.format(
               events,
               currentPubkey: currentPubkey,
               agentOwners: editAuthority.owners,
               relayPubkey: editAuthority.relayKey,
             ),
       [
+        timelineFormatter,
         events,
         currentPubkey,
         resolvedChannel.isForum,
@@ -725,111 +744,76 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         editAuthority.relayKey,
       ],
     );
-    final timelineEntries = buildMainTimelineEntries(
-      // End events still update the original card through allMessages.
-      timelineMessages
-          .where(
-            (message) =>
-                !isHiddenMembershipNotice(message) &&
-                !isCollapsedHuddleEnding(message, timelineMessages),
-          )
-          .toList(),
-      flat: personalChat,
-      relaySummaries: timeline.summaries,
+    final timelineEntries = useMemoized(
+      () => buildVisibleMainTimelineEntries(
+        timelineMessages,
+        flat: personalChat,
+        relaySummaries: timeline.summaries,
+      ),
+      [timelineMessages, personalChat, timeline.summaries],
+    );
+
+    final appBar = _useChannelAppBar(
+      context,
+      ref,
+      resolvedChannel: resolvedChannel,
+      stableStreamChrome: stableStreamChrome,
+      messageActionBackdropActive: messageActionBackdropActive,
+      dmHeader: dmHeader,
+      appBarTitleContentHeight: appBarTitleContentHeight,
+      refreshing: resolvedChannel.isForum
+          ? isConnectionInProgress &&
+                ref.watch(forumPostsProvider(channel.id)).value != null
+          : (isConnectionInProgress &&
+                    (messagesNotifier.hasLoadedMessages ||
+                        timeline.isShowingPreview)) ||
+                messagesNotifier.isCatchingUp,
+      huddleEvents: !personalChat && resolvedChannel.isDm && showsHuddleAction
+          ? [...messagesState.value ?? const [], ...huddleLifecycle]
+          : null,
+      voiceAgent: voiceAgent,
+      openChannelDetails: openChannelDetails,
+    );
+    final composerDock = _useComposerDock(
+      ref,
+      resolvedChannel: resolvedChannel,
+      currentPubkey: currentPubkey,
+      stableStreamChrome: stableStreamChrome,
+      showsComposer: showsComposer,
+      outboxSupported: outboxSupported,
+      outboxScope: outboxScope,
+      timelineEntries: timelineEntries,
+      composerFocusNode: composerFocusNode,
+      restoreComposerFocus: restoreComposerFocus,
+      composerDockHeight: composerDockHeight,
+      refreshNotice: refreshNotice,
+      outboxRows: outboxRows,
+      selectedAssistant: assistant.selected,
+      openAssistantPicker: assistant.openPicker,
+      assistantNotice: assistant.pendingNotice,
+      assistantBusy:
+          personalChat &&
+          typingEntries.any((entry) => entry.pubkey == assistant.selected),
+      connected: sessionStatus == SessionStatus.connected,
+    );
+    final stickyDateOverlay = _useStickyDateOverlay(
+      context,
+      visible:
+          !resolvedChannel.isForum &&
+          timelineEntries.isNotEmpty &&
+          !showInitialConnectionSkeleton &&
+          !messagesState.isLoading,
+      stableStreamChrome: stableStreamChrome,
+      appBarTitleContentHeight: appBarTitleContentHeight,
+      stickyDateHeaderState: stickyDateHeaderState,
+      dateScrollActivity: dateScrollActivity,
     );
 
     return FrostedScaffold(
+      yieldHeaderToLandscapeKeyboard: showsComposer || resolvedChannel.isForum,
       extendHeaderUnderRail: true,
-      foreground:
-          !resolvedChannel.isForum &&
-              timelineEntries.isNotEmpty &&
-              !showInitialConnectionSkeleton &&
-              !messagesState.isLoading
-          ? Stack(
-              children: [
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  top:
-                      _conversationHeaderHeight(
-                        context,
-                        titleContentHeight: appBarTitleContentHeight,
-                      ) +
-                      Grid.twelve,
-                  child: StickyDateHeader(
-                    key: const ValueKey('channel-sticky-date-header'),
-                    state: stickyDateHeaderState,
-                    scrollVisible: dateScrollActivity,
-                  ),
-                ),
-              ],
-            )
-          : null,
-      resizeToAvoidBottomInset:
-          !usesFixedAndroidImeViewport || resolvedChannel.isForum,
-      appBar: FrostedAppBar(
-        horizontalInset: Theme.of(context).platform == TargetPlatform.android
-            ? Grid.gutter
-            : Grid.xxs,
-        bottomHeight: conversationNavigationBottomPadding(context),
-        nativePaneSoftEdge: true,
-        nativeTitleInsets: duoContentInsetsOf(context),
-        alignWithStatusRegion: true,
-        automaticallyImplyLeading:
-            !ConversationPaneScope.isBaseRouteOf(context) ||
-            !usesConversationPanes(
-              context,
-              windowSize:
-                  View.of(context).physicalSize /
-                  View.of(context).devicePixelRatio,
-            ),
-        alwaysFrosted: true,
-        nativeViewSuppressed: messageActionBackdropActive,
-        nativeTitle: dmHeader.label,
-        nativeSubtitle: '',
-        nativeEphemeralLabel: retention?.tooltipLabel,
-        nativeTitleAvatars: dmHeader.avatars,
-        nativeTitleMaxWidth: conversationTitleMaxWidth(
-          MediaQuery.sizeOf(context).width,
-        ),
-        // Loaded content stays readable while it reconnects and catches up;
-        // the title capsule shows that it is not current yet.
-        nativeTitleRefreshing: resolvedChannel.isForum
-            ? isConnectionInProgress &&
-                  ref.watch(forumPostsProvider(channel.id)).value != null
-            : (isConnectionInProgress &&
-                      (messagesNotifier.hasLoadedMessages ||
-                          timeline.isShowingPreview)) ||
-                  messagesNotifier.isCatchingUp,
-        onNativeTitlePressed: openChannelDetails,
-        nativeActions: [
-          if (!personalChat && resolvedChannel.isDm && showsHuddleAction)
-            _huddleNavigationAction(context, ref, resolvedChannel, [
-              ...messagesState.value ?? const [],
-              ...huddleLifecycle,
-            ], voiceAgent: voiceAgent),
-        ],
-        iconColor: context.colors.primary,
-        titleContentHeight: appBarTitleContentHeight,
-        titleStyle: channelTitleTextStyle,
-        centerTitle: defaultTargetPlatform != TargetPlatform.android,
-        title: _ConversationAppBarTitle(
-          channel: resolvedChannel,
-          avatars: dmHeader.avatars,
-          label: dmHeader.label,
-          subtitle: '',
-          presence: null,
-          onTap: openChannelDetails,
-        ),
-        actions: [
-          if (!personalChat && resolvedChannel.isDm && showsHuddleAction)
-            _HuddleButton(
-              voiceAgent: voiceAgent,
-              channel: resolvedChannel,
-              events: [...messagesState.value ?? const [], ...huddleLifecycle],
-            ),
-        ],
-      ),
+      foreground: stickyDateOverlay,
+      appBar: appBar,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -880,6 +864,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               .map((entry) => entry.message)
                               .toList(),
                           appBarTitleContentHeight: appBarTitleContentHeight,
+                          clearsBottomSafeArea:
+                              showsComposer &&
+                              ComposerDockSizeReporter.timelineAddsSafeArea,
                         ),
                         loadingSemanticsKey: const Key(
                           'channel-detail-connection-skeleton',
@@ -889,9 +876,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                           SessionStatus.reconnecting => 'Reconnecting',
                           _ => 'Loading',
                         },
-                        skeletonPadding: EdgeInsets.only(
-                          bottom: showsComposer ? composerDockHeight.value : 0,
-                        ),
+                        skeletonBottomInset: showsComposer
+                            ? composerDockHeight
+                            : null,
                         content: messagesState.when(
                           skipLoadingOnReload:
                               messagesState.hasValue && !messagesState.hasError,
@@ -912,8 +899,13 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                           data: (events) {
                             return _MessageList(
                               welcomeAgent: welcomeAgent,
+                              focusComposer:
+                                  focusComposer && messageTarget == null,
+                              messageTarget: messageTarget,
+                              pendingTarget: pendingTarget,
                               notifier: ref.watch(messagesProvider.notifier),
                               relayHistoryReady: timeline.relayHistoryReady,
+                              savedPage: timeline.savedPage,
                               inlineTyping:
                                   resolvedChannel.isMember &&
                                       !resolvedChannel.isArchived
@@ -931,8 +923,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                                   personalChat || !placementKnown
                                   ? null
                                   : initialThreadRootId,
-                              initialThreadRouteBehavior:
-                                  initialThreadRouteBehavior,
+                              initialThreadRouteBehavior: messageTarget == null
+                                  ? initialThreadRouteBehavior
+                                  : InitialThreadRouteBehavior.push,
+                              showThreadInPlace: showThreadInPlace,
                               initialOrdinaryUnreadMessageIds:
                                   initialOrdinaryUnreadMessageIds,
                               initialOldestOrdinaryUnreadMessageId:
@@ -940,8 +934,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               initialForcedUnreadMessageIds:
                                   initialForcedUnreadMessageIds,
                               hasInitialUnread:
-                                  readState.isReady &&
-                                  (readState.isForcedUnread(channel.id) ||
+                                  readStateReady &&
+                                  (channelForcedUnread ||
                                       initialForcedUnreadMessageIds
                                           .isNotEmpty ||
                                       initialOldestOrdinaryUnreadMessageId !=
@@ -954,9 +948,15 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               isArchived: resolvedChannel.isArchived,
                               appBarTitleContentHeight:
                                   appBarTitleContentHeight,
-                              composerBottomInset: showsComposer
-                                  ? composerDockHeight.value
-                                  : 0,
+                              composerDockHeight: showsComposer
+                                  ? composerDockHeight
+                                  : null,
+                              // A read-only DM has no notice below to clear
+                              // the bottom safe area, so its timeline does.
+                              clearsBottomSafeArea: showsComposer
+                                  ? ComposerDockSizeReporter
+                                        .timelineAddsSafeArea
+                                  : resolvedChannel.isDm,
                               composerFocusNode: showsComposer
                                   ? composerFocusNode
                                   : null,
@@ -968,7 +968,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                         ),
                       ),
               ),
-              if (!showsComposer) ?refreshNotice,
+              if (!showsComposer) ...[?refreshNotice, ?outboxRows],
               if (!resolvedChannel.isForum &&
                   (!resolvedChannel.isMember ||
                       resolvedChannel.isArchived)) ...[
@@ -977,90 +977,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
               ],
             ],
           ),
-          if (showsComposer)
-            AndroidImeLift(
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: ComposerDockSizeReporter(
-                  key: const ValueKey('channel-composer-dock'),
-                  onHeightChanged: (height) {
-                    if ((composerDockHeight.value - height).abs() < 0.5) return;
-                    composerDockHeight.value = height;
-                  },
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ?refreshNotice,
-                      BestieTranscriptionStatus(channelId: channel.id),
-                      ?assistant.pendingNotice,
-                      ComposeBar(
-                        channelId: channel.id,
-                        focusNode: composerFocusNode,
-                        prefillScopeMessages:
-                            personalChat || resolvedChannel.isDm
-                            ? null
-                            : [
-                                for (final entry in timelineEntries)
-                                  entry.message,
-                              ],
-                        onFocusRestorerChanged: (restoreFocus) =>
-                            restoreComposerFocus.value = restoreFocus,
-                        channelName: resolvedChannel.isDm
-                            ? ''
-                            : resolvedChannel.name,
-                        onSend:
-                            (
-                              content,
-                              mentionPubkeys, {
-                              mediaTags = const <List<String>>[],
-                            }) async {
-                              if (!placementKnown) {
-                                ref.invalidate(meGroupsProvider);
-                                throw StateError(
-                                  'Reconnect to verify this chat before sending.',
-                                );
-                              }
-                              var recipients = mentionPubkeys;
-                              if (personalChat) {
-                                if (!resolvedChannel.isPersonalChat(
-                                  ref.read(myPubkeyProvider),
-                                  mePlacement?.asData?.value.channels ??
-                                      const [],
-                                )) {
-                                  throw StateError(
-                                    'Refresh Solo before sending to this chat.',
-                                  );
-                                }
-                                recipients = await meRecipients(
-                                  ref,
-                                  channel.id,
-                                  assistant.selected,
-                                  mentionPubkeys,
-                                );
-                              }
-                              final donate = activeShareSuggestionDonor(ref);
-                              final displayName = resolvedChannel.displayLabel(
-                                currentPubkey: ref.read(myPubkeyProvider),
-                              );
-                              await sendMessage.call(
-                                channelId: channel.id,
-                                content: content,
-                                mentionPubkeys: recipients,
-                                channel: resolvedChannel,
-                                mediaTags: mediaTags,
-                              );
-                              donate(
-                                channelId: channel.id,
-                                displayName: displayName,
-                                recipientCount: resolvedChannel.memberCount - 1,
-                              );
-                            },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+          ?composerDock,
         ],
       ),
     );

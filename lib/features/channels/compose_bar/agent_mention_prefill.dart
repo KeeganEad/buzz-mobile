@@ -13,14 +13,9 @@ part of '../compose_bar.dart';
   List<TimelineMessage> messages, {
   required String? viewer,
 }) {
-  final me = viewer?.toLowerCase();
-  if (me == null || me.isEmpty) return null;
-  final latest = messages.reversed
-      .where(
-        (message) => !message.isSystem && message.pubkey.toLowerCase() == me,
-      )
-      .firstOrNull;
+  final latest = latestOwnTimelineMessage(messages.reversed, viewer: viewer);
   if (latest == null) return null;
+  final me = latest.pubkey.toLowerCase();
   final pubkeys = <String>[];
   for (final tag in latest.tags) {
     if (tag.length < 2 || tag[0] != 'p') continue;
@@ -28,6 +23,26 @@ part of '../compose_bar.dart';
     if (pubkey != me && !pubkeys.contains(pubkey)) pubkeys.add(pubkey);
   }
   return (messageId: latest.id, pubkeys: pubkeys);
+}
+
+/// Messages [latestOwnTimelineMessage] has checked, counted in debug builds
+/// only, so tests can confirm when the scan runs.
+@visibleForTesting
+int debugLatestOwnMessageChecks = 0;
+
+TimelineMessage? latestOwnTimelineMessage(
+  Iterable<TimelineMessage> newestFirst, {
+  required String? viewer,
+}) {
+  final me = viewer?.toLowerCase();
+  if (me == null || me.isEmpty) return null;
+  return newestFirst.where((message) {
+    assert(() {
+      debugLatestOwnMessageChecks++;
+      return true;
+    }());
+    return !message.isSystem && message.pubkey.toLowerCase() == me;
+  }).firstOrNull;
 }
 
 /// Prefills an empty composer with the agents the viewer's latest message in

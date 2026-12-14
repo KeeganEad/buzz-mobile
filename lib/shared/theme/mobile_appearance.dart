@@ -8,13 +8,20 @@ import 'app_theme.dart';
 @immutable
 class ChatColors extends ThemeExtension<ChatColors> {
   /// Creates the outgoing message palette.
-  const ChatColors({required this.outgoing, required this.foreground});
+  const ChatColors({
+    required this.outgoing,
+    required this.foreground,
+    this.subtle,
+  });
 
   /// Fill for messages authored by the active signing identity.
   final Color outgoing;
 
   /// Desktop text color paired with the outgoing fill.
   final Color foreground;
+
+  /// Low-emphasis fill for a thread opener.
+  final Color? subtle;
 
   /// Reads chat colors while supporting isolated widget previews.
   static ChatColors of(BuildContext context) =>
@@ -25,15 +32,18 @@ class ChatColors extends ThemeExtension<ChatColors> {
       );
 
   @override
-  ChatColors copyWith({Color? outgoing, Color? foreground}) => ChatColors(
-    outgoing: outgoing ?? this.outgoing,
-    foreground: foreground ?? this.foreground,
-  );
+  ChatColors copyWith({Color? outgoing, Color? foreground, Color? subtle}) =>
+      ChatColors(
+        subtle: subtle ?? this.subtle,
+        outgoing: outgoing ?? this.outgoing,
+        foreground: foreground ?? this.foreground,
+      );
 
   @override
   ChatColors lerp(covariant ChatColors? other, double t) => other == null
       ? this
       : ChatColors(
+          subtle: Color.lerp(subtle, other.subtle, t),
           outgoing: Color.lerp(outgoing, other.outgoing, t)!,
           foreground: Color.lerp(foreground, other.foreground, t)!,
         );
@@ -50,6 +60,7 @@ ThemeData mobileAppearanceTheme(Brightness brightness, String chatColor) {
     extensions: [
       ...theme.extensions.values,
       ChatColors(
+        subtle: chatSubtleFill(theme.colorScheme, index),
         outgoing: chatColorForScheme(theme.colorScheme, index),
         foreground: chatForegroundForScheme(theme.colorScheme, index),
       ),

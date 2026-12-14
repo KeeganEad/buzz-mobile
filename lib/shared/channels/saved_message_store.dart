@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -11,11 +12,14 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../community/community_provider.dart';
 import '../diagnostics/diagnostic_reporter.dart';
+import '../relay/channel_event_order.dart';
 import '../relay/nostr_models.dart';
 import '../relay/relay_provider.dart' show pubkeyFromNsec;
+import '../relay/thread_reference.dart' show isBroadcastReply;
 import 'saved_message_verification.dart';
 
 part 'saved_message_store_disk.dart';
+part 'saved_message_store_merge.dart';
 
 /// The local community and signing identity that own a saved page.
 typedef SavedMessageScope = ({String communityId, String pubkey});
@@ -91,6 +95,9 @@ final savedMessageStoreProvider = Provider<SavedMessageStore>((ref) {
 final class SavedMessageStore {
   static const maxPageEvents = 2101; // 50 rows, summaries and two aux hops.
 
+  /// The rows a merged page keeps at least: the channel window's page size.
+  static const mergedPageRows = 50;
+
   SavedMessageStore({
     required Future<Directory?> Function() root,
     required DiagnosticReporter diagnostics,
@@ -148,9 +155,23 @@ final class SavedMessageStore {
   }
 
   /// Reads a verified page and records that the conversation was opened.
-  Future<List<NostrEvent>?> read(SavedMessageTicket ticket) async {
+  Future<List<NostrEvent>?> read(SavedMessageTicket ticket) async =>
+      (await readPage(ticket))?.events;
+
+  /// Reads like [read], with whether a catch-up extended a channel page since
+  /// history saved it and whether the page is gapless: not extended, or
+  /// tracked with no row removed from it since.
+  Future<({List<NostrEvent> events, bool gapless, bool extended})?> readPage(
+    SavedMessageTicket ticket,
+  ) async {
     final result = await _forPage(ticket, _DiskAction.read);
-    return isCurrent(ticket) ? result?.events : null;
+    final events = result?.events;
+    if (events == null || !isCurrent(ticket)) return null;
+    return (
+      events: events,
+      gapless: result!.gapless,
+      extended: result.extended,
+    );
   }
 
   /// Reads trusted events and the targets removed from this thread page.

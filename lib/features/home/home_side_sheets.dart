@@ -21,7 +21,7 @@ class HomeSideSheets extends HookWidget {
 
   final HomeSide? side;
   final bool voiceRaised;
-  final ValueChanged<HomeSide?> onChange;
+  final bool Function(HomeSide?) onChange;
   final Widget home;
   final Widget messages;
   final Widget activity;
@@ -108,7 +108,7 @@ class HomeSideSheets extends HookWidget {
                     if (distance >= 40 ||
                         (distance >= 22 &&
                             (details.primaryVelocity ?? 0) * sign >= 450)) {
-                      onChange(target);
+                      if (!onChange(target)) settle(side);
                     } else {
                       settle(side);
                     }

@@ -1,6 +1,6 @@
 # Mobile performance diagnostics
 
-With the repository's Hermit environment active, run from `mobile/`:
+With the repository's Hermit environment active, run from the repository root:
 
 ```sh
 flutter test --dart-define=BUZZ_RUN_BENCHMARKS=true test/benchmark/channel_live_burst_test.dart

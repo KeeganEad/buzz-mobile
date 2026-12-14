@@ -68,7 +68,10 @@ class HostedJourneyFixture {
   /// Binding these pubkeys answers [bindStatus]; [challengeStatus] fails the
   /// challenge first.
   final rejectedBindings = <String>{};
-  int bindStatus = 409;
+  int bindStatus = 422;
+
+  /// The error code a rejected binding's body carries.
+  String bindReason = 'pubkey_retired';
   int? challengeStatus;
   int starterFailures = 0;
   final policyResponses = <http.Response>[];
@@ -123,6 +126,9 @@ class HostedJourneyFixture {
   final knownSaved = <String>{};
   bool missingList = false;
   bool loseCreateResponse = false;
+
+  /// Creating one of these answers the service's 409 `taken` rejection.
+  final takenNames = <String>{};
   bool loseClaimResponse = false;
   bool inviteExpired = false;
   String? claimError;
@@ -275,7 +281,13 @@ class HostedJourneyFixture {
           jsonDecode(jsonDecode(request.body)['signed_payload'] as String)
               as Map;
       if (rejectedBindings.contains(event['pubkey'])) {
-        return http.Response('{}', bindStatus);
+        return http.Response(
+          jsonEncode({
+            'error': {'code': bindReason, 'message': 'Rejected.'},
+            'correlation_id': 'journey',
+          }),
+          bindStatus,
+        );
       }
       bound = event['pubkey'] as String;
       result = {
@@ -303,6 +315,17 @@ class HostedJourneyFixture {
       };
     } else if (path.endsWith('/v1/buzz/communities')) {
       final name = jsonDecode(request.body)['name'] as String;
+      if (takenNames.contains(name)) {
+        return http.Response(
+          jsonEncode({
+            'error': {
+              'code': 'taken',
+              'message': 'Community name is unavailable.',
+            },
+          }),
+          409,
+        );
+      }
       final created =
           owned
               .where(
@@ -486,12 +509,10 @@ class HostedJourneyFixture {
     );
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('buzz/hosted_hpke'),
-      (call) async => call.method == 'isSupported'
-          ? true
-          : {
-              'enc': Uint8List.fromList([4, ...List.filled(64, 2)]),
-              'ciphertext': Uint8List(48),
-            },
+      (call) async => {
+        'enc': Uint8List.fromList([4, ...List.filled(64, 2)]),
+        'ciphertext': Uint8List(48),
+      },
     );
     await tester.pumpWidget(
       WidgetHelpers.testable(

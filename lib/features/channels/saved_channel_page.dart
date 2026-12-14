@@ -7,37 +7,48 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/relay_author_provider.dart';
-import 'channel_event_order.dart';
-import 'channel_window.dart';
+import '../../shared/relay/channel_event_order.dart';
+import '../../shared/relay/channel_window.dart';
 
 typedef SavedChannelPreview = ({
   List<NostrEvent> events,
   Map<String, ChannelWindowThreadSummary> summaries,
+
+  /// No edit or deletion has removed a row from the page since history
+  /// saved it, so it has no hole between its rows.
+  bool gapless,
+
+  /// For a page a catch-up extended, the [savedMessagePreviewRevisionProvider]
+  /// value it was read at. A later prune changes it, so a mounted preview
+  /// stops being gapless. A prune leaves any other page gapless.
+  Object? revision,
 });
 
 /// A disk page goes straight to the view. The live notifier can replace the
 /// preview without ever folding its old rows into current relay history.
 final savedChannelPreviewProvider = FutureProvider.autoDispose
-    .family<SavedChannelPreview?, String>(
-      (ref, channelId) => _readSavedPage(ref, (
+    .family<SavedChannelPreview?, String>((ref, channelId) {
+      // Read, not watched: a prune must not reload the rows on screen.
+      final revision = ref.read(savedMessagePreviewRevisionProvider(channelId));
+      return _readSavedPage(ref, (
         channelId: channelId,
         rootId: '',
-      ), _preparePreview),
-    );
+      ), (saved) => _preparePreview(saved, revision));
+    });
 
-final _threadPreviewRevision = Provider.autoDispose.family<Object, String>(
-  (ref, channelId) => Object(),
-);
+/// Replaced by every prune and invalidation of a channel's saved pages.
+final savedMessagePreviewRevisionProvider = Provider.autoDispose
+    .family<Object, String>((ref, channelId) => Object());
 
 final savedThreadPreviewProvider = FutureProvider.autoDispose
     .family<List<NostrEvent>?, SavedMessagePage>((ref, page) {
-      ref.watch(_threadPreviewRevision(page.channelId));
-      return _readSavedPage(ref, page, (events) => events);
+      ref.watch(savedMessagePreviewRevisionProvider(page.channelId));
+      return _readSavedPage(ref, page, (saved) => saved.events);
     });
 
 void invalidateSavedMessagePreviews(Ref ref, String channelId) {
   ref.invalidate(savedChannelPreviewProvider(channelId));
-  ref.invalidate(_threadPreviewRevision(channelId));
+  ref.invalidate(savedMessagePreviewRevisionProvider(channelId));
 }
 
 /// Retires the displayed thread pages as well as their old disk rows.
@@ -52,13 +63,16 @@ void pruneSavedMessageTargets(
   ref
       .read(savedMessageStoreProvider)
       .removeChannelEvents(scope, channelId, targets, edited: edited);
-  ref.invalidate(_threadPreviewRevision(channelId));
+  ref.invalidate(savedMessagePreviewRevisionProvider(channelId));
 }
 
 Future<T?> _readSavedPage<T>(
   Ref ref,
   SavedMessagePage page,
-  FutureOr<T> Function(List<NostrEvent>) prepare,
+  FutureOr<T> Function(
+    ({List<NostrEvent> events, bool gapless, bool extended}) saved,
+  )
+  prepare,
 ) async {
   final scope = ref.watch(savedMessageScopeProvider);
   if (scope == null) return null;
@@ -72,39 +86,49 @@ Future<T?> _readSavedPage<T>(
   // Retry retired tickets until this provider is disposed.
   while (!disposed) {
     final ticket = cache.capture(scope, page);
-    final events = await cache.read(ticket);
+    final saved = await cache.readPage(ticket);
     if (disposed) return null;
     if (!cache.isCurrent(ticket)) continue;
-    if (events == null) return null;
-    final preview = await prepare(events);
+    if (saved == null) return null;
+    final preview = await prepare(saved);
     if (disposed) return null;
     if (cache.isCurrent(ticket)) return preview;
   }
   return null;
 }
 
-Future<SavedChannelPreview> _preparePreview(List<NostrEvent> events) =>
-    Isolate.run(() {
-      final rows = <NostrEvent>[];
-      final summaries = <String, ChannelWindowThreadSummary>{};
-      for (final event in events) {
-        if (event.kind == EventKind.channelThreadSummary) {
-          // A malformed summary must not make its verified message unreadable.
-          try {
-            summaries[event.getTagValue('e')!] =
-                parseChannelWindowThreadSummary(event);
-          } catch (_) {
-            continue;
-          }
-        } else {
-          rows.add(event);
+Future<SavedChannelPreview> _preparePreview(
+  ({List<NostrEvent> events, bool gapless, bool extended}) saved,
+  Object revision,
+) async {
+  final events = saved.events;
+  // Built here: a copy back from the worker would be another object.
+  final (rows, summaries) = await Isolate.run(() {
+    final rows = <NostrEvent>[];
+    final summaries = <String, ChannelWindowThreadSummary>{};
+    for (final event in events) {
+      if (event.kind == EventKind.channelThreadSummary) {
+        // A malformed summary must not make its verified message unreadable.
+        try {
+          summaries[event.getTagValue('e')!] = parseChannelWindowThreadSummary(
+            event,
+          );
+        } catch (_) {
+          continue;
         }
+      } else {
+        rows.add(event);
       }
-      return (
-        events: rows..sort(compareChannelTimelineEventsChronologically),
-        summaries: summaries,
-      );
-    });
+    }
+    return (rows..sort(compareChannelTimelineEventsChronologically), summaries);
+  });
+  return (
+    events: rows,
+    summaries: summaries,
+    gapless: saved.gapless,
+    revision: saved.extended ? revision : null,
+  );
+}
 
 final _savedMessageRelayAuthorProvider = FutureProvider<String?>((ref) async {
   final connected = ref.watch(

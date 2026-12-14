@@ -1,6 +1,13 @@
+import '../../helpers/widget_helpers.dart';
+
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:buzz/shared/widgets/section_state_chevron.dart';
+import 'package:buzz/features/channels/channel_sections/channel_sections_manager.dart';
 
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
@@ -31,9 +38,7 @@ import 'sidebar_sync_fixture.dart';
 /// order, its filings across team and Solo rows, and no edits mobile can't
 /// save.
 void main() {
-  testWidgets('Home follows desktop workspaces and keeps them read-only', (
-    tester,
-  ) async {
+  testWidgets('Home renders workspaces and files Solo chats', (tester) async {
     tester.view.physicalSize = const Size(1170, 6000);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
@@ -44,6 +49,8 @@ void main() {
     addTearDown(() => SharedPreferencesStorePlatform.instance = previousStore);
     final prefs = await SharedPreferences.getInstance();
     final relay = SidebarRelay();
+    final soloUnread = _SoloUnread();
+    final pins = _Stars(id: 'pinned');
     // The relay this Home's config names; its store holds the heads below.
     relay.session.debugRelayUrl = 'https://relay.example';
     _viewer = relay.pubkey;
@@ -61,6 +68,7 @@ void main() {
       }, now - 60),
     );
 
+    late ValueNotifier<VoidCallback?> newChat;
     await tester.pumpWidget(
       ProviderScope(
         retry: (_, _) => null,
@@ -93,25 +101,25 @@ void main() {
           defaultAgentProvider.overrideWith((ref) => Stream.value(null)),
           meAssistantsProvider.overrideWith((ref) async => []),
           channelStarsProvider.overrideWith(_Stars.new),
-          channelPinsProvider.overrideWith(() => _Stars(id: 'pinned')),
-          meUnreadChannelIdsProvider.overrideWith(_SoloUnread.new),
+          channelPinsProvider.overrideWith(() => pins),
+          meUnreadChannelIdsProvider.overrideWith(() => soloUnread),
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
           home: HomePage(
             settingsPageBuilder: (_) => const SizedBox(),
             onAgents: (_) {},
-            defaultAgentBuilder: (_) => const SizedBox(),
             openBestieConversation: (_, _, _) async {},
             mePageBuilder: (_, chat, project) => MePage(
               sliver: true,
-              newChatAction: chat,
+              newChatAction: newChat = chat,
               newWorkspaceAction: project,
             ),
           ),
         ),
       ),
     );
+    WidgetHelpers.selectMessagesTab(tester);
     await tester.pumpAndSettle();
 
     Finder inList(String text) => find.descendant(
@@ -159,8 +167,8 @@ void main() {
     Future<void> openEdit() async {
       await tester.tap(find.byTooltip('Messages options'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Edit Sections'));
-      await tester.tap(find.text('Edit Sections'));
+      await tester.ensureVisible(find.text('Edit sections'));
+      await tester.tap(find.text('Edit sections'));
       await tester.pump();
       expect(find.byType(ReorderableListView), findsNothing);
       await tester.pumpAndSettle();
@@ -173,9 +181,11 @@ void main() {
     final view = find.byKey(const ValueKey('messages-display-View'));
     await tester.tap(view);
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(MenuItemButton, 'Unreads'));
+    // The Unreads chip replaced the Unreads view.
+    expect(find.widgetWithText(MenuItemButton, 'Unreads'), findsNothing);
+    await tester.tap(find.widgetWithText(MenuItemButton, 'All chats'));
     await tester.pumpAndSettle();
-    expect(find.text('Unreads'), findsOneWidget);
+    expect(find.text('All chats'), findsOneWidget);
     await tester.tap(find.byTooltip('Discard changes'));
     await tester.pumpAndSettle();
     Future<void> openDisplay() async {
@@ -184,7 +194,7 @@ void main() {
     }
 
     await openDisplay();
-    expect(find.text('Unreads'), findsNothing);
+    expect(find.text('All chats'), findsNothing);
     expect(find.text('Sort'), findsOneWidget);
     Future<void> choose(Finder control, String label) async {
       await tester.tap(control);
@@ -195,16 +205,13 @@ void main() {
 
     final sort = find.byKey(const ValueKey('messages-display-Sort'));
     await choose(sort, 'Recent');
-    await choose(view, 'Unreads');
+    await choose(view, 'All chats');
     expect(find.text('Section containers'), findsNothing);
     await tester.tap(find.byTooltip('Apply changes'));
     await tester.pumpAndSettle();
-    expect(inList('general'), findsNothing);
-    expect(inList('design-crit'), findsNothing);
-    expect(inList('solo-scratch'), findsNothing);
     await openDisplay();
     expect(find.text('Recent'), findsOneWidget);
-    expect(find.text('Unreads'), findsOneWidget);
+    expect(find.text('All chats'), findsOneWidget);
     await choose(sort, 'Recent');
     await choose(view, 'All chats');
     await tester.tap(find.byTooltip('Apply changes'));
@@ -261,20 +268,31 @@ void main() {
     );
     semantics.dispose();
 
+    // Filter to the Old project, which desktop's records below drop.
+    await tester.ensureVisible(find.text('Workspace'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Workspace'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Old').last);
+    await tester.pumpAndSettle();
+    expect(inList('design-crit'), findsOneWidget);
+    expect(inList('Team'), findsNothing);
+
     // Desktop saves its unified records; they arrive live.
+    final unified = {
+      'version': 1,
+      'sections': [
+        {'id': 'launch', 'name': 'Launch', 'icon': '🚀', 'order': 0},
+        {'id': 'later', 'name': 'Later', 'order': 1},
+      ],
+      'assignments': {'design-crit': 'launch', 'solo-plan': 'launch'},
+      // Saved with Team above Solo. Later is newer than the reorder, so
+      // it follows Launch.
+      'sectionOrder': ['starred', 'group:launch', 'channels', 'solo', 'dms'],
+      'legacyImportClosed': true,
+    };
     for (final head in [
-      relay.event('channel-workspaces', {
-        'version': 1,
-        'sections': [
-          {'id': 'launch', 'name': 'Launch', 'icon': '🚀', 'order': 0},
-          {'id': 'later', 'name': 'Later', 'order': 1},
-        ],
-        'assignments': {'design-crit': 'launch', 'solo-plan': 'launch'},
-        // Saved with Team above Solo. Later is newer than the reorder, so
-        // it follows Launch.
-        'sectionOrder': ['starred', 'group:launch', 'channels', 'solo', 'dms'],
-        'legacyImportClosed': true,
-      }, now),
+      relay.event('channel-workspaces', unified, now),
       relay.event('channel-workspace-sort', {
         'version': 1,
         'groups': {'section:launch': 'recent'},
@@ -287,8 +305,34 @@ void main() {
     await tester.pumpAndSettle();
     expect(inList('Old'), findsNothing);
     expect(inList('Focus'), findsNothing);
+    // With its project gone, the chip falls back to All.
+    expect(inList('Team'), findsOneWidget);
+    expect(find.text('Workspace'), findsOneWidget);
+    // and stays there when the project comes back.
+    for (final (offset, record) in [
+      (
+        1,
+        {
+          ...unified,
+          'sections': [
+            ...unified['sections']! as List,
+            {'id': 'old', 'name': 'Old', 'order': 2},
+          ],
+        },
+      ),
+      (2, unified),
+    ]) {
+      final head = relay.event('channel-workspaces', record, now + offset);
+      relay
+        ..stored.add(head)
+        ..emit(head);
+      await tester.pumpAndSettle();
+      expect(inList('Old'), offset == 1 ? findsOneWidget : findsNothing);
+      expect(inList('Team'), findsOneWidget);
+    }
 
     expect(find.byTooltip('pinned'), findsOneWidget);
+    expect(inList('pinned'), findsOneWidget);
     expect(inList('Pins'), findsNothing);
     expect(
       tester.getCenter(find.byTooltip('pinned')).dy,
@@ -324,7 +368,9 @@ void main() {
     final channelIcon = tester.getRect(
       find.byKey(const ValueKey('channel-icon-general')),
     );
-    expect(inList('Starred'), findsOneWidget);
+    // The section heading and its quick filter chip.
+    expect(inList('Favorites'), findsOneWidget);
+    expect(find.text('Favorites'), findsNWidgets(2));
     expect(inList('solo-star'), findsOneWidget);
     expect(find.byTooltip('solo-star'), findsNothing);
     expect(
@@ -336,6 +382,22 @@ void main() {
     expect(emoji.size, channelIcon.size);
     expect(tester.getTopLeft(inList('Launch')).dx - emoji.right, 8);
     expect(tester.getTopLeft(inList('general')).dx - channelIcon.right, 8);
+    expect(inList('solo-plan'), findsOneWidget);
+    // Unread, it stays in the project it is filed in.
+    expect(find.text('Unread'), findsNothing);
+    expect(top('solo-plan'), greaterThan(top('Launch')));
+    expect(top('solo-plan'), lessThan(top('Later')));
+    pins.setOnly('solo-plan');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('solo-plan'), findsOneWidget);
+    // Pins shows no unread, so an unread pinned chat keeps its row too.
+    expect(inList('solo-plan'), findsNWidgets(2));
+    pins.setOnly('pinned');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('solo-plan'), findsNothing);
+    expect(top('solo-plan'), greaterThan(top('Launch')));
+    soloUnread.setUnread(false);
+    await tester.pumpAndSettle();
     // A workspace holds team and Solo rows alike, in desktop's sort.
     for (final filed in ['design-crit', 'solo-plan']) {
       expect(top(filed), greaterThan(top('Launch')));
@@ -347,18 +409,51 @@ void main() {
     await tester.tap(inList('Launch'));
     await tester.pumpAndSettle();
     expect(inList('design-crit'), findsNothing);
-    await tester.tap(inList('Launch'));
+    // A project chip lists its section expanded, whatever its collapsed
+    // state, and only that section.
+    // On a narrow phone the chip row scrolls to reveal the menu chip.
+    await tester.ensureVisible(find.text('Workspace'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Workspace'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Launch').last);
+    await tester.pumpAndSettle();
+    expect(inList('design-crit'), findsOneWidget);
+    expect(inList('Team'), findsNothing);
+    // While the chip controls expansion, the heading has no disclosure.
+    final chipSemantics = tester.ensureSemantics();
+    expect(find.byKey(const ValueKey('Launch')), findsNothing);
+    expect(
+      tester.getSemantics(find.widgetWithText(SectionHeadingLabel, 'Launch')),
+      isSemantics(isButton: false, hasExpandedState: false),
+    );
+    chipSemantics.dispose();
+    await tester.tap(find.widgetWithText(SectionHeadingLabel, 'Launch'));
+    await tester.pumpAndSettle();
+    expect(inList('design-crit'), findsOneWidget);
+    await tester.ensureVisible(find.text('All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(inList('design-crit'), findsNothing);
+    await tester.tap(inList('Launch').last);
     await tester.pumpAndSettle();
     expect(inList('design-crit'), findsOneWidget);
 
-    // Apply the Home filter across desktop-owned sections and Solo.
-    await openDisplay();
-    await choose(view, 'Unreads');
-    await tester.tap(find.byTooltip('Apply changes'));
+    // The Unreads chip narrows desktop-owned sections and Solo alike.
+    soloUnread.setUnread(true);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Unreads'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unreads'));
     await tester.pumpAndSettle();
     expect(inList('solo-plan'), findsOneWidget);
     expect(inList('design-crit'), findsNothing);
     expect(inList('solo-scratch'), findsNothing);
+    await tester.ensureVisible(find.text('All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
     expect(relay.published, isEmpty);
     await openDisplay();
     await choose(view, 'Active');
@@ -465,7 +560,14 @@ void main() {
     await tester.pumpAndSettle();
     await openEdit();
     await tester.pumpAndSettle();
-    expect(find.text('Starred'), findsOneWidget);
+    // The Favorites chip shares the section's name; look in the editor.
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Favorites'),
+      ),
+      findsOneWidget,
+    );
 
     final dmFocus = Focus.of(tester.element(handle('dms')));
     for (
@@ -494,7 +596,7 @@ void main() {
     stars.setStarred(true);
     await tester.pumpAndSettle();
     final labels = {
-      'starred': 'Starred',
+      'starred': 'Favorites',
       'group:launch': 'Launch',
       'group:later': 'Later',
       'channels': 'Team',
@@ -504,6 +606,135 @@ void main() {
     final rendered = labels.keys.toList()
       ..sort((a, b) => top(labels[a]!).compareTo(top(labels[b]!)));
     expect(rendered, visibleOrder);
+    newChat.value!();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Choose workspace'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Later'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Workspace: Later'), findsOneWidget);
+    expect(relay.published, isEmpty);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    final base = relay.stored.lastWhere(
+      (e) => e.getTagValue('d') == 'channel-workspaces',
+    );
+    final concurrent = relay.decrypt(base) as Map;
+    concurrent['assignments']['design-crit'] = 'later';
+    relay.stored.add(
+      relay.event('channel-workspaces', concurrent, base.createdAt + 1),
+    );
+    await tester.longPress(inList('solo-plan'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change workspace'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Later').last);
+    await tester.pumpAndSettle();
+    final saved = relay.decrypt(relay.published.last) as Map;
+    expect(saved['assignments'], {
+      'design-crit': 'later',
+      'solo-plan': 'later',
+    });
+    expect(saved['legacyImportClosed'], true);
+    expect(
+      relay.writerQueries.where((c) => c == 'channel-workspaces'),
+      hasLength(2),
+    );
+    final reads = relay.writerQueries.length;
+    final writes = relay.published.length;
+    await tester.longPress(inList('solo-plan'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change workspace'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Later').last);
+    await tester.pumpAndSettle();
+    expect(relay.writerQueries, hasLength(reads));
+    expect(relay.published, hasLength(writes));
+    await container
+        .read(channelSectionsProvider.notifier)
+        .rememberFiling('solo-scratch', 'later');
+    await tester.pumpAndSettle();
+    expect(
+      (relay.decrypt(relay.published.last)
+          as Map)['assignments']['solo-scratch'],
+      'later',
+    );
+    expect(container.read(channelSectionsProvider).pendingFilings, isEmpty);
+    // The relay accepted the move, but its confirmation read failed.
+    relay.replaceNextPublish = (event) {
+      relay.writerFailures = 1;
+      return event;
+    };
+    await container
+        .read(channelSectionsProvider.notifier)
+        .rememberFiling('ack-lost', 'later');
+    await tester.pumpAndSettle();
+    final sent = relay.published.last;
+    final journalKey = prefs.getKeys().singleWhere(
+      (key) => key.startsWith('workspace-filings:'),
+    );
+    final crypto = ChannelSectionsCrypto(relay.keys.nsec, relay.pubkey);
+    final journal =
+        jsonDecode(crypto.decrypt(prefs.getString(journalKey)!)) as Map;
+    expect(journal['ack-lost']['mayHavePublished'], true);
+    journal['ack-lost']['retryAt'] = 0;
+    // An unsent intent also needs to respect a later desktop move.
+    journal['solo-scratch'] = {
+      'token': 'unsent',
+      'previous': 'later',
+      'target': 'launch',
+      'mayHavePublished': false,
+    };
+    await prefs.setString(journalKey, crypto.encrypt(jsonEncode(journal)));
+    final desktop = relay.decrypt(sent) as Map;
+    desktop['assignments'].remove('solo-scratch');
+    desktop['assignments'].remove('ack-lost');
+    relay.stored.add(
+      relay.event('channel-workspaces', desktop, sent.createdAt + 1),
+    );
+    container.invalidate(channelSectionsProvider);
+    await tester.pumpAndSettle();
+    expect(relay.published.last.id, sent.id);
+    expect(container.read(channelSectionsProvider).pendingFilings, isEmpty);
+    expect(
+      container.read(channelSectionsProvider).filingErrors.keys,
+      containsAll(['ack-lost', 'solo-scratch']),
+    );
+
+    const chat = '12345678-1234-1234-1234-123456789abc';
+    const origin = 'https://relay.example';
+    const legacy = MeGroups(
+      groups: [
+        {'id': 'later', 'name': 'Later', 'defaultTemplateId': ''},
+      ],
+      assignments: {chat: 'later'},
+    );
+    relay.stored.add(
+      relay.event(
+        MeGroups.coordinate(origin),
+        jsonDecode(legacy.encode(origin)),
+        sent.createdAt + 2,
+      ),
+    );
+    relay.stored.add(
+      relay.event('channel-workspaces', {
+        'version': 1,
+        'sections': [
+          {'id': 'launch', 'name': 'Launch', 'order': 0},
+        ],
+        'assignments': {chat: 'launch'},
+        'sectionOrder': ['group:launch'],
+        'unifiedOnly': 'Ag',
+      }, sent.createdAt + 2),
+    );
+    await container
+        .read(channelSectionsProvider.notifier)
+        .fileSoloChat(chat, null, 'launch');
+    final unfiled = relay.decrypt(relay.published.last) as Map;
+    expect(unfiled['unfiled'], contains(chat));
     await tester.pumpWidget(const SizedBox());
   });
 }
@@ -542,7 +773,11 @@ class _Stars extends ChannelStarsNotifier {
   final String id;
 
   @override
-  ChannelStarsState build() => ChannelStarsState(
+  ChannelStarsState build() => _withId(id);
+
+  void setOnly(String id) => state = _withId(id);
+
+  ChannelStarsState _withId(String id) => ChannelStarsState(
     isReady: true,
     store: ChannelStarStore(
       channels: {id: const ChannelStarEntry(starred: true, updatedAt: 1)},
@@ -577,4 +812,6 @@ class _Config extends RelayConfigNotifier {
 class _SoloUnread extends MeUnreadChannelIds {
   @override
   Set<String> build() => const {'solo-plan'};
+
+  void setUnread(bool unread) => state = {if (unread) 'solo-plan'};
 }

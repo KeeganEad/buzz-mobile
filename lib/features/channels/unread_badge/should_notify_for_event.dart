@@ -25,24 +25,21 @@ bool shouldNotifyForEvent(
 
   if (tagsAddress(event.tags, myPubkey)) return true;
 
+  // A thread keeps its own mute: a reply in one of the viewer's threads gets
+  // through a muted channel, as on the relay, unless the thread is muted.
+  if (ref.parentId != null) {
+    final rootId = ref.rootId;
+    if (rootId != null && mutedRootIds.contains(rootId)) return false;
+    return isInViewerThread(
+      rootId,
+      participatedRootIds: participatedRootIds,
+      followedRootIds: followedRootIds,
+      authoredRootIds: authoredRootIds,
+    );
+  }
+
   final eventChannelId = channelId ?? event.channelId;
-  if (eventChannelId != null && mutedChannelIds.contains(eventChannelId)) {
-    return false;
-  }
-
-  if (ref.parentId == null) return true;
-
-  final rootId = ref.rootId;
-  if (rootId != null && mutedRootIds.contains(rootId)) {
-    return false;
-  }
-
-  return isInViewerThread(
-    rootId,
-    participatedRootIds: participatedRootIds,
-    followedRootIds: followedRootIds,
-    authoredRootIds: authoredRootIds,
-  );
+  return eventChannelId == null || !mutedChannelIds.contains(eventChannelId);
 }
 
 /// Whether [rootId] is one of the viewer's threads: they replied in it,

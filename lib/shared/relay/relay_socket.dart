@@ -46,8 +46,19 @@ class RelayEventRejectedException implements RelayCallError {
   String toString() => 'Exception: $message';
 }
 
+/// The relay answered AUTH with its own `error:`, a failure on its side
+/// rather than a refusal of this identity.
+class RelayAuthErrorException implements Exception {
+  final String message;
+
+  const RelayAuthErrorException(this.message);
+
+  @override
+  String toString() => 'Exception: $message';
+}
+
 Exception classifyRelayAuthFailure(String message) {
-  if (message.startsWith('error:')) return Exception(message);
+  if (message.startsWith('error:')) return RelayAuthErrorException(message);
   return RelayAuthRejectedException(message);
 }
 

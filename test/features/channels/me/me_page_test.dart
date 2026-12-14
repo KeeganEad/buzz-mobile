@@ -1,3 +1,5 @@
+import '../../../helpers/widget_helpers.dart';
+
 import 'package:buzz/features/channels/huddle_lifecycle_provider.dart';
 import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -609,6 +611,7 @@ void main() {
       await tester.tap(find.text('Message Choose an agent'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Hello');
+      await tester.pumpAndSettle();
       await tester.tap(find.byIcon(BuzzIcons.arrowUp).hitTestable().last);
       await tester.pumpAndSettle();
       expect(
@@ -740,6 +743,7 @@ void main() {
                 HomeScreenShortcutHost(
                   newChat: action,
                   newDm: dmAction,
+                  covering: (action) => action,
                   onAgents: (_) {},
                   openBestieConversation: (_, _, _) async {},
                 ),
@@ -791,6 +795,68 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('long landscape Solo draft keeps the header and Send reachable', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(844, 390);
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final action = ValueNotifier<VoidCallback?>(null);
+    addTearDown(action.dispose);
+    final sync = MeSync(
+      _UnavailableRelay(),
+      RelayConfig(
+        baseUrl: 'https://relay.test',
+        nsec: nostr.Keys.generate().nsec,
+      ),
+      prefs: prefs,
+    );
+    final live = ['a1' * 32, 'b2' * 32];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          savedPrefsProvider.overrideWithValue(prefs),
+          defaultAgentProvider.overrideWith((ref) => Stream.value(null)),
+          meSyncProvider.overrideWithValue(sync),
+          meGroupsProvider.overrideWith(
+            (ref) => Stream.value(const MeGroups()),
+          ),
+          channelsProvider.overrideWith(FakeChannels.new),
+          meAssistantsProvider.overrideWith(
+            (ref) async => [
+              for (final key in live)
+                AgentDirectoryEntry(pubkey: key, displayName: 'Atlas'),
+            ],
+          ),
+          agentDirectoryProvider.overrideWith((ref) async => []),
+          agentOwnersProvider.overrideWith((ref) async => {}),
+          customEmojiListProvider.overrideWithValue([]),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: MePage(newChatAction: action),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    action.value!();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'long draft ' * 85);
+    for (final inset in [210.0, 224.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: inset);
+      await tester.pumpAndSettle();
+      expect(find.byType(FrostedAppBar), findsWidgets);
+      final send = find.byTooltip('Send');
+      expect(send.hitTestable(), findsOneWidget);
+      expect(tester.getRect(send).bottom, lessThanOrEqualTo(390 - inset));
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('new chat tells same-name agents apart in the picker and draft', (
     tester,
@@ -1086,7 +1152,6 @@ void main() {
             home: HomePage(
               settingsPageBuilder: (_) => const SizedBox(),
               onAgents: (_) {},
-              defaultAgentBuilder: (_) => const SizedBox(),
               openBestieConversation: (_, _, _) async {},
               mePageBuilder: (_, chat, workspace) => MePage(
                 sliver: true,
@@ -1097,13 +1162,14 @@ void main() {
           ),
         ),
       );
+      WidgetHelpers.selectMessagesTab(tester);
       for (var i = 0; i < 10; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(find.text('Normal team conversation'), findsOneWidget);
       expect(find.text('Shared Solo conversation'), findsOneWidget);
       expect(
-        find.text('Couldn’t load your chats and projects.'),
+        find.text('Couldn’t load your chats and workspaces.'),
         failed ? findsOneWidget : findsNothing,
       );
       expect(

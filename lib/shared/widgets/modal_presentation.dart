@@ -229,7 +229,9 @@ Future<T?> showBuzzModalBottomSheet<T>({
     barrierLabel: barrierLabel,
     elevation: elevation,
     shape: shape,
-    clipBehavior: clipBehavior,
+    // On iOS the concentric surface clips the sheet itself; an outer clip only
+    // adds a clipping mask over its native views on every frame.
+    clipBehavior: isIos ? Clip.none : clipBehavior,
     // The route must permit expansion; the builder owns the live width cap.
     constraints: isIos && useDuoFullWidth
         ? const BoxConstraints(maxWidth: double.infinity)

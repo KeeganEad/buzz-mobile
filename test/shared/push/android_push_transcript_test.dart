@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// verifies signatures and attestation challenges over its own copy.
 void main() {
   final file = File(
-    '../crates/buzz-push-gateway/tests/vectors/app_attest_transcripts.json',
+    'ios/BuzzPushKit/Tests/BuzzPushKitTests/Fixtures/app_attest_transcripts.json',
   );
   final fixture = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
   final inputs = fixture['inputs']! as Map<String, Object?>;

@@ -132,14 +132,19 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
   return owners;
 });
 
+/// The agent directory, or while a reconnect rereads it, the one last read
+/// in this community, so derived names and keys do not empty and refill.
+List<AgentDirectoryEntry> _heldAgentDirectory(Ref ref) =>
+    ref.watch(agentDirectoryProvider).asData?.value ??
+    ref.watch(_agentDirectoryMemoProvider).agents ??
+    const [];
+
 /// Pubkeys currently known to represent agents across the active relay.
 ///
 /// Message surfaces that do not own channel membership can use this shared
 /// identity source; channel features add their bot roles separately.
 final knownAgentPubkeysProvider = Provider<Set<String>>((ref) {
-  final relayAgents =
-      ref.watch(agentDirectoryProvider).asData?.value ??
-      const <AgentDirectoryEntry>[];
+  final relayAgents = _heldAgentDirectory(ref);
   final owners = ref.watch(agentOwnersProvider).asData?.value ?? const {};
   return _AgentPubkeySet({
     for (final agent in relayAgents) agent.pubkey.toLowerCase(),
@@ -149,9 +154,9 @@ final knownAgentPubkeysProvider = Provider<Set<String>>((ref) {
 
 /// Profile pictures published in agent directory events, keyed by identity.
 final agentDirectoryPicturesProvider = Provider<Map<String, String>>((ref) {
-  final agents = ref.watch(agentDirectoryProvider).asData?.value;
+  final agents = _heldAgentDirectory(ref);
   return {
-    for (final agent in agents ?? const <AgentDirectoryEntry>[])
+    for (final agent in agents)
       if (agent.avatarUrl case final picture? when picture.isNotEmpty)
         agent.pubkey.toLowerCase(): picture,
   };
@@ -159,15 +164,27 @@ final agentDirectoryPicturesProvider = Provider<Map<String, String>>((ref) {
 
 /// Directory display names keyed by agent pubkey for mention presentation.
 final agentDirectoryDisplayNamesProvider = Provider<Map<String, String>>((ref) {
-  final agents =
-      ref.watch(agentDirectoryProvider).asData?.value ??
-      const <AgentDirectoryEntry>[];
-  return Map.unmodifiable({
+  final agents = _heldAgentDirectory(ref);
+  // Equal names must not notify every visible message on reconnect.
+  return _NameMap({
     for (final agent in agents)
       if (agent.displayName?.trim().isNotEmpty == true)
         agent.pubkey.toLowerCase(): agent.displayName!.trim(),
   });
 });
+
+class _NameMap extends UnmodifiableMapView<String, String> {
+  _NameMap(Map<String, String> names) : super(Map.unmodifiable(names));
+
+  @override
+  bool operator ==(Object other) =>
+      other is Map<String, String> && mapEquals(this, other);
+
+  @override
+  int get hashCode => Object.hashAllUnordered(
+    entries.map((entry) => Object.hash(entry.key, entry.value)),
+  );
+}
 
 /// Adds channel bot roles to relay-wide agent identities.
 Set<String> agentPubkeysWithChannelBots({

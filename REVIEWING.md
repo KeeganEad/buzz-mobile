@@ -1,8 +1,8 @@
 # Reviewing mobile changes
 
 Review mobile PRs, and relay or push-gateway changes the mobile app relies on,
-against these principles, alongside the [Reviewing](../AGENTS.md#reviewing)
-guidance and [Review-Proven Rules](../AGENTS.md#review-proven-rules). A
+against these principles, alongside the [Reviewing](https://github.com/block/buzz/blob/main/AGENTS.md#reviewing)
+guidance and [Review-Proven Rules](https://github.com/block/buzz/blob/main/AGENTS.md#review-proven-rules). A
 regression against them is a concrete defect: state the mechanism (code path,
 input or state, and the wrong result) and its consequence for the user, as for
 any blocking finding.

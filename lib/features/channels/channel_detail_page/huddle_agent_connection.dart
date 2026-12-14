@@ -21,6 +21,13 @@ Future<void> _openMobileHuddle({
     _showMobileHuddleCall(context: context, ref: ref, invite: invite);
     return;
   }
+  // A start that is still finishing, or rolling back, owns its Huddle.
+  if (ref
+      .read(mobileHuddleControllerProvider.notifier)
+      .ownsPendingStart(invite.ephemeralChannelId)) {
+    _showHuddleNotReady(context);
+    return;
+  }
 
   try {
     final channel = ref.read(channelByIdProvider(invite.parentChannelId));
@@ -167,4 +174,11 @@ class _HuddleAgentConnectionNotice extends ConsumerWidget {
       ),
     );
   }
+}
+
+void _showHuddleNotReady(BuildContext context) {
+  ScaffoldMessenger.of(context).showFeedbackSnackBar(
+    const SnackBar(content: Text("This Huddle isn't ready to join.")),
+    kind: ToastKind.generic,
+  );
 }

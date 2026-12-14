@@ -15,6 +15,12 @@ final class QuickSendBridge {
   private var ready = false
   private var sending = false
   private var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+  /// Calls waiting for Dart's answer, which a stopped engine never gives.
+  private var calls: [UUID: CheckedContinuation<Any?, Never>] = [:]
+
+  /// Starts the app's Flutter engine when none is running, as after the
+  /// scene that had one disconnected.
+  var startEngine: (() -> Void)?
 
   func attach(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "buzz/quick_send", binaryMessenger: messenger)
@@ -40,6 +46,22 @@ final class QuickSendBridge {
     }
   }
 
+  /// The engine stopped. Its calls fail now, and sends wait for the next
+  /// one's `ready`.
+  @MainActor
+  func detach() {
+    channel = nil
+    ready = false
+    let stopped = calls.values
+    calls = [:]
+    stopped.forEach {
+      $0.resume(
+        returning: FlutterError(
+          code: "engine_stopped", message: "Buzz stopped before it could confirm that.",
+          details: nil))
+    }
+  }
+
   /// Waits for Home's `ready`, returning false once [deadline] passes first.
   @MainActor
   private func waitUntilReady(_ deadline: Duration) async -> Bool {
@@ -61,6 +83,7 @@ final class QuickSendBridge {
     guard !sending else { throw QuickSendError("Another message is still sending.") }
     sending = true
     defer { sending = false }
+    startEngine?()
     guard await waitUntilReady(deadline) else {
       throw QuickSendError("Open Buzz, then try again.")
     }
@@ -81,8 +104,12 @@ final class QuickSendBridge {
   @MainActor
   private func call(_ method: String, arguments: Any? = nil) async throws -> Any? {
     guard ready, let channel else { throw QuickSendError("Open Buzz, then try again.") }
+    let id = UUID()
     let reply: Any? = await withCheckedContinuation { continuation in
-      channel.invokeMethod(method, arguments: arguments) { continuation.resume(returning: $0) }
+      calls[id] = continuation
+      channel.invokeMethod(method, arguments: arguments) { [weak self] reply in
+        self?.calls.removeValue(forKey: id)?.resume(returning: reply)
+      }
     }
     if let error = reply as? FlutterError {
       throw QuickSendError(error.message ?? "Buzz couldn't send that.")
@@ -100,7 +127,6 @@ struct QuickSendError: Error, CustomLocalizedStringResourceConvertible {
   var localizedStringResource: LocalizedStringResource { "\(message)" }
 }
 
-@available(iOS 16.0, *)
 struct MessageBestieIntent: AppIntent {
   static var title: LocalizedStringResource = "Message my Bestie"
   static var description = IntentDescription("Sends a message in your DM with your Bestie without opening Buzz.")
@@ -118,7 +144,6 @@ struct MessageBestieIntent: AppIntent {
   }
 }
 
-@available(iOS 16.0, *)
 struct BuzzAppShortcuts: AppShortcutsProvider {
   static var appShortcuts: [AppShortcut] {
     AppShortcut(

@@ -8,6 +8,8 @@ import 'package:buzz/shared/read_state/read_state_time.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:clock/clock.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -109,6 +111,55 @@ void main() {
     expect(state().effectiveTimestamp(msgKey), readAt);
     expect(state().contexts[channelId], isNull);
     expect(state().effectiveTimestamp(channelId), state().retentionFloor);
+  });
+
+  test('the minute tick publishes nothing when only the clock moved', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final keys = nostr.Keys.generate();
+    // Half a minute past an hour, so the 60th tick crosses the next one.
+    fakeAsync(initialTime: DateTime.utc(2026, 1, 1, 12, 0, 30), (async) {
+      final tickContainer = ProviderContainer(
+        overrides: [
+          savedPrefsProvider.overrideWithValue(prefs),
+          relayConfigProvider.overrideWith(() => _FakeRelayConfig(keys.nsec)),
+          relaySessionProvider.overrideWith(_FakeRelaySession.new),
+          activeCommunityProvider.overrideWith((ref) async => null),
+          appLifecycleProvider.overrideWith(_FakeAppLifecycle.new),
+        ],
+      );
+      var publishes = 0;
+      tickContainer.listen(readStateProvider, (_, _) => publishes++);
+      for (var i = 0; i < 20; i++) {
+        async.elapse(Duration.zero);
+      }
+      expect(tickContainer.read(readStateProvider).isReady, isTrue);
+      async.elapse(const Duration(seconds: 5));
+      publishes = 0;
+
+      // Each tick used to publish a new state and rebuild every reader.
+      async.elapse(const Duration(minutes: 3));
+      expect(publishes, 0);
+
+      // The retention floor still advances once the tick crosses the hour.
+      final floor = tickContainer.read(readStateProvider).retentionFloor;
+      async.elapse(const Duration(minutes: 56));
+      expect(publishes, 0);
+      async.elapse(const Duration(minutes: 1));
+      expect(publishes, 1);
+      expect(
+        tickContainer.read(readStateProvider).retentionFloor,
+        greaterThan(floor),
+      );
+
+      // A real change still publishes.
+      tickContainer
+          .read(readStateProvider.notifier)
+          .markContextRead(channelId, dateTimeToUnixSeconds(clock.now())!);
+      expect(publishes, 2);
+      tickContainer.dispose();
+      async.flushMicrotasks();
+    });
   });
 
   test('a mark made before the next manager starts is kept', () async {

@@ -1226,6 +1226,182 @@ void main() {
       ]);
     });
 
+    group('images attached as files', () {
+      final ihdr = _testPngChunk('IHDR', List.filled(13, 1));
+      final idat = _testPngChunk('IDAT', [1, 2, 3, 4, 5]);
+      final iend = _testPngChunk('IEND', const []);
+      // Shaped like a Pixel screenshot's eXIf: no orientation entry the
+      // scrub has to preserve.
+      final exif = _testPngChunk('eXIf', [
+        ...ascii.encode('MM'),
+        0, 42, 0, 0, 0, 8, //
+        0, 0, 0, 0, 0, 0,
+      ]);
+      final snapshot = _testPngChunk('tEXt', [
+        ...ascii.encode('buzz_agent_snapshot'),
+        0,
+        ...ascii.encode('{"name":"agent"}'),
+      ]);
+      Uint8List png(List<List<int>> chunks) => Uint8List.fromList([
+        ..._pngBytes.take(8),
+        for (final chunk in chunks) ...chunk,
+      ]);
+
+      late List<String> sanitizerCalls;
+      late List<Uint8List> uploadedBodies;
+      late MediaUploadService service;
+
+      setUp(() {
+        final previousPlatform = debugDefaultTargetPlatformOverride;
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() {
+          debugDefaultTargetPlatformOverride = previousPlatform;
+        });
+        sanitizerCalls = [];
+        uploadedBodies = [];
+        service = MediaUploadService(
+          baseUrl: 'https://relay.example',
+          nsec: nostr.Keys.generate().nsec,
+          httpClient: http_testing.MockClient((request) async {
+            uploadedBodies.add(request.bodyBytes);
+            return http.Response(
+              jsonEncode({
+                'url': 'https://relay.example/media/attachment',
+                'sha256': crypto.sha256.convert(request.bodyBytes).toString(),
+                'size': request.bodyBytes.length,
+                'type': 'application/octet-stream',
+                'uploaded': 1,
+              }),
+              HttpStatus.ok,
+            );
+          }),
+          pickGalleryVideo: () async => null,
+          pickGalleryImage: () async => null,
+          sanitizeImageBytes: (bytes, mimeType) async {
+            sanitizerCalls.add(mimeType);
+            return bytes;
+          },
+        );
+      });
+
+      Future<Uint8List> upload(Uint8List bytes, String name) async {
+        await service.uploadFile(XFile.fromData(bytes, name: name));
+        expect(sanitizerCalls, isEmpty);
+        return uploadedBodies.single;
+      }
+
+      test('uploads clean images byte-exact', () async {
+        final webp = File(
+          'assets/images/inbox-meditation-still.webp',
+        ).readAsBytesSync();
+        final cleanPng = png([ihdr, idat, iend]);
+        final snapshotPng = png([ihdr, snapshot, idat, iend]);
+
+        expect(await upload(webp, 'still.webp'), webp);
+        uploadedBodies.clear();
+        expect(await upload(cleanPng, 'clean.png'), cleanPng);
+        uploadedBodies.clear();
+        expect(await upload(snapshotPng, 'helper.agent.png'), snapshotPng);
+        uploadedBodies.clear();
+        expect(await upload(_jpegBytes, 'photo.jpg'), _jpegBytes);
+      });
+
+      test('strips eXIf from a PNG without touching its image data', () async {
+        expect(
+          await upload(png([ihdr, exif, idat, iend]), 'Screenshot.png'),
+          png([ihdr, idat, iend]),
+        );
+      });
+
+      test('keeps a snapshot manifest while stripping eXIf', () async {
+        expect(
+          await upload(
+            png([ihdr, exif, snapshot, idat, iend]),
+            'helper.agent.png',
+          ),
+          png([ihdr, snapshot, idat, iend]),
+        );
+      });
+
+      test('keeps a static WebP as WebP when stripping EXIF and XMP', () async {
+        final webp = File(
+          'assets/images/inbox-meditation-still.webp',
+        ).readAsBytesSync();
+        expect(ascii.decode(webp.sublist(12, 16)), 'VP8X');
+        final chunks = [
+          ...webp.sublist(12, 20),
+          webp[20] | 0x08 | 0x04,
+          ...webp.sublist(21),
+          ...ascii.encode('EXIF'), 4, 0, 0, 0, 1, 2, 3, 4, //
+          ...ascii.encode('XMP '), 2, 0, 0, 0, 5, 6,
+        ];
+        final tagged = Uint8List.fromList([
+          ...ascii.encode('RIFF'),
+          ...(Uint8List(4)
+            ..buffer.asByteData().setUint32(
+              0,
+              chunks.length + 4,
+              Endian.little,
+            )),
+          ...ascii.encode('WEBP'),
+          ...chunks,
+        ]);
+
+        expect(await upload(tagged, 'still.webp'), webp);
+      });
+
+      test('refuses a PNG with an ICC profile before uploading', () async {
+        await expectLater(
+          service.uploadFile(
+            XFile.fromData(
+              png([
+                ihdr,
+                _testPngChunk('iCCP', [1, 0, 0]),
+                idat,
+                iend,
+              ]),
+              name: 'p3.png',
+            ),
+          ),
+          throwsA(isA<Exception>()),
+        );
+        expect(sanitizerCalls, isEmpty);
+        expect(uploadedBodies, isEmpty);
+      });
+
+      test('strips mDCV and cLLI from a PNG without cICP', () async {
+        final clean = png([ihdr, idat, iend]);
+        final tagged = png([
+          ihdr,
+          _testPngChunk('mDCV', List.filled(24, 1)),
+          _testPngChunk('cLLI', List.filled(8, 1)),
+          idat,
+          iend,
+        ]);
+
+        expect(await upload(tagged, 'mastering.png'), clean);
+      });
+
+      test('refuses a PNG with a cICP color space before uploading', () async {
+        await expectLater(
+          service.uploadFile(
+            XFile.fromData(
+              png([
+                ihdr,
+                _testPngChunk('cICP', [9, 16, 0, 1]),
+                idat,
+                iend,
+              ]),
+              name: 'hdr.png',
+            ),
+          ),
+          throwsA(isA<Exception>()),
+        );
+        expect(sanitizerCalls, isEmpty);
+        expect(uploadedBodies, isEmpty);
+      });
+    });
+
     test(
       'hashes in bounded worker chunks without copying the payload',
       () async {

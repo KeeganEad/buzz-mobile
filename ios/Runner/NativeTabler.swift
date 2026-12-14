@@ -95,8 +95,8 @@ enum NativeTabler {
     "sparkles": 0xf6d7, // sparkles
     "clock": 0xea70, // clock
     "leaf": 0xed4f, // leaf
-    "fork.knife": 0xeeff, // tools-kitchen-2
-    "figure.run": 0xec82, // run
+    "cup.and.saucer": 0xef0e, // coffee
+    "volleyball": 0xec2b, // ball-volleyball
     "airplane": 0xeb6f, // plane
     "lightbulb": 0xea51, // bulb
     "heart": 0xeabe, // heart
@@ -106,6 +106,8 @@ enum NativeTabler {
     "doc": 0xeaa4, // file
     "plus": 0xeb0b, // plus
     "building.2.crop.circle": 0xebf6, // building-community
+    "house": 0xeac1, // home
+    "puzzlepiece": 0xeb10, // puzzle
     "message.circle": 0xeaed, // message-circle
     "person.circle": 0xef68, // user-circle
     "archive": 0xea0b,
@@ -116,7 +118,7 @@ enum NativeTabler {
     "workspace": 0xecd7, // cube-3d-sphere
     "folder.badge.plus": 0xeaab, // folder-plus
     "headphones": 0xeabd, // headphones
-    "line.3.horizontal.decrease": 0xeaa5, // filter
+    "line.3.horizontal.decrease": 0x1014b, // filter-2
     "square.and.pencil": 0xea98, // edit
     "pencil": 0xea98, // edit
     "doc.on.doc": 0xea7a, // copy

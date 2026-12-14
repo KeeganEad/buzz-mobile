@@ -3,7 +3,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../../shared/auth/auth.dart';
 import '../../../shared/read_state/read_state_provider.dart';
 import '../../activity/activity_provider.dart';
-import '../../activity/feed_item.dart';
+import '../../../shared/activity/feed_item.dart';
 import '../../activity/inbox_unread_provider.dart';
 import '../channel.dart';
 import '../channels_provider.dart';

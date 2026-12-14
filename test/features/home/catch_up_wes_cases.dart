@@ -1,0 +1,603 @@
+part of 'catch_up_page_test.dart';
+
+void _wesRegressionTests() {
+  FeedItem feedMessage(
+    String id,
+    String text, {
+    bool mention = true,
+    int at = 100,
+  }) => FeedItem(
+    id: id,
+    kind: 9,
+    pubkey: author,
+    content: text,
+    createdAt: at,
+    channelId: 'mobile',
+    channelName: 'mobile',
+    tags: [
+      ['h', 'mobile'],
+      if (!mention) ...[
+        ['e', root, '', 'reply'],
+        ['broadcast', '1'],
+      ],
+    ],
+    category: mention ? 'mention' : 'activity',
+  );
+
+  testWidgets(
+    'Home folds historical and live edits with the conversation edit authority',
+    (tester) async {
+      final relay = _ReactionRelay();
+      final id = 'c' * 64;
+      NostrEvent edit(String signer, int at, String content) => NostrEvent(
+        id: 'edit-$at',
+        kind: EventKind.streamMessageEdit,
+        pubkey: signer,
+        createdAt: at,
+        tags: [
+          ['h', 'mobile'],
+          ['e', id],
+        ],
+        content: content,
+        sig: '',
+      );
+      await _openHome(
+        tester,
+        inbox: buildInboxItems([feedMessage(id, 'original')]),
+        relay: relay,
+        history: [edit(author, 101, 'history edit')],
+      );
+      expect(find.text('history edit'), findsOneWidget);
+      expect(find.text('original'), findsNothing);
+      relay.deliver('mobile', edit('other', 103, 'unauthorized'));
+      await tester.pumpAndSettle();
+      expect(find.text('history edit'), findsOneWidget);
+      relay.deliver('mobile', edit(author, 102, 'live edit'));
+      await tester.pumpAndSettle();
+      expect(find.text('live edit'), findsOneWidget);
+      expect(find.text('unauthorized'), findsNothing);
+    },
+  );
+  // The newest edit can reach either source first: Home's own history for
+  // the message, or the channel cache. Edit seeds from the newest of both.
+  for (final newestInChannel in [false, true]) {
+    testWidgets('Edit opens the newest revision when it is in the '
+        '${newestInChannel ? 'channel cache' : 'Home history'}', (
+      tester,
+    ) async {
+      final id = 'c' * 64;
+      final tags = [
+        ['h', 'mobile'],
+      ];
+      final original = NostrEvent(
+        id: id,
+        kind: 9,
+        pubkey: author,
+        createdAt: 100,
+        tags: tags,
+        content: 'original',
+        sig: '',
+      );
+      final edit = NostrEvent(
+        id: 'edit',
+        kind: EventKind.streamMessageEdit,
+        pubkey: author,
+        createdAt: 101,
+        tags: [
+          ...tags,
+          ['e', id],
+        ],
+        content: 'latest revision',
+        sig: '',
+      );
+      await _openHome(
+        tester,
+        viewer: author,
+        inbox: buildInboxItems([feedMessage(id, 'original')]),
+        timeline: [original, if (newestInChannel) edit],
+        history: [if (!newestInChannel) edit],
+      );
+      final shown = newestInChannel ? 'original' : 'latest revision';
+      await Scrollable.ensureVisible(
+        tester.element(find.text(shown)),
+        alignment: .5,
+      );
+      await tester.pumpAndSettle();
+      await tester.longPress(find.text(shown));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Edit message'));
+      await tester.tap(find.text('Edit message'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<EditableText>(find.byType(EditableText).last)
+            .controller
+            .text,
+        'latest revision',
+      );
+    });
+  }
+  testWidgets(
+    'summary jump reaches Solo after twelve variable-height mentions',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _openHome(
+        tester,
+        inbox: buildInboxItems([
+          for (var i = 0; i < 12; i++)
+            feedMessage(
+              'mention-$i',
+              List.filled(i % 4 * 5 + 1, 'mention $i').join('\n'),
+            ),
+        ]),
+      );
+      await tester.tap(find.text('1 Solo update'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Update in Walkthrough prep').hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+  testWidgets('group DM shows the participant cluster and each sender byline', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 960));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final reactions = _Reactions();
+    await _openHome(
+      tester,
+      includeDm: true,
+      groupDm: true,
+      completeWindow: false,
+      reactions: reactions,
+      viewer: root,
+      inbox: buildInboxItems([
+        for (var i = 0; i < 3; i++)
+          FeedItem(
+            id: 'older-$i',
+            kind: 9,
+            pubkey: 'peer-$i',
+            content: 'Earlier note $i',
+            createdAt: 80 + i,
+            channelId: 'DM',
+            channelName: 'DM',
+            tags: const [
+              ['p', root],
+            ],
+            category: 'mention',
+          ),
+      ]),
+    );
+    final card = find.byKey(const ValueKey('source:DM'));
+    await tester.scrollUntilVisible(
+      card,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(
+      find.descendant(
+        of: card,
+        matching: find.byKey(const ValueKey('typing-avatar-cluster')),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('2 other replies'), findsNothing);
+    expect(find.text('Earlier note 0'), findsNothing);
+    final messageRow = find
+        .ancestor(of: find.text('Earlier note 2'), matching: find.byType(Row))
+        .first;
+    expect(
+      find.descendant(of: messageRow, matching: find.byType(AvatarImage)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: messageRow, matching: find.byType(MessageAuthorMeta)),
+      findsOneWidget,
+    );
+    expect(find.text('Previous'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.descendant(of: card, matching: find.byTooltip('React with emoji')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    final react = find.descendant(
+      of: card,
+      matching: find.byTooltip('React with emoji'),
+    );
+    await Scrollable.ensureVisible(tester.element(react), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(react);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    tester
+        .widget<EmojiPickerSheet>(find.byType(EmojiPickerSheet))
+        .onSelect('👍');
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(reactions.target, 'DM');
+    final state = ProviderScope.containerOf(tester.element(card));
+    final visible = find.text('Earlier note 2');
+    await Scrollable.ensureVisible(tester.element(visible), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.drag(visible, Offset(-tester.getSize(card).width * .85, 0));
+    await tester.pumpAndSettle();
+    expect(state.read(readStateProvider).contexts['msg:older-0'], 80);
+    expect(card, findsNothing);
+  });
+  testWidgets(
+    'a large thread previews the newest three replies and opens the full thread',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final pane = ConversationPaneController();
+      addTearDown(pane.dispose);
+      final relay = _ReactionRelay();
+      await _openHome(
+        tester,
+        pane: pane,
+        relayParents: true,
+        relay: relay,
+        inbox: buildInboxItems([
+          feedMessage(root, 'Mention at the start'),
+          FeedItem(
+            id: 'hidden-mention',
+            kind: 9,
+            pubkey: author,
+            content: 'A mention in a nested branch',
+            createdAt: 101,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: const [
+              ['e', root, '', 'root'],
+              ['e', nestedParentId, '', 'reply'],
+            ],
+            category: 'mention',
+          ),
+          for (var i = 0; i < 15; i++)
+            feedMessage(
+              'reply-${i.toString().padLeft(2, '0')}',
+              'Unread reply $i',
+              mention: false,
+              at: 102,
+            ),
+        ]),
+      );
+      final card = find.ancestor(
+        of: find.text('Mention at the start'),
+        matching: find.byType(Card),
+      );
+      expect(card, findsOneWidget);
+      expect(find.text('Unread reply 11'), findsNothing);
+      for (final i in [12, 13, 14]) {
+        expect(find.text('Unread reply $i'), findsOneWidget);
+      }
+      final opener = find.text('Mention at the start');
+      await Scrollable.ensureVisible(tester.element(opener), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(opener);
+      await tester.pumpAndSettle();
+      final opened =
+          pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+              as ChannelDetailPage;
+      expect(opened.initialMessageId, root);
+      expect(opened.initialThreadRootId, root);
+      final targets = {
+        for (final batch in relay.queries)
+          for (final filter in batch) ...?filter.tags['#e'],
+      };
+      expect(targets, contains('reply-14'));
+      expect(targets, isNot(contains('reply-11')));
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.text('View full conversation'),
+        ),
+        findsNothing,
+      );
+      final full = find.descendant(
+        of: card,
+        matching: find.text('See all replies'),
+      );
+      await Scrollable.ensureVisible(tester.element(full), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(full);
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(CatchUpPage));
+      expect(
+        (pane.detailBuilder!(context) as ChannelDetailPage).initialThreadRootId,
+        root,
+      );
+      final state = ProviderScope.containerOf(context);
+      final visible = find.text('Unread reply 14');
+      await tester.ensureVisible(visible);
+      await tester.drag(visible, Offset(-tester.getSize(card).width * .85, 0));
+      await tester.pumpAndSettle();
+      expect(state.read(readStateProvider).contexts['msg:reply-14'], 102);
+      expect(state.read(readStateProvider).contexts['msg:reply-00'], 102);
+      expect(
+        state.read(readStateProvider).contexts['msg:hidden-mention'],
+        isNull,
+      );
+      expect(state.read(readStateProvider).contexts['msg:$root'], 100);
+    },
+  );
+
+  testWidgets('a new reply holds the confirmed loop count during refresh', (
+    tester,
+  ) async {
+    List<InboxItem> replies(int count) => buildInboxItems([
+      for (var i = 0; i < count; i++)
+        FeedItem(
+          id: 'reply-$i',
+          kind: 9,
+          pubkey: author,
+          content: 'Reply $i',
+          createdAt: 100 + i,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['e', root, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+    ]);
+    final inbox = ValueNotifier(replies(2));
+    addTearDown(inbox.dispose);
+    final relay = _ReactionRelay(serveThreadWindow: true);
+    await _openHome(tester, liveInbox: inbox, relay: relay);
+    await tester.tap(find.text('1 thread reply'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 more replies'), findsOneWidget);
+    final refresh = Completer<int>();
+    relay.nextDescendantCount = refresh.future;
+    inbox.value = replies(3);
+    await tester.pumpAndSettle();
+    expect(find.text('Reply 2'), findsOneWidget);
+    expect(find.text('3 more replies'), findsOneWidget);
+    expect(find.text('See all replies'), findsNothing);
+    refresh.complete(7);
+    await tester.pumpAndSettle();
+    expect(find.text('4 more replies'), findsOneWidget);
+  });
+  testWidgets('Unreads keeps replies usable when a mounted opener is deleted', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    await _openHome(
+      tester,
+      relay: relay,
+      page: ChannelUnreadsPage(
+        channelId: 'mobile',
+        conversation: ConversationTarget(
+          channel: Channel(
+            id: 'mobile',
+            name: 'mobile',
+            channelType: 'stream',
+            visibility: 'private',
+            description: '',
+            createdBy: author,
+            createdAt: DateTime(2026),
+            memberCount: 2,
+            isMember: true,
+          ),
+        ),
+      ),
+      inbox: buildInboxItems([
+        feedMessage(root, 'Original mention'),
+        for (var i = 0; i < 4; i++)
+          feedMessage('reply-$i', 'Reply $i', mention: false),
+      ]),
+    );
+    final opener = find.text('Original mention');
+    expect(opener, findsOneWidget);
+    expect(find.text('See all replies'), findsOneWidget);
+    relay.deliver(
+      'mobile',
+      const NostrEvent(
+        id: 'delete-opener',
+        kind: EventKind.deletion,
+        pubkey: author,
+        createdAt: 110,
+        tags: [
+          ['e', root],
+          ['h', 'mobile'],
+        ],
+        content: '',
+        sig: '',
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+    expect(opener, findsNothing);
+    expect(find.text('Original message was deleted.'), findsOneWidget);
+    expect(find.text('See all replies'), findsOneWidget);
+    final reply = find.text('Reply 3');
+    await tester.ensureVisible(reply);
+    await tester.tap(reply);
+    await tester.pumpAndSettle();
+    final destination = tester.widget<ChannelDetailPage>(
+      find.byType(ChannelDetailPage).last,
+    );
+    expect(destination.initialMessageId, 'reply-3');
+    expect(destination.initialThreadRootId, root);
+  });
+  testWidgets('Reply on a nested DM opens the immediate parent', (
+    tester,
+  ) async {
+    final pane = ConversationPaneController();
+    addTearDown(pane.dispose);
+    await _openHome(
+      tester,
+      pane: pane,
+      includeDm: true,
+      viewer: root,
+      inbox: buildInboxItems([
+        FeedItem(
+          id: 'older-branch',
+          kind: 9,
+          pubkey: author,
+          content: 'Earlier DM branch',
+          createdAt: 119,
+          channelId: 'DM',
+          channelName: 'DM',
+          tags: const [
+            ['e', root, '', 'root'],
+            ['e', root, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+        FeedItem(
+          id: 'nested',
+          kind: 9,
+          pubkey: author,
+          content: 'Nested DM note',
+          createdAt: 120,
+          channelId: 'DM',
+          channelName: 'DM',
+          tags: const [
+            ['e', root, '', 'root'],
+            ['e', nestedParentId, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+      ]),
+    );
+    final card = find.ancestor(
+      of: find.text('Nested DM note'),
+      matching: find.byType(Card),
+    );
+    final reply = find.descendant(of: card, matching: find.text('Reply'));
+    await tester.scrollUntilVisible(
+      reply,
+      240,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(reply), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(reply);
+    await tester.pumpAndSettle();
+    final dest =
+        pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+            as ChannelDetailPage;
+    expect(dest.initialThreadRootId, nestedParentId);
+    expect(dest.initialMessageId, 'nested');
+    final older = find.text('Earlier DM branch');
+    await Scrollable.ensureVisible(tester.element(older), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.longPress(older);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply').hitTestable().last);
+    await tester.pumpAndSettle();
+    final branch =
+        pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+            as ChannelDetailPage;
+    expect(branch.initialThreadRootId, root);
+    expect(branch.initialMessageId, 'older-branch');
+    final top = find.text('Update in DM');
+    await tester.scrollUntilVisible(
+      top,
+      -250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(top), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.longPress(top);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply').hitTestable().last);
+    await tester.pumpAndSettle();
+    final dm =
+        pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+            as ChannelDetailPage;
+    expect(dm.initialThreadRootId, isNull);
+    expect(dm.initialMessageId, 'DM');
+  });
+
+  testWidgets('swiping a thread card reads its channel-broadcast reply', (
+    tester,
+  ) async {
+    await _openHome(
+      tester,
+      inbox: buildInboxItems([
+        feedMessage('broadcast', 'broadcast reply', mention: false),
+      ]),
+    );
+    final entry = ProviderScope.containerOf(
+      tester.element(find.byType(CatchUpPage)),
+      listen: false,
+    );
+    final thread = entry
+        .read(catchUpFeedProvider)
+        .singleWhere((e) => e.kind == 'Threads');
+    final card = find.byKey(ValueKey(thread.id));
+    await tester.scrollUntilVisible(
+      card,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(card, Offset(-tester.getSize(card).width * .8, 0));
+    await tester.pumpAndSettle();
+    expect(entry.read(readStateProvider).contexts['msg:broadcast'], 100);
+    expect(
+      entry.read(catchUpFeedProvider).where((e) => e.id == thread.id),
+      isEmpty,
+    );
+  });
+
+  testWidgets(
+    'a message exposes its own accessible actions and Reply opens the existing thread',
+    (tester) async {
+      final pane = ConversationPaneController();
+      await _openHome(tester, pane: pane);
+      await tester.tap(find.text('1 thread reply'));
+      await tester.pumpAndSettle();
+      final id = CustomSemanticsAction.getIdentifier(
+        const CustomSemanticsAction(label: 'Message actions'),
+      );
+      final nodes = <SemanticsNode>[];
+      void visit(SemanticsNode node) {
+        final data = node.getSemanticsData();
+        if (data.customSemanticsActionIds?.contains(id) == true) {
+          nodes.add(node);
+        }
+        node.visitChildren((child) {
+          visit(child);
+          return true;
+        });
+      }
+
+      visit(
+        tester
+            .binding
+            .renderViews
+            .single
+            .owner!
+            .semanticsOwner!
+            .rootSemanticsNode!,
+      );
+      final message = nodes.singleWhere(
+        (n) => n.label.contains('Keep the wide shot.'),
+      );
+      expect(message.getSemanticsData().flagsCollection.isHeader, isFalse);
+      message.owner!.performAction(
+        message.id,
+        SemanticsAction.customAction,
+        id,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Reply').hitTestable().last);
+      await tester.pumpAndSettle();
+      final page =
+          pane.detailBuilder!(tester.element(find.byType(CatchUpPage)))
+              as ChannelDetailPage;
+      expect(page.initialThreadRootId, root);
+      expect(page.initialMessageId, 'reply');
+      expect(page.focusComposer, isTrue);
+    },
+  );
+}

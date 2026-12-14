@@ -314,17 +314,27 @@ void main() {
       );
     });
 
-    test('message and repo links that show their URL get a short label', () {
-      final message = 'buzz://message?channel=$_channelId&id=${'ab' * 32}';
-      const repo = 'buzz://repo?owner=$_alice&d=buzz';
-      expect(
-        _pieces(
-          '[$message]($message) [$repo]($repo) [named]($message)',
-          channelNames: {'general': _channelId},
-        ),
-        [const PreviewText('general · abababab buzz named')],
-      );
-    });
+    test(
+      'canonical message links retain their destination for the preview label',
+      () {
+        final message = 'buzz://message?channel=$_channelId&id=${'ab' * 32}';
+        const repo = 'buzz://repo?owner=$_alice&d=buzz';
+        expect(
+          _pieces(
+            '[**$message**]($message) [$repo]($repo) [named]($message)',
+            channelNames: {'general': _channelId},
+          ),
+          [
+            isA<PreviewMessageLink>().having(
+              (p) => p.link.messageId,
+              'message ID',
+              'ab' * 32,
+            ),
+            const PreviewText(' buzz named'),
+          ],
+        );
+      },
+    );
 
     test('media links become their kind', () {
       expect(_pieces('look ![](https://x.y/a.png) [clip](https://x.y/b.mp4)'), [

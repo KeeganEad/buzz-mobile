@@ -1,0 +1,11 @@
+# Vendored upstream package (scrollable_positioned_list 0.3.8, Dart 2.15 era).
+# Keep type-checking and errors enabled while silencing upstream-only legacy
+# lints and Flutter 3.41+ ScrollView.cacheExtent deprecations so local edits
+# remain minimal and diffable against upstream.
+analyzer:
+  errors:
+    deprecated_member_use: ignore
+    doc_directive_missing_closing_tag: ignore
+    non_nullable_equals_parameter: ignore
+    strict_top_level_inference: ignore
+    unnecessary_null_comparison: ignore

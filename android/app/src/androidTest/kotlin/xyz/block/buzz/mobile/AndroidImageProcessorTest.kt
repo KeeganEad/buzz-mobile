@@ -3,7 +3,6 @@ package xyz.block.buzz.mobile
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,24 +18,6 @@ class AndroidImageProcessorTest {
             "IHDR", "PLTE", "IDAT", "IEND", "cHRM", "gAMA", "sBIT", "sRGB", "bKGD", "hIST", "tRNS", "sPLT",
             "acTL", "fcTL", "fdAT",
         )
-    }
-
-    @Test
-    fun supportedApiCanProcessImagesWithoutNewerPlatformApis() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) return
-
-        val sourceBytes = fixtureBytes("bitmap-srgb.png")
-        val processed = assertNotNull(AndroidImageProcessor.decodeSrgbBitmap(sourceBytes))
-        assertEquals(Bitmap.Config.ARGB_8888, processed.config)
-
-        val scrubbed = assertNotNull(
-            AndroidImageProcessor.encodeAndScrub(processed, Bitmap.CompressFormat.PNG),
-        )
-        val chunkTypes = pngChunkTypes(scrubbed)
-        assertEquals("IHDR", chunkTypes.first())
-        assertEquals("IEND", chunkTypes.last())
-        assertTrue(chunkTypes.all { it in ALLOWED_PNG_CHUNKS })
-        assertPngPixelsPreserved(sourceBytes, scrubbed)
     }
 
     @Test
@@ -57,8 +38,6 @@ class AndroidImageProcessorTest {
 
     @Test
     fun displayP3InputIsConvertedToSrgbBeforeEncodedMetadataIsScrubbed() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-
         val sourceBytes = fixtureBytes("bitmap-display-p3.png")
         val source = assertNotNull(BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size))
         assertEquals(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3), source.colorSpace)

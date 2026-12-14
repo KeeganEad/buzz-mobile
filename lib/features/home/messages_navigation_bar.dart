@@ -1,304 +1,346 @@
 import 'dart:async';
 
-import '../../shared/widgets/agent_navigation_overlay.dart';
+import '../../shared/widgets/agent_navigation_icon.dart';
+import '../../shared/widgets/buzz_navigation_metrics.dart';
+import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
+import '../../shared/widgets/navigation_button_surface.dart';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
-import '../../shared/widgets/navigation_button_surface.dart';
-import '../../shared/widgets/buzz_navigation_metrics.dart';
-import '../../shared/widgets/duo_toolbar.dart';
-import '../../shared/widgets/android_expanding_menu_button.dart';
-import '../../shared/widgets/ios_message_create_button.dart';
 
 bool _reduceShortcutMotion(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
     (defaultTargetPlatform == TargetPlatform.iOS &&
         View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion);
 
-/// Separate glass shortcuts for search and creation.
-class MessagesNavigationBar extends HookWidget {
+enum MobileTab { messages, home, activity, agents }
+
+/// The capsule's left-to-right tab order.
+const _capsuleOrder = [
+  MobileTab.home,
+  MobileTab.activity,
+  MobileTab.messages,
+  MobileTab.agents,
+];
+
+// Four 56-point items keep the selection fill snug around each icon.
+const _nativeTabWidth = 264.0;
+
+// A Material tab inside the capsule's inset: the bar height less its padding.
+const _tabWidth = 56.0;
+const _tabHeight = mobileTabBarHeight - Grid.half * 2;
+// UIKit insets the glass capsule by 20 points on each side.
+const _navigationWidth = _nativeTabWidth - 40;
+
+/// Home, Activity, Messages and Agents tabs for the bottom bar or Duo rail.
+class MessagesNavigationBar extends StatelessWidget {
+  /// The narrowest a stretched bar gets while each of its four tabs keeps a
+  /// full touch target.
+  static const minStretchedWidth = kMinInteractiveDimension * 4 + Grid.half * 2;
+
+  /// The height of the vertical tabs on the iOS Duo rail.
+  static const railHeight = 226.0;
+
   const MessagesNavigationBar({
     super.key,
-    required this.onSearch,
-    required this.creationActions,
-    required this.agent,
-    this.onRecordingChanged,
+    required this.selectedTab,
+    required this.selectTab,
     this.axis = Axis.horizontal,
+    this.activityUnread = false,
+    this.stretch = false,
   });
+  final MobileTab selectedTab;
+
+  /// Fills the available width, spreading the tabs across it.
+  final bool stretch;
+
+  /// Marks the Activity tab while anything in it is unread.
+  final bool activityUnread;
+  final ValueChanged<MobileTab> selectTab;
   final Axis axis;
-  final VoidCallback onSearch;
-  final Widget agent;
-  final ValueChanged<bool>? onRecordingChanged;
-  final List<({String label, String symbol, VoidCallback? onPressed})>
-  creationActions;
 
   @override
   Widget build(BuildContext context) {
-    final menuOpen = useState(false);
-    final menuMoving = useState(false);
-    void menuVisibilityChanged(bool visible) {
-      if (menuOpen.value == visible) return;
-      menuMoving.value = !_reduceShortcutMotion(context);
-      menuOpen.value = visible;
+    final vertical = axis == Axis.vertical;
+    Widget tab(
+      String label,
+      Widget icon,
+      MobileTab destination, {
+      bool badge = false,
+    }) {
+      final selected = selectedTab == destination;
+      // Tapping the selected tab again returns it to its root.
+      void select() {
+        if (!selected) unawaited(HapticFeedback.selectionClick());
+        selectTab(destination);
+      }
+
+      // The selected tab sits on a quiet neutral fill.
+      final glyph = IconTheme.merge(
+        data: IconThemeData(
+          color: selected
+              ? context.colors.onSurface
+              : context.buzz.textNavigation,
+        ),
+        child: icon,
+      );
+      final item = _PressSpring(
+        enabled: !_reduceShortcutMotion(context),
+        child: Semantics(
+          label: label,
+          selected: selected,
+          button: true,
+          onTap: select,
+          child: InkWell(
+            excludeFromSemantics: true,
+            customBorder: const StadiumBorder(),
+            // The sliding fill is the tap's feedback; a ripple under it would
+            // be a second effect fighting the first.
+            splashFactory: NoSplash.splashFactory,
+            highlightColor: Colors.transparent,
+            onTap: select,
+            // A rail turns each tab on its side: as tall as a bar tab is wide.
+            child: SizedBox(
+              width: vertical ? _tabHeight : (stretch ? null : _tabWidth),
+              height: vertical ? _tabWidth : _tabHeight,
+              child: Center(
+                child: badge
+                    ? Badge(
+                        smallSize: Grid.xxs,
+                        backgroundColor: context.colors.primary,
+                        child: glyph,
+                      )
+                    : glyph,
+              ),
+            ),
+          ),
+        ),
+      );
+      return stretch ? Expanded(child: item) : item;
     }
 
-    useEffect(() {
-      menuOpen.value = false;
-      menuMoving.value = false;
-      return null;
-    }, [axis]);
-    final overlay = useState(false);
-    Widget hideDuringVoice(Widget child) => ExcludeSemantics(
-      excluding: overlay.value,
-      child: IgnorePointer(
-        ignoring: overlay.value,
-        child: Opacity(opacity: overlay.value ? 0 : 1, child: child),
-      ),
-    );
-    return AgentNavigationOverlay(
-      active: overlay,
-      menuOpen: menuOpen.value || menuMoving.value,
-      onRecordingChanged: onRecordingChanged,
-      child: Builder(
-        builder: (context) {
-          if (axis == Axis.vertical) {
-            final diameter = isCompactDuoWindow(context)
-                ? duoCoverRailActionSize
-                : 56.0;
-            return SizedBox(
-              width: 256,
-              height: 3 * diameter + Grid.xs * 2,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Positioned(
-                    right: 0,
-                    child: hideDuringVoice(
-                      IosMessageCreateButton(
-                        key: const ValueKey('vertical-create-menu'),
-                        mergingNavigation: true,
-                        navigationAxis: Axis.vertical,
-                        onMenuVisibilityChanged: menuVisibilityChanged,
-                        actions: creationActions,
-                        dividerBefore: const {3},
-                        accessibilityLabel: 'New',
-                        width: diameter,
-                        height: 3 * diameter + Grid.xs * 2,
-                        plain: false,
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    right: 0,
-                    top: 0,
-                    width: diameter,
-                    height: diameter + Grid.xs / 2,
-                    child: ClipRect(
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: _MenuNudge(
-                          axis: Axis.vertical,
-                          offset: menuOpen.value ? diameter + Grid.xs : 0,
-                          menuOpen: menuOpen.value,
-                          alignment: Alignment.center,
-                          child: hideDuringVoice(_search(context, diameter)),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    bottom: 0,
-                    right: 0,
-                    width: 256,
-                    height: diameter,
-                    child: OverflowBox(
-                      alignment: Alignment.centerRight,
-                      minWidth: 0,
-                      maxWidth: 256,
-                      child: Align(
-                        widthFactor: 1,
-                        alignment: Alignment.centerRight,
-                        child: _MenuNudge(
-                          axis: Axis.vertical,
-                          offset: menuOpen.value ? -diameter - Grid.xs : 0,
-                          menuOpen: menuOpen.value,
-                          alignment: Alignment.center,
-                          onEnd: () => menuMoving.value = false,
-                          child: NavigationGlassGroup(
-                            diameter: diameter,
-                            child: agent,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }
-          if (defaultTargetPlatform == TargetPlatform.iOS) {
-            return SizedBox(
-              width: 256,
-              height: 56,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  hideDuringVoice(
-                    IosMessageCreateButton(
-                      key: const ValueKey('horizontal-create-menu'),
-                      mergingNavigation: true,
-                      onMenuVisibilityChanged: menuVisibilityChanged,
-                      actions: creationActions,
-                      dividerBefore: const {3},
-                      label: 'New',
-                      showIconWithLabel: true,
-                      accessibilityLabel: 'New',
-                      width: 256,
-                      height: 56,
-                      plain: false,
-                    ),
-                  ),
-                  Positioned(
-                    left: 0,
-                    width: 72,
-                    top: 0,
-                    bottom: 0,
-                    child: ClipRect(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: _MenuNudge(
-                          offset: menuOpen.value ? 100 : 0,
-                          menuOpen: menuOpen.value,
-                          alignment: Alignment.center,
-                          child: hideDuringVoice(_search(context)),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    right: 0,
-                    width: 256,
-                    top: 0,
-                    bottom: 0,
-                    child: OverflowBox(
-                      alignment: Alignment.centerRight,
-                      minWidth: 0,
-                      maxWidth: 256,
-                      child: Align(
-                        widthFactor: 1,
-                        alignment: Alignment.centerRight,
-                        child: _MenuNudge(
-                          offset: menuOpen.value ? -100 : 0,
-                          menuOpen: menuOpen.value,
-                          alignment: Alignment.center,
-                          onEnd: () => menuMoving.value = false,
-                          child: NavigationGlassGroup(child: agent),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }
-          return SizedBox(
-            width: 224 + Grid.xs * 2,
+    if (vertical && defaultTargetPlatform == TargetPlatform.iOS) {
+      return SizedBox(
+        width: 50,
+        height: railHeight,
+        child: _IosHomeTabs(
+          selected: selectedTab,
+          onSelect: selectTab,
+          activityUnread: activityUnread,
+          vertical: true,
+        ),
+      );
+    }
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      if (stretch) {
+        return LayoutBuilder(
+          builder: (context, constraints) => SizedBox(
+            width: constraints.maxWidth,
             height: 56,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                hideDuringVoice(
-                  Builder(
-                    builder: (controlsContext) => Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        NavigationButtonSurface(child: _search(context)),
-                        const SizedBox(width: Grid.xs),
-                        AndroidExpandingMenuButton(
-                          blurBackground:
-                              defaultTargetPlatform == TargetPlatform.android,
-                          expansionBoundsContext: controlsContext,
-                          actions: creationActions,
-                          dividerBefore: const {3},
+            child: OverflowBox(
+              alignment: Alignment.center,
+              // UIKit insets the glass capsule by 20 points on each side.
+              minWidth: constraints.maxWidth + 40,
+              maxWidth: constraints.maxWidth + 40,
+              child: _IosHomeTabs(
+                selected: selectedTab,
+                onSelect: selectTab,
+                activityUnread: activityUnread,
+              ),
+            ),
+          ),
+        );
+      }
+      return SizedBox(
+        width: _navigationWidth,
+        height: 56,
+        child: OverflowBox(
+          alignment: Alignment.center,
+          minWidth: _nativeTabWidth,
+          maxWidth: _nativeTabWidth,
+          child: _IosHomeTabs(
+            selected: selectedTab,
+            onSelect: selectTab,
+            activityUnread: activityUnread,
+          ),
+        ),
+      );
+    }
+    final index = _capsuleOrder.indexOf(selectedTab);
+    return NavigationButtonSurface(
+      capsule: true,
+      floating: true,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Padding(
+          padding: const EdgeInsets.all(Grid.half),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: AnimatedAlign(
+                  alignment: vertical
+                      ? AlignmentDirectional(
+                          0,
+                          -1 + 2 * index / (_capsuleOrder.length - 1),
+                        )
+                      : AlignmentDirectional(
+                          -1 + 2 * index / (_capsuleOrder.length - 1),
+                          0,
                         ),
-                        const SizedBox(width: Grid.xs),
-                        const SizedBox.square(dimension: 56),
-                      ],
+                  duration: _reduceShortcutMotion(context)
+                      ? Duration.zero
+                      : BuzzMotion.selection,
+                  curve: BuzzMotion.selectionCurve,
+                  child: FractionallySizedBox(
+                    widthFactor: vertical ? 1 : 1 / _capsuleOrder.length,
+                    heightFactor: vertical ? 1 / _capsuleOrder.length : 1,
+                    child: DecoratedBox(
+                      decoration: ShapeDecoration(
+                        shape: const StadiumBorder(),
+                        color: context.buzz.affordanceFloatingSelected,
+                      ),
                     ),
                   ),
                 ),
-                Positioned(right: 0, top: 0, child: agent),
-              ],
-            ),
-          );
-        },
+              ),
+              Flex(
+                direction: axis,
+                mainAxisSize: stretch ? MainAxisSize.max : MainAxisSize.min,
+                children: [
+                  tab('Home', const Icon(BuzzIcons.house300), MobileTab.home),
+                  tab(
+                    activityUnread ? 'Activity, unread items' : 'Activity',
+                    const Icon(BuzzIcons.bell),
+                    MobileTab.activity,
+                    badge: activityUnread,
+                  ),
+                  tab(
+                    'Messages',
+                    const Icon(BuzzIcons.messageCircle),
+                    MobileTab.messages,
+                  ),
+                  tab(
+                    'Agents',
+                    const AgentNavigationIcon(size: buzzNavigationIconSize),
+                    MobileTab.agents,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
-
-  Widget _search(BuildContext context, [double diameter = 56]) =>
-      SizedBox.square(
-        dimension: diameter,
-        child: IconButton(
-          tooltip: 'Search',
-          onPressed: () {
-            unawaited(HapticFeedback.lightImpact());
-            onSearch();
-          },
-          color: context.colors.onSurface,
-          icon: const Icon(BuzzIcons.search300, size: 24),
-        ),
-      );
 }
 
-class _MenuNudge extends StatelessWidget {
-  const _MenuNudge({
-    required this.offset,
-    this.axis = Axis.horizontal,
-    required this.menuOpen,
-    required this.alignment,
-    required this.child,
-    this.onEnd,
+class _IosHomeTabs extends HookWidget {
+  const _IosHomeTabs({
+    required this.selected,
+    required this.onSelect,
+    this.vertical = false,
+    this.activityUnread = false,
   });
-  final VoidCallback? onEnd;
-  final double offset;
-  final Axis axis;
-  final bool menuOpen;
-  final Alignment alignment;
+  final bool vertical;
+  final bool activityUnread;
+  final MobileTab selected;
+  final ValueChanged<MobileTab> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final bridge = useState<MethodChannel?>(null);
+    final active = navigationPrimaryForeground(context).toARGB32();
+    final inactive = navigationSecondaryForeground(context).toARGB32();
+    final dot = context.colors.primary.toARGB32();
+    final appearance = {
+      'selected': selected.name,
+      'vertical': vertical,
+      'active': active,
+      'inactive': inactive,
+      'activityUnread': activityUnread,
+      'dot': dot,
+    };
+    final callback = useRef(onSelect)..value = onSelect;
+    final latest = useRef(appearance)..value = appearance;
+    useEffect(() {
+      final channel = bridge.value;
+      if (channel == null) return null;
+      channel.setMethodCallHandler((call) async {
+        if (call.method == 'selected') {
+          switch (call.arguments) {
+            case 'home':
+              callback.value(MobileTab.home);
+            case 'messages':
+              callback.value(MobileTab.messages);
+            case 'activity':
+              callback.value(MobileTab.activity);
+            case 'agents':
+              callback.value(MobileTab.agents);
+          }
+          // UIKit highlights a tapped tab before Flutter decides, so a
+          // refused switch has to move the highlight back.
+          unawaited(
+            WidgetsBinding.instance.endOfFrame.then((_) {
+              if (context.mounted) {
+                return channel.invokeMethod<void>('update', latest.value);
+              }
+            }),
+          );
+        }
+      });
+      return () => channel.setMethodCallHandler(null);
+    }, [bridge.value]);
+    useEffect(() {
+      bridge.value?.invokeMethod<void>('update', appearance);
+      return null;
+    }, [bridge.value, selected, active, inactive, dot, activityUnread]);
+    return UiKitView(
+      viewType: 'buzz/home_tabs',
+      creationParamsCodec: const StandardMessageCodec(),
+      creationParams: appearance,
+      onPlatformViewCreated: (id) =>
+          bridge.value = MethodChannel('buzz/home_tabs/$id'),
+    );
+  }
+}
+
+/// Squeezes a tab slightly while pressed and springs it back on release, the
+/// pill's press response in place of a ripple.
+///
+/// The squeeze is paint only: the tab's hit region keeps its full size, so a
+/// tap near its edge still lands while it springs back. Only the primary
+/// button squeezes, since a secondary press never activates the tab.
+class _PressSpring extends HookWidget {
+  const _PressSpring({required this.enabled, required this.child});
+
+  final bool enabled;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final duration = _reduceShortcutMotion(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 180);
-    final scale = menuOpen ? .9 : 1.0;
-    return IgnorePointer(
-      ignoring: menuOpen,
-      child: ExcludeSemantics(
-        excluding: menuOpen,
-        child: AnimatedContainer(
-          onEnd: onEnd,
-          duration: duration,
-          curve: Curves.easeOutCubic,
-          transformAlignment: alignment,
-          transform: Matrix4.translationValues(
-            axis == Axis.horizontal ? offset : 0,
-            axis == Axis.vertical ? offset : 0,
-            0,
-          )..scaleByDouble(scale, scale, 1, 1),
-          child: AnimatedOpacity(
-            duration: duration,
-            curve: Curves.easeOutCubic,
-            opacity: menuOpen ? 0 : 1,
-            child: child,
-          ),
+    final pressed = useState(false);
+    if (!enabled) return child;
+    return Listener(
+      onPointerDown: (event) =>
+          pressed.value = event.buttons & kPrimaryButton != 0,
+      onPointerUp: (_) => pressed.value = false,
+      onPointerCancel: (_) => pressed.value = false,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: pressed.value ? 0.88 : 1),
+        duration: BuzzMotion.selection,
+        curve: BuzzMotion.pressCurve,
+        builder: (context, scale, child) => Transform.scale(
+          scale: scale,
+          transformHitTests: false,
+          child: child,
         ),
+        child: child,
       ),
     );
   }

@@ -8,7 +8,7 @@ class _MeRetry extends StatelessWidget {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('Couldn’t load your chats and projects.'),
+        const Text('Couldn’t load your chats and workspaces.'),
         TextButton(onPressed: onRetry, child: const Text('Try again')),
       ],
     ),
@@ -65,9 +65,38 @@ class SoloChatTile extends ConsumerWidget {
     final legacyChannels = ref.watch(
       meGroupsProvider.select((g) => g.value?.channels ?? const <String>[]),
     );
-    final isUnread = ref.watch(
+    final messages = MessagesSectionOptions.active(context);
+    // A mention or reply to you reads as the row's own unread state, wherever
+    // the Solo chat is listed, and a tap opens it.
+    final target = messages
+        ? ref.watch(
+            messagesActivityTargetsProvider.select((t) => t[channel.id]),
+          )
+        : null;
+    final unread = ref.watch(
       meUnreadChannelIdsProvider.select((ids) => ids.contains(channel.id)),
     );
+    final muted = ref.watch(
+      channelMutesProvider.select(
+        (m) => m.store.channels[channel.id]?.muted == true,
+      ),
+    );
+    final markedUnread = ref.watch(
+      forcedUnreadChannelIdsProvider.select((ids) => ids.contains(channel.id)),
+    );
+    final state = messagesRowUnread(
+      channel,
+      unread: unread,
+      rowUnread: unread,
+      attention: false,
+      muted: muted,
+      markedUnread: markedUnread,
+      confirmedMuted: false,
+      target: target,
+      solo: true,
+    );
+    final canMarkRead = state.needsYou;
+    final openTarget = MessagesSectionOptions.openTargetOf(context);
     final pane = ConversationPaneScope.maybeOf(context);
     final selected = pane?.selectedId == channel.id;
     return IosConversationMenuRow(
@@ -76,55 +105,84 @@ class SoloChatTile extends ConsumerWidget {
         channel,
         viewer,
         personal: channel.isPersonalChat(viewer, legacyChannels),
-        isUnread: isUnread,
+        isUnread: canMarkRead,
         nativeSession: session,
       ),
-      child: markMessagesRow(
+      child: _swipeToRead(
         context,
-        Stack(
-          children: [
-            if (selected)
-              Positioned.fill(
-                left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
-                right: Grid.gutter - Grid.xxs,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: context.colors.primaryContainer,
-                    borderRadius: BorderRadius.circular(Radii.container),
+        ref,
+        isUnread: canMarkRead,
+        child: markMessagesRow(
+          context,
+          Stack(
+            children: [
+              if (selected)
+                Positioned.fill(
+                  left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
+                  right: Grid.gutter - Grid.xxs,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: context.colors.primaryContainer,
+                      borderRadius: BorderRadius.circular(Radii.container),
+                    ),
                   ),
                 ),
-              ),
-            Semantics(
-              selected: selected,
-              child: _MeChatRow(
-                channelId: channel.id,
-                name: channel.name,
-                isUnread: isUnread,
-                onLongPress: () => openConversationListDetails(
-                  context,
-                  channel,
-                  viewer,
-                  personal: channel.isPersonalChat(viewer, legacyChannels),
-                  isUnread: isUnread,
-                ),
-                onTap:
-                    onTap ??
-                    () => openConversationPane(
-                      context,
-                      channel.id,
-                      (_) => ChannelDetailPage(
-                        channel: channel,
-                        personalChat: channel.isPersonalChat(
-                          viewer,
-                          legacyChannels,
+              Semantics(
+                selected: selected,
+                value: target != null ? 'Needs your attention' : null,
+                child: _MeChatRow(
+                  channelId: channel.id,
+                  name: channel.name,
+                  isUnread: state.bold,
+                  unreadCount: state.count,
+                  onLongPress: () => openConversationListDetails(
+                    context,
+                    channel,
+                    viewer,
+                    personal: channel.isPersonalChat(viewer, legacyChannels),
+                    isUnread: canMarkRead,
+                  ),
+                  onTap:
+                      onTap ??
+                      (target != null && openTarget != null
+                          ? () => openTarget(channel)
+                          : null) ??
+                      () => openConversation(
+                        context,
+                        ConversationTarget(
+                          channel: channel,
+                          personalChat: channel.isPersonalChat(
+                            viewer,
+                            legacyChannels,
+                          ),
                         ),
                       ),
-                    ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
+    );
+  }
+
+  /// In Messages, Solo rows share the conversation rows' swipe to toggle
+  /// read state. The surface fill keeps the action hidden until it slides.
+  Widget _swipeToRead(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool isUnread,
+    required Widget child,
+  }) {
+    if (!MessagesSectionOptions.active(context)) return child;
+    return SwipeReadAction(
+      contentPadding: _MeChatRow.contentPadding(context),
+      isRead: !isUnread,
+      onMarkRead: () =>
+          toggleChannelReadState(context, ref, channel.id, isUnread: true),
+      onMarkUnread: () =>
+          toggleChannelReadState(context, ref, channel.id, isUnread: false),
+      child: ColoredBox(color: context.colors.surface, child: child),
     );
   }
 }
@@ -136,20 +194,31 @@ class _MeChatRow extends ConsumerWidget {
     required this.onTap,
     required this.onLongPress,
     required this.isUnread,
+    this.unreadCount = 0,
   });
   final String channelId;
   final String name;
   final bool isUnread;
+  final int unreadCount;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
+
+  static EdgeInsets contentPadding(BuildContext context) => EdgeInsets.fromLTRB(
+    MessagesSectionOptions.leadingInset(context),
+    Grid.inventoryRowInset,
+    0,
+    Grid.inventoryRowInset,
+  );
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final color = channelNavigationForeground(context, unread: isUnread);
+    final messages = MessagesSectionOptions.active(context);
     final working = ref.watch(meWorkingAgentsProvider(channelId));
     final status = working.isEmpty ? '' : ', ${working.join(', ')} working';
     return Semantics(
-      label: '${isUnread ? '$name, unread' : name}$status',
+      label:
+          '${isUnread ? '$name, unread' : name}$status${unreadCount > 1 ? ', $unreadCount unread updates' : ''}',
       onTap: onTap,
       onLongPress: onLongPress,
       excludeSemantics: true,
@@ -159,22 +228,20 @@ class _MeChatRow extends ConsumerWidget {
         onTap: onTap,
         onLongPress: usesIosConversationMenu ? null : onLongPress,
         child: Padding(
-          padding: EdgeInsets.fromLTRB(
-            MessagesSectionOptions.leadingInset(context),
-            Grid.inventoryRowInset,
-            Grid.gutter + Grid.half,
-            Grid.inventoryRowInset,
-          ),
+          padding: contentPadding(context),
           child: Row(
             children: [
               SizedBox(
                 width: Grid.inventoryIconSize,
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Icon(
-                    BuzzIcons.messageCircle,
+                  child: ConversationRowIcon(
+                    glyph: BuzzIcons.messageCircle,
                     size: Grid.inventoryIconSize,
-                    color: navigationRowIconForeground(context),
+                    color: messages && isUnread
+                        ? color
+                        : navigationRowIconForeground(context),
+                    emphasized: messages && isUnread,
                   ),
                 ),
               ),
@@ -186,22 +253,29 @@ class _MeChatRow extends ConsumerWidget {
                   overflow: TextOverflow.ellipsis,
                   style: navigationChatTitleTextStyle.copyWith(
                     color: color,
+                    leadingDistribution: TextLeadingDistribution.even,
                     fontWeight: isUnread ? FontWeight.w600 : FontWeight.w400,
                   ),
                 ),
               ),
-              SizedBox(
-                width: Grid.inventoryAccessoryWidth,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: SizedBox(
-                    width: 20,
-                    child: Center(
-                      child: working.isEmpty
-                          ? null
-                          : SoloWorkingDots(color: color),
+              ConstrainedBox(
+                constraints: const BoxConstraints(
+                  minWidth: Grid.inventoryAccessoryWidth,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    if (unreadCount > 1 && working.isNotEmpty)
+                      SoloWorkingDots(color: color),
+                    InventoryStatusSlot(
+                      child: unreadCount > 1
+                          ? UnreadCountBadge(count: unreadCount)
+                          : working.isNotEmpty
+                          ? SoloWorkingDots(color: color)
+                          : const SizedBox.shrink(),
                     ),
-                  ),
+                  ],
                 ),
               ),
             ],
@@ -228,17 +302,21 @@ class _MeSectionEmpty extends StatelessWidget {
   final String label;
 
   @override
+  // Line up with the section heading and match the other sections' empty
+  // labels.
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(
-      horizontal: Grid.xxs * 2,
-      vertical: Grid.half,
+    padding: EdgeInsets.only(
+      left: MessagesSectionOptions.leadingInset(context),
+      right: Grid.gutter,
+      top: Grid.half,
+      bottom: Grid.half,
     ),
     child: Align(
       alignment: Alignment.centerLeft,
       child: Text(
         label,
         style: contentListBodyTextStyle.copyWith(
-          color: context.colors.onSurfaceVariant,
+          color: context.colors.onSurfaceVariant.withValues(alpha: 0.65),
         ),
       ),
     ),

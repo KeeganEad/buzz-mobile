@@ -1,0 +1,251 @@
+part of '../channel_detail_page.dart';
+
+extension on _ResolvedChannelDetailPage {
+  Widget? _useComposerDock(
+    WidgetRef ref, {
+    required Channel resolvedChannel,
+    required String? currentPubkey,
+    required bool stableStreamChrome,
+    required bool showsComposer,
+    required bool outboxSupported,
+    required TextOutboxScope? outboxScope,
+    required List<MainTimelineEntry> timelineEntries,
+    required FocusNode composerFocusNode,
+    required ObjectRef<VoidCallback?> restoreComposerFocus,
+    required ValueNotifier<double> composerDockHeight,
+    required Widget? refreshNotice,
+    required Widget? outboxRows,
+    required String? selectedAssistant,
+    required Future<void> Function()? openAssistantPicker,
+    required Widget? assistantNotice,
+    required bool assistantBusy,
+    required bool connected,
+  }) {
+    final sendMessage = ref.read(
+      personalChat ? meSendMessageProvider : sendMessageProvider,
+    );
+    final queueText = ref.read(queueConversationTextProvider);
+    final mePlacement = personalChat ? ref.watch(meGroupsProvider) : null;
+
+    Future<void> submit(
+      String content,
+      List<String> mentionPubkeys, {
+      List<List<String>> mediaTags = const [],
+    }) async {
+      if (!placementKnown) {
+        ref.invalidate(meGroupsProvider);
+        throw StateError('Reconnect to verify this chat before sending.');
+      }
+      var recipients = mentionPubkeys;
+      if (personalChat) {
+        if (!resolvedChannel.isPersonalChat(
+          ref.read(myPubkeyProvider),
+          mePlacement?.asData?.value.channels ?? const [],
+        )) {
+          throw StateError('Refresh Solo before sending to this chat.');
+        }
+        recipients = await meRecipients(
+          ref,
+          channel.id,
+          selectedAssistant,
+          mentionPubkeys,
+        );
+      }
+      final donate = activeShareSuggestionDonor(ref);
+      final displayName = resolvedChannel.displayLabel(
+        currentPubkey: ref.read(myPubkeyProvider),
+      );
+      await sendMessage.call(
+        channelId: channel.id,
+        content: content,
+        mentionPubkeys: recipients,
+        channel: resolvedChannel,
+        mediaTags: mediaTags,
+      );
+      donate(
+        channelId: channel.id,
+        displayName: displayName,
+        recipientCount: resolvedChannel.memberCount - 1,
+      );
+    }
+
+    Future<void> queueOffline(
+      String id,
+      String text,
+      String content,
+      List<String> recipients,
+      List<List<String>> tags, {
+      NostrEvent? possiblySent,
+    }) {
+      if (!placementKnown) {
+        ref.invalidate(meGroupsProvider);
+        throw StateError('Reconnect to verify this chat before sending.');
+      }
+      String? implicitAgent;
+      if (personalChat) {
+        if (!resolvedChannel.isPersonalChat(
+          outboxScope?.pubkey,
+          mePlacement?.asData?.value.channels ?? const [],
+        )) {
+          throw StateError('Refresh Solo before sending to this chat.');
+        }
+        if (recipients.isEmpty) {
+          implicitAgent = selectedAssistant;
+          if (implicitAgent == null) {
+            throw StateError(
+              'Choose an agent in the chat header before sending.',
+            );
+          }
+          recipients = [implicitAgent];
+        }
+      }
+      return queueText(
+        scope: outboxScope,
+        id: id,
+        channelId: channel.id,
+        channel: resolvedChannel,
+        text: text,
+        content: content,
+        recipients: recipients,
+        tags: tags,
+        personal: personalChat,
+        implicitSoloAgent: implicitAgent,
+        possiblySent: possiblySent,
+      );
+    }
+
+    final queueScope =
+        '${ref.watch(relayConfigProvider).baseUrl}/$currentPubkey/${channel.id}';
+    // A cached composer still sends with the current channel and outbox scope.
+    final sendAction = useRef<ComposeBarOnSend>(submit);
+    sendAction.value = submit;
+    final queueAction = useRef<ComposeBarOnQueueText>(queueOffline);
+    queueAction.value = queueOffline;
+    final latestOwnMessage = useMemoized(
+      () => stableStreamChrome && showsComposer
+          ? latestOwnTimelineMessage(
+              timelineEntries.reversed.map((entry) => entry.message),
+              viewer: currentPubkey,
+            )
+          : null,
+      [stableStreamChrome, showsComposer, timelineEntries, currentPubkey],
+    );
+    final ownMessageScope = useMemoized(
+      () => latestOwnMessage == null
+          ? const <TimelineMessage>[]
+          : [latestOwnMessage],
+      [latestOwnMessage],
+    );
+    Widget composer(
+      ComposeBarOnSend submit, [
+      String? editText,
+      Widget? queue,
+      ValueChanged<String>? onEditChanged,
+      VoidCallback? removeEmptyEdit,
+    ]) => ComposeBar(
+      focusOnOpen:
+          focusComposer && (personalChat || initialThreadRootId == null),
+      onMissingRecipient:
+          editText == null && personalChat && selectedAssistant == null
+          ? () async => await openAssistantPicker?.call()
+          : null,
+      onQueuedEditChanged: onEditChanged,
+      removeEmptyEdit: removeEmptyEdit,
+      queuedEditText: editText,
+      queuedBindings: editText == null
+          ? const []
+          : ref.read(soloQueueStore(queueScope)).editing?['bindings']
+                    as List? ??
+                const [],
+      onQueuedBindingsChanged: editText == null
+          ? null
+          : (bindings) {
+              final store = ref.read(soloQueueStore(queueScope));
+              store.editing?['bindings'] = bindings;
+            },
+      aboveComposer: queue,
+      channelId: channel.id,
+      focusNode: editText == null ? composerFocusNode : null,
+      prefillScopeMessages: personalChat || resolvedChannel.isDm
+          ? null
+          : stableStreamChrome
+          ? ownMessageScope
+          : [for (final entry in timelineEntries) entry.message],
+      onFocusRestorerChanged: editText != null
+          ? null
+          : (restoreFocus) => restoreComposerFocus.value = restoreFocus,
+      channelName: resolvedChannel.isDm ? '' : resolvedChannel.name,
+      onQueueText: editText == null && outboxSupported
+          ? stableStreamChrome
+                ? (id, text, content, recipients, tags, {possiblySent}) =>
+                      queueAction.value(
+                        id,
+                        text,
+                        content,
+                        recipients,
+                        tags,
+                        possiblySent: possiblySent,
+                      )
+                : queueOffline
+          : null,
+      onSend: submit,
+    );
+    final stableComposer = useMemoized(
+      () => stableStreamChrome && showsComposer
+          ? composer(
+              (content, recipients, {mediaTags = const []}) =>
+                  sendAction.value(content, recipients, mediaTags: mediaTags),
+            )
+          : null,
+      [
+        stableStreamChrome,
+        showsComposer,
+        channel.id,
+        resolvedChannel.name,
+        currentPubkey,
+        focusComposer,
+        initialThreadRootId,
+        composerFocusNode,
+        ownMessageScope,
+        outboxSupported,
+      ],
+    );
+
+    if (!showsComposer) return null;
+
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: ComposerDockSizeReporter(
+        key: const ValueKey('channel-composer-dock'),
+        onHeightChanged: (height) {
+          if ((composerDockHeight.value - height).abs() < 0.5) return;
+          composerDockHeight.value = height;
+        },
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ?refreshNotice,
+            BestieTranscriptionStatus(channelId: channel.id),
+            ?assistantNotice,
+            ?outboxRows,
+            if (personalChat)
+              Flexible(
+                child: SoloFollowUps(
+                  key: ValueKey(queueScope),
+                  scope: queueScope,
+                  agent: selectedAssistant,
+                  busy: assistantBusy,
+                  connected: placementKnown && connected,
+                  channelId: channel.id,
+                  send: submit,
+                  composer: composer,
+                ),
+              )
+            else
+              stableComposer ?? composer(submit),
+          ],
+        ),
+      ),
+    );
+  }
+}

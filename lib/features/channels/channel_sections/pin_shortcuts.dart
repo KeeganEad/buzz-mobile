@@ -1,8 +1,11 @@
+import 'dart:ui' show ImageFilter;
+import 'dart:math' as math;
+
 import '../channels_page/filters.dart' show markMessagesRow;
 import '../../../shared/widgets/pin_shortcut_grid.dart';
 
 import 'package:flutter_hooks/flutter_hooks.dart';
-import '../../../shared/widgets/adaptive_conversation_pane.dart';
+
 import '../../../shared/widgets/avatar_shape.dart';
 import '../../profile/presence_cache_provider.dart';
 
@@ -21,6 +24,7 @@ import '../dm_channel_labels.dart';
 
 class HomePins extends StatelessWidget {
   const HomePins({
+    this.duoPins = false,
     required this.channels,
     required this.label,
     required this.onOpen,
@@ -28,6 +32,7 @@ class HomePins extends StatelessWidget {
     required this.viewer,
     super.key,
   });
+  final bool duoPins;
   final List<Channel> channels;
   final String Function(Channel) label;
   final ValueChanged<Channel> onOpen;
@@ -36,6 +41,7 @@ class HomePins extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PinShortcutGrid<Channel>(
+    duoPins: duoPins,
     items: channels,
     idOf: (channel) => channel.id,
     label: label,
@@ -86,7 +92,8 @@ class _PinArtwork extends HookConsumerWidget {
             .toSet()
             .take(4)
             .toList();
-    final artwork = peer == null && portraits.isNotEmpty
+    Widget buildPortrait({bool animate = true}) =>
+        peer == null && portraits.isNotEmpty
         ? FittedBox(
             child: DmHeaderCluster(
               count: portraits.length,
@@ -101,6 +108,7 @@ class _PinArtwork extends HookConsumerWidget {
                       ref.read(userCacheProvider.notifier).preload([key]);
                     }
                     return DmHeaderPortrait(
+                      animate: animate,
                       imageUrl: person?.avatarUrl,
                       size: size,
                       standalone: portraits.length == 1,
@@ -139,9 +147,22 @@ class _PinArtwork extends HookConsumerWidget {
                     color: context.colors.onSurfaceVariant,
                   ),
           );
-    final selected =
-        ConversationPaneScope.maybeOf(context)?.selectedId == channel.id;
     final agent = profile?.isAgent == true;
+    final selected = selectedPinId(context) == channel.id;
+    Widget artwork = buildPortrait();
+    if (status != null) {
+      final contour = _PinStatusClipper(agent);
+      artwork = CustomPaint(
+        foregroundPainter: _PinContourStroke(
+          contour,
+          (Theme.of(context).brightness == Brightness.dark
+                  ? Colors.white
+                  : Colors.black)
+              .withValues(alpha: .12),
+        ),
+        child: ClipPath(clipper: contour, child: artwork),
+      );
+    }
     return Center(
       child: SizedBox.square(
         dimension: DmHeaderCluster.diameter,
@@ -151,19 +172,41 @@ class _PinArtwork extends HookConsumerWidget {
           children: [
             if (selected)
               Positioned.fill(
-                left: -4,
-                top: -4,
-                right: -4,
-                bottom: -4,
-                child: ClipPath(
-                  clipper: AvatarRingClipper(isAgent: agent, strokeWidth: 3),
-                  child: ColoredBox(color: context.colors.primaryContainer),
+                left: -_haloInset,
+                right: -_haloInset,
+                top: -_haloInset,
+                bottom: -_haloInset,
+                child: Opacity(
+                  key: const ValueKey('selected-pin-ring'),
+                  opacity: .5,
+                  child: ClipPath(
+                    clipper: _PinHaloClipper(
+                      isAgent: agent,
+                      hasPresence: status != null,
+                    ),
+                    child: ColoredBox(
+                      color: context.colors.primary,
+                      child:
+                          profile?.avatarUrl != null ||
+                              (peer == null && portraits.isNotEmpty)
+                          ? ImageFiltered(
+                              imageFilter: ImageFilter.blur(
+                                sigmaX: _haloInset,
+                                sigmaY: _haloInset,
+                              ),
+                              child: Transform.scale(
+                                scale: 1.5,
+                                child: ExcludeSemantics(
+                                  child: buildPortrait(animate: false),
+                                ),
+                              ),
+                            )
+                          : null,
+                    ),
+                  ),
                 ),
               ),
-            if (status == null)
-              artwork
-            else
-              ClipPath(clipper: _PinStatusClipper(agent), child: artwork),
+            artwork,
             if (status != null)
               Positioned(
                 right: DmHeaderCluster.diameter * .025,
@@ -203,11 +246,7 @@ class _PinStatusClipper extends CustomClipper<Path> {
             ..cubicTo(26, 34.877, 26.018, 35.660, 26.064, 36.360)
             ..cubicTo(26.169, 37.956, 26.228, 39.837, 24.629, 39.909)
             ..cubicTo(23.216, 39.973, 21.676, 40, 20, 40)
-            ..cubicTo(2.8, 40, 0, 37.2, 0, 20)
-            ..cubicTo(0, 2.8, 2.8, 0, 20, 0)
-            ..cubicTo(37.2, 0, 40, 2.8, 40, 20)
-            ..cubicTo(40, 21.676, 39.973, 23.216, 39.909, 24.629)
-            ..close())
+            ..cubicTo(2.8, 40, 0, 37.2, 0, 20))
         : (Path()
             ..moveTo(39.271, 25.349)
             ..cubicTo(38.844, 26.891, 36.913, 26.379, 35.335, 26.112)
@@ -216,13 +255,20 @@ class _PinStatusClipper extends CustomClipper<Path> {
               radius: const Radius.circular(8),
               clockwise: false,
             )
-            ..cubicTo(26.379, 36.913, 26.891, 38.844, 25.349, 39.271)
-            ..arcToPoint(
-              const Offset(39.271, 25.349),
-              radius: const Radius.circular(20),
-              largeArc: true,
-            )
-            ..close());
+            ..cubicTo(26.379, 36.913, 26.891, 38.844, 25.349, 39.271));
+    if (agent) {
+      path
+        ..cubicTo(0, 2.8, 2.8, 0, 20, 0)
+        ..cubicTo(37.2, 0, 40, 2.8, 40, 20)
+        ..cubicTo(40, 21.676, 39.973, 23.216, 39.909, 24.629);
+    } else {
+      path.arcToPoint(
+        const Offset(39.271, 25.349),
+        radius: const Radius.circular(20),
+        largeArc: true,
+      );
+    }
+    path.close();
     return path.transform(
       Matrix4.diagonal3Values(size.width / 40, size.height / 40, 1).storage,
     );
@@ -230,4 +276,66 @@ class _PinStatusClipper extends CustomClipper<Path> {
 
   @override
   bool shouldReclip(_PinStatusClipper old) => old.agent != agent;
+}
+
+class _PinContourStroke extends CustomPainter {
+  const _PinContourStroke(this.contour, this.color);
+  final _PinStatusClipper contour;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawPath(
+      contour.getClip(size),
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_PinContourStroke old) =>
+      color != old.color || contour.shouldReclip(old.contour);
+}
+
+// Huddle uses a 120-point halo around a 104-point portrait.
+const _haloInset = DmHeaderCluster.diameter * 8 / 104;
+
+class _PinHaloClipper extends AvatarRingClipper {
+  const _PinHaloClipper({required super.isAgent, required this.hasPresence})
+    : super(strokeWidth: _haloInset / 2);
+  final bool hasPresence;
+
+  @override
+  Path getClip(Size size) {
+    final ring = super.getClip(size);
+    if (!hasPresence) return ring;
+    final center = size.center(Offset.zero);
+    final rect = (Offset.zero & size).deflate(strokeWidth / 2);
+    final Offset start, end;
+    if (isAgent) {
+      final edge = avatarPath(rect, isAgent: true).computeMetrics().first;
+      start = edge.getTangentForOffset(edge.length * 7 / 24)!.position;
+      end = edge.getTangentForOffset(edge.length * 11 / 24)!.position;
+    } else {
+      start = center + Offset.fromDirection(math.pi / 12, rect.width / 2);
+      end = center + Offset.fromDirection(math.pi * 5 / 12, rect.width / 2);
+    }
+    final a = center + (start - center) * 3;
+    final b = center + (end - center) * 3;
+    final wedge = Path()..addPolygon([center, a, b], true);
+    final caps = Path()
+      ..addOval(Rect.fromCircle(center: start, radius: strokeWidth / 2))
+      ..addOval(Rect.fromCircle(center: end, radius: strokeWidth / 2));
+    return Path.combine(
+      PathOperation.union,
+      Path.combine(PathOperation.difference, ring, wedge),
+      caps,
+    );
+  }
+
+  @override
+  bool shouldReclip(covariant _PinHaloClipper old) =>
+      hasPresence != old.hasPresence || super.shouldReclip(old);
 }

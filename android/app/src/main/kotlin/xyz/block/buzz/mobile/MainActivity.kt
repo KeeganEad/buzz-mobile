@@ -10,8 +10,7 @@ import android.graphics.ImageDecoder
 import android.media.MediaExtractor
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
-import android.os.Build
-import androidx.annotation.RequiresApi
+import android.os.Bundle
 import com.google.android.play.agesignals.AgeSignalsException
 import com.google.android.play.agesignals.model.AgeSignalsErrorCode
 import com.google.android.play.agesignals.AgeSignalsAccessRequest
@@ -69,15 +68,6 @@ internal fun replyWithAgeSignalError(
 
 internal object AndroidImageProcessor {
     fun decodeSrgbBitmap(bytes: ByteArray): Bitmap? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            decodeSrgbBitmapWithColorManagement(bytes)
-        } else {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.O)
-    private fun decodeSrgbBitmapWithColorManagement(bytes: ByteArray): Bitmap? {
         val decoded = decodeColorManagedBitmap(bytes) ?: return null
         val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
         if (decoded.config == Bitmap.Config.ARGB_8888 && decoded.colorSpace == srgb) return decoded
@@ -93,17 +83,14 @@ internal object AndroidImageProcessor {
         return srgbBitmap
     }
 
-    @RequiresApi(Build.VERSION_CODES.O)
     private fun decodeColorManagedBitmap(bytes: ByteArray): Bitmap? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching {
-                val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
-                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
-                }
-            }.getOrNull()?.let { return it }
-        }
+        runCatching {
+            val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+            }
+        }.getOrNull()?.let { return it }
 
         val options = BitmapFactory.Options().apply {
             inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
@@ -140,6 +127,11 @@ class MainActivity : FlutterFragmentActivity() {
     private var identityFilePlugin: IdentityFilePlugin? = null
     private var browserAuthPlugin: BrowserAuthPlugin? = null
     private var pushNotificationOpenPlugin: PushNotificationOpenPlugin? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        refreshInsetsAfterImeAnimations(window.decorView)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -183,9 +175,6 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                     PACKAGE_VOICE_NOTE_FOR_UPLOAD_METHOD -> {
                         handlePackageVoiceNoteForUpload(call.arguments, result)
-                    }
-                    REQUIRES_LEGACY_MEDIA_STORAGE_PERMISSION_METHOD -> {
-                        result.success(Build.VERSION.SDK_INT <= Build.VERSION_CODES.P)
                     }
                     else -> result.notImplemented()
                 }
@@ -532,7 +521,5 @@ class MainActivity : FlutterFragmentActivity() {
         private const val TRANSCODE_VIDEO_TO_MP4_METHOD = "transcodeVideoToMp4"
         private const val GENERATE_VIDEO_POSTER_METHOD = "generateVideoPoster"
         private const val PACKAGE_VOICE_NOTE_FOR_UPLOAD_METHOD = "packageVoiceNoteForUpload"
-        private const val REQUIRES_LEGACY_MEDIA_STORAGE_PERMISSION_METHOD =
-            "requiresLegacyMediaStoragePermission"
     }
 }

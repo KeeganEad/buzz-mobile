@@ -124,6 +124,28 @@ void main() {
     });
   }
 
+  test('an open is timed from its live subscription', () {
+    fakeAsync((async) {
+      final (:relay, :counts, :container, :opens) = _start(async);
+      final req = relay.holdReq();
+      final messages = container.listen(
+        channelMessagesProvider(_channel),
+        (_, _) {},
+      );
+      // The subscription waits up to 500 ms for the relay to confirm it.
+      async.elapse(const Duration(seconds: 1));
+      expect(messages.read().hasValue, isTrue);
+      final open = opens().single;
+      expect(open.outcome, NetworkOutcome.success);
+      expect(
+        open.duration,
+        greaterThanOrEqualTo(const Duration(milliseconds: 500)),
+      );
+      req.complete();
+      async.elapse(const Duration(milliseconds: 50));
+    });
+  });
+
   test('an open that spans a reconnect is timed from its start', () {
     fakeAsync((async) {
       final (:relay, :counts, :container, :opens) = _start(async);
@@ -290,7 +312,40 @@ void main() {
       async.elapse(const Duration(seconds: 1));
       final open = opens().single;
       expect(open.failure, NetworkFailure.relayRefused);
-      expect(open.duration, isNull, reason: 'nothing timed it');
+      expect(open.duration, isNotNull, reason: 'timed from the subscription');
+    });
+  });
+
+  test('a thread refusal after leaving and returning during the live '
+      'subscription still counts', () {
+    fakeAsync((async) {
+      final (:relay, :counts, :container, :opens) = _start(async);
+      final req = relay.holdReq();
+      final held = relay.holdQuery();
+      var page = container.listen(channelMessagesProvider(_channel), (_, _) {});
+      async.elapse(const Duration(milliseconds: 100));
+      // Leave and come back while the subscription is still unconfirmed.
+      page.close();
+      async.elapse(const Duration(milliseconds: 50));
+      page = container.listen(channelMessagesProvider(_channel), (_, _) {});
+      req.complete();
+      async.elapse(const Duration(milliseconds: 50));
+      expect(relay.queries, hasLength(1), reason: 'the history is asked for');
+      container
+          .read(channelMessagesProvider(_channel).notifier)
+          .denyAccessFromThread(
+            Exception('restricted: not a channel member'),
+            StackTrace.current,
+          );
+      held.complete();
+      async.elapse(const Duration(seconds: 1));
+      expect(page.read().hasError, isTrue);
+      final open = opens().single;
+      expect(open.failure, NetworkFailure.relayRefused);
+      expect(
+        open.duration,
+        greaterThanOrEqualTo(const Duration(milliseconds: 200)),
+      );
     });
   });
 
@@ -362,7 +417,7 @@ void main() {
             } else {
               final open = opens().single;
               expect(open.failure, NetworkFailure.relayRefused);
-              expect(open.duration, asked ? isNotNull : isNull);
+              expect(open.duration, isNotNull);
             }
           });
         },
@@ -457,7 +512,7 @@ void main() {
       expect(page.read().hasError, isTrue);
       final open = opens().single;
       expect(open.failure, NetworkFailure.relayRefused);
-      expect(open.duration, isNull, reason: 'nothing timed it');
+      expect(open.duration, isNotNull, reason: 'timed from the subscription');
     });
   });
 
@@ -487,7 +542,7 @@ void main() {
 
   for (final away in [false, true]) {
     test('a refusal on reconnect before the history ends the carried open'
-        '${away ? ', untimed after a stay in the background' : ''}', () {
+        '${away ? ', or a new one after a stay in the background' : ''}', () {
       fakeAsync((async) {
         final (:relay, :counts, :container, :opens) = _start(async);
         relay.holdQuery();
@@ -511,7 +566,11 @@ void main() {
         final open = opens().single;
         expect(open.failure, NetworkFailure.relayRefused);
         if (away) {
-          expect(open.duration, isNull, reason: 'it measured the time away');
+          expect(
+            open.duration,
+            lessThan(const Duration(seconds: 22)),
+            reason: 'the open after the return is a new one',
+          );
         } else {
           expect(
             open.duration,

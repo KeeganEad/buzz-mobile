@@ -5,7 +5,7 @@ part of '../thread_detail_page.dart';
 class _NestedThreadSummaryRow extends ConsumerWidget {
   final ThreadSummary summary;
   final TimelineMessage replyMessage;
-  final List<TimelineMessage> allMessages;
+  final List<TimelineMessage> Function() readAllMessages;
   final String channelId;
   final String? currentPubkey;
   final bool isMember;
@@ -14,7 +14,7 @@ class _NestedThreadSummaryRow extends ConsumerWidget {
   const _NestedThreadSummaryRow({
     required this.summary,
     required this.replyMessage,
-    required this.allMessages,
+    required this.readAllMessages,
     required this.channelId,
     required this.currentPubkey,
     required this.isMember,
@@ -39,20 +39,17 @@ class _NestedThreadSummaryRow extends ConsumerWidget {
             summary: summary,
             mirrored: ownMessage,
             hasReactions: replyMessage.reactions.isNotEmpty,
-            onTap: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => ThreadDetailPage(
-                    threadHead: replyMessage,
-                    allMessages: allMessages,
-                    channelId: channelId,
-                    currentPubkey: currentPubkey,
-                    isMember: isMember,
-                    isArchived: isArchived,
-                  ),
-                ),
-              );
-            },
+            onTap: () => pushThreadPage(
+              context,
+              ThreadDetailPage(
+                threadHead: replyMessage,
+                allMessages: readAllMessages(),
+                channelId: channelId,
+                currentPubkey: currentPubkey,
+                isMember: isMember,
+                isArchived: isArchived,
+              ),
+            ),
           ),
         ),
       ),

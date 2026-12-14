@@ -17,6 +17,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
   // When set, each query answers with the next page instead of [replies].
   List<List<NostrEvent>>? pages;
   Completer<List<NostrEvent>>? nextQueryGate;
+  Object? queryError;
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -32,6 +33,8 @@ class _FakeRelaySession extends RelaySessionNotifier {
   }) async {
     queryCount++;
     filtersSeen.addAll(filters);
+    final error = queryError;
+    if (error != null) throw error;
     final gate = nextQueryGate;
     if (gate != null) {
       nextQueryGate = null;
@@ -421,12 +424,12 @@ void main() {
           .read(pendingLocalMessagesProvider(args.channelId).notifier)
           .add(reply);
 
-      late ProviderSubscription<AsyncValue<List<NostrEvent>>> subscription;
-      subscription = container.listen(threadRepliesWithLocalProvider(args), (
+      late ProviderSubscription<ThreadReplySources> subscription;
+      subscription = container.listen(threadReplySourcesProvider(args), (
         _,
         next,
       ) {
-        if (next.value?.any((event) => event.id == reply.id) ?? false) {
+        if (_threadReplyIds(next)?.contains(reply.id) ?? false) {
           subscription.close();
         }
       });
@@ -451,13 +454,13 @@ void main() {
       );
       addTearDown(container.dispose);
       final mountedThread = container.listen(
-        threadRepliesWithLocalProvider(args),
+        threadReplySourcesProvider(args),
         (_, _) {},
       );
       addTearDown(mountedThread.close);
 
       await container.read(threadRepliesProvider(args).future);
-      expect(mountedThread.read().value?.map((event) => event.id), ['r1']);
+      expect(_threadReplyIds(mountedThread.read()), ['r1']);
 
       fakeSession.setStatus(SessionStatus.disconnected);
       await container.pump();
@@ -466,10 +469,7 @@ void main() {
       await container.pump();
       await container.read(threadRepliesProvider(args).future);
 
-      expect(mountedThread.read().value?.map((event) => event.id), [
-        'r1',
-        'r2',
-      ]);
+      expect(_threadReplyIds(mountedThread.read()), ['r1', 'r2']);
     },
   );
 
@@ -485,7 +485,7 @@ void main() {
       );
       addTearDown(container.dispose);
       final combined = container.listen(
-        threadRepliesWithLocalProvider(args),
+        threadReplySourcesProvider(args),
         (_, _) {},
       );
       await container.read(threadRepliesProvider(args).future);
@@ -495,26 +495,17 @@ void main() {
       session.nextQueryGate = refresh;
       container.invalidate(threadRepliesProvider(args));
       await container.pump();
-      expect(combined.read().value?.map((event) => event.id), [
-        'cached',
-        'local',
-      ]);
+      expect(_threadReplyIds(combined.read()), ['cached', 'local']);
       refresh.completeError(Exception('Refresh failed'));
       await container.pump();
       expect(container.read(threadRepliesProvider(args)).hasError, isTrue);
-      expect(combined.read().value?.map((event) => event.id), [
-        'cached',
-        'local',
-      ]);
+      expect(_threadReplyIds(combined.read()), ['cached', 'local']);
       expect(container.read(threadLocalRepliesProvider(args)), [local]);
       session.replies = [cached, local];
       container.invalidate(threadRepliesProvider(args));
       await container.read(threadRepliesProvider(args).future);
       await container.pump();
-      expect(combined.read().value?.map((event) => event.id), [
-        'cached',
-        'local',
-      ]);
+      expect(_threadReplyIds(combined.read()), ['cached', 'local']);
       await Future<void>.delayed(Duration.zero);
       expect(container.read(threadLocalRepliesProvider(args)), isEmpty);
     },
@@ -540,4 +531,89 @@ void main() {
     expect(reopened.map((event) => event.id), ['r1', 'r2']);
     expect(fakeSession.queryCount, queriesAfterFirstLoad + 1);
   });
+
+  test(
+    'live replies fold without refetching, reconcile on reconnect, and clear on access denial',
+    () async {
+      final r1 = _reply('r1', 1000);
+      final rLiveDeletedOffline = _reply('r-live-deleted', 1500);
+      final rLiveDuringRefresh = _reply('r-live-late', 2000);
+      final session = _FakeRelaySession()..replies = [r1];
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+
+      final combined = container.listen(
+        threadReplySourcesProvider(args),
+        (_, _) {},
+      );
+      await container.read(threadRepliesProvider(args).future);
+      await container.pump();
+      final queriesAfterOpen = session.queryCount;
+
+      // Folding a live reply updates combined replies with zero relay queries,
+      // and replaying a freshly deserialized copy publishes zero times.
+      var livePublishes = 0;
+      final liveSub = container.listen(
+        threadLiveRepliesProvider(args),
+        (_, _) => livePublishes++,
+      );
+      addTearDown(liveSub.close);
+      container.read(threadLiveRepliesProvider(args).notifier).fold([
+        rLiveDeletedOffline,
+      ]);
+      await container.pump();
+      expect(livePublishes, 1);
+      container.read(threadLiveRepliesProvider(args).notifier).fold([
+        NostrEvent.fromJson(rLiveDeletedOffline.toJson()),
+      ]);
+      await container.pump();
+      expect(livePublishes, 1);
+      expect(_threadReplyIds(combined.read()), ['r1', 'r-live-deleted']);
+      expect(session.queryCount, queriesAfterOpen);
+
+      // Reconnect triggers a refresh: a pre-refresh live reply absent from
+      // relay truth (deleted offline) is dropped, while a reply folded during
+      // the in-flight refresh survives reconciliation. A resubscribe can
+      // replay the pre-refresh reply during the scan; the scan already covers
+      // it, so the replay must not keep it alive.
+      final reconnectGate = Completer<List<NostrEvent>>();
+      session.nextQueryGate = reconnectGate;
+      session.setStatus(SessionStatus.reconnecting);
+      await container.pump();
+      session.setStatus(SessionStatus.connected);
+      await container.pump();
+      container.read(threadLiveRepliesProvider(args).notifier).fold([
+        rLiveDeletedOffline,
+        rLiveDuringRefresh,
+      ]);
+      reconnectGate.complete([r1]);
+      await container.read(threadRepliesProvider(args).future);
+      await container.pump();
+      expect(_threadReplyIds(combined.read()), ['r1', 'r-live-late']);
+
+      // Access denial clears folded live replies immediately.
+      session.queryError = RelayException(
+        403,
+        '{"error":"restricted: not a channel member"}',
+      );
+      container.invalidate(threadRepliesProvider(args));
+      await expectLater(
+        container.read(threadRepliesProvider(args).future),
+        throwsA(isA<RelayException>()),
+      );
+      await container.pump();
+      expect(container.read(threadLiveRepliesProvider(args)), isEmpty);
+    },
+  );
+}
+
+/// Reply IDs the thread view shows from its relay, live and local sources.
+List<String>? _threadReplyIds(ThreadReplySources sources) {
+  final lists = threadReplyLists(sources);
+  return lists.isEmpty
+      ? null
+      : [for (final event in mergeThreadEventLists(lists)) event.id];
 }

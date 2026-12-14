@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:buzz/features/channels/channel_window.dart';
+import 'package:buzz/shared/relay/channel_window.dart';
 import 'package:buzz/shared/relay/relay.dart';
 
 void main() {
@@ -105,6 +105,102 @@ void main() {
         expect(channelWindowHasMore(complete), isFalse);
       },
     );
+
+    test('merges a batch of live events like merging them one at a time', () {
+      var store = replaceNewestChannelWindow(
+        const ChannelWindowStore.empty(),
+        _page(
+          rows: [
+            _row('page-new', createdAt: 20),
+            _row('page-old', createdAt: 15),
+          ],
+          hasMore: true,
+        ),
+      );
+      store = mergeLiveChannelWindowEvent(
+        store,
+        _row('live-before', createdAt: 25),
+        isTimelineRow: true,
+      );
+      store = mergeLiveChannelWindowEvent(
+        store,
+        _reaction('reaction-before'),
+        isTimelineRow: false,
+      );
+      final reply = _event(
+        id: 'reply',
+        createdAt: 22,
+        kind: EventKind.streamMessageV2,
+        tags: const [
+          ['h', _channelId],
+          ['e', 'page-new', '', 'root'],
+          ['e', 'page-new', '', 'reply'],
+        ],
+      );
+      final events = [
+        _row('live-a', createdAt: 30),
+        _row('page-new', createdAt: 20),
+        _row('older-than-cursor', createdAt: 5),
+        _row('live-before', createdAt: 25),
+        reply,
+        _reaction('reaction-before'),
+        _reaction('reaction'),
+        _event(
+          id: 'deletion',
+          createdAt: 31,
+          kind: EventKind.deletion,
+          tags: const [
+            ['h', _channelId],
+            ['e', 'live-a'],
+          ],
+        ),
+        _reaction('reaction'),
+        _row('live-a', createdAt: 30),
+        _summary('page-new', replyCount: 1, participants: const ['alice']),
+      ];
+      bool isTimelineRow(NostrEvent event) =>
+          EventKind.channelTimelineContentKinds.contains(event.kind);
+
+      var sequential = store;
+      for (final event in events) {
+        if (event.kind == EventKind.channelThreadSummary) continue;
+        sequential = mergeLiveChannelWindowEvent(
+          sequential,
+          event,
+          isTimelineRow: isTimelineRow(event),
+        );
+      }
+      final batched = mergeLiveChannelWindowEvents(
+        store,
+        events,
+        isTimelineRow: isTimelineRow,
+      );
+
+      expect(
+        batched.liveOverlay.map((event) => event.id),
+        sequential.liveOverlay.map((event) => event.id),
+      );
+      expect(batched.liveOverlay.map((event) => event.id), [
+        'live-a',
+        'live-before',
+        'reply',
+      ]);
+      expect(
+        batched.liveAux.map((event) => event.id),
+        sequential.liveAux.map((event) => event.id),
+      );
+      expect(batched.liveThreadSummaries, isEmpty);
+      expect(
+        identical(
+          mergeLiveChannelWindowEvents(store, [
+            _row('page-new', createdAt: 20),
+            _reaction('reaction-before'),
+          ], isTimelineRow: isTimelineRow),
+          store,
+        ),
+        isTrue,
+      );
+    });
 
     test('flattens equal-second rows in desktop channel order', () {
       final store = replaceNewestChannelWindow(

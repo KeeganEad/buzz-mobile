@@ -11,7 +11,6 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
-import android.os.Build
 import android.os.Process
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -868,11 +867,7 @@ internal class HuddleAudioEngine(
             peakDbovHistogram: Map<Int, Long>,
             maxPeakDbov: Int,
         ): HuddleCaptureDiagnostics {
-            val activeConfiguration = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                runCatching { record.activeRecordingConfiguration }.getOrNull()
-            } else {
-                null
-            }
+            val activeConfiguration = runCatching { record.activeRecordingConfiguration }.getOrNull()
             val device = activeConfiguration?.audioDevice
                 ?: runCatching { record.routedDevice }.getOrNull()
             val source = activeConfiguration?.audioSource

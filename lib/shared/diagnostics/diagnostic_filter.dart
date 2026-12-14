@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 
 import 'diagnostic_reporter.dart';
+import 'organization_join_tags.dart';
 import 'relay_error_tags.dart';
 
 /// The one filter every Dart report, breadcrumb and count passes through
@@ -200,13 +201,15 @@ abstract final class DiagnosticFilter {
       _sdkAttributePrefixes.any(key.startsWith);
 
   /// The app tags a report with where it came from, which installation sent
-  /// it and, for a relay error, the call and reason class; the SDK tags it
-  /// with its origin and environment.
+  /// it and, for a relay error, the call and reason class, or for a failed
+  /// organization join, its step, cause and account; the SDK tags it with its
+  /// origin and environment.
   static bool _allowsTag(String key) =>
       key == 'operation' ||
       key == installIdTag ||
       key == RelayErrorTags.callTag ||
       key == RelayErrorTags.reasonTag ||
+      OrganizationJoinTags.tags.contains(key) ||
       key.startsWith('event.') ||
       allowsAttribute(key);
 

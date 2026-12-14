@@ -38,6 +38,31 @@ class Channel {
   /// [ChannelData.joinsAsGuest]).
   final bool joinsAsGuest;
 
+  /// Metadata watched by the detail page. Stream activity belongs to the
+  /// sidebar. Keep this record in sync with the fields above.
+  Record get detailPageMetadata => (
+    id,
+    name,
+    labels,
+    channelType,
+    visibility,
+    description,
+    topic,
+    purpose,
+    createdBy,
+    createdAt,
+    memberCount,
+    isStream ? null : lastMessageAt,
+    archivedAt,
+    participants,
+    participantPubkeys,
+    isMember,
+    ttlSeconds,
+    ttlDeadline,
+    isUnlisted,
+    joinsAsGuest,
+  );
+
   const Channel({
     required this.id,
     required this.name,

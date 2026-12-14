@@ -107,6 +107,13 @@ class _HuddleHistoryMessages extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final provider = channelMessagesProvider(channelId);
     final messages = ref.watch(provider);
+    // Being added back rechecks a refused timeline only while it is shown.
+    final shown = TickerMode.valuesOf(context).enabled;
+    useEffect(() {
+      if (!shown) return null;
+      final session = ref.read(relaySessionProvider.notifier);
+      return session.registerVisibleChannel(channelId);
+    }, [channelId, shown]);
     final currentPubkey = ref.watch(currentPubkeyProvider);
     final editAuthority = useEditAuthority(
       ref,
@@ -141,7 +148,12 @@ class _HuddleHistoryMessages extends HookConsumerWidget {
           stickyDateHeaderState: stickyDateHeaderState,
           entries: buildMainTimelineEntries(
             timeline,
-            relaySummaries: ref.read(provider.notifier).threadSummaries,
+            relaySummaries: ref.watch(
+              channelThreadSummariesProvider((
+                channelId: channelId,
+                personal: false,
+              )),
+            ),
           ),
           allMessages: timeline,
           initialMessageId: null,
@@ -160,7 +172,6 @@ class _HuddleHistoryMessages extends HookConsumerWidget {
           isMember: false,
           isArchived: true,
           appBarTitleContentHeight: 0,
-          composerBottomInset: 0,
         );
       },
     );

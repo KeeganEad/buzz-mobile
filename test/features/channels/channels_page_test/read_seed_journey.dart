@@ -166,7 +166,7 @@ class _ReadSeedSession extends RelaySessionNotifier {
 
   NostrEvent event(int kind, String channel, List<List<String>> tags) =>
       NostrEvent(
-        id: '$kind-$channel',
+        id: '$kind-$channel-$now',
         pubkey: kind == 9 ? 'other-member' : pubkey,
         createdAt: now,
         kind: kind,
@@ -205,7 +205,9 @@ class _ReadSeedSession extends RelaySessionNotifier {
   @override
   Future<List<NostrEvent>> fetchReadStateSnapshot({
     Duration timeout = const Duration(seconds: 8),
-  }) async => [];
+  }) async {
+    return const [];
+  }
 
   @override
   Future<List<NostrEvent>> fetchHistory(
@@ -237,7 +239,9 @@ class _ReadSeedSession extends RelaySessionNotifier {
     NostrFilter filter,
     void Function(NostrEvent) onEvent, {
     void Function(String)? onClosed,
-  }) async => () {};
+  }) async {
+    return () {};
+  }
 
   @override
   Future<NostrEvent> publish(

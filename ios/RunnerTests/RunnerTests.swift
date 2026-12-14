@@ -8,6 +8,62 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
+  func testCompactTitleStaysCenteredWhenItFitsAndSlidesClearOfTheAvatarWhenNot() {
+    // A 402-point phone: one 44-point avatar on the left, two buttons right.
+    let bounds: ClosedRange<CGFloat> = (16 + 52 + 8)...(402 - 16 - 96 - 8)
+    let center: CGFloat = 201
+
+    // Fits centered: exactly the frame it always had.
+    XCTAssertEqual(CompactTitlePlacement.x(width: 80, center: center, within: bounds), 161)
+
+    // Too wide to center past the buttons: slides left, ends at the buttons' gap.
+    let wide: CGFloat = 180
+    let x = CompactTitlePlacement.x(width: wide, center: center, within: bounds)
+    XCTAssertLessThan(x, center - wide / 2)
+    XCTAssertEqual(x + wide, bounds.upperBound)
+    XCTAssertGreaterThanOrEqual(x, bounds.lowerBound)
+
+    // Wider than all the free space: pinned at the avatar's gap.
+    XCTAssertEqual(CompactTitlePlacement.x(width: 400, center: center, within: bounds), bounds.lowerBound)
+  }
+
+  func testAvatarVideoPlaysOnlyCdnClipsAndRegularFilesInTheCaches() throws {
+    let manager = FileManager.default
+    let base = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? manager.removeItem(at: base) }
+    let caches = base.appendingPathComponent("Library/Caches", isDirectory: true)
+    let clips = caches.appendingPathComponent("communities/c/media/s", isDirectory: true)
+    try manager.createDirectory(at: clips, withIntermediateDirectories: true)
+    let clip = clips.appendingPathComponent("clip.mp4")
+    try Data([0]).write(to: clip)
+    let outside = base.appendingPathComponent("outside.mp4")
+    try Data([0]).write(to: outside)
+    let link = clips.appendingPathComponent("link.mp4")
+    try manager.createSymbolicLink(at: link, withDestinationURL: outside)
+    let outsideDir = base.appendingPathComponent("outside", isDirectory: true)
+    try manager.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+    try Data([0]).write(to: outsideDir.appendingPathComponent("x.mp4"))
+    try manager.createSymbolicLink(
+      at: caches.appendingPathComponent("dirlink"), withDestinationURL: outsideDir)
+    func allowed(_ url: String) -> Bool {
+      AvatarVideoSource.assetURL(url, cachesDirectory: caches) != nil
+    }
+
+    XCTAssertTrue(allowed("https://dwwgwmfqqjotj.cloudfront.net/avatars/a/hevc/x/x-1.mp4"))
+    XCTAssertTrue(allowed(clip.absoluteString))
+    XCTAssertFalse(allowed("https://example.com/x.mp4"))
+    XCTAssertFalse(allowed("http://dwwgwmfqqjotj.cloudfront.net/x.mp4"))
+    XCTAssertFalse(allowed(outside.absoluteString))
+    XCTAssertFalse(allowed(link.absoluteString), "a symlink out of the caches")
+    XCTAssertFalse(allowed(clips.absoluteString), "a directory")
+    XCTAssertFalse(
+      allowed(caches.absoluteString + "missing/../dirlink/x.mp4"),
+      "a directory symlink out of the caches after a missing component")
+    XCTAssertFalse(allowed(clips.appendingPathComponent("../../../../../outside.mp4").absoluteString))
+    XCTAssertFalse(allowed(clips.appendingPathComponent("missing.mp4").absoluteString))
+    XCTAssertFalse(AvatarVideoSource.assetURL(clip.absoluteString, cachesDirectory: nil) != nil)
+  }
+
   @MainActor
   func testAttachmentDismissalReleasesOwnerWithoutDelegateCallbackOnce() throws {
     guard #available(iOS 26.0, *) else { throw XCTSkip("Requires iOS 26") }
@@ -237,7 +293,7 @@ class RunnerTests: XCTestCase {
     window.rootViewController = root
     // Present only once the new root's view is in the key window: UIKit
     // drops a presentation from a controller that is not in a window yet.
-    await fulfillment(of: [keyWindowReady(window, showing: root)], timeout: 5)
+    await waitUntilKey(window, showing: root)
     let temporary = UIViewController()
     let presented = expectation(description: "Temporary native modal appeared")
     root.present(temporary, animated: false) { presented.fulfill() }
@@ -694,6 +750,35 @@ class RunnerTests: XCTestCase {
   }
 
   @MainActor
+  func testCompactLargeTitleSizesAfterZeroWidthFirstLayout() async throws {
+    let parent = UIViewController()
+    let window = try await keyWindow(showing: parent)
+    defer { window.isHidden = true }
+    let clearance = 124.0
+    // Wider than the space between the controls at any text size.
+    let text = "Messages from every community and conversation"
+    let bar = IosNavigationBarFactory(messenger: NavigationTestMessenger(), parent: parent).create(
+      withFrame: .zero, viewIdentifier: 999993,
+      arguments: ["title": text, "largeTitle": true, "leadingTitleRowTop": NSNumber(value: 62.0),
+                  "compactTitleClearance": NSNumber(value: clearance)])
+    parent.view.addSubview(bar.view())
+    // Platform views can lay out once before Flutter gives them a width.
+    bar.view().layoutIfNeeded()
+    bar.view().frame = CGRect(x: 0, y: 0, width: 402, height: 180)
+    bar.view().setNeedsLayout()
+    bar.view().layoutIfNeeded()
+    func labels(in view: UIView) -> [UILabel] {
+      ((view as? UILabel).map { [$0] } ?? []) + view.subviews.flatMap { labels(in: $0) }
+    }
+    let title = try XCTUnwrap(labels(in: bar.view()).first { $0.text == text && $0.superview is UIStackView })
+    let frame = title.convert(title.bounds, to: bar.view())
+    XCTAssertGreaterThan(frame.width, 0)
+    // Flutter draws the controls in this row, so the title truncates between them.
+    XCTAssertGreaterThanOrEqual(frame.minX, clearance)
+    XCTAssertLessThanOrEqual(frame.maxX, 402 - clearance)
+  }
+
+  @MainActor
   func testLongGroupTitleFitsAvailableWidthAndTruncates() {
     let title = NavigationTitleView(title: String(repeating: "Long participant name, ", count: 12), subtitle: "12 members", color: .label)
     XCTAssertGreaterThan(title.intrinsicContentSize.width, 240)
@@ -836,7 +921,6 @@ class RunnerTests: XCTestCase {
 
   @MainActor
   func testCompactConversationLabelsFitAccessibilityXXXL() async throws {
-    guard #available(iOS 17.0, *) else { return }
     for subtitle in ["36 members", "Online"] {
       let parent = UIViewController()
       parent.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
@@ -1257,10 +1341,7 @@ class RunnerTests: XCTestCase {
         viewIdentifier: 999992, arguments: ["title": "Home", "largeTitle": true, "alignCollapsedTitleToLeading": leadingTitle])
       parent.view.addSubview(bar.view())
       parent.view.layoutIfNeeded()
-      let metricsReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-        messenger.metrics != nil
-      }, object: nil)
-      await fulfillment(of: [metricsReady], timeout: 5)
+      await waitUntil("the bar reports its metrics") { messenger.metrics != nil }
       let navigation = try XCTUnwrap(parent.children.first as? UINavigationController)
       let metrics = try XCTUnwrap(messenger.metrics)
       let expanded = try XCTUnwrap(metrics["expandedHeight"] as? Double)
@@ -1297,34 +1378,25 @@ class RunnerTests: XCTestCase {
       bar.view().layoutIfNeeded()
       XCTAssertLessThan(title.textColor.cgColor.alpha, 0.6)
       messenger.scroll(to: boundary)
-      // The host app can hold the main thread past the whole fade, so check the
-      // animation itself rather than sampling its presentation mid-flight.
+      // The compact title crossfades with the scroll rather than on a timer,
+      // so a quick flick back up fades it out with the finger.
       let mask = try XCTUnwrap(centeredTitle.layer.mask)
       XCTAssertFalse(mask.bounds.isEmpty)
-      XCTAssertEqual(mask.opacity, 1)
-      let fade = try XCTUnwrap(mask.animation(forKey: "titleFade") as? CABasicAnimation,
-                               "Collapsing must fade the compact title in")
-      XCTAssertEqual(fade.keyPath, "opacity")
-      XCTAssertEqual((fade.fromValue as? NSNumber)?.floatValue, 0)
-      XCTAssertEqual((fade.toValue as? NSNumber)?.floatValue, 1)
-      // A band around the 0.18 s design value: a near-zero duration is a snap.
-      XCTAssertGreaterThanOrEqual(fade.duration, 0.1)
-      XCTAssertLessThanOrEqual(fade.duration, 0.5)
+      XCTAssertTrue(mask.animationKeys()?.isEmpty ?? true, "The compact title must follow the scroll, not a timer")
+      XCTAssertEqual(mask.opacity, 1, accuracy: 0.01)
       XCTAssertEqual(title.textColor.cgColor.alpha, 0, accuracy: 0.01)
       if leadingTitle {
         XCTAssertEqual(centeredTitle.convert(centeredTitle.bounds, to: bar.view()).minX, initialTitleX, accuracy: 0.5)
       }
-      messenger.scroll(to: boundary * 0.7)
-      XCTAssertNil(mask.animation(forKey: "titleFade"), "Reversing must cancel the fade")
+      messenger.scroll(to: boundary * 0.8)
+      XCTAssertGreaterThan(mask.opacity, 0.1)
+      XCTAssertLessThan(mask.opacity, 0.9, "Reversing must fade the compact title out with the scroll")
+      messenger.scroll(to: boundary * 0.5)
 
-      // Core Animation may still be rendering intermediate opacity when the
-      // nominal duration elapses, especially on a busy CI simulator.
       func assertCompactTitleOpacity(_ expected: Float, file: StaticString = #filePath, line: UInt = #line) async {
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-          mask.animation(forKey: "titleFade") == nil &&
-            abs(visibleOpacity(of: centeredTitle) - expected) <= 0.01
-        }, object: nil)
-        await fulfillment(of: [settled], timeout: 5)
+        await waitUntil("the compact title settles at opacity \(expected)", file: file, line: line) {
+          abs(visibleOpacity(of: centeredTitle) - expected) <= 0.01
+        }
         XCTAssertEqual(visibleOpacity(of: centeredTitle), expected, accuracy: 0.01, file: file, line: line)
       }
 
@@ -1724,6 +1796,14 @@ class RunnerTests: XCTestCase {
   func testExpandedAttachmentSurfaceMeasuresKeyboardOverlap() {
     XCTAssertEqual(
       NativeAttachmentExpandedSurfaceBehavior.keyboardOverlap(
+        containerBounds: CGRect(x: 0, y: 0, width: 420, height: 912),
+        keyboardLayoutFrame: CGRect(x: 0, y: 878, width: 420, height: 34),
+        safeAreaBottom: 34
+      ),
+      0
+    )
+    XCTAssertEqual(
+      NativeAttachmentExpandedSurfaceBehavior.keyboardOverlap(
         containerBounds: CGRect(x: 0, y: 0, width: 390, height: 844),
         keyboardLayoutFrame: CGRect(
           x: 0,
@@ -1743,37 +1823,17 @@ class RunnerTests: XCTestCase {
     )
   }
 
-  func testExpandedAttachmentAnchorKeepsTriggerHorizontalPosition() {
-    let anchor = CGRect(x: 0, y: 0, width: 44, height: 44)
-    XCTAssertEqual(
-      NativeAttachmentPopoverAnchorLayout.sourceRect(
-        anchorBounds: anchor,
-        keyboardDismissalOffset: 200,
-        isExpanded: true
-      ),
-      anchor.offsetBy(dx: 0, dy: 240)
-    )
-  }
-
-  func testAttachmentMenuReturnsToKeyboardDismissedAnchor() {
-    let anchorBounds = CGRect(x: 0, y: 0, width: 44, height: 44)
-
-    XCTAssertEqual(
-      NativeAttachmentPopoverAnchorLayout.sourceRect(
-        anchorBounds: anchorBounds,
-        keyboardDismissalOffset: 300,
-        isExpanded: true
-      ),
-      anchorBounds.offsetBy(dx: 0, dy: 340)
-    )
-    XCTAssertEqual(
-      NativeAttachmentPopoverAnchorLayout.sourceRect(
-        anchorBounds: anchorBounds,
-        keyboardDismissalOffset: 300,
-        isExpanded: false
-      ),
-      anchorBounds.offsetBy(dx: 0, dy: 300)
-    )
+  func testAttachmentPanelsAlignWithComposerBottom() {
+    let composer = CGRect(x: 36, y: 812, width: 348, height: 44)
+    for width in [CGFloat(210), composer.width] {
+      for offset in [CGFloat.zero, 200] {
+        let anchor = NativeAttachmentPopoverAnchorLayout.sourceRect(
+          composerBounds: composer, panelWidth: width, keyboardDismissalOffset: offset
+        )
+        XCTAssertEqual(anchor.midX - width / 2, composer.minX)
+        XCTAssertEqual(anchor.maxY, composer.maxY + offset)
+      }
+    }
   }
 
   func testAttachmentMenuKeepsKeyboardWhenMenuFitsAboveTrigger() {
@@ -1875,8 +1935,6 @@ class RunnerTests: XCTestCase {
     XCTAssertTrue(font.fontName.hasPrefix("Inter"))
     XCTAssertTrue(titleLabel?.font.fontName.hasPrefix("Inter") == true)
     XCTAssertEqual(NativeAttachmentPopoverStyle.cornerRadius, 20)
-    XCTAssertEqual(NativeAttachmentPopoverStyle.borderWidth, 1)
-    XCTAssertEqual(NativeAttachmentPopoverStyle.shadowOpacity, 0.18)
 
     button.sendActions(for: .primaryActionTriggered)
     XCTAssertTrue(didSelect)
@@ -2542,15 +2600,12 @@ extension XCTestCase {
   @MainActor
   func keyWindow(showing root: UIViewController) async throws -> UIWindow {
     // The scene can still be activating when the first test runs.
-    let activeScene = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-      self.foregroundActiveScene() != nil
-    }, object: nil)
-    await fulfillment(of: [activeScene], timeout: 5)
+    await waitUntil("a scene is foreground active") { self.foregroundActiveScene() != nil }
     let scene = try XCTUnwrap(foregroundActiveScene())
     let window = UIWindow(windowScene: scene)
     window.rootViewController = root
     window.makeKeyAndVisible()
-    await fulfillment(of: [keyWindowReady(window, showing: root)], timeout: 5)
+    await waitUntilKey(window, showing: root)
     return window
   }
 
@@ -2584,12 +2639,15 @@ extension XCTestCase {
     }
   }
 
-  /// Fulfilled once `window` is the key window and shows `root`'s view.
+  /// Returns once `window` is the key window and shows `root`'s view.
   @MainActor
-  func keyWindowReady(_ window: UIWindow, showing root: UIViewController) -> XCTestExpectation {
-    XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+  func waitUntilKey(
+    _ window: UIWindow, showing root: UIViewController,
+    file: StaticString = #filePath, line: UInt = #line
+  ) async {
+    await waitUntil("the test window is key and shows its root", file: file, line: line) {
       window.isKeyWindow && root.viewIfLoaded?.window === window
-    }, object: nil)
+    }
   }
 }
 

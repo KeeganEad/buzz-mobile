@@ -21,6 +21,7 @@ import 'hosted_community_connection.dart';
 import 'web_connect_binding.dart';
 import 'hosted_join_policy.dart';
 
+part 'hosted_flow_creation.dart';
 part 'hosted_flow_identity_recovery.dart';
 part 'hosted_flow_account_entry.dart';
 part 'hosted_flow_backup_consent.dart';
@@ -49,9 +50,10 @@ enum HostedFlowProblem {
   differentAccount,
   identityUnreadable,
   backupUnavailable,
-  unsupportedPlatform,
   invalidResponse,
   requestRejected,
+  identityRefused,
+  identityAlreadyBound,
   identityMismatch,
   identityUnavailable,
   backupRequired,
@@ -64,6 +66,7 @@ enum HostedFlowProblem {
   inviteRestricted,
   inviteOwnerMismatch,
   communityCreationRejected,
+  communityNameTaken,
 }
 
 /// Resolves only after relay admission is proven and local persistence completes.
@@ -548,8 +551,6 @@ class HostedFlow extends ChangeNotifier {
       await _continueCommunities(generation, session.subject, '');
       return;
     }
-    final canSealBackup = await HpkeBackup.supportsSealing();
-    if (_disposed || generation != _generation) return;
     var resolved = await identity.resolve(
       isCurrent: _isCurrent(generation),
       selectedPubkey: selectedPubkey ?? _pairedPubkey,
@@ -586,12 +587,7 @@ class HostedFlow extends ChangeNotifier {
         (resolved.state == HostedIdentityState.needsSetup ||
             (createNew &&
                 resolved.state == HostedIdentityState.needsSelection));
-    if (creatable && createNew && !canSealBackup) {
-      _set(HostedFlowStage.blocked, HostedFlowProblem.unsupportedPlatform);
-      return;
-    }
     if (creatable &&
-        canSealBackup &&
         (target is! NostrBindDeepLink || createNew) &&
         !_importRequested) {
       // Recheck authoritative absence in the service before generating. Never
@@ -621,7 +617,6 @@ class HostedFlow extends ChangeNotifier {
           resolved,
           session.subject,
           generation,
-          canSealBackup,
           approvedBackup: approvedBackup,
         )) {
       return;
@@ -633,7 +628,6 @@ class HostedFlow extends ChangeNotifier {
           resolved,
           session.subject,
           generation,
-          canSealBackup,
           approvedBackup: approvedBackup,
         )) {
           return;
@@ -721,13 +715,18 @@ class HostedFlow extends ChangeNotifier {
           HostedIdentityState.needsBinding,
           HostedIdentityState.needsBackup,
         }.contains(resolved.state)) {
-      final returnTo = await WebConnectBindingService().complete(
-        request: target,
-        subject: session.subject,
-        expectedPubkey: pubkey,
-        withKeys: store.withKeys,
-        verify: _verifyBinding,
-        isCurrent: _isCurrent(generation),
+      final returnTo = await _observeBinding(
+        session.subject,
+        pubkey,
+        generation,
+        () => WebConnectBindingService().complete(
+          request: target,
+          subject: session.subject,
+          expectedPubkey: pubkey,
+          withKeys: store.withKeys,
+          verify: _verifyBinding,
+          isCurrent: _isCurrent(generation),
+        ),
       );
       if (generation != _generation || _disposed) return;
       if (!await _openWeb(returnTo)) throw BrowserAuthFailure.unavailable;
@@ -749,9 +748,8 @@ class HostedFlow extends ChangeNotifier {
       await _continueCommunities(generation, session.subject, pubkey);
       return;
     }
-    final destination = target is HostedCreateCommunity
-        ? await target.provision(account, pubkey, _isCurrent(generation))
-        : target;
+    final destination = await _destinationFor(target, pubkey, generation);
+    if (destination == null) return;
     if (_disposed || generation != _generation) return;
     await enterCommunity(
       destination,
@@ -1031,6 +1029,8 @@ class HostedFlow extends ChangeNotifier {
       HostedFlowProblem.accountSetupRequired,
     AccountFailure.rejected ||
     HostedBackupFailure.rejected => HostedFlowProblem.requestRejected,
+    _BindingFailure.refused => HostedFlowProblem.identityRefused,
+    _BindingFailure.alreadyBound => HostedFlowProblem.identityAlreadyBound,
     HostedBackupFailure.unavailable => HostedFlowProblem.backupUnavailable,
     AccountFailure.differentAccount => HostedFlowProblem.differentAccount,
     AccountIdentityFailure.unreadable ||

@@ -32,8 +32,6 @@ const _transcodeVideoToMp4Method = 'transcodeVideoToMp4';
 const _packageVoiceNoteForUploadMethod = 'packageVoiceNoteForUpload';
 const _generateVideoPosterMethod = 'generateVideoPoster';
 const _transcodeImageToJpegMethod = 'transcodeImageToJpeg';
-const _requiresLegacyMediaStoragePermissionMethod =
-    'requiresLegacyMediaStoragePermission';
 const _readClipboardImageMethod = 'readClipboardImage';
 const _clipboardHasImageMethod = 'clipboardHasImage';
 const _uploadAuthKind = 24242;
@@ -513,7 +511,19 @@ class MediaUploadService {
         'File is too large (${(length / 1024 / 1024).toStringAsFixed(0)}MB). Maximum is 100MB.',
       );
     }
-    final bytes = await pickedFile.readAsBytes();
+    var bytes = await pickedFile.readAsBytes();
+    // The relay validates a recognized image as an image even on this generic
+    // path, so an image picked as a file (for example an Android screenshot,
+    // which carries an eXIf chunk) must have its forbidden metadata removed.
+    // Unlike Photos, this never re-encodes: the file keeps its format and,
+    // when it is already clean, its exact bytes.
+    if (_tryDetectImageMimeType(bytes) case final imageMimeType?) {
+      try {
+        bytes = sanitizeImageFileForUpload(bytes, imageMimeType);
+      } on FormatException {
+        throw Exception('failed to sanitize image for upload');
+      }
+    }
     _throwIfCancelled(cancellationToken);
     final descriptor = await _uploadPreparedBytes(
       bytes,

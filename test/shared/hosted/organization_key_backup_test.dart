@@ -8,7 +8,6 @@ import 'package:buzz/shared/hosted/hpke_backup.dart';
 import 'package:buzz/shared/hosted/builderlab_build.dart';
 import 'package:buzz/shared/hosted/organization_key_backup.dart';
 import 'package:buzz/shared/relay/relay_provider.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -34,9 +33,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final fixture =
       jsonDecode(
-            File(
-              '../desktop/src-tauri/src/testdata/hpke_nsec_backup_v1.json',
-            ).readAsStringSync(),
+            File('test-fixtures/hpke_nsec_backup_v1.json').readAsStringSync(),
           )
           as Map<String, dynamic>;
   final envelope = Map<String, dynamic>.from(fixture['envelope'] as Map);
@@ -144,12 +141,7 @@ void main() {
   }
 
   OrganizationKeyBackup backupFor(BuilderlabAccountClient account) =>
-      OrganizationKeyBackup(
-        account,
-        hpke: hpke,
-        supportsSealing: () async => true,
-        now: () => now,
-      );
+      OrganizationKeyBackup(account, hpke: hpke, now: () => now);
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -236,17 +228,6 @@ void main() {
     expect(backup.lastFailure, AccountFailure.rejected);
   });
 
-  test('a device that cannot seal sends no backup requests', () async {
-    final backup = OrganizationKeyBackup(
-      organizationClient(),
-      hpke: hpke,
-      supportsSealing: () async => false,
-    );
-    await connect(backup);
-    await connect(backup);
-    expect(backupPaths(), isEmpty);
-  });
-
   test('failures retry after a growing delay and never stop', () async {
     final backup = backupFor(organizationClient());
 
@@ -284,16 +265,5 @@ void main() {
     expect(other.lastFailure, HostedBackupFailure.identityMismatch);
     expect(backupPaths(), List.filled(10, '/v1/buzz/nsec-backups/status'));
     expect(uploads, hasLength(1));
-  });
-
-  test('a native sealing check that fails sends nothing', () async {
-    final backup = OrganizationKeyBackup(
-      organizationClient(),
-      hpke: hpke,
-      supportsSealing: () async => throw PlatformException(code: 'failed'),
-    );
-    await connect(backup);
-    expect(backup.lastFailure, HpkeBackupFailure.unavailable);
-    expect(backupPaths(), isEmpty);
   });
 }

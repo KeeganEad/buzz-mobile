@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/app_route_observer.dart';
 import 'package:buzz/shared/widgets/dm_header_portrait.dart';
 
 import 'dart:async';
@@ -252,6 +253,75 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     },
   );
+
+  testWidgets('a native view gone mid-call does not throw', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final offset = ValueNotifier<double>(0);
+    addTearDown(offset.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final disposed = Completer<void>();
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      if (call.method == 'create') {
+        final id = (call.arguments as Map)['id'];
+        final channel = MethodChannel('${IosNavigationBar.viewType}/$id');
+        // Every call stays in flight until UIKit disposes the view, then gets
+        // the reply of a channel with no handler.
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          calls.add(call.method);
+          await disposed.future;
+          throw MissingPluginException();
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      _testApp(
+        navigatorKey: navigator,
+        navigatorObservers: [appRouteObserver],
+        home: IosNavigationScrollScope(
+          offset: offset,
+          child: const SizedBox(
+            height: 100,
+            child: IosNavigationBar(title: 'Bravo'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(calls, containsAll(['configure', 'scroll']));
+    calls.clear();
+    offset.value = 40;
+    expect(calls, ['scroll']);
+    unawaited(
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    calls.clear();
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    // Revealing the bar replays its scroll depth before preparing the reveal.
+    expect(calls, contains('scroll'));
+
+    await tester.pumpWidget(const SizedBox());
+    disposed.complete();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    debugDefaultTargetPlatformOverride = null;
+  });
 
   testWidgets('native landing ignores pending profile artwork', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -609,6 +679,63 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  testWidgets('a screen without large titles keeps the header in place', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const channel = MethodChannel('buzz/ios_navigation_bar/844');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      _testApp(
+        home: FrostedScaffold(
+          appBar: const FrostedAppBar(
+            title: Text('Home'),
+            nativeLargeTitle: true,
+          ),
+          body: ListView(
+            children: [
+              for (var i = 0; i < 40; i++)
+                SizedBox(height: 60, child: Text('Row $i')),
+            ],
+          ),
+        ),
+      ),
+    );
+    tester.widget<UiKitView>(find.byType(UiKitView)).onPlatformViewCreated!(
+      844,
+    );
+    await tester.pump();
+    // iPhone landscape: UIKit shows no large title, so both heights match.
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        const MethodCall('metrics', {
+          'compactHeight': 32.0,
+          'expandedHeight': 32.0,
+        }),
+      ),
+      (_) {},
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final header = tester.getRect(find.byType(UiKitView));
+    expect(header.top.isFinite && header.height.isFinite, isTrue);
+    expect(tester.getTopLeft(find.byType(ListView)).dy.isFinite, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets(
     'iOS routes use UIKit and route native menus to current callbacks',
     (tester) async {
@@ -736,21 +863,42 @@ void main() {
         null,
       ),
     );
+    final suppressed = ValueNotifier(false);
+    addTearDown(suppressed.dispose);
+    final scrollOffset = ValueNotifier(0.0);
+    addTearDown(scrollOffset.dispose);
+    var bodyTaps = 0;
     await tester.pumpWidget(
       _testApp(
         home: Builder(
           builder: (context) => FrostedScaffold(
-            appBar: const FrostedAppBar(
-              title: Text('Home'),
+            navigationScrollOffset: scrollOffset,
+            appBar: FrostedAppBar(
+              title: const Text('Home'),
               nativeLargeTitle: true,
+              nativeViewSuppressed: suppressed,
+              seeThrough: true,
+              bottom: const Align(
+                key: Key('chips'),
+                alignment: AlignmentDirectional.centerStart,
+                child: SizedBox(width: 80, height: 32),
+              ),
+              bottomHeight: 48,
             ),
-            body: ListView(
-              children: [
-                SizedBox(
-                  key: const ValueKey('body-inset'),
-                  height: frostedAppBarHeight(context, nativeLargeTitle: true),
-                ),
-              ],
+            body: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => bodyTaps++,
+              child: ListView(
+                children: [
+                  SizedBox(
+                    key: const ValueKey('body-inset'),
+                    height: frostedAppBarHeight(
+                      context,
+                      nativeLargeTitle: true,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -775,6 +923,23 @@ void main() {
       tester.getSize(find.byKey(const ValueKey('body-inset'))).height,
       112,
     );
+    // While a route covers the page, Flutter's stand-in keeps the chips
+    // where the native bar put them, expanded or scrolled. Either way, a tap
+    // beside the chips stays in the header instead of reaching the list.
+    for (final offset in [0.0, 100.0]) {
+      scrollOffset.value = offset;
+      suppressed.value = false;
+      await tester.pump();
+      final chips = tester.getRect(find.byKey(const Key('chips')));
+      await tester.tapAt(chips.centerRight - const Offset(Grid.xs, 0));
+      suppressed.value = true;
+      await tester.pump();
+      expect(find.byType(UiKitView), findsNothing);
+      expect(tester.getRect(find.byKey(const Key('chips'))), chips);
+      await tester.tapAt(chips.centerRight - const Offset(Grid.xs, 0));
+      await tester.pump();
+      expect(bodyTaps, 0);
+    }
     await tester.pumpWidget(const SizedBox());
     debugDefaultTargetPlatformOverride = null;
   });
@@ -967,11 +1132,13 @@ Widget _testApp({
   ThemeData? theme,
   required Widget home,
   GlobalKey<NavigatorState>? navigatorKey,
+  List<NavigatorObserver> navigatorObservers = const [],
 }) => ProviderScope(
   child: MaterialApp(
     theme: theme,
     home: home,
     navigatorKey: navigatorKey,
+    navigatorObservers: navigatorObservers,
     builder: (context, child) => IosNavigationMetricsHost(child: child!),
   ),
 );

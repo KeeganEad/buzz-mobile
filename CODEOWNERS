@@ -1,0 +1,6 @@
+# Code owners for review. The format is described at
+# https://docs.github.com/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+# The last matching pattern takes precedence.
+
+* @block/buzz-oss-team
+/VISION_MOBILE.md @brow

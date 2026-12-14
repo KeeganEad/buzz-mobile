@@ -52,6 +52,15 @@ const _reminderPreviewLength = 100;
 // were already down when another selection started dismissing the sheet.
 final _selectedMessageActionRoutes = Expando<bool>();
 
+// Message actions sheets open over each page's route. The page keeps its
+// rows counted as already shown while one is up, so a mark unread made from
+// the sheet holds after it closes.
+final _openMessageActionSheets = Expando<int>();
+
+/// Whether a message actions sheet launched from [route] is still open.
+bool isMessageActionsSheetOpen(ModalRoute<dynamic>? route) =>
+    route != null && (_openMessageActionSheets[route] ?? 0) > 0;
+
 bool _selectMessageAction(BuildContext context) {
   final route = ModalRoute.of(context);
   if (route == null ||
@@ -73,6 +82,7 @@ Future<void> showMessageActions({
   required TimelineMessage message,
   required String channelId,
   required bool canManageMessage,
+  bool canEdit = true,
   List<TimelineMessage>? allMessages,
   VoidCallback? onReply,
   List<TimelineReaction>? reactions,
@@ -98,7 +108,14 @@ Future<void> showMessageActions({
   final restoreFocusOnCancel = composerFocusNode?.hasFocus ?? false;
   composerFocusNode?.unfocus();
 
-  final selectedAction = await showBuzzModalBottomSheet<bool>(
+  // Counted before the push, so the rebuild that sees the page's route stop
+  // being current also sees the sheet open.
+  final launchingRoute = ModalRoute.of(context);
+  if (launchingRoute != null) {
+    _openMessageActionSheets[launchingRoute] =
+        (_openMessageActionSheets[launchingRoute] ?? 0) + 1;
+  }
+  final sheet = showBuzzModalBottomSheet<bool>(
     context: context,
     nativeIosBarrier: true,
     isScrollControlled: true,
@@ -201,18 +218,19 @@ Future<void> showMessageActions({
                   if (canManageMessage)
                     SheetActionSection(
                       children: [
-                        ListTile(
-                          leading: const AppListRowIcon(BuzzIcons.pencil),
-                          title: const Text('Edit message'),
-                          onTap: () {
-                            if (!_selectMessageAction(sheetContext)) return;
-                            showMessageEditSheet(
-                              context: context,
-                              message: message,
-                              channelId: channelId,
-                            );
-                          },
-                        ),
+                        if (canEdit)
+                          ListTile(
+                            leading: const AppListRowIcon(BuzzIcons.pencil),
+                            title: const Text('Edit message'),
+                            onTap: () {
+                              if (!_selectMessageAction(sheetContext)) return;
+                              showMessageEditSheet(
+                                context: context,
+                                message: message,
+                                channelId: channelId,
+                              );
+                            },
+                          ),
                         ListTile(
                           leading: AppListRowIcon(
                             BuzzIcons.trash2,
@@ -242,6 +260,12 @@ Future<void> showMessageActions({
       ),
     ),
   );
+  final selectedAction = await sheet.whenComplete(() {
+    if (launchingRoute != null) {
+      _openMessageActionSheets[launchingRoute] =
+          _openMessageActionSheets[launchingRoute]! - 1;
+    }
+  });
   if (selectedAction != true && restoreFocusOnCancel && context.mounted) {
     restoreComposerFocus?.call();
   }
@@ -417,17 +441,10 @@ String downloadedImageFilename(String imageUrl, String? contentType) {
 const _photoLibrarySaver = MethodChannel('buzz/photo_library_saver');
 
 Future<void> _saveImageToPhotos(WidgetRef ref, String imageUrl) async {
-  final needsPhotoLibraryPermission =
-      defaultTargetPlatform == TargetPlatform.iOS ||
-      await requiresLegacyMediaStoragePermission();
-  if (needsPhotoLibraryPermission) {
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
     final permission = await PhotoManager.requestPermissionExtend(
       requestOption: const PermissionRequestOption(
         iosAccessLevel: IosAccessLevel.addOnly,
-        androidPermission: AndroidPermission(
-          type: RequestType.image,
-          mediaLocation: false,
-        ),
       ),
     );
     if (!permission.isAuth) {
@@ -741,7 +758,7 @@ class _MessageQuickActionsRow extends ConsumerWidget {
       if (!ownMessage &&
           ref.watch(readStateProvider.select((state) => state.isReady)))
         _MarkReadUnreadTile(message: message, channelId: channelId),
-      if (!ownMessage && messages != null && startsThreads)
+      if (messages != null && startsThreads)
         _MessageQuickActionTile(
           icon: BuzzIcons.messageSquareReply,
           label: 'Reply',
@@ -751,16 +768,15 @@ class _MessageQuickActionsRow extends ConsumerWidget {
               onReply!();
               return;
             }
-            Navigator.of(pageContext).push(
-              MaterialPageRoute<void>(
-                builder: (_) => ThreadDetailPage(
-                  threadHead: message,
-                  allMessages: messages,
-                  channelId: channelId,
-                  currentPubkey: currentPubkey,
-                  isMember: isMember,
-                  isArchived: isArchived,
-                ),
+            pushThreadPage(
+              pageContext,
+              ThreadDetailPage(
+                threadHead: message,
+                allMessages: messages,
+                channelId: channelId,
+                currentPubkey: currentPubkey,
+                isMember: isMember,
+                isArchived: isArchived,
               ),
             );
           },

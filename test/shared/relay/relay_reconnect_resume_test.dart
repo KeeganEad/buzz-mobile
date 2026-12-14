@@ -7,6 +7,7 @@ import 'package:buzz/shared/auth/auth_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:crypto/crypto.dart';
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -237,6 +238,62 @@ void main() {
     });
   });
 
+  group('a session built in the background', () {
+    // A launch with no scene (a notification reply while terminated) starts
+    // detached, and no lifecycle event reports it.
+    for (final seed in [AppLifecycleState.detached, AppLifecycleState.paused]) {
+      test('$seed: closes after the grace period once work ends, and the '
+          'first foreground reconnects', () {
+        fakeAsync((async) {
+          late _Harness h;
+          unawaited(
+            _Harness.start(lifecycleState: seed).then((started) => h = started),
+          );
+          async.elapse(Duration.zero);
+          expect(h.session.backgrounded, isTrue);
+          final release = h.session.holdForBackgroundWork(
+            const Duration(seconds: 20),
+          );
+          h.sockets.last.connectSuccessfully();
+          async.elapse(const Duration(seconds: 10));
+          expect(h.session.state.status, isNot(SessionStatus.disconnected));
+
+          release();
+          async.elapse(const Duration(seconds: 5));
+          expect(h.session.state.status, SessionStatus.disconnected);
+
+          final socketsBefore = h.sockets.length;
+          h.now = h.now.add(const Duration(seconds: 15));
+          h.session.onAppResumed();
+          async.elapse(Duration.zero);
+          expect(h.sockets, hasLength(socketsBefore + 1));
+          expect(h.session.backgrounded, isFalse);
+        });
+      });
+    }
+
+    for (final seed in [
+      null,
+      AppLifecycleState.resumed,
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+    ]) {
+      test('$seed: starts in the foreground', () {
+        fakeAsync((async) {
+          late _Harness h;
+          unawaited(
+            _Harness.start(lifecycleState: seed).then((started) => h = started),
+          );
+          async.elapse(Duration.zero);
+          h.sockets.last.connectSuccessfully();
+          expect(h.session.backgrounded, isFalse);
+          async.elapse(const Duration(minutes: 1));
+          expect(h.session.state.status, isNot(SessionStatus.disconnected));
+        });
+      });
+    }
+  });
+
   group('background work hold', () {
     test('keeps the grace period from disconnecting, even a disconnect '
         'already waiting on cleanup, until released or its limit', () {
@@ -464,12 +521,16 @@ class _Harness {
 
   int get nowSeconds => now.millisecondsSinceEpoch ~/ 1000;
 
-  static Future<_Harness> start({Random? random}) async {
+  static Future<_Harness> start({
+    Random? random,
+    AppLifecycleState? lifecycleState,
+  }) async {
     final keys = nostr.Keys.generate();
     late final _Harness h;
     final session = RelaySessionNotifier(
       now: () => h.now,
       random: random,
+      lifecycleState: () => lifecycleState,
       retryTimerFactory: (duration, callback) {
         final timer = _ManualTimer(callback);
         h.retryTimers.add(timer);

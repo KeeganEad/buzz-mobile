@@ -1,5 +1,5 @@
 import '../../shared/read_state/read_state_format.dart';
-import 'feed_item.dart';
+import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
 
 /// The newest read marker that reads one grouped [event], following the

@@ -37,7 +37,9 @@ class _HuddleCallParticipants extends StatelessWidget {
   final Set<String> agentPubkeys;
   final String retryTooltip;
   final IconData retryIcon;
-  final VoidCallback onRetry;
+
+  /// Null while a Huddle start is pending, which disables the retry.
+  final VoidCallback? onRetry;
   final ValueChanged<String> onParticipantTap;
   final VoidCallback onOverflowTap;
 

@@ -2,13 +2,10 @@ part of '../channels_page.dart';
 
 class _ChannelTile extends ConsumerWidget {
   final Channel channel;
-  final bool isUnread;
-  final bool boldUnread;
 
-  /// Whether unread thread replies or mentions need attention, including
-  /// replies also sent to the channel from the reader's threads. They show as
-  /// a dot without bolding the label.
-  final bool hasAttention;
+  /// The row's unread state, decided once by [messagesRowUnread]. The bold
+  /// label, the dot, the count and the read actions all follow it.
+  final MessagesRowUnread unread;
   final bool isMuted;
   final String? currentPubkey;
   final VoidCallback onTap;
@@ -19,10 +16,8 @@ class _ChannelTile extends ConsumerWidget {
   const _ChannelTile({
     super.key,
     required this.channel,
-    required this.isUnread,
-    required this.boldUnread,
+    required this.unread,
     required this.currentPubkey,
-    this.hasAttention = false,
     required this.onTap,
     this.isMuted = false,
     this.sectionId,
@@ -30,17 +25,14 @@ class _ChannelTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final showAttention =
-        hasAttention &&
-        (!isMuted ||
-            !ref.watch(
-              channelMutesProvider.select(
-                (state) => state.confirmedMutedChannelIds.contains(channel.id),
-              ),
-            ));
+    final messages = MessagesSectionOptions.active(context);
+    final boldUnread = unread.bold;
+    final showAttention = unread.dot;
+    final unreadCount = unread.count;
+    final hasStatus = unreadCount > 1 || showAttention;
     final contentColor = isMuted
         ? navigationMetadataForeground(context)
-        : channelNavigationForeground(context);
+        : channelNavigationForeground(context, unread: boldUnread);
 
     final selected =
         ConversationPaneScope.maybeOf(context)?.selectedId == channel.id;
@@ -48,6 +40,16 @@ class _ChannelTile extends ConsumerWidget {
     // still opens the channel and its actions.
     final nativeHold =
         usesIosConversationMenu && (!channel.isDm || channel.isSolo);
+    final outerPadding = EdgeInsets.only(
+      left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
+      right: Grid.gutter - Grid.xxs,
+    );
+    final innerPadding = EdgeInsets.only(
+      left: Grid.xxs,
+      right: hasStatus ? 0 : Grid.xxs + Grid.half,
+      top: _kChannelRowVerticalPadding,
+      bottom: _kChannelRowVerticalPadding,
+    );
     final row = markMessagesRow(
       context,
       GestureDetector(
@@ -58,10 +60,7 @@ class _ChannelTile extends ConsumerWidget {
             ? null
             : () => _showChannelActions(context, ref),
         child: Padding(
-          padding: EdgeInsets.only(
-            left: MessagesSectionOptions.leadingInset(context) - Grid.xxs,
-            right: Grid.gutter - Grid.xxs,
-          ),
+          padding: outerPadding,
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: selected ? context.colors.primaryContainer : null,
@@ -72,7 +71,15 @@ class _ChannelTile extends ConsumerWidget {
                   ? () => _showChannelActions(context, ref)
                   : null,
               selected: selected,
-              value: hasAttention ? 'Needs your attention' : null,
+              // A muted row that looks read says nothing; otherwise main's
+              // rule.
+              value: isMuted && !unread.looksUnread
+                  ? null
+                  : unread.attention || unread.target != null
+                  ? 'Needs your attention'
+                  : unread.unread
+                  ? 'Unread'
+                  : null,
               child: InkWell(
                 borderRadius: BorderRadius.circular(Radii.container),
                 onTap: onTap,
@@ -80,12 +87,7 @@ class _ChannelTile extends ConsumerWidget {
                     ? null
                     : () => _showChannelActions(context, ref),
                 child: Padding(
-                  padding: const EdgeInsets.only(
-                    left: Grid.xxs,
-                    right: Grid.xxs + Grid.half,
-                    top: _kChannelRowVerticalPadding,
-                    bottom: _kChannelRowVerticalPadding,
-                  ),
+                  padding: innerPadding,
                   child: Row(
                     children: [
                       if (channel.isDm) ...[
@@ -105,47 +107,46 @@ class _ChannelTile extends ConsumerWidget {
                           width: _kChannelLeadingWidth,
                           child: Align(
                             alignment: Alignment.centerLeft,
-                            child: Icon(
-                              channel.visibility == 'private'
+                            child: ConversationRowIcon(
+                              glyph: channel.visibility == 'private'
                                   ? BuzzIcons.lock
                                   : BuzzIcons.hash,
-                              key: ValueKey('channel-icon-${channel.id}'),
+                              iconKey: ValueKey('channel-icon-${channel.id}'),
                               size: _kChannelIconSize,
-                              color: navigationRowIconForeground(context),
+                              color: messages && boldUnread
+                                  ? isMuted
+                                        ? contentColor
+                                        : channelNavigationForeground(
+                                            context,
+                                            unread: true,
+                                          )
+                                  : navigationRowIconForeground(context),
+                              emphasized: messages && boldUnread,
                             ),
                           ),
                         ),
                         const SizedBox(width: _kChannelLabelGap),
                       ],
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              ref.watch(
-                                identityNameSourcesProvider.select(
-                                  (names) => resolveDmChannelDisplayLabel(
-                                    channel,
-                                    currentPubkey: currentPubkey,
-                                    names: names,
-                                  ),
-                                ),
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: navigationChatTitleTextStyle.copyWith(
-                                color: isMuted
-                                    ? contentColor
-                                    : channelNavigationForeground(
-                                        context,
-                                        unread: boldUnread,
-                                      ),
-                                fontWeight: boldUnread
-                                    ? FontWeight.w600
-                                    : FontWeight.w400,
+                        child: Text(
+                          ref.watch(
+                            identityNameSourcesProvider.select(
+                              (names) => resolveDmChannelDisplayLabel(
+                                channel,
+                                currentPubkey: currentPubkey,
+                                names: names,
                               ),
                             ),
-                          ],
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: navigationChatTitleTextStyle.copyWith(
+                            color: contentColor,
+                            leadingDistribution: TextLeadingDistribution.even,
+                            fontWeight: boldUnread
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
                         ),
                       ),
                       ConstrainedBox(
@@ -175,21 +176,24 @@ class _ChannelTile extends ConsumerWidget {
                                 ),
                               ),
                             ],
-                            if (showAttention) ...[
+                            if (unreadCount > 1)
+                              InventoryStatusSlot(
+                                trailingInset: Grid.gutter - Grid.xxs,
+                                child: UnreadCountBadge(count: unreadCount),
+                              )
+                            else if (showAttention) ...[
                               const SizedBox(width: Grid.xxs),
-                              SizedBox(
-                                width: _kChannelIconSize,
-                                child: Center(
-                                  child: Container(
-                                    key: ValueKey(
-                                      'channel-attention-dot-${channel.id}',
-                                    ),
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: context.colors.primary,
-                                    ),
+                              InventoryStatusSlot(
+                                trailingInset: Grid.gutter - Grid.xxs,
+                                child: Container(
+                                  key: ValueKey(
+                                    'channel-attention-dot-${channel.id}',
+                                  ),
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: context.colors.primary,
                                   ),
                                 ),
                               ),
@@ -232,10 +236,32 @@ class _ChannelTile extends ConsumerWidget {
         ),
       ),
     );
-    if (channel.isDm && !channel.isSolo) return row;
+    final needsYou = unread.needsYou;
+    // Messages rows share Activity's swipe to toggle read state. The surface
+    // fill keeps the action hidden until the row slides.
+    final swipeRow = messages
+        ? SwipeReadAction(
+            contentPadding: outerPadding + innerPadding,
+            isRead: !needsYou,
+            onMarkRead: () => toggleChannelReadState(
+              context,
+              ref,
+              channel.id,
+              isUnread: true,
+            ),
+            onMarkUnread: () => toggleChannelReadState(
+              context,
+              ref,
+              channel.id,
+              isUnread: false,
+            ),
+            child: ColoredBox(color: context.colors.surface, child: row),
+          )
+        : row;
+    if (channel.isDm && !channel.isSolo) return swipeRow;
     return IosConversationMenuRow(
       onMenu: (session) => _showChannelActions(context, ref, session),
-      child: row,
+      child: swipeRow,
     );
   }
 
@@ -249,7 +275,7 @@ class _ChannelTile extends ConsumerWidget {
         context,
         channel,
         currentPubkey,
-        isUnread: isUnread || hasAttention,
+        isUnread: unread.needsYou,
         sectionId: sectionId,
         nativeSession: session,
         personal:
@@ -260,8 +286,9 @@ class _ChannelTile extends ConsumerWidget {
     showChannelActionsSheet(
       context: context,
       channel: channel,
+      showDmReadAction: MessagesSectionOptions.active(context),
       // Mark read also clears the dot: the channel mark reads every reply.
-      isUnread: isUnread || hasAttention,
+      isUnread: unread.needsYou,
       sectionId: sectionId,
     );
   }
@@ -329,7 +356,7 @@ class _DmAvatar extends HookConsumerWidget {
 
     // Trigger fetches if not cached yet.
     if (otherPubkey != null && profile == null) {
-      ref.read(userCacheProvider.notifier).preload([otherPubkey]);
+      ref.read(userCacheProvider.notifier).requestLinked([otherPubkey]);
     }
 
     final avatarUrl = profile?.avatarUrl;
@@ -350,6 +377,7 @@ class _DmAvatar extends HookConsumerWidget {
           AvatarImage(
             imageUrl: avatarUrl,
             radius: _kDmAvatarSize / 2,
+            notificationSender: otherPubkey,
             backgroundColor: context.controlSurface,
             fallback: Text(
               initial,

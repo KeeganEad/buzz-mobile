@@ -1,17 +1,22 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/features/onboarding/self_hosted_entry_sheet.dart';
 import 'package:buzz/features/settings/settings_page.dart';
 import 'package:buzz/onboarding_app_entry.dart';
 import 'package:buzz/shared/auth/auth.dart';
+import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/hosted/account_identity_store.dart';
 import 'package:buzz/shared/hosted/browser_auth.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/device_identity_source.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
+import 'package:buzz/shared/hosted/self_hosted_entry.dart';
 import 'package:buzz/shared/hosted/organization_environment.dart';
+import 'package:buzz/shared/hosted/organization_join_failure.dart';
 import 'package:buzz/shared/hosted/organization_sign_in.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -118,6 +123,28 @@ void main() {
       await tester.tap(find.byKey(const Key('settings-sign-out')));
       await tester.pumpAndSettle();
       // Only iOS shares the session with its notification extension.
+      final navigationBars = <MethodChannel>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final args = call.arguments as Map;
+          if (args['viewType'] == IosNavigationBar.viewType) {
+            final channel = MethodChannel(
+              "${IosNavigationBar.viewType}/${args['id']}",
+            );
+            navigationBars.add(channel);
+            messenger.setMockMethodCallHandler(channel, (_) async => null);
+          }
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        for (final channel in navigationBars) {
+          messenger.setMockMethodCallHandler(channel, null);
+        }
+      });
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       await tester.tap(find.widgetWithText(FilledButton, 'Sign out'));
@@ -145,7 +172,9 @@ void main() {
   );
 
   // Each row starts signed out with [stored] communities on other relays,
-  // which an internal build keeps but hides.
+  // which an internal build keeps but hides. A failed join shows only its
+  // message and sends one report naming the step and the request's own cause.
+  const failed = 'Couldn’t connect to your organization. Try again.';
   final rows =
       <
         ({
@@ -154,6 +183,9 @@ void main() {
           bool backedUp,
           String? expectedError,
           bool picks,
+          int? identityStatus,
+          Object? refusal,
+          String? report,
         })
       >[
         (
@@ -162,6 +194,9 @@ void main() {
           backedUp: false,
           expectedError: null,
           picks: false,
+          identityStatus: null,
+          refusal: null,
+          report: null,
         ),
         (
           name: 'bound to a key only in the organization backup recovers it',
@@ -169,6 +204,9 @@ void main() {
           backedUp: true,
           expectedError: null,
           picks: false,
+          identityStatus: null,
+          refusal: null,
+          report: null,
         ),
         (
           name: 'bound to a key with no backup says it cannot restore',
@@ -178,6 +216,9 @@ void main() {
               'Couldn’t restore your organization identity on this device. '
               'Sign in on a device that has it, then try again.',
           picks: false,
+          identityStatus: null,
+          refusal: null,
+          report: 'keyRecovery noMatchingBackup',
         ),
         (
           name: 'unbound with saved keys offers them, then joins',
@@ -185,6 +226,51 @@ void main() {
           backedUp: false,
           expectedError: null,
           picks: true,
+          identityStatus: null,
+          refusal: null,
+          report: null,
+        ),
+        (
+          name: 'unbound with saved keys reports a join the relay refuses',
+          bound: (_) => null,
+          backedUp: false,
+          expectedError:
+              'Could not join. Check this community accepts your identity, '
+              'then try again. Your saved keys have been kept.',
+          picks: true,
+          identityStatus: null,
+          refusal: RelayEntryRefused(failure: NetworkFailure.authRefused),
+          report: 'communityPrepare relay.authRefused',
+        ),
+        (
+          name: 'an unavailable account reports the status it answered with',
+          bound: (stored) => stored.public,
+          backedUp: false,
+          expectedError: failed,
+          picks: false,
+          identityStatus: 503,
+          refusal: null,
+          report: 'identityLookup account.unavailable.http503',
+        ),
+        (
+          name: 'a relay that refuses entry reports how the connection ended',
+          bound: (stored) => stored.public,
+          backedUp: false,
+          expectedError: failed,
+          picks: false,
+          identityStatus: null,
+          refusal: RelayEntryRefused(failure: NetworkFailure.authRefused),
+          report: 'communityPrepare relay.authRefused',
+        ),
+        (
+          name: 'a relay that closes reports its close code',
+          bound: (stored) => stored.public,
+          backedUp: false,
+          expectedError: failed,
+          picks: false,
+          identityStatus: null,
+          refusal: RelayEntryRefused(closeCode: 4403),
+          report: 'communityPrepare relay.closed4403',
         ),
       ];
   for (final row in rows) {
@@ -199,15 +285,33 @@ void main() {
           nsec: stored.nsec,
         ),
       ]);
-      final tenant = _Tenant()..bound = row.bound(stored);
+      final tenant = _Tenant()
+        ..bound = row.bound(stored)
+        ..identityStatus = row.identityStatus;
       if (row.backedUp) tenant.backups[_otherKey.public] = _otherKey.secret;
-      final harness = _Harness(tester, tenant);
+      final harness = _Harness(tester, tenant)..refusal = row.refusal;
       await harness.open();
       await harness.signIn();
 
       if (row.picks) {
         await tester.tap(find.bySemanticsLabel(RegExp('^Use ')));
         await tester.pumpAndSettle();
+      }
+      expect(
+        harness.reports.map(
+          (failure) => '${failure.step.name} ${failure.cause}',
+        ),
+        [?row.report],
+      );
+      // A report names the key the account had bound by then, including one
+      // a first join's assertion bound. Until the lookup answers, no member.
+      for (final failure in harness.reports) {
+        expect(
+          failure.pubkey,
+          failure.step == OrganizationJoinStep.identityLookup
+              ? null
+              : tenant.bound,
+        );
       }
       if (row.expectedError != null) {
         expect(find.text(row.expectedError!), findsOneWidget);
@@ -226,6 +330,45 @@ void main() {
       expect(tenant.recoveries, row.backedUp ? 1 : 0);
     }, skip: skip);
   }
+
+  testWidgets('a sheet join that fails after admission keeps its message and '
+      'its report', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final stored = nostr.Keys.generate();
+    await CommunityStorage(visible: (_) => true).saveAll([
+      Community.create(
+        name: 'Elsewhere',
+        relayUrl: 'wss://relay.example.net',
+        pubkey: stored.public,
+        nsec: stored.nsec,
+      ),
+    ]);
+    final storage = _HeldStorage();
+    final harness = _Harness(tester, _Tenant())..storage = storage;
+    await harness.open(child: const _AuthGate());
+    await harness.signIn();
+    // Admission makes the member authenticated, so the app swaps the landing
+    // for Home under the sheet. The sheet's next storage read then fails.
+    _Auth.onAdmitted = () => storage.failNext = true;
+    await tester.tap(find.bySemanticsLabel(RegExp('^Use ')));
+    await harness.settle();
+    expect(find.text('Home'), findsOneWidget);
+
+    storage.held!.complete();
+    await harness.settle();
+
+    expect(
+      find.text(
+        'Could not join. Check this community accepts your identity, then '
+        'try again. Your saved keys have been kept.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      harness.reports.map((failure) => '${failure.step.name} ${failure.cause}'),
+      ['admission other.StateError'],
+    );
+  }, skip: skip);
 
   test('communities on other relays stay stored but hidden and are never '
       'queried', () async {
@@ -269,6 +412,7 @@ final _otherKey = nostr.Keys.generate();
 /// It holds each backup as the secret key hex that the app sealed for it.
 class _Tenant {
   String? bound;
+  int? identityStatus;
   final backups = <String, String>{};
   String? sealed;
   var enrollments = 0;
@@ -287,6 +431,8 @@ class _Tenant {
         };
       case '/v1/auth/me':
         result = {'subject': 'member', 'expires_at': expiry.toIso8601String()};
+      case '/v1/buzz/nostr-identities/current' when identityStatus != null:
+        return http.Response('{}', identityStatus!);
       case '/v1/buzz/nostr-identities/current':
         result = {
           'identity': bound == null ? null : {'pubkey_hex': bound},
@@ -364,6 +510,13 @@ class _Harness {
   final browserUrls = <Uri>[];
   final probes = <({Community community, Map<String, String> headers})>[];
   final accounts = <BuilderlabAccountClient>[];
+  final reports = <OrganizationJoinFailure>[];
+
+  /// Thrown by the relay check instead of admitting the member.
+  Object? refusal;
+
+  /// The app's community storage.
+  CommunityStorage storage = CommunityStorage();
 
   Future<List<Community>> saved() => CommunityStorage().loadAll();
 
@@ -385,7 +538,6 @@ class _Harness {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('buzz/hosted_hpke'),
       (call) async {
-        if (call.method == 'isSupported') return true;
         final plaintext = (call.arguments as Map)['plaintext'] as Uint8List;
         tenant.sealed = [
           for (final byte in plaintext) byte.toRadixString(16).padLeft(2, '0'),
@@ -426,12 +578,13 @@ class _Harness {
             signIn.initialize();
             return signIn;
           }),
-          relayProbeProvider.overrideWithValue(
-            (community, headers) async =>
-                probes.add((community: community, headers: headers)),
-          ),
+          relayProbeProvider.overrideWithValue((community, headers) async {
+            if (refusal case final refusal?) throw refusal;
+            probes.add((community: community, headers: headers));
+          }),
+          diagnosticReporterProvider.overrideWithValue(_Reports(reports)),
           authProvider.overrideWith(_Auth.new),
-          communityStorageProvider.overrideWithValue(CommunityStorage()),
+          communityStorageProvider.overrideWithValue(storage),
         ],
         child: child,
       ),
@@ -527,5 +680,59 @@ class _Auth extends AuthNotifier {
     }
     final storage = CommunityStorage();
     await storage.saveAll([...await storage.loadAll(), community]);
+    if (onAdmitted case final admitted?) {
+      onAdmitted = null;
+      admitted();
+      state = AsyncData(
+        AuthState(status: AuthStatus.authenticated, community: community),
+      );
+    }
+  }
+
+  /// Runs once at the next admission, which then authenticates the member.
+  static void Function()? onAdmitted;
+}
+
+/// Community storage whose read after [failNext] waits for [held], then fails.
+class _HeldStorage extends CommunityStorage {
+  bool failNext = false;
+  Completer<void>? held;
+
+  @override
+  Future<List<Community>> loadAll() async {
+    if (!failNext) return super.loadAll();
+    failNext = false;
+    await (held = Completer<void>()).future;
+    throw StateError('storage unreadable');
+  }
+}
+
+/// Home once the member is authenticated, else the landing, as the app's root
+/// does.
+class _AuthGate extends ConsumerWidget {
+  const _AuthGate();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(organizationSignInProvider);
+    return ref.watch(authProvider).value?.status == AuthStatus.authenticated
+        ? const Text('Home')
+        : const OnboardingAppEntry();
+  }
+}
+
+class _Reports extends NoopDiagnosticReporter {
+  _Reports(this.reports);
+  final List<OrganizationJoinFailure> reports;
+
+  @override
+  void reportError(
+    Object error,
+    StackTrace? stackTrace, {
+    required DiagnosticOperation operation,
+  }) {
+    if (operation == DiagnosticOperation.organizationJoin) {
+      reports.add(error as OrganizationJoinFailure);
+    }
   }
 }

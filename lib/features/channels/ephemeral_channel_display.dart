@@ -1,4 +1,10 @@
+import 'dart:async';
 import 'dart:math' as math;
+
+import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 
 import 'channel.dart';
 
@@ -25,7 +31,7 @@ EphemeralChannelDisplay? ephemeralChannelDisplay(
   final remainingSeconds = deadline == null
       ? null
       : ((deadline.millisecondsSinceEpoch -
-                    (now ?? DateTime.now()).millisecondsSinceEpoch) /
+                    (now ?? clock.now()).millisecondsSinceEpoch) /
                 1000)
             .ceil();
 
@@ -49,6 +55,91 @@ EphemeralChannelDisplay? ephemeralChannelDisplay(
         ? 'Ephemeral conversation. Cleanup is due now.'
         : 'Ephemeral conversation. Cleans up $verboseRemaining. Scheduled for $absoluteDeadlineLabel.',
   );
+}
+
+/// [ephemeralChannelDisplay] for a widget, rebuilt when a cleanup deadline's
+/// countdown labels next change, and on resume while it counts down, since
+/// timers can run late across device sleep.
+EphemeralChannelDisplay? useEphemeralChannelDisplay(Channel channel) {
+  final now = clock.now();
+  // The same whole milliseconds the label counts down from.
+  final remaining = channel.ttlDeadline == null
+      ? null
+      : channel.ttlDeadline!.millisecondsSinceEpoch -
+            now.millisecondsSinceEpoch;
+  final counting = remaining != null && remaining > 0;
+  final ticks = useState(0);
+  useEffect(() {
+    if (!counting) return null;
+    final timer = Timer(
+      Duration(milliseconds: ephemeralLabelStepMillis(remaining)),
+      () => ticks.value++,
+    );
+    // Shown counting down, so a deadline that passed while asleep still
+    // turns to Cleanup due on resume.
+    final lifecycle = AppLifecycleListener(onResume: () => ticks.value++);
+    return () {
+      timer.cancel();
+      lifecycle.dispose();
+    };
+  }, [channel.ttlDeadline, ticks.value, counting]);
+  return ephemeralChannelDisplay(channel, now: now);
+}
+
+/// The cleanup tooltip label as a listenable that counts down on its own, so
+/// a header can show it without rebuilding the page that owns the channel.
+/// It follows the same steps and resume rule as [useEphemeralChannelDisplay].
+/// Only the iOS native header reads it, so elsewhere it stays null.
+ValueListenable<String?> useEphemeralTooltipLabel(Channel channel) {
+  final label = useValueNotifier<String?>(null);
+  useEffect(() {
+    if (defaultTargetPlatform != TargetPlatform.iOS) return null;
+    Timer? timer;
+    AppLifecycleListener? lifecycle;
+    void show() {
+      timer?.cancel();
+      final now = clock.now();
+      label.value = ephemeralChannelDisplay(channel, now: now)?.tooltipLabel;
+      final deadline = channel.ttlDeadline;
+      final remaining = deadline == null
+          ? 0
+          : deadline.millisecondsSinceEpoch - now.millisecondsSinceEpoch;
+      if (remaining > 0) {
+        timer = Timer(
+          Duration(milliseconds: ephemeralLabelStepMillis(remaining)),
+          show,
+        );
+        lifecycle ??= AppLifecycleListener(onResume: show);
+      } else {
+        lifecycle?.dispose();
+        lifecycle = null;
+      }
+    }
+
+    show();
+    return () {
+      timer?.cancel();
+      lifecycle?.dispose();
+    };
+  }, [channel.ttlDeadline, channel.ttlSeconds]);
+  return label;
+}
+
+/// Milliseconds from [remainingMillis] until the countdown labels next
+/// change: per minute under an hour, per hour under a day, per day beyond.
+@visibleForTesting
+int ephemeralLabelStepMillis(int remainingMillis) {
+  const minute = 60, hour = 60 * 60, day = 60 * 60 * 24;
+  // Whole seconds, rounded up as in [ephemeralChannelDisplay].
+  final s = (remainingMillis / 1000).ceil();
+  // The labels round up, and switch units one second below each boundary
+  // ("1 day" to "24 hours", "1 hour" to "60 minutes").
+  final next = s >= day
+      ? math.max((s - 1) ~/ day * day, day - 1)
+      : s >= hour
+      ? math.max((s - 1) ~/ hour * hour, hour - 1)
+      : (s - 1) ~/ minute * minute;
+  return remainingMillis - next * 1000;
 }
 
 String formatCompactRemaining(int remainingSeconds) {

@@ -274,6 +274,9 @@ class AgentAvatarPicker extends HookConsumerWidget {
                           ? characterPoster(selection.url!)
                           : null,
                       size: previewSize,
+                      // Browsing characters streams; only a chosen
+                      // character's clip is saved.
+                      saveClip: false,
                       fallback: const Icon(Icons.smart_toy_outlined, size: 80),
                     ),
                   ),

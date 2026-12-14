@@ -14,6 +14,9 @@ import 'package:nostr/nostr.dart' as nostr;
 // More ways the member can differ from the key a session signs with, on top of
 // relay_session_attribution_test.dart.
 void main() {
+  // The session reads the platform's lifecycle state from the binding.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   // A session without a key signs for no one, so it reports only while reports
   // name no one either.
   for (final (label, member, reported) in [

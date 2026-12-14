@@ -13,6 +13,25 @@ import 'avatar_image.dart';
 import 'duo_toolbar.dart';
 import 'native_route_controls.dart';
 
+/// The width of a native glass chip showing [label]: the room a plain chip
+/// keeps around its label, plus, for a menu chip, native's 8pt image padding
+/// and the chevron.
+double nativeGlassChipWidth(
+  BuildContext context,
+  String label, {
+  bool menu = false,
+}) =>
+    (TextPainter(
+      text: TextSpan(
+        text: label,
+        style: filterChipTextStyle.copyWith(fontWeight: FontWeight.w600),
+      ),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: Directionality.of(context),
+    )..layout()).width +
+    28 +
+    (menu ? Grid.xxs + Grid.menuChevronSize : 0);
+
 /// The four desktop creation destinations, presented by UIKit on iOS.
 class IosMessageCreateButton extends HookConsumerWidget {
   const IosMessageCreateButton({
@@ -33,9 +52,11 @@ class IosMessageCreateButton extends HookConsumerWidget {
     this.width = 64,
     this.height = 48,
     this.plain = true,
+    this.keepVisibleBehindSheet = false,
     this.fillWidth = false,
     this.enabled = true,
     this.selectedIndex,
+    this.selected = false,
     this.eagerGestures = true,
     this.consumeOutsideTap = false,
     this.deferMenuActions = true,
@@ -45,6 +66,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
     this.navigationAxis = Axis.horizontal,
   });
 
+  final bool keepVisibleBehindSheet;
   final Set<int> dividerBefore;
   final Set<int> destructiveIndices;
   final Map<int, String> sectionTitles;
@@ -67,6 +89,9 @@ class IosMessageCreateButton extends HookConsumerWidget {
 
   /// Option marked with the native menu selection checkmark.
   final int? selectedIndex;
+
+  /// Shows the control's selected fill, as a selected filter chip does.
+  final bool selected;
 
   /// Capture gestures immediately; disable for rows inside a scroll view.
   final bool eagerGestures;
@@ -122,7 +147,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
       ],
     );
     final avatar = useFuture(avatarFuture, preserveState: false).data;
-    if (!nativeControlsVisible) {
+    if (!nativeControlsVisible && !keepVisibleBehindSheet) {
       return SizedBox(width: width, height: height);
     }
     return HookBuilder(builder: (context) => _buildNative(context, avatar));
@@ -189,6 +214,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
               'brightness': brightness.name,
               'foregroundColor': foreground,
               'enabled': enabled,
+              'selected': selected,
             }),
           );
         }
@@ -212,6 +238,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
         ...actions.expand((a) => [a.label, a.symbol, a.onPressed != null]),
         brightness,
         foreground,
+        selected,
       ],
     );
     return SizedBox(
@@ -251,6 +278,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
           'brightness': brightness.name,
           'foregroundColor': foreground,
           'enabled': enabled,
+          'selected': selected,
         },
         creationParamsCodec: const StandardMessageCodec(),
         onPlatformViewCreated: (id) =>

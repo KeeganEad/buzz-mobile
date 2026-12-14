@@ -44,13 +44,19 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   static const _absentFor = Duration(minutes: 5);
 
   /// Keys [requestLinked] asked for that no batch has answered yet. A failed
-  /// batch leaves them here, and the next reconnect asks once more.
+  /// batch leaves them here; it is asked once more at once while connected,
+  /// and again on the next reconnect.
   final Set<String> _linkedUnanswered = {};
   ProviderSubscription<SessionStatus>? _reconnects;
 
   /// A reconnect came while unanswered keys were still in flight, so they
   /// are asked again once that flight settles.
   var _retryAfterFlight = false;
+
+  /// Linked keys whose failed batch was already asked once more on a live
+  /// connection, so a relay that keeps failing is not asked in a loop. Only
+  /// linked keys: no rebuild asks them again, while a preload's caller does.
+  final Set<String> _retriedLive = {};
   static const _maxAbsent = 1000;
 
   /// Completes when the batch query on the wire has finished.
@@ -69,6 +75,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _absentSince.clear();
     _linkedUnanswered.clear();
     _retryAfterFlight = false;
+    _retriedLive.clear();
     // A rebuild closes the subscription, so the next link opens a new one.
     _reconnects = null;
     ref.onDispose(() {
@@ -153,15 +160,15 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 
   /// Whether [requestLinked] would ask the relay for [pubkey], or enroll it
   /// for the reconnect retry: it has no profile, or only a restored one not
-  /// yet revalidated, and no recent answer said it has none. A key another
-  /// lookup already has on the way still enrolls once, so a link to it is
-  /// retried if that batch fails. Cheap, so a build can check it.
+  /// yet revalidated, no recent answer said it has none, and it isn't
+  /// already enrolled. An enrolled key is asked again once after a failure
+  /// and then only when the relay reconnects, so a lookup that failed on a
+  /// live connection isn't resent on every rebuild. A key another lookup already has on the way still enrolls
+  /// once, so a link to it is retried if that batch fails. Cheap, so a build
+  /// can check it.
   bool needsLinkedLookup(String pubkey) {
     final key = pubkey.toLowerCase();
-    if (_isCached(key)) return false;
-    if (_pending.contains(key) || _inFlight.contains(key)) {
-      return !_linkedUnanswered.contains(key);
-    }
+    if (_isCached(key) || _linkedUnanswered.contains(key)) return false;
     final absent = _absentSince[key];
     return absent == null || DateTime.now().difference(absent) >= _absentFor;
   }
@@ -171,7 +178,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// renamed key's link shows its current name, and a restored owner hint
   /// gets its signed profile; a key the relay just said has no profile is
   /// not asked again for [_absentFor]; and a failed batch is retried once
-  /// the relay reconnects. Coalesced with every other lookup.
+  /// at once, and again when the relay reconnects. Coalesced with every other lookup.
   void requestLinked(Iterable<String> pubkeys) {
     final keys = [
       for (final pubkey in pubkeys)
@@ -348,6 +355,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _inFlight.addAll(pubkeys);
     final generation = _generation;
     var succeeded = false;
+    var failed = false;
+    final unanswered = pubkeys.toSet();
     try {
       final session = ref.read(relaySessionProvider.notifier);
       var remaining = pubkeys.length;
@@ -361,6 +370,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         // Confirmed by the relay, whether or not it still has a profile.
         _unrevalidated.removeAll(batch);
         _linkedUnanswered.removeAll(batch);
+        _retriedLive.removeAll(batch);
+        unanswered.removeAll(batch);
         final answered = DateTime.now();
         for (final pubkey in batch) {
           if (state.containsKey(pubkey)) continue;
@@ -379,15 +390,33 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           completer.complete(true);
         }
       }
-    } catch (_) {
-      // Silently fail — non-gating callers will just show pubkeys, or the
-      // restored profile, which the next lookup revalidates again.
+    } catch (error) {
+      // Non-gating callers show pubkeys, or the restored profile, until a
+      // later lookup answers. A refusal or server deadline would repeat.
+      failed =
+          error is! RelayClosedException ||
+          classifyRelayClosed(error.message) != RelayClosedClass.terminal;
     } finally {
       if (_isCurrent(generation)) {
         _inFlight.removeAll(pubkeys);
         if (_retryAfterFlight && ref.mounted) {
           _retryAfterFlight = false;
           _linkedUnanswered.forEach(_scheduleFetch);
+        }
+        // Nothing rebuilds to ask again while the relay stays connected, so
+        // the linked keys a failed flight left unanswered are asked once
+        // more; after that, only a reconnect retries them. A marker lasts
+        // as long as its key stays linked, which also bounds the markers.
+        if (failed &&
+            ref.mounted &&
+            ref.read(relaySessionProvider).status == SessionStatus.connected) {
+          for (final pubkey in unanswered) {
+            if (_linkedUnanswered.contains(pubkey) &&
+                _retriedLive.add(pubkey)) {
+              _scheduleFetch(pubkey);
+            }
+          }
+          _retriedLive.retainAll(_linkedUnanswered);
         }
       }
       if (!completer.isCompleted) completer.complete(succeeded);

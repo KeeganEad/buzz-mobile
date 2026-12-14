@@ -25,7 +25,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         return channels.any(
           (channel) => channel.id == channelId && channel.isMember,
         );
-      } on _StaleChannelRefresh {
+      } on StaleChannelRefresh {
         if (attempt == 3) rethrow;
       }
     }

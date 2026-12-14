@@ -15,6 +15,7 @@ class DmHeaderPortrait extends StatelessWidget {
     required this.initial,
     required this.size,
     this.standalone = false,
+    this.animate = true,
   });
 
   final String? imageUrl;
@@ -22,6 +23,7 @@ class DmHeaderPortrait extends StatelessWidget {
   final String initial;
   final double size;
   final bool standalone;
+  final bool animate;
 
   static bool playsAnimation(String? url, bool isAgent) =>
       isAgent && usesInsetAgentArtwork(url);
@@ -46,7 +48,7 @@ class DmHeaderPortrait extends StatelessWidget {
         ),
       ),
     );
-    if (!playsAnimation(imageUrl, isAgent)) {
+    if (!animate || !playsAnimation(imageUrl, isAgent)) {
       return AvatarImage(
         imageUrl: imageUrl,
         isAgent: isAgent,

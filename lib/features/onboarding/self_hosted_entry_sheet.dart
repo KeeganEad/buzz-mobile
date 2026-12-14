@@ -50,12 +50,18 @@ final selfHostedEntryProvider = Provider<SelfHostedEntry>((ref) {
   );
 });
 
+/// Told of each failed join attempt that was still current: the error, its
+/// stack, and whether the community had been prepared and was being admitted.
+typedef JoinFailureCallback =
+    void Function(Object error, StackTrace stackTrace, bool admitting);
+
 /// Uses an explicit identity choice without involving a hosted account.
 Future<bool> showSelfHostedEntry(
   BuildContext context, {
   required String relay,
   required String name,
   bool fullScreen = false,
+  JoinFailureCallback? onJoinFailed,
 }) async {
   if (fullScreen) {
     return await Navigator.of(context, rootNavigator: true).push<bool>(
@@ -64,6 +70,7 @@ Future<bool> showSelfHostedEntry(
               relay: relay,
               name: name,
               fullScreen: true,
+              onJoinFailed: onJoinFailed,
             ),
           ),
         ) ??
@@ -94,24 +101,31 @@ Future<bool> showSelfHostedEntry(
         onPrimaryArgb: context.colors.onPrimary.toARGB32(),
         choices: choices,
         connect: (pubkey, nsec, create, current) async {
-          final community = await service.prepare(
-            relay: relay,
-            name: name,
-            savedPubkey: pubkey,
-            nsec: nsec,
-            create: create,
-            isCurrent: current,
-          );
-          if (!current()) return;
-          await auth.authenticateWithCommunity(
-            community,
-            shouldContinue: current,
-          );
-          final saved = await storage.loadAll();
-          if (saved.any(
-            (item) => item.id == community.id && item.nsec == community.nsec,
-          )) {
-            await service.complete(community);
+          var admitting = false;
+          try {
+            final community = await service.prepare(
+              relay: relay,
+              name: name,
+              savedPubkey: pubkey,
+              nsec: nsec,
+              create: create,
+              isCurrent: current,
+            );
+            if (!current()) return;
+            admitting = true;
+            await auth.authenticateWithCommunity(
+              community,
+              shouldContinue: current,
+            );
+            final saved = await storage.loadAll();
+            if (saved.any(
+              (item) => item.id == community.id && item.nsec == community.nsec,
+            )) {
+              await service.complete(community);
+            }
+          } catch (error, stackTrace) {
+            if (current()) onJoinFailed?.call(error, stackTrace, admitting);
+            rethrow;
           }
         },
       );
@@ -127,7 +141,11 @@ Future<bool> showSelfHostedEntry(
         useSafeArea: true,
         // This sheet owns equal content gutters on all three lower edges.
         padBottom: false,
-        builder: (_) => SelfHostedEntrySheet(relay: relay, name: name),
+        builder: (_) => SelfHostedEntrySheet(
+          relay: relay,
+          name: name,
+          onJoinFailed: onJoinFailed,
+        ),
       ) ??
       false;
 }
@@ -138,10 +156,12 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
     required this.relay,
     required this.name,
     this.fullScreen = false,
+    this.onJoinFailed,
   });
   final String relay;
   final String name;
   final bool fullScreen;
+  final JoinFailureCallback? onJoinFailed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -165,6 +185,7 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
       busy.value = true;
       error.value = null;
       final storage = ref.read(communityStorageProvider);
+      var admitting = false;
       try {
         final community = await service.prepare(
           relay: relay,
@@ -175,6 +196,7 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
           isCurrent: current,
         );
         if (!current()) return;
+        admitting = true;
         await ref
             .read(authProvider.notifier)
             .authenticateWithCommunity(community, shouldContinue: current);
@@ -189,8 +211,9 @@ class SelfHostedEntrySheet extends HookConsumerWidget {
         if (close && current() && context.mounted) {
           Navigator.of(context).pop(true);
         }
-      } catch (_) {
+      } catch (failure, stackTrace) {
         if (current()) {
+          onJoinFailed?.call(failure, stackTrace, admitting);
           error.value =
               'Could not join. Check this community accepts your identity, then try again. Your saved keys have been kept.';
         }

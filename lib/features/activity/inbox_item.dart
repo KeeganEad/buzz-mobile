@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../shared/relay/thread_reference.dart';
-import 'feed_item.dart';
+import '../../shared/activity/feed_item.dart';
 
 /// Inbox filters, mirroring desktop's `InboxFilter` in
 /// `desktop/src/features/home/lib/inbox.ts`.

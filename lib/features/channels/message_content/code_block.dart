@@ -126,22 +126,30 @@ class _MessageCodeBlock extends HookWidget {
             child: SizedBox(
               width: _codeCopyButtonSize,
               height: _codeCopyButtonSize,
-              child: IconButton(
-                onPressed: handleCopy,
-                padding: EdgeInsets.zero,
-                visualDensity: VisualDensity.compact,
-                style: IconButton.styleFrom(
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  backgroundColor: surface,
-                ),
-                icon: Icon(
-                  isCopied.value ? BuzzIcons.check : BuzzIcons.copy,
-                  size: 14,
-                  color:
-                      ink ??
-                      (isCopied.value
-                          ? context.colors.primary
-                          : context.colors.onSurfaceVariant),
+              // A hold here must still open the message menu; the tooltip
+              // still names the button and shows on hover.
+              child: TooltipTheme(
+                data: TooltipTheme.of(
+                  context,
+                ).copyWith(triggerMode: TooltipTriggerMode.manual),
+                child: IconButton(
+                  onPressed: handleCopy,
+                  tooltip: isCopied.value ? 'Copied' : 'Copy code',
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: surface,
+                  ),
+                  icon: Icon(
+                    isCopied.value ? BuzzIcons.check : BuzzIcons.copy,
+                    size: 14,
+                    color:
+                        ink ??
+                        (isCopied.value
+                            ? context.colors.primary
+                            : context.colors.onSurfaceVariant),
+                  ),
                 ),
               ),
             ),

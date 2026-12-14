@@ -3,11 +3,15 @@ part of '../channel_messages_provider.dart';
 /// Edit authority for thread summaries, read when a summary refreshes.
 mixin _SummaryEditAuthority on Notifier<AsyncValue<List<NostrEvent>>> {
   EditAuthority _summaryEditAuthority(List<NostrEvent> events) =>
-      readEditAuthority(ref, events);
+      readEditAuthority(ref.read, events);
 }
 
 extension _ThreadSummaryState on ChannelMessagesNotifier {
-  void _reconcilePageSummaries(ChannelWindowPage page, int pageVersion) {
+  void _reconcilePageSummaries(
+    ChannelWindowPage page,
+    int pageVersion, {
+    Set<String> liveReplyIds = const {},
+  }) {
     // Nothing below changes the cached replies, so index them once per page.
     final cachedReplies = _cachedThreadReplyIdsByRoot();
     for (final row in page.rows) {
@@ -18,8 +22,14 @@ extension _ThreadSummaryState on ChannelMessagesNotifier {
       _summaryRefreshes.cancel(root);
       _setThreadQueryVersion(root, pageVersion);
       _clearDeletionUncertainty(root, pageVersion);
-      if ((cachedReplies[root]?.length ?? 0) >
-          (row.thread?.descendantCount ?? 0)) {
+      final ids = cachedReplies[root] ?? const <String>{};
+      final cached = ids.where((id) => !liveReplyIds.contains(id)).length;
+      // A live reply at the cache cap may have no room to show how many
+      // more there are, as on the live path.
+      final liveAtCap =
+          ids.length >= _maxCachedRepliesPerRoot &&
+          ids.any(liveReplyIds.contains);
+      if (cached > (row.thread?.descendantCount ?? 0) || liveAtCap) {
         _queueOverflowSummary(root);
       }
     }
@@ -117,14 +127,16 @@ extension _ThreadSummaryState on ChannelMessagesNotifier {
       final incoming = parseChannelWindowThreadSummary(event);
       // Rejected payloads must not regain authority when a later page clears
       // the query overlay (zero-count page summaries are omitted by the relay).
-      _windowStore = ChannelWindowStore(
-        pages: _windowStore.pages,
-        liveOverlay: _windowStore.liveOverlay,
-        liveAux: _windowStore.liveAux,
-        liveThreadSummaries: {
-          for (final entry in _windowStore.liveThreadSummaries.entries)
-            if (entry.key != root) entry.key: entry.value,
-        },
+      _updateWindowStore(
+        (store) => ChannelWindowStore(
+          pages: store.pages,
+          liveOverlay: store.liveOverlay,
+          liveAux: store.liveAux,
+          liveThreadSummaries: {
+            for (final entry in store.liveThreadSummaries.entries)
+              if (entry.key != root) entry.key: entry.value,
+          },
+        ),
       );
       if (incoming.replyCount != exact.replyCount ||
           incoming.descendantCount != exact.descendantCount) {
@@ -140,16 +152,29 @@ extension _ThreadSummaryState on ChannelMessagesNotifier {
     _clearDeletionUncertainty(root, version);
   }
 
-  Iterable<NostrEvent> _visibleNestedRows(String root) =>
-      (_lastKnownMessages ?? const <NostrEvent>[]).where(
-        (event) =>
-            event.threadReference.rootId == root &&
-            event.threadReference.parentId != null &&
-            event.tags.any(
-              (tag) => tag.length > 1 && tag[0] == 'broadcast' && tag[1] == '1',
-            ) &&
-            _isVisibleRoot(event.id),
+  Iterable<NostrEvent> _visibleNestedRows(String root) {
+    bool nested(NostrEvent event) =>
+        event.threadReference.rootId == root &&
+        event.threadReference.parentId != null &&
+        event.tags.any(
+          (tag) => tag.length > 1 && tag[0] == 'broadcast' && tag[1] == '1',
+        ) &&
+        _isVisibleRoot(event.id);
+    final rows = (_lastKnownMessages ?? const <NostrEvent>[])
+        .where(nested)
+        .toList();
+    // A coalesced batch flattens the window once, at its end. Until then the
+    // rows it has merged are only in the overlay.
+    if (_flushingLiveEvents && _usingChannelWindow) {
+      final ids = {for (final row in rows) row.id};
+      rows.addAll(
+        _windowStore.liveOverlay.where(
+          (event) => nested(event) && ids.add(event.id),
+        ),
       );
+    }
+    return rows;
+  }
 
   void _reconcileNestedThreadSummaries(
     String root,
@@ -315,6 +340,7 @@ extension _ThreadSummaryState on ChannelMessagesNotifier {
       _overflowFloors.remove(_overflowFloors.keys.first);
     }
     _summaryRefreshes.enqueue(root);
+    if (_suppressSummaryNotify) _deferredSummaryNotify = true;
   }
 
   Future<void> _refreshOverflowSummary(String root, {int attempt = 0}) async {
@@ -335,13 +361,26 @@ extension _ThreadSummaryState on ChannelMessagesNotifier {
         isCurrent: current,
       );
       if (current()) {
-        cacheCompleteThreadQuery(
+        final resultIds = replies.map((event) => event.id).toSet();
+        final removed = snapshot.difference(resultIds)
+          ..removeAll(_localReplyRoots.keys)
+          ..removeAll(provisional);
+        // Read parents before the scan evicts the removed replies.
+        final threads = {
+          root,
+          for (final event in _cachedThreadEvents)
+            if (removed.contains(event.id)) ?event.threadReference.parentId,
+        };
+        final applied = cacheCompleteThreadQuery(
           root,
           snapshot,
           replies,
           provisionalReplyIds: provisional,
           queryVersion: version,
         );
+        // An open thread merges its own earlier query, which still holds the
+        // removed replies. Re-query it only when this scan proved removals.
+        if (applied && removed.isNotEmpty) _refreshOpenThreads(threads);
         if (_summaryRefreshes.isDirty(root)) _queueOverflowSummary(root);
       }
     } catch (error) {

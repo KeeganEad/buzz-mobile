@@ -2,7 +2,7 @@
 
 Flutter mobile client for Buzz.
 
-See [VISION_MOBILE.md](../VISION_MOBILE.md) for intended behavior and
+See [VISION_MOBILE.md](VISION_MOBILE.md) for intended behavior and
 architecture.
 
 ## Builderlab builds
@@ -19,9 +19,9 @@ flutter run \
 ```
 
 - `BUZZ_DISTRIBUTION`: `public` or `internal`. See the
-  [public build](../CONTEXT.md#public-build) and
-  [internal build](../CONTEXT.md#internal-build), and
-  [ADR 0001](../docs/adr/0001-internal-and-public-mobile-builds.md).
+  [public build](CONTEXT.md#public-build) and
+  [internal build](CONTEXT.md#internal-build), and
+  [ADR 0001](docs/adr/0001-internal-and-public-mobile-builds.md).
 - `BUZZ_BUILDERLAB_URL`: the build's Builderlab HTTPS origin. On iOS, sign-in
   currently opens only Builderlab's own hosts (`app.builderlab.xyz`, or a
   `<tenant>.builderlab.xyz` organization) and their staging equivalents; the
@@ -55,7 +55,13 @@ relay always receives its Builderlab session's relay assertions.
 | --- | --- | --- |
 | ![Daily network summary](docs/buzz-home/briefing.png) | ![Bee listening in the garden](docs/buzz-home/listening.png) | ![Answer above the spoken question](docs/buzz-home/reply.png) |
 
-Buzz opens to the Home briefing after sign-in. The briefing counts messages
+Build with `--dart-define=BUZZ_VOICE_HOME=true` to open the briefing after
+sign-in and keep the bee available across screens. Builds configured with
+`BUZZ_HOME_DIRECT_NOVA=true` or a nonempty `BUZZ_HOME_CONVERSATION_URL`
+enable this preview by default. Other builds start on the usual Home feed.
+Choose **Voice Home** in the community menu to try the briefing there.
+
+The briefing counts messages
 visible to your account in the active community since midnight in your device’s
 time zone. It groups them by channel or direct conversation and excludes
 agent-only coordination. On busy relays the total is a lower bound. Pull in
@@ -225,13 +231,13 @@ Use the Flutter SDK pinned by the repository. Activate Hermit from the repo
 root before resolving packages or running any Flutter command:
 
 ```bash
-cd /path/to/buzz
+cd /path/to/buzz-mobile
 . ./bin/activate-hermit
 ./bin/just mobile-install
 ```
 
 `mobile-build-android` intentionally builds with `--no-pub`. If an IDE or an
-external Flutter SDK has touched `mobile/.dart_tool`, rerun `mobile-install`
+external Flutter SDK has touched `.dart_tool`, rerun `mobile-install`
 with the pinned SDK before building so `flutter_test`, `sky_engine`, and the
 engine all come from the same Flutter version.
 
@@ -240,9 +246,7 @@ engine all come from the same Flutter version.
 Use Xcode 27.1 for iOS development and build validation on an Apple silicon
 Mac running macOS Tahoe 26.6 or later, as required by the
 [Xcode 27 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes).
-On Intel Macs or hosts that cannot meet those requirements, use a compatible
-Xcode 26 version, which remains supported. Activate the repository's pinned
-Flutter SDK with Hermit as described above.
+Activate the repository's pinned Flutter SDK with Hermit as described above.
 
 When multiple Xcode versions are installed, select the intended version for
 the command with `DEVELOPER_DIR`, for example:
@@ -254,14 +258,12 @@ DEVELOPER_DIR=/Applications/Xcode-27.1.0.app/Contents/Developer xcodebuild -vers
 Adjust the path to your installation. Keep the compiler and SDK from the same
 Xcode installation. The pinned Flutter native-assets tooling can discover the
 globally selected SDK even when `DEVELOPER_DIR` selects another compiler, so
-use a build machine with a matching default Xcode when validating either
-Xcode 26 or Xcode 27.
+validate on a build machine whose default Xcode matches.
 
 The native cryptography dependency is pinned upstream C source in
 `ios/BuzzPushKit/Sources/CSecp256k1`; it requires no Swift build-plugin approval.
-GitHub's mobile CI currently uses the Xcode default of its `macos-latest`
-runner. The internal release toolchain is configured separately in
-[buzz-releases](https://github.com/squareup/buzz-releases).
+GitHub's mobile CI uses Xcode 27.2 on its `xcode-27` runner. Release builds
+configure their toolchain separately.
 
 ## Run
 
@@ -290,15 +292,15 @@ always keep the production identity and name.
 running `scripts/mobile-worktree-overrides.sh`, which writes two gitignored
 files:
 
-- `mobile/ios/Flutter/WorktreeOverrides.xcconfig` (included by Debug builds
+- `ios/Flutter/WorktreeOverrides.xcconfig` (included by Debug builds
   only; a developer's `AppOverrides.xcconfig` is included after it, so
   app-specific overrides like a personal `BUNDLE_IDENTIFIER` for device
   signing always win)
-- `mobile/android/worktree.properties` (read by the debug build type only)
+- `android/worktree.properties` (read by the debug build type only)
 
 Android developers can keep a stable local test identity that takes precedence
 over the generated worktree values by creating the gitignored
-`mobile/android/AppOverrides.properties`:
+`android/AppOverrides.properties`:
 
 ```properties
 appName=Buzz Pairing
@@ -317,7 +319,7 @@ the persisted files are then picked up by any subsequent build. In the main
 checkout the script is a no-op that removes stale override files, restoring
 the plain `Buzz` identity. To enable push in direct Xcode builds and Runner tests, supply a
 `BUZZ_PUSH_GATEWAY_URL` build setting in the gitignored
-`mobile/ios/Flutter/AppOverrides.xcconfig`; the build phase validates and
+`ios/Flutter/AppOverrides.xcconfig`; the build phase validates and
 passes it through as a Flutter Dart define. Since `//` begins an xcconfig
 comment, spell the origin as `BUZZ_PUSH_GATEWAY_URL = https:/$()/push.example`.
 
@@ -387,7 +389,7 @@ Relay rollout remains an explicit deployment opt-in. Only deployments with
 manual physical-device proof, measurements, and rollback procedure.
 
 For local physical-device development, override the identity and sandbox
-environments in the gitignored `mobile/ios/Flutter/AppOverrides.xcconfig`:
+environments in the gitignored `ios/Flutter/AppOverrides.xcconfig`:
 
 ```xcconfig
 BUNDLE_IDENTIFIER = com.example.buzz.mobile
@@ -430,6 +432,15 @@ from the native section menu, which also retains its quick-sort actions. Show of
 Active; Active reveals inline 1-, 7-, 30-, and 90-day choices. Apply commits the
 draft; Cancel discards it. A failed filter save keeps the draft for Retry.
 
+On Messages, the All, Unreads, Favorites and project chips narrow the list in
+place, and there is no Unread section: a row that looks unread (bold, dot or
+count) stays in its own section past the preview and the active window, pinned
+or not, and Next Unread visits each such row once. A collapsed Solo section is
+skipped. Messages' View offers All chats and Active only; a section saved as
+Unreads elsewhere lists as Active here, and changing just its window saves the
+window beside the stored Unreads, which mobile overwrites only when a view is
+picked. See all saves sorts against the sections live when it applies them.
+
 Filtered sections offer **Show more** in the main list, expanding
 the original sorted roster without changing the saved filter. Filtered-empty
 sections retain their header, options and recovery control. Section membership
@@ -443,8 +454,8 @@ message timestamps; unavailable activity leaves channels visible with Retry.
 Mobile reads and writes the encrypted kind-30078 `channel-filter` preference
 for the current account and community. Its desktop counterpart is the separate
 [buzz-app implementation](https://github.com/block/buzz-app/pull/1297), including
-both browser and packaged-native writers. The older `desktop/` client in this
-repository does not implement this lane. Mobile preserves metadata registers,
+both browser and packaged-native writers. The legacy desktop client in
+block/buzz does not implement this lane. Mobile preserves metadata registers,
 null All tombstones, durations, and unrelated record fields.
 A cached copy is display-only until a complete relay read succeeds. Writes read
 the fresh record, publish one update, and confirm the mode and duration on relay
@@ -484,7 +495,7 @@ Or from the repo root: `just mobile-check` and `just mobile-test`.
 
 When writing tests, favor a few journey tests that drive real user flows over
 many small logic tests. See
-[Testing Conventions](../AGENTS.md#testing-conventions).
+[Testing Conventions](AGENTS.md#testing-conventions).
 
 ## Android release signing
 
@@ -511,13 +522,13 @@ lib/
 ├── main.dart              # Entry point, Riverpod bootstrap
 ├── app.dart               # MaterialApp with theme
 ├── shared/
-│   └── theme/             # Catppuccin light/dark, spacing tokens, extensions
+│   └── theme/             # Theme catalog and pairs, spacing tokens, extensions
 └── features/
     └── home/              # Placeholder home surface
 ```
 
 - **State management:** Riverpod + Hooks (`HookConsumerWidget`)
-- **Theme:** Catppuccin Latte (light) / Macchiato (dark) — matches desktop
+- **Theme:** selectable catalog, defaulting to the first-party `buzz` / `buzz-dark` pair; light/dark pairs such as Catppuccin Latte / Mocha match desktop
 - **Spacing:** `Grid` tokens for consistent spacing
 - **Linting:** `flutter_lints` + `riverpod_lint` via `custom_lint`
 - **Feature isolation:** No cross-feature imports except `shared/`

@@ -35,6 +35,8 @@ enum IosGlassNavigationIcon {
   reply,
   trash,
   bell,
+  search,
+  filter,
 }
 
 const iosGlassNavigationButtonWidth = 48.0;
@@ -133,8 +135,17 @@ class IosGlassNavigationButton extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
-    assert(defaultTargetPlatform == TargetPlatform.iOS);
-    final native = HookBuilder(builder: _buildNative);
+    final native = defaultTargetPlatform == TargetPlatform.android
+        ? IconButton(
+            padding: EdgeInsets.zero,
+            onPressed: onPressed,
+            icon: Semantics(
+              label: semanticLabel,
+              selected: isSelected,
+              child: ExcludeSemantics(child: _buildFallback(context)),
+            ),
+          )
+        : HookBuilder(builder: _buildNative);
     return Tooltip(
       message: semanticLabel,
       excludeFromSemantics: true,
@@ -300,7 +311,9 @@ class IosGlassNavigationButton extends HookWidget {
                 decoration: BoxDecoration(
                   color:
                       backgroundColor ??
-                      context.colors.surface.withValues(alpha: 0.72),
+                      (defaultTargetPlatform == TargetPlatform.android
+                          ? context.colors.surfaceContainerHighest
+                          : context.colors.surface.withValues(alpha: 0.72)),
                   shape: BoxShape.circle,
                   border: Border.all(
                     color: context.colors.inverseSurface.withValues(
@@ -344,6 +357,8 @@ class IosGlassNavigationButton extends HookWidget {
                           IosGlassNavigationIcon.microphone => BuzzIcons.mic,
                           IosGlassNavigationIcon.more => BuzzIcons.ellipsis,
                           IosGlassNavigationIcon.bell => BuzzIcons.bell,
+                          IosGlassNavigationIcon.search => BuzzIcons.search300,
+                          IosGlassNavigationIcon.filter => BuzzIcons.filter2,
                           IosGlassNavigationIcon.trash => BuzzIcons.trash2,
                           IosGlassNavigationIcon.reply =>
                             BuzzIcons.cornerUpLeft,

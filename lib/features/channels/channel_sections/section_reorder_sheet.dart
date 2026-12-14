@@ -264,7 +264,7 @@ class _ReorderSheet extends HookConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             BuzzSheetHeader(
-              title: editSections ? 'Edit Sections' : 'Reorder sections',
+              title: editSections ? 'Edit sections' : 'Reorder sections',
               leading: defaultTargetPlatform == TargetPlatform.iOS
                   ? IosGlassNavigationButton(
                       icon: IosGlassNavigationIcon.close,

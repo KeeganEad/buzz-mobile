@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
@@ -30,17 +29,14 @@ class OrganizationKeyBackup {
     this.account, {
     HpkeBackup? hpke,
     FlutterSecureStorage? storage,
-    Future<bool> Function()? supportsSealing,
     DateTime Function()? now,
   }) : _hpke = hpke,
        _storage = storage,
-       _supportsSealing = supportsSealing ?? HpkeBackup.supportsSealing,
        _now = now ?? DateTime.now;
 
   final BuilderlabAccountClient account;
   final HpkeBackup? _hpke;
   final FlutterSecureStorage? _storage;
-  final Future<bool> Function() _supportsSealing;
   final DateTime Function() _now;
 
   /// Account and key pairs that are backed up, or that cannot be here.
@@ -81,10 +77,7 @@ class OrganizationKeyBackup {
     String scope,
   ) async {
     try {
-      // iOS 16 can recover backups but cannot seal new ones.
-      if (await _canSeal()) {
-        await _backUp(subject, nsec, pubkey);
-      }
+      await _backUp(subject, nsec, pubkey);
       _settled.add(scope);
       _failures.remove(scope);
       _retryAt.remove(scope);
@@ -97,16 +90,6 @@ class OrganizationKeyBackup {
       _failed(scope, failure);
     } on AccountIdentityFailure catch (failure) {
       _failed(scope, failure);
-    }
-  }
-
-  Future<bool> _canSeal() async {
-    try {
-      return await _supportsSealing();
-    } on PlatformException {
-      throw HpkeBackupFailure.unavailable;
-    } on MissingPluginException {
-      throw HpkeBackupFailure.unavailable;
     }
   }
 

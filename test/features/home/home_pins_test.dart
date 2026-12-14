@@ -1,17 +1,245 @@
+import 'package:buzz/features/profile/presence_cache_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_sections/pin_shortcuts.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/shared/widgets/dm_header_cluster.dart';
+import 'package:buzz/shared/widgets/dm_header_portrait.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
-import 'package:buzz/shared/widgets/avatar_shape.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
+import 'package:buzz/shared/widgets/duo_toolbar.dart';
+import 'package:buzz/shared/widgets/pin_shortcut_grid.dart';
+import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 void main() {
+  testWidgets('selected DM ring opens around presence with rounded ends', (
+    tester,
+  ) async {
+    final pane = ConversationPaneController()
+      ..open('dm', (_) => const SizedBox());
+    addTearDown(pane.dispose);
+    final dm = Channel(
+      id: 'dm',
+      name: 'Alex',
+      channelType: 'dm',
+      participantPubkeys: const ['owner', 'peer'],
+      description: '',
+      createdBy: 'owner',
+      createdAt: DateTime(2026),
+      memberCount: 2,
+      visibility: 'private',
+      isMember: true,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          presentedPresenceProvider.overrideWithValue({'peer': 'online'}),
+          presenceCacheProvider.overrideWith(_PinTestPresence.new),
+        ],
+        child: ConversationPaneScope(
+          controller: pane,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: DuoToolbarScope(
+                active: true,
+                strip: null,
+                showsAdjacentConversation: true,
+                child: HomePins(
+                  duoPins: true,
+                  channels: [
+                    dm,
+                    Channel(
+                      id: 'group',
+                      name: 'Group',
+                      channelType: 'dm',
+                      participantPubkeys: const ['owner', 'peer', 'another'],
+                      description: '',
+                      createdBy: 'owner',
+                      createdAt: DateTime(2026),
+                      memberCount: 3,
+                      visibility: 'private',
+                      isMember: true,
+                    ),
+                  ],
+                  viewer: 'owner',
+                  label: (c) => c.name,
+                  onOpen: (c) => pane.open(c.id, (_) => const SizedBox()),
+                  onLongPress: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final halo = find.byKey(const ValueKey('selected-pin-ring'));
+    expect(tester.widget<Opacity>(halo).opacity, .5);
+    final mask = find
+        .descendant(of: halo, matching: find.byType(ClipPath))
+        .first;
+    final size = tester.getSize(mask);
+    final path = tester.widget<ClipPath>(mask).clipper!.getClip(size);
+    final center = size.center(Offset.zero);
+    expect(path.contains(Offset(center.dx, 1)), isTrue);
+    expect(
+      path.contains(center + Offset.fromDirection(.7854, center.dx - 1)),
+      isFalse,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Group'));
+    await tester.pump();
+    expect(
+      find.descendant(of: halo, matching: find.byType(ImageFiltered)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: halo, matching: find.byType(DmHeaderCluster)),
+      findsOneWidget,
+    );
+    final portraits = tester.widgetList<DmHeaderPortrait>(
+      find.descendant(of: halo, matching: find.byType(DmHeaderPortrait)),
+    );
+    expect(portraits, hasLength(2));
+    expect(portraits.every((portrait) => !portrait.animate), isTrue);
+    pane.clear();
+    await tester.pump();
+    expect(halo, findsNothing);
+  });
+  testWidgets('closed Duo pins scroll under either side of the rail', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(466, 678);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final left in [false, true]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DuoToolbarScope(
+              key: ValueKey(left),
+              active: true,
+              strip: FoldStrip(
+                side: left ? FoldStripSide.left : FoldStripSide.right,
+                rect: Rect.fromLTWH(left ? 0 : 406, 0, 60, 678),
+                topClearance: 100,
+                bottomClearance: 0,
+                isClearanceEstimated: false,
+              ),
+              contentInsets: EdgeInsets.only(
+                left: left ? 60 : 0,
+                right: left ? 0 : 60,
+              ),
+              child: PinShortcutGrid<String>(
+                duoPins: true,
+                items: List.generate(10, (i) => 'Pin $i'),
+                label: (s) => s,
+                idOf: (s) => s,
+                onOpen: (_) {},
+                onLongPress: (_) {},
+                artwork: (_) => const Icon(Icons.chat),
+                decorate: (_, child) => child,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final viewport = find.byType(SingleChildScrollView);
+      expect(tester.getRect(viewport).left, 0);
+      expect(tester.getRect(viewport).right, 466);
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('Pin 0'))).dx,
+        Grid.gutter + (left ? 60 : 0),
+      );
+      await tester.drag(viewport, const Offset(-800, 0));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopRight(find.byKey(const ValueKey('Pin 9'))).dx,
+        466 - Grid.gutter - (left ? 0 : 60),
+      );
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  testWidgets('open Duo pins scroll to the Messages pane edges', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(951, 669);
+    addTearDown(tester.view.reset);
+    var pins = List.generate(30, (i) => 'Pin $i');
+    late StateSetter updatePins;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SizedBox(
+              width: 360,
+              child: DuoToolbarScope(
+                active: true,
+                strip: const FoldStrip(
+                  side: FoldStripSide.right,
+                  rect: Rect.fromLTWH(891, 0, 60, 669),
+                  topClearance: 100,
+                  bottomClearance: 0,
+                  isClearanceEstimated: false,
+                ),
+                child: StatefulBuilder(
+                  builder: (_, setState) {
+                    updatePins = setState;
+                    return PinShortcutGrid<String>(
+                      duoPins: true,
+                      items: pins,
+                      label: (s) => s,
+                      idOf: (s) => s,
+                      onOpen: (_) {},
+                      onLongPress: (_) {},
+                      artwork: (id) =>
+                          Icon(Icons.chat, key: ValueKey('$id-art')),
+                      decorate: (_, child) => child,
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final viewport = find.byType(SingleChildScrollView);
+    expect(tester.getRect(viewport).left, 0);
+    expect(tester.getRect(viewport).right, 360);
+    expect(find.byKey(const ValueKey('Pin 29-art')), findsNothing);
+    expect(find.bySemanticsLabel('Open pinned Pin 29'), findsOneWidget);
+    final first = tester.element(find.byKey(const ValueKey('Pin 0-art')));
+    final position = tester
+        .widget<SingleChildScrollView>(viewport)
+        .controller!
+        .position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('Pin 29-art')), findsOneWidget);
+    expect(
+      tester.element(find.byKey(const ValueKey('Pin 0-art'))),
+      same(first),
+    );
+    expect(
+      tester.getTopRight(find.byKey(const ValueKey('Pin 29'))).dx,
+      360 - Grid.gutter,
+    );
+    expect(find.byKey(const ValueKey('Pin 15-art')), findsNothing);
+    updatePins(() => pins = pins.sublist(14, 17));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(position.pixels, 0);
+    for (final id in pins) {
+      expect(find.byKey(ValueKey('$id-art')), findsOneWidget);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   testWidgets(
     'pins appear only when there are conversation destinations',
     (tester) async {
@@ -53,20 +281,17 @@ void main() {
             child: MaterialApp(
               theme: AppTheme.light(),
               home: Scaffold(
-                body: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: StatefulBuilder(
-                    builder: (context, setState) {
-                      updatePins = setState;
-                      return HomePins(
-                        channels: pins,
-                        viewer: 'owner',
-                        label: (c) => c.name,
-                        onLongPress: (channel) => held = channel.id,
-                        onOpen: (c) => pane.open(c.id, (_) => const SizedBox()),
-                      );
-                    },
-                  ),
+                body: StatefulBuilder(
+                  builder: (context, setState) {
+                    updatePins = setState;
+                    return HomePins(
+                      channels: pins,
+                      viewer: 'owner',
+                      label: (c) => c.name,
+                      onLongPress: (channel) => held = channel.id,
+                      onOpen: (c) => pane.open(c.id, (_) => const SizedBox()),
+                    );
+                  },
                 ),
               ),
             ),
@@ -74,8 +299,6 @@ void main() {
         ),
       );
       expect(tester.getSize(find.byType(HomePins)).height, 0);
-      final phone = defaultTargetPlatform == TargetPlatform.iOS;
-      final columns = phone ? 3 : 4;
       updatePins(() => pins = List.generate(5, channel));
       await tester.pump();
       expect(find.bySemanticsLabel(RegExp('Add pin, slot')), findsNothing);
@@ -95,23 +318,27 @@ void main() {
       );
       await tester.pumpAndSettle();
       final filled = find.bySemanticsLabel(RegExp('Open pinned General'));
-      expect(
-        tester.getTopLeft(filled.at(columns - 1)).dy,
-        tester.getTopLeft(filled.first).dy,
+      final first = find.byKey(const ValueKey('channel-0'));
+      final last = find.byKey(const ValueKey('channel-4'));
+      final viewport = find.descendant(
+        of: find.byType(HomePins),
+        matching: find.byType(Scrollable),
       );
-      expect(tester.getTopRight(filled.at(columns - 1)).dx, 420 - 16 - Grid.xs);
-      expect(
-        tester.getTopLeft(filled.at(columns)).dx,
-        tester.getTopLeft(filled.first).dx,
-      );
-      expect(
-        tester.getTopLeft(filled.at(columns)).dy,
-        greaterThan(tester.getTopLeft(filled.first).dy),
-      );
-      final ring = find.byWidgetPredicate(
-        (widget) => widget is ClipPath && widget.clipper is AvatarRingClipper,
-      );
+      expect(tester.getRect(viewport).left, 0);
+      expect(tester.getRect(viewport).right, 420);
+      final rowTop = tester.getTopLeft(first).dy;
+      await tester.drag(first, const Offset(-300, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getTopRight(last).dx, lessThan(420));
+      expect(tester.getTopLeft(last).dy, rowTop);
+      await tester.tap(find.text('General 4'));
+      expect(pane.selectedId, 'channel-4');
+      pane.clear();
+      await tester.pump();
+      final ring = find.byKey(const ValueKey('selected-pin-ring'));
       expect(ring, findsNothing);
+      await tester.drag(last, const Offset(300, 0));
+      await tester.pumpAndSettle();
       final caption = find.text('General 0');
       expect(caption, findsOneWidget);
       expect(tester.getCenter(caption).dx, tester.getCenter(filled.first).dx);
@@ -120,15 +347,7 @@ void main() {
       expect(pane.selectedId, isNull);
       await tester.tap(filled.first);
       await tester.pump();
-      expect(ring, findsOneWidget);
-      await tester.pump();
-      expect(
-        tester
-            .widgetList<DmHeaderCluster>(find.byType(DmHeaderCluster))
-            .map((cluster) => cluster.count),
-        everyElement(2),
-      );
-      expect(find.byType(DmHeaderCluster), findsNWidgets(5));
+      expect(ring, findsNothing);
       expect(pane.selectedId, 'channel-0');
       final formerFirst = tester.getTopLeft(filled.first);
       final nextPin = find.bySemanticsLabel('Open pinned General 1');
@@ -148,12 +367,20 @@ void main() {
         tester.getTopLeft(find.bySemanticsLabel('Open pinned General 1')),
         formerFirst,
       );
+      final retainedPortrait = find
+          .descendant(
+            of: find.byKey(const ValueKey('channel-1')),
+            matching: find.byType(DmHeaderPortrait),
+          )
+          .first;
+      final portraitElement = tester.element(retainedPortrait);
       updatePins(() => pins = pins.take(2).toList());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 280));
       await tester.pumpAndSettle();
-      expect(tester.getCenter(filled.first).dx, 121);
-      expect(tester.getCenter(filled.last).dx, 299);
+      expect(tester.element(retainedPortrait), same(portraitElement));
+      expect(tester.getCenter(filled.first).dx, 115);
+      expect(tester.getCenter(filled.last).dx, 305);
       updatePins(() => pins = pins.take(1).toList());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 280));
@@ -169,4 +396,11 @@ void main() {
       TargetPlatform.iOS,
     }),
   );
+}
+
+class _PinTestPresence extends PresenceCacheNotifier {
+  @override
+  Map<String, String> build() => {};
+  @override
+  void Function() track(List<String> pubkeys) => () {};
 }

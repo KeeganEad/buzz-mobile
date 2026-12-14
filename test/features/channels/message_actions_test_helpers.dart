@@ -73,6 +73,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     markedRead[contextId] = unixTimestamp;
     var forced = {

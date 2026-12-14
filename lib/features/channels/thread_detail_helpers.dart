@@ -1,5 +1,9 @@
 part of 'thread_detail_page.dart';
 
+const _landingHighlightDuration = Duration(seconds: 3);
+const _landingHighlightDelay = Duration(milliseconds: 50);
+const _landingHighlightTransitionDuration = Duration(milliseconds: 300);
+
 const _threadTailScrollTolerance = 0.5;
 
 // Keep the direct-position correction finite in case the viewport cannot
@@ -9,20 +13,105 @@ const _latestTailCorrectionLimit = 8;
 Widget _trackActiveThreadScrollPosition(
   Widget child,
   ObjectRef<ScrollPosition?> activePosition,
+  ObjectRef<RenderViewport?> activeViewport,
 ) => Builder(
   builder: (context) {
     activePosition.value = Scrollable.of(context).position;
+    activeViewport.value = context
+        .findAncestorRenderObjectOfType<RenderViewport>();
     return child;
   },
 );
 
-/// Keeps a tail-following thread at its end while content there grows.
+/// Keeps a tail-following thread at its end while its content grows or its
+/// viewport shrinks, and keeps a linked reply above the rising keyboard.
 ///
-/// A sent reply's entrance transition grows its row over several frames, and
-/// media or typing rows can grow too. The one-shot tail correction can finish
-/// before that growth does, leaving the new content under the composer. Every
-/// growth reports new scroll metrics, so move a position that was at its old
-/// end to the new one while the reader follows the tail.
+/// A sent reply's entrance transition grows its row over several frames, media
+/// or typing rows can grow too, and the keyboard shrinks the list frame by
+/// frame. Correcting the position in the same layout pass keeps the content on
+/// the composer; a jump a frame later would show it sliding underneath.
+/// [_followThreadTailOnMetricsChange] catches what layout can't decide yet.
+class _ThreadTailPhysics extends ScrollPhysics {
+  /// Read during layout, so it must reflect the latest build.
+  final bool Function() followsTail;
+
+  /// Where to scroll so the row the reader was sent to stays in place, or
+  /// above the composer, as the viewport shrinks; null to leave it. Read
+  /// during layout, like [followsTail].
+  final _LinkedReplyPlacement placeLinkedReply;
+
+  const _ThreadTailPhysics({
+    required this.followsTail,
+    required this.placeLinkedReply,
+    super.parent,
+  });
+
+  @override
+  _ThreadTailPhysics applyTo(ScrollPhysics? ancestor) => _ThreadTailPhysics(
+    followsTail: followsTail,
+    placeLinkedReply: placeLinkedReply,
+    parent: buildParent(ancestor),
+  );
+
+  @override
+  double adjustPositionForNewDimensions({
+    required ScrollMetrics oldPosition,
+    required ScrollMetrics newPosition,
+    required bool isScrolling,
+    required double velocity,
+  }) {
+    if (!isScrolling) {
+      if (newPosition.maxScrollExtent > oldPosition.maxScrollExtent &&
+          // [oldPosition] is the last layout's metrics; a jump since then has
+          // moved only the current pixels.
+          newPosition.pixels >=
+              oldPosition.maxScrollExtent - _threadTailScrollTolerance &&
+          followsTail()) {
+        return newPosition.maxScrollExtent;
+      }
+      final placed = placeLinkedReply(oldPosition, newPosition);
+      if (placed != null) {
+        return placed.clamp(
+          newPosition.minScrollExtent,
+          newPosition.maxScrollExtent,
+        );
+      }
+    }
+    return super.adjustPositionForNewDimensions(
+      oldPosition: oldPosition,
+      newPosition: newPosition,
+      isScrolling: isScrolling,
+      velocity: velocity,
+    );
+  }
+}
+
+typedef _LinkedReplyPlacement =
+    double? Function(ScrollMetrics oldPosition, ScrollMetrics newPosition);
+
+/// The thread list's physics. The list keeps it across builds and reads it
+/// during layout, so it asks the latest build's rules through the refs.
+(
+  _ThreadTailPhysics,
+  ObjectRef<bool Function()> followsTail,
+  ObjectRef<_LinkedReplyPlacement> placeLinkedReply,
+)
+_useThreadTailPhysics() {
+  final followsTail = useRef(() => false);
+  final placeLinkedReply = useRef<_LinkedReplyPlacement>((_, _) => null);
+  final physics = useMemoized(
+    () => _ThreadTailPhysics(
+      followsTail: () => followsTail.value(),
+      placeLinkedReply: (oldPosition, newPosition) =>
+          placeLinkedReply.value(oldPosition, newPosition),
+    ),
+  );
+  return (physics, followsTail, placeLinkedReply);
+}
+
+/// Moves a tail-following thread to its new end a frame after its content
+/// grows, when [_ThreadTailPhysics] couldn't: the list's item positions
+/// predate a jump or a reply just added below the old tail until it lays out.
 void _followThreadTailOnMetricsChange(
   ScrollMetricsNotification notification, {
   required ScrollPosition? activePosition,
@@ -92,6 +181,16 @@ bool threadTailIsAtEffectiveEnd({
         extentAfter <= _threadTailScrollTolerance);
 
 int _threadTailIndex(int replyCount) => replyCount;
+
+/// The viewport fraction the newest reply's bottom edge must stay above to
+/// count as visible: the top of what covers the list's bottom.
+///
+/// The gap above the composer is the list's bottom padding, not content. At
+/// the scroll end the reply clears that gap by only the 1 px tail anchor, so
+/// measuring against the gap would show Latest for a reader resting a pixel or
+/// two short of the end with nothing hidden below.
+double _tailBoundary(double bottomObstruction, double viewportHeight) =>
+    1 - (bottomObstruction / viewportHeight) + 0.001;
 
 void _resumeThreadTailFollow({
   required bool Function() isVisible,
@@ -200,8 +299,9 @@ _watchThreadMessages(
   required bool headFromSavedPage,
   required String? initialMessageId,
 }) {
-  final relayReplyState = ref.watch(threadRepliesProvider(args));
-  final replyEvents = ref.watch(threadRepliesWithLocalProvider(args)).value;
+  final replySources = ref.watch(threadReplySourcesProvider(args));
+  final relayReplyState = replySources.relay;
+  final replyLists = threadReplyLists(replySources);
   final channelState = ref.watch(channelMessagesProvider(args.channelId));
   final accessDenied = [
     relayReplyState.error,
@@ -213,12 +313,16 @@ _watchThreadMessages(
       : ref.watch(savedThreadPreviewProvider(args.savedPage));
   final saved = preview?.isLoading == false ? preview?.value : null;
   final live = channelState.value ?? const <NostrEvent>[];
-  // The relay query carries the aux it observed. Fold in later live changes
-  // before formatting so a deletion can suppress a reply from either source.
+  // The relay query carries the aux it observed. Fold in saved, live-thread,
+  // optimistic local, and channel-window events in one dedup/sort pass while
+  // keeping channel-event precedence so deletions/edits suppress either source.
   final savedReplies = relayRepliesAvailable ? null : saved;
-  final events = savedReplies == null && replyEvents == null
-      ? live
-      : mergeThreadEvents([...?savedReplies, ...?replyEvents], live);
+  final events = useMemoized(
+    () => savedReplies == null && replyLists.isEmpty
+        ? live
+        : mergeThreadEventLists([?savedReplies, ...replyLists, live]),
+    [savedReplies, ...replyLists, live],
+  );
   // A head outside relay history comes from the saved page. These events
   // include [events], so one authority covers both lists formatted here.
   // Memoized on its inputs so the edit authority's own memo holds.
@@ -233,42 +337,61 @@ _watchThreadMessages(
             events,
           )
         : null,
-    [relayRepliesAvailable, saved, replyEvents, live, threadHead.id],
+    [relayRepliesAvailable, saved, events, threadHead.id],
   );
   final (owners: agentOwners, relayKey: relayPubkey) = useEditAuthority(
     ref,
     savedHeadEvents ?? events,
   );
-  final observed = accessDenied
-      ? const <TimelineMessage>[]
-      : formatTimeline(
-          events,
-          currentPubkey: currentPubkey,
-          agentOwners: agentOwners,
-          relayPubkey: relayPubkey,
-        );
+  final threadFormatter = useMemoized(TimelineFormatter.new, [args]);
+  final observed = useMemoized(
+    () => accessDenied
+        ? const <TimelineMessage>[]
+        : threadFormatter.format(
+            events,
+            currentPubkey: currentPubkey,
+            agentOwners: agentOwners,
+            relayPubkey: relayPubkey,
+          ),
+    [
+      threadFormatter,
+      accessDenied,
+      events,
+      currentPubkey,
+      agentOwners,
+      relayPubkey,
+    ],
+  );
   final headDeleted = _isDeletedBy(events, threadHead.id);
-  final allMsgs = accessDenied
-      ? const <TimelineMessage>[]
-      : !relayRepliesAvailable
-      ? _provisionalThreadMessages(routeSnapshot, observed, events)
-      : [
-          if (!headFromSavedPage &&
-              !headDeleted &&
-              !observed.any((message) => message.id == threadHead.id))
-            threadHead,
-          ...observed,
-        ];
+  final allMsgs = useMemoized(
+    () => accessDenied
+        ? const <TimelineMessage>[]
+        : !relayRepliesAvailable
+        ? _provisionalThreadMessages(routeSnapshot, observed, events)
+        : [
+            if (!headFromSavedPage &&
+                !headDeleted &&
+                !observed.any((message) => message.id == threadHead.id))
+              threadHead,
+            ...observed,
+          ],
+    [
+      accessDenied,
+      relayRepliesAvailable,
+      routeSnapshot,
+      observed,
+      events,
+      headFromSavedPage,
+      headDeleted,
+      threadHead,
+    ],
+  );
   final hasSavedTarget =
       initialMessageId != null &&
       (saved?.any((event) => event.id == initialMessageId) ?? false) &&
       allMsgs.any((message) => message.id == initialMessageId);
-  return (
-    relayReplyState: relayReplyState,
-    allMsgs: allMsgs,
-    // Relay history can replace the saved replies before the channel's
-    // separate exact-ID lookup finds a head outside its normal history.
-    savedHead:
+  final savedHead = useMemoized(
+    () =>
         savedHeadEvents != null &&
             !allMsgs.any((message) => message.id == threadHead.id)
         ? formatTimeline(
@@ -278,6 +401,21 @@ _watchThreadMessages(
             relayPubkey: relayPubkey,
           ).where((message) => message.id == threadHead.id).firstOrNull
         : null,
+    [
+      savedHeadEvents,
+      allMsgs,
+      threadHead.id,
+      currentPubkey,
+      agentOwners,
+      relayPubkey,
+    ],
+  );
+  return (
+    relayReplyState: relayReplyState,
+    allMsgs: allMsgs,
+    // Relay history can replace the saved replies before the channel's
+    // separate exact-ID lookup finds a head outside its normal history.
+    savedHead: savedHead,
     savedOnlyIds: savedReplies == null
         ? const {}
         : {
@@ -286,13 +424,14 @@ _watchThreadMessages(
                 event.id,
           }.difference({
             for (final event in live) event.id,
-            for (final event in replyEvents ?? const <NostrEvent>[]) event.id,
+            for (final replies in replyLists)
+              for (final event in replies) event.id,
             for (final message in routeSnapshot)
               if (!headFromSavedPage || message.id != threadHead.id) message.id,
           }),
     accessDenied: accessDenied,
     liveDeletionHidesHead: headDeleted,
-    hasFetchedReplies: replyEvents != null,
+    hasFetchedReplies: replyLists.isNotEmpty,
     // After a failed fetch, a target in the saved page can be shown during
     // retries. Other targets wait for relay history or a settled fallback.
     canUseMessagesForInitialTarget:

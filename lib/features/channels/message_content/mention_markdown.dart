@@ -116,7 +116,7 @@ extension _MentionLinks on MessageContent {
         mentionNames,
         agentMentionPubkeys,
         onMentionTap,
-        ownBubble: bubble && ownMessage,
+        ownBubble: _onOutgoingBubble,
       ) ??
       _buildLink(
         link,

@@ -102,12 +102,18 @@ class BuilderlabAccountClient {
 
   /// Remote-agent registry routes, shared with desktop.
   /// Safe request diagnostics: no headers, credentials, bodies or user data.
-  ({String path, int status})? lastRejectedRequest;
+  /// [reason] is the server's error code for a conflict (409), when its body
+  /// could be read.
+  ({String path, int status, String? reason})? lastRejectedRequest;
 
   /// Why the last request failed as [AccountFailure.unavailable]: a transport
   /// failure (`unreachable`, `insecure`, `timedOut`, `network`) or an
   /// unexpected status such as `http302`. Safe to show; callers clear it.
   String? lastUnavailableCause;
+
+  /// The key of the last relay assertion issued, which the account has bound
+  /// by then. Callers clear it.
+  String? lastAssertedPubkey;
 
   /// Runs [operation], giving it the clock hint of the last refusal (403) that
   /// its own requests to any account client received: how many minutes the
@@ -136,6 +142,17 @@ class BuilderlabAccountClient {
     '/v3/beekeeper/list-agents',
   };
 
+  /// Routes whose callers act on a conflict's error code. Every other 409
+  /// fails on its headers, so a slow error body never holds the queue.
+  static const _conflictReasonPaths = {
+    '/v1/buzz/nostr-identities/verify',
+    '/v1/buzz/communities',
+  };
+
+  /// How long a conflict's body may take after its headers before the
+  /// conflict is reported without its reason.
+  static const conflictBodyTimeout = Duration(seconds: 2);
+
   /// Agent listings carry each agent's instructions (up to 20,000 characters
   /// apiece), so they get room for many full agents; every other route keeps
   /// the default bound.
@@ -162,6 +179,11 @@ class BuilderlabAccountClient {
   // Advances at each sign-out, so a request already in flight cannot adopt or
   // save a session afterwards.
   int _sessionEpoch = 0;
+  // Advances whenever a rejected session is cleared. Only a restore checks it:
+  // a request running outside the queue can clear the session while a restore
+  // is verifying it, and the restore must not adopt it back. Unlike
+  // [_sessionEpoch], it does not fence a sign-in already in flight.
+  int _rejections = 0;
 
   /// How long after sign-out [pushStopAssertion] can still issue.
   static const pushStopWindow = Duration(minutes: 10);
@@ -210,8 +232,8 @@ class BuilderlabAccountClient {
   Future<BuilderlabAccount?> _restore() => _serial(() async {
     // Read behind any sign-out still clearing, so this never adopts the
     // session it is deleting.
-    final (epoch, record) = await _storageQueue.run(
-      () async => (_sessionEpoch, await _readRecord()),
+    final (epoch, rejections, record) = await _storageQueue.run(
+      () async => (_sessionEpoch, _rejections, await _readRecord()),
     );
     if (record == null) {
       // Retries a removal that failed after an earlier sign-out.
@@ -222,6 +244,13 @@ class BuilderlabAccountClient {
       final verified = await _verify(record.credential);
       // Signed out while the check was pending.
       if (epoch != _sessionEpoch) return null;
+      if (rejections != _rejections) {
+        // The session was rejected while the check was pending. Waits for
+        // that clear and retries it if it failed, so a signed-out answer
+        // never leaves the rejected session behind.
+        await _clearSince(epoch, credential: record.credential);
+        return null;
+      }
       if (verified.subject != record.subject) {
         throw AccountFailure.invalidResponse;
       }
@@ -457,18 +486,22 @@ class BuilderlabAccountClient {
         'not an allowed Builderlab route',
       );
     }
+    // Only the session snapshot waits in the queue. The request itself runs
+    // outside it, so a slow call (an agent listing) never delays a relay's
+    // sign-in assertion queued behind it.
     return _serial(() async {
-      final epoch = _sessionEpoch;
       final credential = _credential;
       if (credential == null) throw AccountFailure.signedOut;
       _share();
       if (expectedSubject != null && _account?.subject != expectedSubject) {
         throw AccountFailure.denied;
       }
+      return (epoch: _sessionEpoch, credential: credential);
+    }).then((session) async {
       try {
         return await _request(
           path,
-          credential: credential,
+          credential: session.credential,
           body: body,
           signingKey: signingKey,
           signer: signer,
@@ -483,9 +516,11 @@ class BuilderlabAccountClient {
       // Routes also answer 401 for authorization failures, so only a rejected
       // session check ends the session.
       try {
-        await _verify(credential);
+        await _verify(session.credential);
       } on AccountFailure catch (failure) {
-        if (failure == AccountFailure.signedOut) await _clearSince(epoch);
+        if (failure == AccountFailure.signedOut) {
+          await _clearSince(session.epoch, credential: session.credential);
+        }
         rethrow;
       }
       throw AccountFailure.denied;
@@ -498,15 +533,17 @@ class BuilderlabAccountClient {
     String relay,
     String nsec, {
     required String expectedSubject,
-  }) => _post(
-    '/v1/buzz/identity/assertions',
-    {
-      'relay_url': relay,
-      'nostr_pubkey': AccountIdentityStore.publicKeyForNsec(nsec),
-    },
-    signingKey: nsec,
-    expectedSubject: expectedSubject,
-  );
+  }) async {
+    final pubkey = AccountIdentityStore.publicKeyForNsec(nsec);
+    final value = await _post(
+      '/v1/buzz/identity/assertions',
+      {'relay_url': relay, 'nostr_pubkey': pubkey},
+      signingKey: nsec,
+      expectedSubject: expectedSubject,
+    );
+    lastAssertedPubkey = pubkey;
+    return value;
+  }
 
   /// A relay assertion from the session that signed out within
   /// [pushStopWindow], for a push-stop request only. That session is never
@@ -551,20 +588,26 @@ class BuilderlabAccountClient {
   }
 
   /// Ends a session a request found rejected, unless a sign-out already did.
-  Future<void> _clearSince(int epoch) => _storageQueue.run(() async {
-    if (epoch != _sessionEpoch) return;
-    if (readOnlySession) {
-      _credential = null;
-      _unshared = null;
-      _account = null;
-      if (!_disposed) {
-        _subject.value = null;
-        _sessionGeneration.value++;
-      }
-      return;
-    }
-    await _clear();
-  });
+  /// With [credential], only while that is still the adopted session: a
+  /// request running outside the queue can learn its session was rejected
+  /// after a newer sign-in replaced it.
+  Future<void> _clearSince(int epoch, {String? credential}) =>
+      _storageQueue.run(() async {
+        if (epoch != _sessionEpoch) return;
+        if (credential != null && _credential != credential) return;
+        _rejections++;
+        if (readOnlySession) {
+          _credential = null;
+          _unshared = null;
+          _account = null;
+          if (!_disposed) {
+            _subject.value = null;
+            _sessionGeneration.value++;
+          }
+          return;
+        }
+        await _clear();
+      });
   Future<void> _clear() async {
     // A session saved but not yet restored (an offline launch) still backs
     // the push stops that follow, so read it before deleting it.
@@ -670,10 +713,15 @@ class BuilderlabAccountClient {
         }
       }
       // Classified from the headers, so a lost, slow or oversized error body
-      // never hides the status.
-      final response = await boundedHttpResponse(
+      // never hides the status. Only a verify conflict's body is read, for its
+      // reason, and only for [conflictBodyTimeout] after its headers.
+      var conflict = false;
+      final bodyDeadline = Completer<void>();
+      Timer? bodyTimer;
+      final pending = boundedHttpResponse(
         _http,
         request,
+        cancel: bodyDeadline.future,
         maxBytes: _responseLimit(path),
         onHeaders: (headers) {
           final status = headers.statusCode;
@@ -695,13 +743,44 @@ class BuilderlabAccountClient {
           }
           if (status == 401) throw AccountFailure.signedOut;
           if (status == 403) throw AccountFailure.denied;
-          if (const {400, 404, 409, 422}.contains(status)) {
-            lastRejectedRequest = (path: path, status: status);
+          if (status == 409) {
+            lastRejectedRequest = (path: path, status: status, reason: null);
+            if (!_conflictReasonPaths.contains(path)) {
+              throw AccountFailure.rejected;
+            }
+            conflict = true;
+            bodyTimer = Timer(conflictBodyTimeout, bodyDeadline.complete);
+            return;
+          }
+          if (const {400, 404, 422}.contains(status)) {
+            lastRejectedRequest = (path: path, status: status, reason: null);
             throw AccountFailure.rejected;
           }
           _unavailable(path, 'http$status');
         },
       );
+      final http.Response response;
+      try {
+        response = await Future.any([
+          pending,
+          bodyDeadline.future.then<http.Response>(
+            (_) => throw AccountFailure.rejected,
+          ),
+        ]);
+      } catch (error, stackTrace) {
+        if (conflict) throw AccountFailure.rejected;
+        Error.throwWithStackTrace(error, stackTrace);
+      } finally {
+        bodyTimer?.cancel();
+      }
+      if (conflict) {
+        lastRejectedRequest = (
+          path: path,
+          status: 409,
+          reason: _errorCode(response.bodyBytes),
+        );
+        throw AccountFailure.rejected;
+      }
       final Object? value;
       try {
         value = jsonDecode(utf8.decode(response.bodyBytes));
@@ -726,6 +805,20 @@ class BuilderlabAccountClient {
       _unavailable(path, 'timedOut');
     } catch (error) {
       _unavailable(path, transportFailure(error)?.name ?? 'network');
+    }
+  }
+
+  /// The `error.code` of an error body, or null when it is unreadable.
+  static String? _errorCode(List<int> body) {
+    try {
+      final value = jsonDecode(utf8.decode(body));
+      if (value is! Map<String, dynamic>) return null;
+      final error = value['error'];
+      if (error is! Map<String, dynamic>) return null;
+      final code = error['code'];
+      return code is String ? code : null;
+    } on FormatException {
+      return null;
     }
   }
 

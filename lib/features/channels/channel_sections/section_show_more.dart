@@ -6,6 +6,7 @@ import 'package:duo_kit/duo_kit.dart';
 
 import '../../../shared/widgets/duo_toolbar.dart';
 import '../../../shared/widgets/adaptive_conversation_pane.dart';
+import '../open_conversation.dart';
 import '../../../shared/widgets/frosted_app_bar.dart';
 import '../../../shared/widgets/ios_navigation_metrics.dart';
 
@@ -33,7 +34,7 @@ typedef SectionChatRowBuilder =
 typedef SectionChatContent = ({
   List<Channel> channels,
   SectionChatRowBuilder buildRow,
-  Widget Function(Channel) buildDetail,
+  ConversationTarget Function(Channel) conversationFor,
   String title,
 });
 
@@ -45,10 +46,14 @@ class SectionShowMore extends StatelessWidget {
     this.horizontalInset = Grid.gutter,
     required this.title,
     required this.channels,
-    required this.buildDetail,
+    required this.conversationFor,
     required this.buildRow,
     this.rowInset = 0,
+    this.onOptions,
   });
+
+  /// Opens the section's own settings from its See all page.
+  final void Function(BuildContext)? onOptions;
   final SectionChatContent Function(WidgetRef)? liveContent;
   final double? leadingInset;
   final double horizontalInset;
@@ -56,7 +61,7 @@ class SectionShowMore extends StatelessWidget {
   final SectionChatRowBuilder buildRow;
   final String title;
   final List<Channel> channels;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -74,7 +79,8 @@ class SectionShowMore extends StatelessWidget {
                 channels: content.channels,
                 buildRow: content.buildRow,
                 rowInset: rowInset,
-                buildDetail: content.buildDetail,
+                conversationFor: content.conversationFor,
+                onOptions: onOptions,
               );
               final live = liveContent;
               final page = live == null
@@ -82,7 +88,7 @@ class SectionShowMore extends StatelessWidget {
                       title: title,
                       channels: channels,
                       buildRow: buildRow,
-                      buildDetail: buildDetail,
+                      conversationFor: conversationFor,
                     ))
                   : Consumer(builder: (_, ref, _) => pageFor(live(ref)));
               final list = options == null
@@ -141,11 +147,13 @@ class _SectionChatsPage extends HookConsumerWidget {
     required this.channels,
     required this.buildRow,
     required this.rowInset,
-    required this.buildDetail,
+    required this.conversationFor,
+    this.onOptions,
   });
+  final void Function(BuildContext)? onOptions;
   final SectionChatRowBuilder buildRow;
   final double rowInset;
-  final Widget Function(Channel) buildDetail;
+  final ConversationTarget Function(Channel) conversationFor;
   final String title;
   final List<Channel> channels;
   @override
@@ -288,6 +296,25 @@ class _SectionChatsPage extends HookConsumerWidget {
                                         ? androidPageHeader(
                                             context,
                                             title: title,
+                                            actions: [
+                                              if (onOptions case final open?)
+                                                Builder(
+                                                  builder: (buttonContext) =>
+                                                      IconButton(
+                                                        tooltip:
+                                                            '$title options',
+                                                        style:
+                                                            androidNavigationButtonStyle(
+                                                              context,
+                                                            ),
+                                                        icon: const Icon(
+                                                          BuzzIcons.ellipsis,
+                                                        ),
+                                                        onPressed: () =>
+                                                            open(buttonContext),
+                                                      ),
+                                                ),
+                                            ],
                                             leading: IconButton(
                                               tooltip: MaterialLocalizations.of(
                                                 context,
@@ -493,10 +520,9 @@ class _SectionChatsPage extends HookConsumerWidget {
                                           final channel = matches[i];
                                           return buildRow(
                                             channel,
-                                            () => openConversationPane(
+                                            () => openConversation(
                                               context,
-                                              channel.id,
-                                              (_) => buildDetail(channel),
+                                              conversationFor(channel),
                                             ),
                                           );
                                         },
@@ -545,7 +571,25 @@ class _SectionChatsPage extends HookConsumerWidget {
                               nativePaneSoftEdge: true,
                               automaticallyImplyLeading: false,
                               alwaysFrosted: true,
-                              nativeActions: const [],
+                              // Portrait draws Options as a Flutter button
+                              // below; the native bar adds it otherwise.
+                              nativeActions: [
+                                if (!portrait)
+                                  if (onOptions case final open?)
+                                    IosNavigationAction(
+                                      label: '$title options',
+                                      symbol: 'ellipsis',
+                                      onPressed: () => open(context),
+                                    ),
+                              ],
+                              actions: [
+                                if (portrait && onOptions != null)
+                                  IosGlassNavigationButton(
+                                    icon: IosGlassNavigationIcon.more,
+                                    semanticLabel: '$title options',
+                                    onPressed: () => onOptions!(context),
+                                  ),
+                              ],
                               nativeLeading: portrait || strip != null
                                   ? null
                                   : IosNavigationAction(

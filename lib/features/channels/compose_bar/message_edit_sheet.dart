@@ -50,14 +50,17 @@ class _MessageEditSheet extends HookConsumerWidget {
 
     final currentPubkey = ref.watch(currentPubkeyProvider);
     final userCache = ref.watch(userCacheProvider);
-    final channelsAsync = ref.watch(channelsProvider);
     final membersAsync = ref.watch(channelMembersProvider(channelId));
     final sessionStatus = ref.watch(relaySessionProvider).status;
-    final cachedMembers = channelsAsync.asData == null
-        ? const <ChannelMember>[]
-        : ref
-              .read(channelsProvider.notifier)
-              .cachedMembersForChannel(channelId);
+    final cachedMembers = ref.watch(
+      channelsProvider.select(
+        (async) => async.asData == null
+            ? const <ChannelMember>[]
+            : ref
+                  .read(channelsProvider.notifier)
+                  .cachedMembersForChannel(channelId),
+      ),
+    );
     final agentOwners = ref.watch(agentOwnersProvider).asData?.value;
     List<MentionCandidate> memberCandidates() => _typedMemberCandidates(
       membersAsync: membersAsync,
@@ -114,6 +117,14 @@ class _MessageEditSheet extends HookConsumerWidget {
     _EditedDraft currentDraft() => (
       text: controller.text,
       bound: [for (final m in controller.mentions) (m.range, m.pubkey)],
+    );
+    // An edit that differs from the message is work its pane keeps, so
+    // leaving the chat waits for it. One left as it opened loses nothing.
+    usePinPopGuard(
+      context,
+      () =>
+          seeded.value != null &&
+          !_sameEditedDraft(seeded.value!, currentDraft()),
     );
     final seedBound = [for (final m in seed.mentions) (m.range, m.pubkey)];
     useEffect(() {

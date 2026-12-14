@@ -1,18 +1,30 @@
 import 'dart:async';
 
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
+import 'package:buzz/features/channels/thread_detail_page.dart';
+import 'package:buzz/features/forum/forum_thread_page.dart';
+import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/invites/invite_join_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
+import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/deeplink/pending_deep_link_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../helpers/fake_relay.dart';
+import '../../helpers/widget_helpers.dart';
 import '../../shared/community/community_storage_test.dart';
 
 void main() {
@@ -143,6 +155,119 @@ void main() {
     );
     expect(destination.channel.id, 'channel-1');
     expect(destination.link, same(next));
+  });
+
+  testWidgets('opens DMs started since the channel list was saved', (
+    tester,
+  ) async {
+    // A friend starts a DM while the app is closed, and its notification
+    // launches the app. The saved channel list predates the DM.
+    const general = '11111111-1111-4111-8111-111111111111';
+    const firstDm = '44444444-4444-4444-8444-444444444444';
+    const secondDm = '55555555-5555-4555-8555-555555555555';
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    var version = 0;
+    List<NostrEvent> joined(String id, String name, String type) => [
+      relay.sign(
+        kind: 39002,
+        createdAt: 1700000000 + ++version,
+        tags: [
+          ['d', id],
+          ['p', relay.pubkey],
+        ],
+      ),
+      relay.sign(
+        kind: 39000,
+        createdAt: 1700000000 + ++version,
+        tags: [
+          ['d', id],
+          ['name', name],
+          ['t', type],
+          if (type == 'dm') ['private'] else ['public'],
+        ],
+      ),
+    ];
+    final storage = ChannelListSnapshotStorage(prefs);
+    await storage.write(
+      storage.capture(relay.pubkey, 'https://relay.test'),
+      ChannelListSnapshot(
+        channels: [
+          Channel(
+            id: general,
+            name: 'general',
+            channelType: 'stream',
+            visibility: 'open',
+            description: '',
+            createdBy: relay.pubkey,
+            createdAt: DateTime(2026),
+            memberCount: 1,
+            isMember: true,
+          ).toJson(),
+        ],
+        hiddenDmIds: const {},
+      ),
+    );
+    relay.seed([
+      ...joined(general, 'general', 'stream'),
+      ...joined(firstDm, 'friend', 'dm'),
+    ]);
+    final links = StreamController<Uri>();
+    PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
+    addTearDown(() async {
+      PendingDeepLinkNotifier.debugUriStreamOverride = null;
+      await links.close();
+    });
+    final auth = relay.holdAuth();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
+      ),
+    );
+    links.add(Uri.parse('buzz://channel/$firstDm'));
+    await tester.pump();
+    auth.complete();
+    await tester.pumpAndSettle();
+
+    String opened() => tester
+        .widget<_CapturedDestination>(find.byType(_CapturedDestination).last)
+        .channel
+        .id;
+    expect(opened(), firstDm);
+    expect(find.text('Could not open the conversation'), findsNothing);
+
+    // While the app is open, another friend starts a DM. Its notification
+    // arrives before any list change notice does.
+    relay.seed(joined(secondDm, 'other friend', 'dm'));
+    final readsBefore = relay.queries.length;
+    links.add(Uri.parse('buzz://message?channel=$secondDm&id=${'c' * 64}'));
+    await tester.pumpAndSettle();
+
+    expect(opened(), secondDm);
+    // Opening it reads the new DM's latest message, not the listed channels'.
+    // (Unread catch-up reads, which carry `since`, are a separate concern.)
+    final latestRead = {
+      for (final filters in relay.queries.skip(readsBefore))
+        for (final filter in filters)
+          if (filter['kinds'] case final List<dynamic> kinds
+              when kinds.contains(EventKind.streamMessage) &&
+                  !filter.containsKey('since'))
+            ...?(filter['#h'] as List<dynamic>?),
+    };
+    expect(latestRead, {secondDm});
+    expect(find.text('Conversation not found here'), findsNothing);
   });
 
   for (final visibility in ['open', 'private']) {
@@ -600,6 +725,293 @@ void main() {
     );
     expect(destination.channel.id, 'channel-1');
     expect(destination.link, same(link));
+  });
+
+  testWidgets('repeated channel links leave one Back to the starting page', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(DeepLinkDispatcher)),
+    );
+    for (var i = 0; i < 5; i++) {
+      open(_channelLink);
+    }
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelDetailPage), findsOneWidget);
+
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Start'), findsOneWidget);
+    expect(container.read(pendingDeepLinkProvider), isNull);
+  });
+
+  testWidgets('reuses the active conversation pane and keeps a hidden pane', (
+    tester,
+  ) async {
+    final active = ValueNotifier(true);
+    final pane = ConversationPaneController();
+    addTearDown(active.dispose);
+    addTearDown(pane.dispose);
+    final (open, navigator) = await _pumpChannelLinks(
+      tester,
+      home: (channel) => ValueListenableBuilder<bool>(
+        valueListenable: active,
+        builder: (context, shown, child) => ConversationPaneScope(
+          controller: pane,
+          active: shown,
+          child: Offstage(offstage: !shown, child: child),
+        ),
+        child: Navigator(
+          onGenerateRoute: (_) => MaterialPageRoute<void>(
+            builder: (_) => ChannelDetailPage(channel: channel),
+          ),
+        ),
+      ),
+    );
+    final panePage = tester.element(find.byType(ChannelDetailPage));
+
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    expect(navigator.canPop(), isFalse);
+    expect(tester.element(find.byType(ChannelDetailPage)), same(panePage));
+
+    active.value = false;
+    await tester.pumpAndSettle();
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    expect(navigator.canPop(), isTrue);
+    expect(
+      tester.element(find.byType(ChannelDetailPage)),
+      isNot(same(panePage)),
+    );
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    active.value = true;
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byType(ChannelDetailPage)), same(panePage));
+  });
+
+  testWidgets('message and thread links focus their targets in an open chat', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    final channelPage = tester.element(find.byType(ChannelDetailPage));
+    final message = find.text('Post 0').hitTestable();
+    expect(message, findsNothing);
+
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(message, findsOneWidget);
+    expect(tester.element(find.byType(ChannelDetailPage)), same(channelPage));
+
+    final threadLink = '$_messageLink&id=$_replyId&thread=$_rootId';
+    for (var i = 0; i < 2; i++) {
+      open(threadLink);
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      expect(find.text('Linked reply').hitTestable(), findsOneWidget);
+      navigator.pop();
+      await tester.pumpAndSettle();
+      expect(tester.element(find.byType(ChannelDetailPage)), same(channelPage));
+    }
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Start'), findsOneWidget);
+  });
+
+  testWidgets('a link opens over a thread that took over its chat', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    open('$_messageLink&id=$_replyId&thread=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+    final timeline = find.byKey(const ValueKey('channel-message-list'));
+    expect(timeline, findsNothing);
+
+    // Only the thread is on screen, so a later message in the chat gets its
+    // own page rather than being handed to a timeline that is not mounted.
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(timeline, findsOneWidget);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+  });
+
+  testWidgets('a link to a buried chat opens over unsaved work', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    final channelPage = tester.element(find.byType(ChannelDetailPage));
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const PopScope(
+            canPop: false,
+            child: Scaffold(body: Text('Unsaved edit')),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved edit'), findsNothing);
+    expect(find.byType(ChannelDetailPage), findsOneWidget);
+    expect(
+      tester.element(find.byType(ChannelDetailPage)),
+      isNot(same(channelPage)),
+    );
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved edit'), findsOneWidget);
+  });
+
+  testWidgets('a live post keeps a message link waiting on history', (
+    tester,
+  ) async {
+    final relay = _TargetRelay();
+    final (open, _) = await _pumpChannelLinks(tester, relay: relay);
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    final oldId = 'c' * 64;
+
+    open('$_messageLink&id=$oldId');
+    await tester.pumpAndSettle();
+    expect(relay.requested, contains(oldId));
+    _linkMessagesOf(tester).insert('live', 1400, 'Live post');
+    await tester.pumpAndSettle();
+    relay.deliver(oldId, 950, 'Older linked post');
+    await tester.pumpAndSettle();
+
+    expect(find.text('Older linked post').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('a message link right after a thread link keeps the thread', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(tester);
+    open(_channelLink);
+    await tester.pumpAndSettle();
+
+    open('$_messageLink&id=$_replyId&thread=$_rootId');
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.text('Post 0').hitTestable(), findsOneWidget);
+    expect(find.byType(ThreadDetailPage), findsNothing);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+  });
+
+  testWidgets('a message link keeps a thread whose root is still loading', (
+    tester,
+  ) async {
+    final relay = _TargetRelay();
+    final (open, navigator) = await _pumpChannelLinks(tester, relay: relay);
+    open(_channelLink);
+    await tester.pumpAndSettle();
+    final loadingRoot = 'd' * 64;
+
+    open('$_messageLink&id=$loadingRoot&thread=$loadingRoot');
+    await tester.pumpAndSettle();
+    expect(relay.requested, contains(loadingRoot));
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.text('Post 0').hitTestable(), findsOneWidget);
+    relay.deliver(loadingRoot, 940, 'Loading root');
+    await tester.pumpAndSettle();
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+  });
+
+  testWidgets('a message link keeps the thread a link opened the chat for', (
+    tester,
+  ) async {
+    final relay = _TargetRelay();
+    final (open, navigator) = await _pumpChannelLinks(tester, relay: relay);
+    final loadingRoot = 'd' * 64;
+    open('$_messageLink&id=$loadingRoot&thread=$loadingRoot');
+    await tester.pumpAndSettle();
+    expect(relay.requested, contains(loadingRoot));
+
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.text('Post 0').hitTestable(), findsOneWidget);
+    relay.deliver(loadingRoot, 940, 'Loading root');
+    await tester.pumpAndSettle();
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ThreadDetailPage), findsOneWidget);
+  });
+
+  testWidgets('a thread root that never arrives does not hold later links', (
+    tester,
+  ) async {
+    final relay = _TargetRelay();
+    final (open, navigator) = await _pumpChannelLinks(tester, relay: relay);
+    final missingRoot = 'e' * 64;
+    open('$_messageLink&id=$missingRoot&thread=$missingRoot');
+    await tester.pumpAndSettle();
+
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    expect(find.text('Post 0').hitTestable(), findsOneWidget);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelDetailPage), findsOneWidget);
+    expect(find.byType(ThreadDetailPage), findsNothing);
+  });
+
+  testWidgets('a channel link opens a forum over a reply opened from Home', (
+    tester,
+  ) async {
+    final (open, navigator) = await _pumpChannelLinks(
+      tester,
+      channelType: 'forum',
+    );
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => ChannelDetailPage(
+            channel: _linkedForum,
+            focusComposer: true,
+            initialThreadRootId: _rootId,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ForumThreadPage), findsOneWidget);
+
+    open(_channelLink);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.byType(ForumThreadPage), findsNothing);
+    expect(
+      find.byType(ChannelDetailPage, skipOffstage: false),
+      findsNWidgets(2),
+    );
   });
 
   testWidgets('switches to the notification community before dispatch', (
@@ -1130,6 +1542,183 @@ final _channel = Channel(
   isMember: true,
 );
 
+const _linkedChannelId = '6cc97ab0-e26a-4c16-ad06-3829c93055ee';
+const _channelLink = 'buzz://channel/$_linkedChannelId';
+const _messageLink = 'buzz://message?channel=$_linkedChannelId';
+final _rootId = 'a' * 64;
+final _replyId = 'b' * 64;
+
+final _linkedForum = Channel(
+  id: _linkedChannelId,
+  name: 'linked',
+  channelType: 'forum',
+  visibility: 'open',
+  description: 'Example conversation',
+  createdBy: 'creator',
+  createdAt: DateTime(2026),
+  memberCount: 2,
+  isMember: true,
+);
+
+Future<(void Function(String), NavigatorState)> _pumpChannelLinks(
+  WidgetTester tester, {
+  Widget Function(Channel)? home,
+  _TargetRelay? relay,
+  String channelType = 'stream',
+}) async {
+  final incoming = StreamController<Uri>.broadcast();
+  PendingDeepLinkNotifier.debugUriStreamOverride = incoming.stream;
+  addTearDown(() {
+    PendingDeepLinkNotifier.debugUriStreamOverride = null;
+    unawaited(incoming.close());
+  });
+  SharedPreferences.setMockInitialValues({});
+  final prefs = await SharedPreferences.getInstance();
+  final channel = Channel(
+    id: _linkedChannelId,
+    name: 'linked',
+    channelType: channelType,
+    visibility: 'open',
+    description: 'Example conversation',
+    createdBy: 'creator',
+    createdAt: DateTime(2026),
+    memberCount: 2,
+    isMember: true,
+  );
+  final reply = NostrEvent(
+    id: _replyId,
+    pubkey: 'author',
+    createdAt: 1100,
+    kind: EventKind.streamMessage,
+    tags: [
+      ['e', _rootId, '', 'reply'],
+    ],
+    content: 'Linked reply',
+    sig: 'sig',
+  );
+  await tester.pumpWidget(
+    WidgetHelpers.testable(
+      overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        if (relay != null) relaySessionProvider.overrideWith(() => relay),
+        channelsProvider.overrideWith(
+          () => _FakeChannelsNotifier(Future.value([channel])),
+        ),
+        channelMessagesProvider(channel.id).overrideWith(
+          () => _LinkMessages([
+            for (var i = 0; i < 30; i++)
+              NostrEvent(
+                id: i == 0 ? _rootId : 'post-$i',
+                pubkey: 'author',
+                createdAt: 1000 + i,
+                kind: EventKind.streamMessage,
+                tags: const [],
+                content: 'Post $i',
+                sig: 'sig',
+              ),
+            reply,
+          ]),
+        ),
+        threadRepliesProvider(
+          ThreadRepliesArgs(channelId: channel.id, rootId: _rootId),
+        ).overrideWith((_) async => [reply]),
+      ],
+      child: DeepLinkDispatcher(
+        child: Row(
+          children: [
+            const Text('Start'),
+            if (home != null) Expanded(child: home(channel)),
+          ],
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return (
+    (link) => incoming.add(Uri.parse(link)),
+    Navigator.of(tester.element(find.text('Start'))),
+  );
+}
+
+class _LinkMessages extends ChannelMessagesNotifier {
+  _LinkMessages(this.messages) : super(_linkedChannelId);
+
+  final List<NostrEvent> messages;
+
+  @override
+  bool get hasLoadedMessages => true;
+
+  @override
+  bool get hasLoadedHistory => true;
+
+  @override
+  AsyncValue<List<NostrEvent>> build() => AsyncData(messages);
+
+  /// A live post, as the channel subscription delivers it.
+  void insert(String id, int createdAt, String content) {
+    state = AsyncData(
+      [
+        ...state.requireValue,
+        NostrEvent(
+          id: id,
+          pubkey: 'author',
+          createdAt: createdAt,
+          kind: EventKind.streamMessage,
+          tags: const [],
+          content: content,
+          sig: 'sig',
+        ),
+      ]..sort((a, b) => a.createdAt.compareTo(b.createdAt)),
+    );
+  }
+}
+
+NostrEvent _linkedPost(String id, int createdAt, String content) => NostrEvent(
+  id: id,
+  pubkey: 'author',
+  createdAt: createdAt,
+  kind: EventKind.streamMessage,
+  tags: const [
+    ['h', _linkedChannelId],
+  ],
+  content: content,
+  sig: 'sig',
+);
+
+/// A relay that answers each by-id read only when the test delivers it.
+class _TargetRelay extends RelaySessionNotifier {
+  final requested = <String>[];
+  final _reads = <String, Completer<List<NostrEvent>>>{};
+
+  @override
+  SessionState build() =>
+      const SessionState(status: SessionStatus.disconnected);
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    final ids = filter.ids;
+    if (ids == null || ids.isEmpty) return Future.value(const []);
+    requested.addAll(ids);
+    final read = Completer<List<NostrEvent>>();
+    for (final id in ids) {
+      _reads[id] = read;
+    }
+    return read.future;
+  }
+
+  void deliver(String id, int createdAt, String content) =>
+      _reads.remove(id)!.complete([_linkedPost(id, createdAt, content)]);
+}
+
+_LinkMessages _linkMessagesOf(WidgetTester tester) =>
+    ProviderScope.containerOf(
+          tester.element(find.byType(ChannelDetailPage).first),
+        ).read(channelMessagesProvider(_linkedChannelId).notifier)
+        as _LinkMessages;
+
 final _firstCommunity = Community(
   id: 'community-1',
   name: 'First',
@@ -1344,6 +1933,13 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
 
   @override
   Future<List<Channel>> build() => channels;
+
+  /// A membership re-read finds the loaded list.
+  @override
+  Future<List<Channel>> fetchFresh({
+    bool fetchDirectory = false,
+    bool fetchLastMessage = true,
+  }) => channels;
 }
 
 class _DeferredInviteJoinRecovery implements InviteJoinRecovery {

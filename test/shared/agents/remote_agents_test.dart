@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -879,6 +880,45 @@ void main() {
     expect(controller.owner, isNull);
   });
 
+  test(
+    'a registration answered after an account switch stays with its account',
+    () async {
+      final registry = FakeRegistry(bound: fakeOwner.public)
+        ..registerGate = Completer<void>();
+      final controller = await _controller(registry);
+      final other =
+          'remote-agents:${HostedEnvironment.origin.host}:other-owner';
+      final otherSetup = jsonEncode({'name': 'Mine', 'request': 'other'});
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('$other:pending', otherSetup);
+
+      final creating = controller.create(
+        _community(),
+        'Scout',
+        modelId: 'test-model',
+        reasoningEffort: 'high',
+      );
+      while (!registry.calls.contains('register-agent')) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      // The first account signs out and another signs in before the reply.
+      registry.signedIn = false;
+      registry.subject = 'other-owner';
+      registry.signedIn = true;
+      registry.registerGate!.complete();
+
+      expect(await creating, isFalse);
+      expect(registry.calls, isNot(contains('attest-agent')));
+      expect(prefs.getString('$other:pending'), otherSetup);
+      // The account that registered it can still resume the same identity.
+      expect(
+        jsonDecode(prefs.getString('$_scope:pending')!)['pubkey'],
+        fakeAgent,
+      );
+      expect(controller.pending?['pubkey'], isNull);
+    },
+  );
+
   test('a failed registry load retries on the next load', () async {
     final registry = FakeRegistry(bound: 'f' * 64);
     final controller = await _controller(registry);
@@ -1003,6 +1043,17 @@ void main() {
       fakeAgent,
     });
     expect(container.read(presentedPresenceProvider)[fakeAgent], 'online');
+
+    // A reconnect reads the profile and registration once, after the socket
+    // is back, and the agent stays online meanwhile.
+    relay.reads.clear();
+    relay.step(SessionStatus.reconnecting);
+    expect(container.read(presentedPresenceProvider)[fakeAgent], 'online');
+    relay.step(SessionStatus.connected);
+    expect(await container.read(availableRemoteAgentsProvider.future), {
+      fakeAgent,
+    });
+    expect(relay.reads, [0, 30177]);
   }, skip: !HostedEnvironment.enabled);
 
   test(
@@ -1189,6 +1240,9 @@ NostrEvent _registration(String agent) => NostrEvent(
 /// Serves the owner's agent profile, and its registration once [live].
 class _AgentRelay extends RelaySessionNotifier {
   bool live = false;
+  final reads = <int>[];
+
+  void step(SessionStatus status) => state = SessionState(status: status);
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -1197,7 +1251,7 @@ class _AgentRelay extends RelaySessionNotifier {
   Future<List<NostrEvent>> fetchHistory(
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
-  }) async => switch (filter.kinds.single) {
+  }) async => switch ((reads..add(filter.kinds.single)).last) {
     0 => [signedAgentProfile(fakeAgentKeys, fakeOwner)],
     30177 when live => [_registration(fakeAgent)],
     _ => [],

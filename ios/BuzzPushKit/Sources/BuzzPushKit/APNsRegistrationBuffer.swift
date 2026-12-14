@@ -17,6 +17,11 @@ public final class APNsRegistrationBuffer {
         self.deliver = deliver
         flush()
     }
+    /// The receiver is gone, as when its Flutter engine stops. Updates wait
+    /// for the next `attach(_:)` instead of going to it.
+    public func detach() {
+        deliver = nil
+    }
     public func recordToken(_ token: Data) {
         record(APNsRegistrationUpdate(
             method: "apnsTokenChanged",

@@ -8,10 +8,9 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// The app rebuilds on every lifecycle change, so a resume rebuilds it several
-// times. ThemeData has no value equality the app's themes satisfy, so new
-// themes made MaterialApp animate between identical ones, and every frame of
-// that animation made each mounted message re-parse its markdown.
+// ThemeData has no value equality the app's themes satisfy, so new themes on
+// an App rebuild made MaterialApp animate between identical ones, and every
+// frame of that animation made each mounted message re-parse its markdown.
 void main() {
   testWidgets('an app rebuild keeps its themes and markdown theme', (
     tester,
@@ -40,7 +39,7 @@ void main() {
     final darkTheme = app().darkTheme;
     final markdownTheme = markdown();
 
-    // A new auth state rebuilds the app, as a lifecycle change does.
+    // A new auth state rebuilds the app.
     auth.republish();
     await tester.pump();
     // Midway through what would be a theme animation.

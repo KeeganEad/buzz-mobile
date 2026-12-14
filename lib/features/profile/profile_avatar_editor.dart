@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -11,42 +10,17 @@ import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
-import '../../shared/widgets/ios_native_segmented_control.dart';
 import '../../shared/widgets/playing_avatar_image.dart';
-import 'animated_avatar_capture.dart';
 import 'camera_disposal_barrier.dart';
 import '../../shared/widgets/avatar_image_source_controls.dart';
 import 'image_avatar_capture.dart';
 import 'profile_avatar_crop_page.dart';
 import 'profile_avatar_draft.dart';
 
-/// Avatar kinds shared with the desktop profile editor.
-enum ProfileAvatarMode {
-  /// A still image selected from the camera or photo library.
-  image,
-
-  /// A short camera animation with framing and background controls.
-  animated,
-}
-
-const _humanAvatarModes = [ProfileAvatarMode.image, ProfileAvatarMode.animated];
-
-/// Builds the animated capture surface for the profile avatar editor.
-typedef AnimatedAvatarCaptureBuilder =
-    Widget Function({
-      required double height,
-      required ValueChanged<Future<ProfileAvatarDraft?> Function()?>
-      onPrepareChanged,
-    });
-
 const _previewSize = 220.0;
-const _motionDuration = Duration(milliseconds: 150);
 const Curve _entranceCurve = Curves.easeOutCubic;
 const Curve _exitCurve = Curves.easeInCubic;
-const Curve _modeTransitionCurve = Cubic(0.22, 1, 0.36, 1);
-const double _modeTransitionDistance = 24;
 const double _previewBlockSize = 228;
-const double _modeControlHeight = 40;
 const double _editorControlsBottom = Grid.xl + Grid.xxs;
 const double _editorRailHeight = 88;
 const double _previewControlGap = Grid.twelve;
@@ -62,19 +36,14 @@ class ProfileAvatarEditor extends HookConsumerWidget {
     required this.currentAvatarUrl,
     required this.fallbackInitial,
     required this.draft,
-    required this.mode,
     required this.transition,
-    required this.onModeChanged,
     required this.onDraftChanged,
-    required this.onAnimatedPrepareChanged,
     required this.onImageCameraActiveChanged,
-    this.animatedCaptureBuilder,
     this.imageCaptureBuilder,
     this.previewKey,
     this.previewOpacity = 1,
     this.emptyPreview,
     this.returningToEmpty = false,
-    this.headerGap = Grid.xs,
     this.anchoredPreview,
   });
 
@@ -87,7 +56,6 @@ class ProfileAvatarEditor extends HookConsumerWidget {
 
   /// Crossfades a discarded setup draft to its original empty placeholder.
   final bool returningToEmpty;
-  final double headerGap;
 
   /// Keeps the onboarding avatar in place while its controls appear.
   final Rect? anchoredPreview;
@@ -98,27 +66,14 @@ class ProfileAvatarEditor extends HookConsumerWidget {
   /// The unsaved avatar selection for the active editing session.
   final ProfileAvatarDraft? draft;
 
-  /// The currently selected avatar editing mode.
-  final ProfileAvatarMode mode;
-
   /// Drives the shared preview transition into and out of editing.
   final Animation<double> transition;
-
-  /// Called when the user selects a different avatar editing mode.
-  final ValueChanged<ProfileAvatarMode> onModeChanged;
 
   /// Called whenever the unsaved avatar selection changes.
   final ValueChanged<ProfileAvatarDraft?> onDraftChanged;
 
-  /// Supplies or clears the deferred animated-avatar preparation callback.
-  final ValueChanged<Future<ProfileAvatarDraft?> Function()?>
-  onAnimatedPrepareChanged;
-
   /// Reports whether the inline still camera currently owns the image editor.
   final ValueChanged<bool> onImageCameraActiveChanged;
-
-  /// Overrides the animated capture surface, primarily for tests.
-  final AnimatedAvatarCaptureBuilder? animatedCaptureBuilder;
 
   /// Overrides the still-image capture surface, primarily for tests.
   final ImageAvatarCaptureBuilder? imageCaptureBuilder;
@@ -143,61 +98,19 @@ class ProfileAvatarEditor extends HookConsumerWidget {
     final isPickingImage = useState(false);
     final isCapturingImage = useState(false);
     final cameraDisposal = useRef(CameraDisposalBarrier());
-    final imageSelectionGeneration = useRef(0);
-    final currentMode = useRef(mode)..value = mode;
     final error = useState<String?>(null);
-    final modeTransitionDirection = useRef(1.0);
-    final retainedPreview = useRef<Widget?>(null);
-    final currentPreviewTop = useRef<double?>(null);
-    final modeStartPreviewTop = useRef<double?>(null);
-    final modeTransitionController = useAnimationController(
-      duration: anchoredPreview == null
-          ? _motionDuration
-          : const Duration(milliseconds: 200),
-      initialValue: 1,
-    );
-    final modeTransitionValue = useAnimation(modeTransitionController);
-    final modeTransitionProgress = reduceMotion
-        ? 1.0
-        : _modeTransitionCurve.transform(modeTransitionValue);
-
-    void selectMode(ProfileAvatarMode nextMode) {
-      if (nextMode == mode) return;
-      modeStartPreviewTop.value = currentPreviewTop.value;
-      modeTransitionDirection.value = nextMode.index > mode.index ? 1 : -1;
-      unawaited(HapticFeedback.selectionClick());
-      onAnimatedPrepareChanged(null);
-      if (mode == ProfileAvatarMode.image) {
-        imageSelectionGeneration.value++;
-        isPickingImage.value = false;
-        isCapturingImage.value = false;
-        onImageCameraActiveChanged(false);
-      }
-      if (!reduceMotion) modeTransitionController.value = 0;
-      onModeChanged(nextMode);
-      if (reduceMotion) {
-        modeTransitionController.value = 1;
-      } else {
-        unawaited(modeTransitionController.forward());
-      }
-    }
 
     Future<void> selectGalleryImage() async {
       if (isPickingImage.value) return;
-      final operation = ++imageSelectionGeneration.value;
-      bool isCurrentOperation() =>
-          context.mounted &&
-          currentMode.value == ProfileAvatarMode.image &&
-          imageSelectionGeneration.value == operation;
       isPickingImage.value = true;
       error.value = null;
       try {
         final service = ref.read(mediaUploadServiceProvider);
         unawaited(HapticFeedback.lightImpact());
         final picked = await service.pickGalleryImage();
-        if (picked == null || !isCurrentOperation()) return;
+        if (picked == null || !context.mounted) return;
         final preparedPhoto = await service.prepareImageBytes(picked);
-        if (!context.mounted || !isCurrentOperation()) return;
+        if (!context.mounted) return;
         final cropped = await Navigator.of(context).push<Uint8List>(
           MaterialPageRoute(
             fullscreenDialog: true,
@@ -206,14 +119,14 @@ class ProfileAvatarEditor extends HookConsumerWidget {
             ),
           ),
         );
-        if (cropped == null || !isCurrentOperation()) return;
+        if (cropped == null || !context.mounted) return;
         onDraftChanged(ProfileImageAvatarDraft(cropped));
       } catch (_) {
-        if (isCurrentOperation()) {
+        if (context.mounted) {
           error.value = "We couldn't prepare that photo. Try again.";
         }
       } finally {
-        if (isCurrentOperation()) isPickingImage.value = false;
+        if (context.mounted) isPickingImage.value = false;
       }
     }
 
@@ -227,19 +140,15 @@ class ProfileAvatarEditor extends HookConsumerWidget {
       closeImageCamera();
     }
 
-    final fixedPreviewContent = switch (mode) {
-      ProfileAvatarMode.image when draft is ProfileImageAvatarDraft =>
-        CircleAvatar(
-          key: const ValueKey('avatar-editor-fixed-preview'),
-          radius: _previewSize / 2,
-          backgroundImage: MemoryImage(
-            (draft as ProfileImageAvatarDraft).bytes,
-          ),
-        ),
-      ProfileAvatarMode.image
-          when currentAvatarUrl == null && emptyPreview != null =>
+    final fixedPreviewContent = switch (draft) {
+      ProfileImageAvatarDraft(:final bytes) => CircleAvatar(
+        key: const ValueKey('avatar-editor-fixed-preview'),
+        radius: _previewSize / 2,
+        backgroundImage: MemoryImage(bytes),
+      ),
+      null when currentAvatarUrl == null && emptyPreview != null =>
         SizedBox.square(dimension: _previewSize, child: emptyPreview),
-      ProfileAvatarMode.image => PlayingAvatarImage(
+      null => PlayingAvatarImage(
         key: const ValueKey('avatar-editor-fixed-preview'),
         imageUrl: currentAvatarUrl,
         radius: _previewSize / 2,
@@ -251,34 +160,26 @@ class ProfileAvatarEditor extends HookConsumerWidget {
           ),
         ),
       ),
-      ProfileAvatarMode.animated => null,
     };
-    final fixedPreview = fixedPreviewContent == null
-        ? null
-        : Stack(
-            alignment: Alignment.center,
-            children: [
-              fixedPreviewContent,
-              if (isPickingImage.value)
-                Container(
-                  key: const ValueKey('avatar-image-loading-overlay'),
-                  width: _previewSize,
-                  height: _previewSize,
-                  decoration: BoxDecoration(
-                    color: context.colors.surface.withValues(alpha: 0.72),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Center(
-                    child: BuzzLoadingIndicator(
-                      semanticLabel: 'Preparing photo',
-                    ),
-                  ),
-                ),
-            ],
-          );
-    if (mode != ProfileAvatarMode.animated && fixedPreview != null) {
-      retainedPreview.value = fixedPreview;
-    }
+    final fixedPreview = Stack(
+      alignment: Alignment.center,
+      children: [
+        fixedPreviewContent,
+        if (isPickingImage.value)
+          Container(
+            key: const ValueKey('avatar-image-loading-overlay'),
+            width: _previewSize,
+            height: _previewSize,
+            decoration: BoxDecoration(
+              color: context.colors.surface.withValues(alpha: 0.72),
+              shape: BoxShape.circle,
+            ),
+            child: const Center(
+              child: BuzzLoadingIndicator(semanticLabel: 'Preparing photo'),
+            ),
+          ),
+      ],
+    );
 
     final curvedEntrance = CurvedAnimation(
       parent: transition,
@@ -288,7 +189,6 @@ class ProfileAvatarEditor extends HookConsumerWidget {
       reverseCurve: _exitCurve,
     );
     final appBarHeight = frostedAppBarHeight(context);
-    final topPadding = anchoredPreview == null ? appBarHeight + headerGap : 0.0;
     // UIKit already ends the embedded editor at the bottom safe area.
     final controlsBottom = anchoredPreview == null
         ? _editorControlsBottom
@@ -297,178 +197,68 @@ class ProfileAvatarEditor extends HookConsumerWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewportHeight = constraints.maxHeight;
-        final basePreviewTop =
+        final previewTop =
             anchoredPreview?.top ??
             (viewportHeight / 2 - _previewBlockSize / 2);
-        final maximumShift = max(
-          0.0,
-          basePreviewTop -
-              (topPadding + _modeControlHeight + _previewControlGap),
-        );
-        final requestedShift = switch (mode) {
-          ProfileAvatarMode.animated when anchoredPreview != null => 64.0,
-          _ => 0.0,
-        };
-        final previewShift = min(requestedShift, maximumShift);
-        final previewTop = basePreviewTop - previewShift;
         final fixedContentTop =
             previewTop +
             (anchoredPreview?.height ?? _previewBlockSize) +
             _previewControlGap;
         final imageCameraTop =
-            basePreviewTop +
+            previewTop +
             _previewBlockSize / 2 -
             imageAvatarCameraPreviewSize / 2;
-        final modeTop = mode == ProfileAvatarMode.animated
-            ? (anchoredPreview == null ? basePreviewTop : previewTop)
-            : mode == ProfileAvatarMode.image && isCapturingImage.value
+        final contentTop = isCapturingImage.value
             ? imageCameraTop
             : fixedContentTop;
-        final targetPreviewTop = previewTop;
-        final displayedPreviewTop = anchoredPreview != null
-            ? (modeStartPreviewTop.value ?? targetPreviewTop) +
-                  (targetPreviewTop -
-                          (modeStartPreviewTop.value ?? targetPreviewTop)) *
-                      modeTransitionProgress
-            : targetPreviewTop;
-        currentPreviewTop.value = displayedPreviewTop;
-        final modeHeight = max(0.0, viewportHeight - controlsBottom - modeTop);
-        final contentHeight = modeHeight;
-        final modeContent = switch (mode) {
-          ProfileAvatarMode.image when isCapturingImage.value => KeyedSubtree(
-            key: const ValueKey('image-camera-mode'),
-            child:
-                imageCaptureBuilder?.call(
-                  height: contentHeight,
-                  onAccepted: acceptCameraImage,
-                  onClosed: closeImageCamera,
-                ) ??
-                ImageAvatarCapture(
-                  height: contentHeight,
-                  initialPreview: fixedPreview,
-                  onAccepted: acceptCameraImage,
-                  onClosed: closeImageCamera,
-                  disposalBarrier: cameraDisposal.value,
-                ),
-          ),
-          ProfileAvatarMode.image => AvatarImageSourceControls(
-            key: const ValueKey(0),
-            height: contentHeight,
-            isPicking: isPickingImage.value,
-            onCamera: () {
-              error.value = null;
-              isCapturingImage.value = true;
-              onImageCameraActiveChanged(true);
-            },
-            onLibrary: () => unawaited(selectGalleryImage()),
-          ),
-          ProfileAvatarMode.animated => KeyedSubtree(
-            key: const ValueKey(2),
-            child:
-                animatedCaptureBuilder?.call(
-                  height: contentHeight,
-                  onPrepareChanged: onAnimatedPrepareChanged,
-                ) ??
-                AnimatedAvatarCapture(
-                  previewKey: previewKey,
-                  previewSize: anchoredPreview?.width,
-                  previewOffset: anchoredPreview == null
-                      ? 0
-                      : displayedPreviewTop - modeTop,
-                  controlsTransitionProgress: anchoredPreview == null
-                      ? 1
-                      : modeTransitionProgress,
-                  height: contentHeight,
-                  onPrepareChanged: onAnimatedPrepareChanged,
-                  disposalBarrier: cameraDisposal.value,
-                ),
-          ),
-        };
+        final contentHeight = max(
+          0.0,
+          viewportHeight - controlsBottom - contentTop,
+        );
+        final content = isCapturingImage.value
+            ? KeyedSubtree(
+                key: const ValueKey('image-camera-mode'),
+                child:
+                    imageCaptureBuilder?.call(
+                      height: contentHeight,
+                      onAccepted: acceptCameraImage,
+                      onClosed: closeImageCamera,
+                    ) ??
+                    ImageAvatarCapture(
+                      height: contentHeight,
+                      initialPreview: fixedPreview,
+                      onAccepted: acceptCameraImage,
+                      onClosed: closeImageCamera,
+                      disposalBarrier: cameraDisposal.value,
+                    ),
+              )
+            : AvatarImageSourceControls(
+                key: const ValueKey(0),
+                height: contentHeight,
+                isPicking: isPickingImage.value,
+                onCamera: () {
+                  error.value = null;
+                  isCapturingImage.value = true;
+                  onImageCameraActiveChanged(true);
+                },
+                onLibrary: () => unawaited(selectGalleryImage()),
+              );
         final collapsedPreviewOffset =
             appBarHeight +
             _settingsAvatarCenterBelowAppBar -
             (previewTop + _previewBlockSize / 2);
-        final transitionedModeContent = mode == ProfileAvatarMode.animated
-            ? modeContent
-            : ClipRect(
-                child: Transform.translate(
-                  key: const ValueKey('avatar-mode-transition-transform'),
-                  offset: Offset(
-                    anchoredPreview == null
-                        ? modeTransitionDirection.value *
-                              _modeTransitionDistance *
-                              (1 - modeTransitionProgress)
-                        : 0,
-                    anchoredPreview == null
-                        ? 0
-                        : 16 * (1 - modeTransitionProgress),
-                  ),
-                  child: Opacity(
-                    key: const ValueKey('avatar-mode-transition-opacity'),
-                    opacity: modeTransitionProgress,
-                    child: modeContent,
-                  ),
-                ),
-              );
 
         return Stack(
           key: const ValueKey('avatar-editor-content'),
           clipBehavior: Clip.none,
           children: [
-            Positioned(
-              left: Grid.gutter,
-              right: Grid.gutter,
-              top: topPadding,
-              child: FadeTransition(
-                opacity: curvedEntrance,
-                child: AnimatedBuilder(
-                  animation: curvedEntrance,
-                  builder: (context, child) => anchoredPreview == null
-                      ? Transform.scale(
-                          scale: 0.96 + 0.04 * curvedEntrance.value,
-                          child: child,
-                        )
-                      : Transform.translate(
-                          offset: Offset(
-                            0,
-                            reduceMotion ? 0 : 24 * (1 - curvedEntrance.value),
-                          ),
-                          child: child,
-                        ),
-                  child: Builder(
-                    builder: (context) {
-                      if (defaultTargetPlatform == TargetPlatform.iOS) {
-                        return IosNativeSegmentedControl(
-                          key: const ValueKey('avatar-mode-control'),
-                          items: const ['Image', 'Animated'],
-                          selectedIndex: _humanAvatarModes.indexOf(mode),
-                          onChanged: (index) {
-                            if (index < 0 ||
-                                index >= _humanAvatarModes.length) {
-                              return;
-                            }
-                            selectMode(_humanAvatarModes[index]);
-                          },
-                        );
-                      }
-                      return _AvatarModeControl(
-                        selected: mode,
-                        reduceMotion: reduceMotion,
-                        onSelected: selectMode,
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ),
-            if ((fixedPreview != null || returningToEmpty) &&
-                !isCapturingImage.value)
+            if (!isCapturingImage.value)
               AnimatedPositioned(
                 key: const ValueKey('avatar-preview-position'),
                 curve: Curves.easeOutCubic,
                 left: Grid.gutter,
                 right: Grid.gutter,
-                top: displayedPreviewTop,
+                top: previewTop,
                 height: anchoredPreview?.height ?? _previewBlockSize,
                 duration: anchoredPreview != null || anchorMoved
                     ? Duration.zero
@@ -481,11 +271,9 @@ class ProfileAvatarEditor extends HookConsumerWidget {
                     child: Opacity(
                       opacity: previewOpacity,
                       child: KeyedSubtree(
-                        key: mode == ProfileAvatarMode.animated
-                            ? null
-                            : previewKey,
+                        key: previewKey,
                         child: anchoredPreview == null
-                            ? fixedPreview ?? const SizedBox.shrink()
+                            ? fixedPreview
                             : SizedBox.square(
                                 dimension: anchoredPreview.width,
                                 child: AnimatedBuilder(
@@ -504,16 +292,15 @@ class ProfileAvatarEditor extends HookConsumerWidget {
                                               opacity: 1 - transition.value,
                                               child: emptyPreview,
                                             ),
-                                          if (fixedPreview != null)
-                                            Opacity(
-                                              key: const ValueKey(
-                                                'avatar-return-draft-opacity',
-                                              ),
-                                              opacity: returningToEmpty
-                                                  ? transition.value
-                                                  : 1,
-                                              child: fixedPreview,
+                                          Opacity(
+                                            key: const ValueKey(
+                                              'avatar-return-draft-opacity',
                                             ),
+                                            opacity: returningToEmpty
+                                                ? transition.value
+                                                : 1,
+                                            child: fixedPreview,
+                                          ),
                                         ],
                                       ),
                                     ),
@@ -528,7 +315,7 @@ class ProfileAvatarEditor extends HookConsumerWidget {
                           : curvedEntrance.value;
                       final entranceOffset = anchoredPreview == null
                           ? collapsedPreviewOffset
-                          : anchoredPreview.top - displayedPreviewTop;
+                          : 0.0;
                       return Transform.translate(
                         key: const ValueKey('avatar-editor-entrance-transform'),
                         offset: Offset(0, entranceOffset * (1 - progress)),
@@ -545,55 +332,25 @@ class ProfileAvatarEditor extends HookConsumerWidget {
                   ),
                 ),
               ),
-            AnimatedPositioned(
-              // Camera controls already morph into the source buttons before
-              // closing. Keep their bottom rail fixed during the handoff.
-              duration:
-                  anchoredPreview != null ||
-                      mode == ProfileAvatarMode.image ||
-                      reduceMotion
-                  ? Duration.zero
-                  : const Duration(milliseconds: 150),
-              curve: Curves.easeOutCubic,
+            Positioned(
               left: Grid.gutter,
               right: Grid.gutter,
-              top: modeTop,
-              height: modeHeight,
+              top: contentTop,
+              height: contentHeight,
               child: FadeTransition(
                 opacity: curvedEntrance,
-                child:
-                    anchoredPreview == null ||
-                        mode == ProfileAvatarMode.animated
-                    ? transitionedModeContent
+                child: anchoredPreview == null
+                    ? content
                     : ClipRect(
                         child: SingleChildScrollView(
                           child: SizedBox(
                             height: contentHeight,
-                            child: transitionedModeContent,
+                            child: content,
                           ),
                         ),
                       ),
               ),
             ),
-            if (mode == ProfileAvatarMode.animated &&
-                !reduceMotion &&
-                modeTransitionProgress < 1 &&
-                retainedPreview.value != null)
-              Positioned(
-                key: const ValueKey('avatar-mode-retained-preview'),
-                left: Grid.gutter,
-                right: Grid.gutter,
-                top: anchoredPreview != null
-                    ? displayedPreviewTop
-                    : basePreviewTop,
-                height: anchoredPreview?.height ?? _previewBlockSize,
-                child: IgnorePointer(
-                  child: Opacity(
-                    opacity: 1 - modeTransitionProgress,
-                    child: Center(child: retainedPreview.value),
-                  ),
-                ),
-              ),
             if (error.value != null)
               Positioned(
                 left: Grid.gutter,
@@ -615,97 +372,4 @@ class ProfileAvatarEditor extends HookConsumerWidget {
       },
     );
   }
-}
-
-class _AvatarModeControl extends StatelessWidget {
-  const _AvatarModeControl({
-    required this.selected,
-    required this.reduceMotion,
-    required this.onSelected,
-  });
-
-  final ProfileAvatarMode selected;
-  final bool reduceMotion;
-  final ValueChanged<ProfileAvatarMode> onSelected;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    key: const ValueKey('avatar-mode-control'),
-    color: context.colors.surfaceContainerHighest,
-    borderRadius: BorderRadius.circular(Radii.full),
-    clipBehavior: Clip.antiAlias,
-    child: Padding(
-      padding: const EdgeInsets.all(Grid.quarter),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final segmentWidth = constraints.maxWidth / _humanAvatarModes.length;
-          return Stack(
-            children: [
-              TweenAnimationBuilder<double>(
-                tween: Tween(
-                  end: _humanAvatarModes.indexOf(selected).toDouble(),
-                ),
-                duration: reduceMotion ? Duration.zero : _motionDuration,
-                curve: Curves.easeInOut,
-                builder: (context, position, child) => Transform.translate(
-                  offset: Offset(segmentWidth * position, 0),
-                  child: child,
-                ),
-                child: SizedBox(
-                  width: segmentWidth,
-                  height: 36,
-                  child: DecoratedBox(
-                    key: const ValueKey('avatar-mode-indicator'),
-                    decoration: BoxDecoration(
-                      color: context.colors.surface,
-                      borderRadius: BorderRadius.circular(Radii.full),
-                    ),
-                  ),
-                ),
-              ),
-              Row(
-                children: [
-                  for (final mode in _humanAvatarModes)
-                    Expanded(
-                      child: Semantics(
-                        label: switch (mode) {
-                          ProfileAvatarMode.image => 'Image',
-                          ProfileAvatarMode.animated => 'Animated',
-                        },
-                        button: true,
-                        selected: mode == selected,
-                        onTap: () => onSelected(mode),
-                        child: ExcludeSemantics(
-                          child: InkWell(
-                            key: ValueKey('avatar-mode-${mode.name}'),
-                            borderRadius: BorderRadius.circular(Radii.full),
-                            onTap: () => onSelected(mode),
-                            child: SizedBox(
-                              height: 36,
-                              child: Center(
-                                child: Text(
-                                  switch (mode) {
-                                    ProfileAvatarMode.image => 'Image',
-                                    ProfileAvatarMode.animated => 'Animated',
-                                  },
-                                  style: context.textTheme.labelLarge?.copyWith(
-                                    fontWeight: mode == selected
-                                        ? FontWeight.w600
-                                        : FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          );
-        },
-      ),
-    ),
-  );
 }

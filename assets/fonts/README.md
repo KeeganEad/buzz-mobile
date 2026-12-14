@@ -8,17 +8,18 @@ in reactions and message text. No glyphs, language coverage, other symbols,
 font metrics, or variation tables are removed. The license remains in
 `Inter-LICENSE.txt`.
 
-To reproduce from the repository root:
+To reproduce from the repository root (the source commit is in block/buzz, where
+mobile lived in `mobile/`; set `BUZZ` to a block/buzz checkout):
 
 ```sh
 mkdir -p /tmp/buzz-inter-source
 for font in InterVariable.ttf InterVariable-Italic.ttf; do
-  git show ec7ea38f62ea917f15e85a678bc94f3bbee5bb64:mobile/assets/fonts/$font > /tmp/buzz-inter-source/$font
+  git -C "$BUZZ" show ec7ea38f62ea917f15e85a678bc94f3bbee5bb64:mobile/assets/fonts/$font > /tmp/buzz-inter-source/$font
 done
 python3 -m venv /tmp/buzz-inter-tools
 /tmp/buzz-inter-tools/bin/pip install fonttools==4.60.1
-/tmp/buzz-inter-tools/bin/python mobile/scripts/prepare-inter.py /tmp/buzz-inter-source
-/tmp/buzz-inter-tools/bin/python mobile/scripts/prepare-inter.py /tmp/buzz-inter-source --check
+/tmp/buzz-inter-tools/bin/python scripts/prepare-inter.py /tmp/buzz-inter-source
+/tmp/buzz-inter-tools/bin/python scripts/prepare-inter.py /tmp/buzz-inter-source --check
 ```
 
 The script checks pristine source hashes and verifies every character mapping
@@ -40,7 +41,7 @@ states, each heart and warning presentation, bold/italic text, and unchanged
 symbols:
 
 ```sh
-python3 mobile/test/visual/verify_heart_screenshots.py before.png after.png
+python3 test/visual/verify_heart_screenshots.py before.png after.png
 ```
 
 Use original 1206×2622 captures from the documented simulator and fixture for

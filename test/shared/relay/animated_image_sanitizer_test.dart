@@ -65,6 +65,16 @@ void main() {
     );
   });
 
+  test('strips an APNG cICP color space, as uploads do today', () {
+    expect(
+      sanitizeAnimatedImageForUpload(
+        Uint8List.fromList(_animatedPng(metadata: false, colorSpace: true)),
+        'image/png',
+      ),
+      _animatedPng(metadata: false),
+    );
+  });
+
   test('strips animated WebP metadata and clears metadata flags', () {
     final clean = _animatedWebp(metadata: false);
     final dirty = _animatedWebp(metadata: true)
@@ -151,6 +161,179 @@ void main() {
       sanitizeAnimatedImageForUpload(Uint8List.fromList(dirty), 'image/gif'),
       clean,
     );
+  });
+
+  test('returns clean images as the same buffer, without a copy', () {
+    final cases = {
+      'image/png': _animatedPng(metadata: false),
+      'image/webp': _animatedWebp(metadata: false),
+      'image/gif': _minimalGif(),
+    };
+    for (final MapEntry(key: mimeType, value: bytes) in cases.entries) {
+      final input = Uint8List.fromList(bytes);
+      expect(
+        identical(sanitizeImageFileForUpload(input, mimeType), input),
+        isTrue,
+        reason: mimeType,
+      );
+    }
+  });
+
+  test('strips only the forbidden chunk from one animated WebP frame', () {
+    // Odd-length image chunks carry pad bytes, which must survive as is.
+    List<int> frame({bool junk = false}) => [
+      ...List.filled(16, 0),
+      ..._webpChunk('ALPH', [7]),
+      if (junk) ..._webpChunk('JUNK', utf8.encode('location')),
+      ..._webpChunk('VP8 ', [1, 2, 3]),
+    ];
+    List<int> animation(List<int> middleFrame) => _webp([
+      ..._webpChunk('VP8X', [0x12, ...List.filled(9, 0)]),
+      ..._webpChunk('ANIM', List.filled(6, 0)),
+      ..._webpChunk('ANMF', frame()),
+      ..._webpChunk('ANMF', middleFrame),
+      ..._webpChunk('ANMF', frame()),
+    ]);
+    final clean = Uint8List.fromList(animation(frame()));
+    final dirty = Uint8List.fromList(animation(frame(junk: true)));
+
+    for (final sanitize in [
+      sanitizeImageFileForUpload,
+      sanitizeAnimatedImageForUpload,
+    ]) {
+      expect(sanitize(dirty, 'image/webp'), clean);
+      expect(identical(sanitize(clean, 'image/webp'), clean), isTrue);
+    }
+  });
+
+  test('strips a forbidden chunk wherever it sits', () {
+    final ihdr = _pngChunk('IHDR', List.filled(13, 0));
+    final kept = [
+      ..._pngChunk('sRGB', [0]),
+      ..._pngChunk('IDAT', [1, 2, 3]),
+      ..._pngChunk('IDAT', [4, 5]),
+    ];
+    final pngMetadata = _pngChunk('pHYs', List.filled(9, 0));
+    final iend = _pngChunk('IEND', const []);
+    final pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    final png = [...pngSignature, ...ihdr, ...kept, ...iend];
+    final webpKept = [
+      ..._webpChunk('VP8X', [0x02, ...List.filled(9, 0)]),
+      ..._webpChunk('ANIM', List.filled(6, 0)),
+      ..._webpChunk('ANMF', [
+        ...List.filled(16, 0),
+        ..._webpChunk('VP8 ', [1]),
+      ]),
+    ];
+    final webpMetadata = _webpChunk('XMP ', utf8.encode('<x/>'));
+    final gif = _minimalGif();
+    final gifMetadata = _gifCommentExtension();
+
+    final cases = <(String, List<int>, List<int>)>[
+      (
+        'image/png',
+        [...pngSignature, ...pngMetadata, ...ihdr, ...kept, ...iend],
+        png,
+      ),
+      (
+        'image/png',
+        [
+          ...pngSignature,
+          ...ihdr,
+          ...kept.sublist(0, 13),
+          ...pngMetadata,
+          ...kept.sublist(13),
+          ...iend,
+        ],
+        png,
+      ),
+      (
+        'image/png',
+        [...pngSignature, ...ihdr, ...kept, ...pngMetadata, ...iend],
+        png,
+      ),
+      ('image/webp', _webp([...webpMetadata, ...webpKept]), _webp(webpKept)),
+      (
+        'image/webp',
+        _webp([
+          ...webpKept.sublist(0, 18),
+          ...webpMetadata,
+          ...webpKept.sublist(18),
+        ]),
+        _webp(webpKept),
+      ),
+      ('image/webp', _webp([...webpKept, ...webpMetadata]), _webp(webpKept)),
+      (
+        'image/gif',
+        [...gif.sublist(0, 19), ...gifMetadata, ...gif.sublist(19)],
+        gif,
+      ),
+      (
+        'image/gif',
+        [...gif.sublist(0, 38), ...gifMetadata, ...gif.sublist(38)],
+        gif,
+      ),
+      (
+        'image/gif',
+        [...gif.sublist(0, gif.length - 1), ...gifMetadata, 0x3b],
+        gif,
+      ),
+    ];
+
+    for (final (mimeType, dirty, expected) in cases) {
+      expect(
+        sanitizeImageFileForUpload(Uint8List.fromList(dirty), mimeType),
+        expected,
+        reason: mimeType,
+      );
+    }
+  });
+
+  test('removes a GIF graphic control across a loop extension', () {
+    final clean = _minimalGif();
+    final loop = _gifLoopExtension();
+    final dirty = <int>[
+      ...clean.sublist(0, 19),
+      0x21, 0xf9, 4, 0x09, 0x1e, 0, 1, 0, //
+      ...loop,
+      ..._gifPlainTextExtension(),
+      ...clean.sublist(19 + loop.length),
+    ];
+
+    expect(
+      sanitizeImageFileForUpload(Uint8List.fromList(dirty), 'image/gif'),
+      clean,
+    );
+  });
+
+  test('keeps only the first snapshot manifest on Files, none on Photos', () {
+    List<int> text(String keyword) =>
+        _pngChunk('tEXt', [...ascii.encode(keyword), 0, ...utf8.encode('{}')]);
+    final pngSignature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    final ihdr = _pngChunk('IHDR', List.filled(13, 0));
+    final rest = [
+      ..._pngChunk('IDAT', [1, 2, 3]),
+      ..._pngChunk('IEND', const []),
+    ];
+    final both = Uint8List.fromList([
+      ...pngSignature,
+      ...ihdr,
+      ...text('buzz_team_snapshot'),
+      ...text('buzz_agent_snapshot'),
+      ...rest,
+    ]);
+
+    expect(sanitizeImageFileForUpload(both, 'image/png'), [
+      ...pngSignature,
+      ...ihdr,
+      ...text('buzz_team_snapshot'),
+      ...rest,
+    ]);
+    expect(sanitizeAnimatedImageForUpload(both, 'image/png'), [
+      ...pngSignature,
+      ...ihdr,
+      ...rest,
+    ]);
   });
 
   test('canonicalizes GIF loop extensions with hidden sub-blocks', () {
@@ -254,6 +437,7 @@ List<int> _animatedPng({
   int? orientation,
   Endian orientationEndian = Endian.little,
   bool iccProfile = false,
+  bool colorSpace = false,
 }) {
   return [
     0x89,
@@ -267,6 +451,7 @@ List<int> _animatedPng({
     ..._pngChunk('IHDR', List.filled(13, 0)),
     ..._pngChunk('acTL', [0, 0, 0, 2, 0, 0, 0, 0]),
     if (iccProfile) ..._pngChunk('iCCP', utf8.encode('profile')),
+    if (colorSpace) ..._pngChunk('cICP', [9, 16, 0, 1]),
     if (orientation != null)
       ..._pngChunk(
         'eXIf',
@@ -282,6 +467,15 @@ List<int> _animatedPng({
     ..._pngChunk('IDAT', [1, 2, 3]),
     ..._pngChunk('fdAT', [0, 0, 0, 1, 4, 5]),
     ..._pngChunk('IEND', const []),
+  ];
+}
+
+List<int> _webp(List<int> chunks) {
+  return [
+    ...ascii.encode('RIFF'),
+    ..._uint32LittleEndian(chunks.length + 4),
+    ...ascii.encode('WEBP'),
+    ...chunks,
   ];
 }
 

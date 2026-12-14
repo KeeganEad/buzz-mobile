@@ -4,7 +4,6 @@ import Foundation
 /// RFC 9180 base-mode sealing only. Enrollment, key ownership, durable envelope
 /// storage and upload are enforced by the hosted coordinator, never by a link.
 /// The caller must pass AAD built from the authenticated enrollment contract.
-@available(iOS 17.0, macOS 14.0, *)
 enum HostedHpkeBackup {
   enum Failure: Error { case invalidInput }
 

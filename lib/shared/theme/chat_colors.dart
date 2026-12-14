@@ -86,6 +86,21 @@ Color chatColorForScheme(ColorScheme scheme, int index) {
   return scheme.brightness == Brightness.dark ? color.dark : color.light;
 }
 
+/// Accent-2 tokens from the same desktop palette as [chatColorChoices].
+Color chatSubtleFill(ColorScheme scheme, int index) {
+  const fills = [
+    (Color(0xFFFAFAFA), Color(0xFF191919)), // Gray
+    (Color(0xFFFBFBEB), Color(0xFF17170C)), // Chartreuse
+    (Color(0xFFFFF8F6), Color(0xFF1D1311)), // Flame
+    (Color(0xFFFEF7FA), Color(0xFF1D1316)), // Magenta
+    (Color(0xFFF9F9FF), Color(0xFF15151E)), // Iris
+    (Color(0xFFF7F9FE), Color(0xFF12161E)), // Cobalt
+    (Color(0xFFF2FCF8), Color(0xFF121715)), // Jade
+  ];
+  final (light, dark) = fills[index];
+  return scheme.brightness == Brightness.dark ? dark : light;
+}
+
 /// Bubble text is white unless white falls below 4.5:1 on the fill, as on
 /// Chartreuse and dark-mode Gray; those light fills take black instead.
 Color chatForegroundForScheme(ColorScheme scheme, int index) {

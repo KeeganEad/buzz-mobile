@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// Reads the committed asset straight off disk rather than through
 /// `rootBundle`, so this test guards the generated file itself — if
-/// `just mobile-emoji-data` ever emits a different shape, this fails.
+/// `scripts/generate-emoji-data.mjs` (run with `EMOJI_MART_DATA` set) ever emits a different shape, this fails.
 EmojiDataset _loadFromDisk() {
   final source = File(emojiDataAssetPath).readAsStringSync();
   return EmojiDataset.fromJson(jsonDecode(source) as Map<String, dynamic>);

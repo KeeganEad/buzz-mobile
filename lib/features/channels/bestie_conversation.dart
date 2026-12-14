@@ -3,14 +3,13 @@ import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/me/default_agent.dart';
 import '../../shared/me/me_sync.dart';
 import '../../shared/relay/relay.dart';
 import 'channel.dart';
-import 'channel_detail_page.dart';
 import 'channels_provider.dart';
 import 'channel_management_provider.dart';
+import 'open_conversation.dart';
 
 /// The loaded direct conversation with the Bestie [pubkey], if any.
 Channel? cachedBestieConversation(WidgetRef ref, String pubkey) {
@@ -93,15 +92,10 @@ Future<void> openBestieDestination(
   Channel channel,
 ) async {
   if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
-  final pane = ConversationPaneScope.maybeOf(context);
-  if (pane != null) {
-    pane.open(channel.id, (_) => ChannelDetailPage(channel: channel));
-  } else {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        allowSnapshotting: false,
-        builder: (_) => ChannelDetailPage(channel: channel),
-      ),
-    );
-  }
+  await openConversation(
+    context,
+    ConversationTarget(channel: channel),
+    routeBuilder: (builder) =>
+        MaterialPageRoute<void>(allowSnapshotting: false, builder: builder),
+  );
 }

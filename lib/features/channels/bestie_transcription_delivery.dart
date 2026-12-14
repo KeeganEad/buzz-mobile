@@ -31,13 +31,16 @@ Future<Channel> deliverBestieTranscript(
       ]);
       validate();
       if (!accepted.any((candidate) => candidate.id == event.id)) {
+        // Keep the client-id, but take a fresh time so `ms` matches it.
+        final stamp = ClientStamp.now();
         await SignedEventRelay(
           session: session,
           nsec: ref.read(relayConfigProvider).nsec,
         ).submit(
           kind: event.kind,
           content: event.content,
-          tags: event.tags,
+          tags: stamp.restamp(event.tags),
+          createdAt: stamp.createdAt,
           onSigned: (renewed) async {
             await store.update(draft, event: renewed);
             validate();

@@ -5,11 +5,12 @@ import UniformTypeIdentifiers
 
 final class InlinePhotoPickerFactory: NSObject, FlutterPlatformViewFactory {
   private let messenger: FlutterBinaryMessenger
-  private weak var parentViewController: UIViewController?
+  /// Read when a picker is created: the engine can run before its view controller exists.
+  private let parentViewController: () -> UIViewController?
 
   init(
     messenger: FlutterBinaryMessenger,
-    parentViewController: UIViewController?
+    parentViewController: @escaping () -> UIViewController?
   ) {
     self.messenger = messenger
     self.parentViewController = parentViewController
@@ -25,7 +26,7 @@ final class InlinePhotoPickerFactory: NSObject, FlutterPlatformViewFactory {
       frame: frame,
       viewIdentifier: viewId,
       messenger: messenger,
-      parentViewController: parentViewController
+      parentViewController: parentViewController()
     )
   }
 }
@@ -69,9 +70,7 @@ final class InlinePhotoPickerPlatformView: NSObject, FlutterPlatformView {
 
     containerView.backgroundColor = .clear
     containerView.clipsToBounds = true
-    if #available(iOS 17.0, *) {
-      installPicker()
-    }
+    installPicker()
   }
 
   deinit {
@@ -87,7 +86,6 @@ final class InlinePhotoPickerPlatformView: NSObject, FlutterPlatformView {
     containerView
   }
 
-  @available(iOS 17.0, *)
   private func installPicker() {
     var configuration = PHPickerConfiguration(photoLibrary: .shared())
     configuration.filter = .any(of: [.images, .videos])

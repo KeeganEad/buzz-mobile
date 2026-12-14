@@ -3,12 +3,15 @@ package xyz.block.buzz.mobile
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
 
 /** Where a notification's tap leads: the arguments of the app's message deep link. */
 internal object NotificationOpen {
@@ -66,6 +69,13 @@ internal data class WakeNotification(
     val conversationTitle: String?,
     val category: WakeCategory,
     val target: Map<String, String>,
+    /**
+     * The sender, scoped to their community, or null when the wake has none.
+     * It keys the sender's `Person`, so two senders with one display name stay
+     * apart, and names their avatar among the result's, which Dart sends once
+     * per sender however many of their messages it found.
+     */
+    val senderKey: String? = null,
 ) {
     companion object {
         fun fromDart(value: Any?): WakeNotification {
@@ -85,6 +95,7 @@ internal data class WakeNotification(
                 target = target.entries.associate { (key, value) ->
                     key as String to value as String
                 },
+                senderKey = map["senderKey"] as? String,
             )
         }
     }
@@ -106,7 +117,23 @@ internal class WakeNotifier(private val context: Context) {
         private const val EVENT_ID_EXTRA = "eventId"
         private const val LOST_EXTRA = "xyz.block.buzz.mobile.lost"
 
+        /** Side of the avatars the app saves (`pushAvatarThumbnailSize` in Dart). */
+        const val AVATAR_MAX_SIDE = 160
+
         private fun conversationTag(conversationId: String) = "conversation:$conversationId"
+
+        /**
+         * The saved avatar [png], or null when it doesn't decode or is larger
+         * than the app saves, so a bad file costs the picture, never a full-size
+         * decode on the main thread.
+         */
+        private fun decodeAvatar(png: ByteArray): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(png, 0, png.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            if (bounds.outWidth > AVATAR_MAX_SIDE || bounds.outHeight > AVATAR_MAX_SIDE) return null
+            return BitmapFactory.decodeByteArray(png, 0, png.size)
+        }
     }
 
     fun createChannels() {
@@ -137,32 +164,41 @@ internal class WakeNotifier(private val context: Context) {
 
     /**
      * Posts each conversation's messages, added to what its notification
-     * already shows. [silent] keeps them from alerting, for a result that
-     * replaces the generic notification, which already did.
+     * already shows, with the senders' [avatars] (PNGs by sender key). [silent]
+     * keeps them from alerting, for a result that replaces the generic
+     * notification, which already did.
      */
-    fun postConversations(notifications: List<WakeNotification>, silent: Boolean) {
+    fun postConversations(
+        notifications: List<WakeNotification>,
+        avatars: Map<String, ByteArray>,
+        silent: Boolean,
+    ) {
+        // Each sender's avatar is decoded once per post, however many messages
+        // they sent.
+        val icons = mutableMapOf<String, IconCompat?>()
+        fun icon(key: String): IconCompat? = icons.getOrPut(key) {
+            avatars[key]?.let { png -> decodeAvatar(png)?.let { IconCompat.createWithBitmap(it) } }
+        }
         for ((conversationId, messages) in notifications.groupBy { it.conversationId }) {
             val oldestFirst = messages.sortedWith(compareBy({ it.createdAtMillis }, { it.eventId }))
             val newest = oldestFirst.last()
             val tag = conversationTag(conversationId)
-            val style = existingStyle(tag)
-                ?: NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.notification_you)).build())
+            val existing = existingStyle(tag)
+            val style = NotificationCompat.MessagingStyle(
+                existing?.user ?: Person.Builder().setName(context.getString(R.string.notification_you)).build(),
+            )
             // A wake that could not read the channel's name sends none, so
             // keep the one an earlier wake showed. Mentions are in channels and
             // DMs are one to one, whether or not a name arrived.
-            style.conversationTitle = newest.conversationTitle ?: style.conversationTitle
+            style.conversationTitle = newest.conversationTitle ?: existing?.conversationTitle
             style.isGroupConversation = newest.category == WakeCategory.MENTION
-            val shown = style.messages.mapNotNull { it.extras.getString(EVENT_ID_EXTRA) }.toSet()
-            for (message in oldestFirst) {
-                if (message.eventId in shown) continue
-                style.addMessage(
-                    NotificationCompat.MessagingStyle.Message(
-                        message.body,
-                        message.createdAtMillis,
-                        Person.Builder().setName(message.title).setKey(message.title).build(),
-                    ).also { it.extras.putString(EVENT_ID_EXTRA, message.eventId) },
-                )
+            val retained = existing?.messages.orEmpty()
+            val shown = retained.mapNotNull { it.extras.getString(EVENT_ID_EXTRA) }.toSet()
+            val added = oldestFirst.filter { it.eventId !in shown }.map { message ->
+                NotificationCompat.MessagingStyle.Message(message.body, message.createdAtMillis, sender(message))
+                    .also { it.extras.putString(EVENT_ID_EXTRA, message.eventId) }
             }
+            for (message in withRunIcons(retained + added, ::icon)) style.addMessage(message)
             val tap = PendingIntent.getActivity(
                 context,
                 0,
@@ -184,6 +220,54 @@ internal class WakeNotifier(private val context: Context) {
                 )
                 .build()
             AgeRestriction.unlessRestricted { manager.notify(tag, CONVERSATION_ID, notification) }
+        }
+    }
+
+    /**
+     * The message's sender, keyed by their sender key, else by the title. Its
+     * icon is set by [withRunIcons].
+     */
+    private fun sender(message: WakeNotification): Person =
+        Person.Builder().setName(message.title).setKey(message.senderKey ?: message.title).build()
+
+    /**
+     * [messages] with one icon on the first message of each run of messages
+     * from one sender, the one Android draws for the run, and none on the
+     * rest, so an update doesn't parcel an icon per retained message. The
+     * icon is the sender's newest: from this post's avatars ([icon], by
+     * person key), else the one an earlier post gave them, even on a message
+     * the style no longer keeps. An avatar that doesn't decode leaves the
+     * letter, since the notification must post. A conversation that began
+     * with the sender's letter carries their avatar once one arrives, though
+     * SystemUI on Android 17 keeps drawing the letter it drew first.
+     */
+    private fun withRunIcons(
+        messages: List<NotificationCompat.MessagingStyle.Message>,
+        icon: (String) -> IconCompat?,
+    ): List<NotificationCompat.MessagingStyle.Message> {
+        // Runs and icons go by the sender's person key. Icons are collected
+        // before trimming, so a run whose first message is dropped keeps its
+        // icon, and this post's avatar wins over an earlier one.
+        val icons = mutableMapOf<String, IconCompat>()
+        for (message in messages) {
+            val sender = message.person?.key ?: continue
+            message.person?.icon?.let { icons[sender] = it }
+        }
+        for (sender in messages.mapNotNull { it.person?.key }.toSet()) {
+            icon(sender)?.let { icons[sender] = it }
+        }
+        // Only the newest are kept, as the style itself would.
+        val kept = messages.takeLast(NotificationCompat.MessagingStyle.MAXIMUM_RETAINED_MESSAGES)
+        return kept.mapIndexed { index, message ->
+            val person = message.person ?: return@mapIndexed message
+            val first = index == 0 || kept[index - 1].person?.key != person.key
+            val runIcon = if (first) person.key?.let(icons::get) else null
+            if (runIcon == null && person.icon == null) return@mapIndexed message
+            NotificationCompat.MessagingStyle.Message(
+                message.text,
+                message.timestamp,
+                person.toBuilder().setIcon(runIcon).build(),
+            ).also { it.extras.putAll(message.extras) }
         }
     }
 

@@ -1,3 +1,4 @@
+import '../../shared/widgets/adaptive_conversation_pane.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -43,9 +44,12 @@ class ForumPostsView extends HookConsumerWidget {
     final providerContainer = ProviderScope.containerOf(context, listen: false);
     final forumDelivery = ForumEventDelivery.capture(providerContainer);
 
+    final paneShown = ConversationPaneScope.isShownOf(context);
     // Periodic refresh (every 15s, matching desktop). A settled deadline
     // pauses polling; reopening the forum is the explicit retry.
     useEffect(() {
+      // A conversation hidden behind another tab doesn't poll.
+      if (!paneShown) return null;
       final provider = forumPostsProvider(channel.id);
       // Only a deadline already settled when this surface mounts is a
       // reopen; a first load that fails after mounting is not retried.
@@ -61,7 +65,7 @@ class ForumPostsView extends HookConsumerWidget {
         }
       });
       return timer.cancel;
-    }, [channel.id]);
+    }, [channel.id, paneShown]);
 
     final topInset = headerHeight ?? frostedAppBarHeight(context);
     final canPost = channel.isMember && !channel.isArchived;
@@ -81,6 +85,21 @@ class ForumPostsView extends HookConsumerWidget {
                     child: const Icon(BuzzIcons.plus),
                   )
                 : null,
+            bottomNavigationBar: isComposing.value
+                ? Align(
+                    alignment: Alignment.centerRight,
+                    heightFactor: 1,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: Grid.xxs),
+                      child: IconButton(
+                        onPressed: () => isComposing.value = false,
+                        icon: const Icon(BuzzIcons.x, size: 18),
+                        tooltip: 'Dismiss',
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                  )
+                : null,
             body: postsAsync.when(
               // A retry from an error shows loading, not the stale error and its Retry.
               skipLoadingOnRefresh: !postsAsync.hasError,
@@ -95,17 +114,26 @@ class ForumPostsView extends HookConsumerWidget {
               ),
               error: (e, _) => Padding(
                 padding: EdgeInsets.only(top: topInset),
-                child: LoadErrorView(
-                  message: 'Failed to load posts',
-                  onRetry: () => ref.invalidate(forumPostsProvider(channel.id)),
+                child: Center(
+                  child: SingleChildScrollView(
+                    child: LoadErrorView(
+                      message: 'Failed to load posts',
+                      onRetry: () =>
+                          ref.invalidate(forumPostsProvider(channel.id)),
+                    ),
+                  ),
                 ),
               ),
               data: (response) {
                 final posts = response.posts;
                 if (posts.isEmpty) {
-                  return _EmptyState(
-                    isMember: channel.isMember,
-                    isArchived: channel.isArchived,
+                  return Center(
+                    child: SingleChildScrollView(
+                      child: _EmptyState(
+                        isMember: channel.isMember,
+                        isArchived: channel.isArchived,
+                      ),
+                    ),
                   );
                 }
                 return BeeRefreshIndicator(
@@ -118,7 +146,8 @@ class ForumPostsView extends HookConsumerWidget {
                       top: topInset,
                       left: Grid.gutter,
                       right: Grid.gutter,
-                      bottom: Grid.xs,
+                      bottom:
+                          MediaQuery.viewPaddingOf(context).bottom + Grid.xs,
                     ),
                     itemCount: posts.length,
                     separatorBuilder: (_, _) =>
@@ -145,18 +174,6 @@ class ForumPostsView extends HookConsumerWidget {
           ),
         ),
         if (isComposing.value) ...[
-          Align(
-            alignment: Alignment.centerRight,
-            child: Padding(
-              padding: const EdgeInsets.only(right: Grid.xxs),
-              child: IconButton(
-                onPressed: () => isComposing.value = false,
-                icon: const Icon(BuzzIcons.x, size: 18),
-                tooltip: 'Dismiss',
-                visualDensity: VisualDensity.compact,
-              ),
-            ),
-          ),
           ComposeBar(
             channelId: channel.id,
             hintText: 'Write your post\u2026',

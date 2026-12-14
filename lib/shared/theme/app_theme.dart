@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_colors.dart';
+import 'buzz_tokens.dart';
 import 'color_scheme.dart';
 import 'grid.dart';
 import 'text_theme.dart';
@@ -16,6 +17,12 @@ class Radii {
 
   /// Capsule radius for 56-point navigation controls.
   static const double navigationCapsule = 28.0;
+
+  /// Desktop --radius-chip: filter and quick-choice chips.
+  static const double chip = 12.0;
+
+  /// Desktop --corner-row: navigation and list rows.
+  static const double row = 16.0;
 
   /// Small radius for compact UI elements.
   static const double xs = 4.0;
@@ -92,12 +99,15 @@ class AppTheme {
     required Brightness statusBarIconBrightness,
     required Brightness statusBarBrightness,
   }) {
+    final tokens = brightness == Brightness.dark
+        ? BuzzTokens.dark
+        : BuzzTokens.light;
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       splashFactory: NoSplash.splashFactory,
       scaffoldBackgroundColor: scheme.surface,
-      extensions: [appColors],
+      extensions: [appColors, tokens],
       fontFamily: 'Inter',
       textTheme: textTheme,
       appBarTheme: AppBarTheme(
@@ -145,9 +155,9 @@ class AppTheme {
           foregroundColor: scheme.onSurface,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          minimumSize: const Size(0, 36),
+          minimumSize: const Size(0, 44),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(Radii.md),
+            borderRadius: BorderRadius.circular(Radii.control),
           ),
           textStyle: textTheme.labelMedium?.copyWith(
             fontWeight: FontWeight.w500,
@@ -160,9 +170,9 @@ class AppTheme {
           foregroundColor: scheme.onSurface,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          minimumSize: const Size(0, 36),
+          minimumSize: const Size(0, 44),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(Radii.md),
+            borderRadius: BorderRadius.circular(Radii.control),
           ),
           textStyle: textTheme.labelMedium?.copyWith(
             fontWeight: FontWeight.w500,
@@ -175,9 +185,9 @@ class AppTheme {
           foregroundColor: scheme.onSurface,
           side: BorderSide(color: scheme.outline, width: 1),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          minimumSize: const Size(0, 36),
+          minimumSize: const Size(0, 44),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(Radii.md),
+            borderRadius: BorderRadius.circular(Radii.control),
           ),
           textStyle: textTheme.labelMedium?.copyWith(
             fontWeight: FontWeight.w500,
@@ -188,9 +198,9 @@ class AppTheme {
         style: TextButton.styleFrom(
           foregroundColor: scheme.onSurface,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          minimumSize: const Size(0, 36),
+          minimumSize: const Size(0, 44),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(Radii.md),
+            borderRadius: BorderRadius.circular(Radii.control),
           ),
           textStyle: textTheme.labelMedium?.copyWith(
             fontWeight: FontWeight.w500,
@@ -212,23 +222,23 @@ class AppTheme {
       inputDecorationTheme: InputDecorationTheme(
         filled: false,
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(Radii.md),
+          borderRadius: BorderRadius.circular(Radii.control),
           borderSide: BorderSide(color: scheme.outline),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(Radii.md),
+          borderRadius: BorderRadius.circular(Radii.control),
           borderSide: BorderSide(color: scheme.outline),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(Radii.md),
+          borderRadius: BorderRadius.circular(Radii.control),
           borderSide: BorderSide(color: scheme.primary),
         ),
         errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(Radii.md),
+          borderRadius: BorderRadius.circular(Radii.control),
           borderSide: BorderSide(color: scheme.error),
         ),
         focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(Radii.md),
+          borderRadius: BorderRadius.circular(Radii.control),
           borderSide: BorderSide(color: scheme.error),
         ),
         contentPadding: const EdgeInsets.symmetric(
@@ -248,9 +258,9 @@ class AppTheme {
         ),
         titleTextStyle: textTheme.titleLarge?.copyWith(
           color: scheme.onSurface,
-          fontSize: 18,
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.3,
+          fontSize: 20,
+          fontWeight: FontWeight.w500,
+          letterSpacing: -0.15,
         ),
         contentTextStyle: textTheme.bodyMedium?.copyWith(
           color: scheme.onSurfaceVariant,
@@ -273,7 +283,7 @@ class AppTheme {
         minVerticalPadding: Grid.twelve,
         horizontalTitleGap: Grid.twelve,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(Radii.md),
+          borderRadius: BorderRadius.circular(Radii.row),
         ),
       ),
 
@@ -283,14 +293,18 @@ class AppTheme {
         // M3 resolves the chip container via `color` (WidgetStateProperty);
         // `selectedColor` is the legacy M2 path and is ignored here. Selected
         // filter chips (Search/Activity tabs) use the accent.
+        // Desktop chips: the quiet subtle fill at rest, prominent when on.
         color: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) return scheme.primary;
-          return scheme.surfaceContainerHighest;
+          if (states.contains(WidgetState.pressed)) {
+            return tokens.affordanceSubtleHover;
+          }
+          return tokens.affordanceSubtle;
         }),
         checkmarkColor: scheme.onPrimary,
         shape: RoundedRectangleBorder(
           side: BorderSide.none,
-          borderRadius: BorderRadius.circular(Radii.sm),
+          borderRadius: BorderRadius.circular(Radii.chip),
         ),
         side: BorderSide.none,
         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -299,7 +313,7 @@ class AppTheme {
 
       // Popup menus use the same corner radius as grouped utility rows.
       popupMenuTheme: PopupMenuThemeData(
-        color: scheme.surface.withValues(alpha: 0.98),
+        color: tokens.surfacePopover,
         elevation: 8,
         shadowColor: scheme.shadow.withValues(alpha: 0.18),
         surfaceTintColor: Colors.transparent,
@@ -309,11 +323,43 @@ class AppTheme {
         ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(Radii.popover),
-          side: BorderSide(
-            color: Colors.black.withValues(alpha: 0.04),
-            width: 1,
+          side: BorderSide(color: tokens.borderStandard),
+        ),
+      ),
+
+      // MenuAnchor menus share the popup menu's desktop Menu look.
+      menuTheme: MenuThemeData(
+        style: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(tokens.surfacePopover),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          elevation: const WidgetStatePropertyAll(8),
+          shadowColor: WidgetStatePropertyAll(
+            scheme.shadow.withValues(alpha: 0.18),
+          ),
+          padding: const WidgetStatePropertyAll(EdgeInsets.all(Grid.half)),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(Radii.popover),
+              side: BorderSide(color: tokens.borderStandard),
+            ),
           ),
         ),
+      ),
+      menuButtonTheme: MenuButtonThemeData(
+        style: MenuItemButton.styleFrom(
+          minimumSize: const Size(0, 44),
+          padding: const EdgeInsets.symmetric(horizontal: Grid.twelve),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(Radii.row),
+          ),
+          textStyle: textTheme.bodyLarge,
+        ),
+      ),
+      floatingActionButtonTheme: FloatingActionButtonThemeData(
+        backgroundColor: scheme.primary,
+        foregroundColor: scheme.onPrimary,
+        elevation: 3,
+        shape: const CircleBorder(),
       ),
 
       // Bottom sheet: match dialog radius

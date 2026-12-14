@@ -4,6 +4,8 @@ import 'package:buzz/shared/custom_emoji/custom_emoji_provider.dart';
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clock/clock.dart';
+
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
 import 'package:buzz/features/channels/channel_sections/workspace_layout.dart';
@@ -26,6 +28,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:pointycastle/digests/sha256.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 class _EmptyChannels extends ChannelsNotifier {
   @override
@@ -90,6 +93,9 @@ void main() {
           ? 'interrupted Solo recovery uses fresh membership before creating'
           : 'New Solo chat submits its discovery label through the production action',
       (tester) async {
+        final sendTime = DateTime.fromMillisecondsSinceEpoch(
+          (DateTime.now().millisecondsSinceEpoch ~/ 1000 - 5) * 1000 + 123,
+        );
         const mediaChannel = MethodChannel('buzz/media_upload');
         tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
           mediaChannel,
@@ -307,8 +313,13 @@ void main() {
           sections.lock();
           await tester.pumpAndSettle();
           final composer = tester.widget<ComposeBar>(find.byType(ComposeBar));
+          // A fixed send time a few seconds back, so a stamp whose
+          // `createdAt` went missing would sign the real time instead.
           unawaited(
-            composer.onSend('Mobile Solo', const []).catchError((_) {}),
+            withClock(
+              Clock.fixed(sendTime),
+              () => composer.onSend('Mobile Solo', const []),
+            ).catchError((_) {}),
           );
         }
         for (
@@ -422,12 +433,41 @@ void main() {
             contains(equals(['p', agent.public])),
           );
           expect(pending.initialMessage?.getTagValue('h'), pending.id);
+          // The first message is stamped like any composer send, once.
+          final first = pending.initialMessage!;
+          List<String> values(NostrEvent event, String name) => [
+            for (final tag in event.tags)
+              if (tag.first == name) tag[1],
+          ];
+          final clientId = values(first, 'client-id').single;
+          expect(Uuid.isValidUUID(fromString: clientId), isTrue);
+          expect(values(first, 'ms').single, '123');
+          expect(first.createdAt, sendTime.millisecondsSinceEpoch ~/ 1000);
           expect(command.kind, 9007);
           expect(command.pubkey, owner.public);
           expect(command.tags, contains(equals(['t', 'buzz.solo'])));
           expect(command.tags, contains(equals(['channel_type', 'stream'])));
           expect(command.tags, contains(equals(['visibility', 'private'])));
           expect(command.tags.where((tag) => tag.first == 'P'), isEmpty);
+
+          // Retry reuses the signed first message instead of stamping anew.
+          relay.submitted.clear();
+          await tester.tap(find.text('Retry'));
+          for (
+            var attempts = 0;
+            attempts < 100 && relay.submitted.isEmpty;
+            attempts++
+          ) {
+            await tester.pumpAndSettle();
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 50)),
+            );
+          }
+          await tester.pumpAndSettle();
+          expect(relay.submitted, isNotEmpty);
+          final retried = MeChatCreation.pending(sync)!.initialMessage!;
+          expect(retried.id, first.id);
+          expect(values(retried, 'client-id').single, clientId);
         }
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();

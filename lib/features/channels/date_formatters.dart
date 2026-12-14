@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
@@ -40,7 +41,7 @@ String formatDayHeading(int unixSeconds, {@visibleForTesting DateTime? now}) {
     unixSeconds * 1000,
     isUtc: true,
   ).toLocal();
-  now ??= DateTime.now();
+  now ??= clock.now();
   final dayDiff = _calendarDaysBetween(now, date);
 
   if (dayDiff == 0) return 'Today';

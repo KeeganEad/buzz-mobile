@@ -280,6 +280,8 @@ void main() {
                     actions: [
                       SizedBox(key: Key('action'), width: 44, height: 44),
                     ],
+                    bottom: SizedBox.expand(key: Key('chips')),
+                    bottomHeight: 48,
                   ),
                   body: const SizedBox.expand(),
                 );
@@ -301,6 +303,11 @@ void main() {
     final expanded = find.byKey(const ValueKey('expanded-navigation-title'));
     expect(expanded, findsOneWidget);
     expect(tester.getCenter(find.byKey(const Key('action'))).dy, 48);
+    // The title centers in its own row, above the chips.
+    expect(
+      tester.getRect(expanded).bottom,
+      lessThanOrEqualTo(tester.getTopLeft(find.byKey(const Key('chips'))).dy),
+    );
     offset.value = 100;
     await tester.pumpAndSettle();
     expect(expanded, findsNothing);

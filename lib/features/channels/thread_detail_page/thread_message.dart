@@ -12,7 +12,9 @@ class _ThreadMessage extends HookConsumerWidget {
   final bool startsDay;
   final bool endsDay;
   final bool isHighlighted;
-  final List<TimelineMessage>? allMessages;
+
+  /// Reads the live messages at tap time; null when the row offers no reply.
+  final List<TimelineMessage> Function()? readAllMessages;
   final bool isMember;
   final bool isArchived;
   final FocusNode? composerFocusNode;
@@ -32,7 +34,7 @@ class _ThreadMessage extends HookConsumerWidget {
     this.startsDay = false,
     this.endsDay = false,
     this.isHighlighted = false,
-    this.allMessages,
+    this.readAllMessages,
     this.isMember = false,
     this.isArchived = false,
     this.isThreadHead = false,
@@ -48,22 +50,24 @@ class _ThreadMessage extends HookConsumerWidget {
     // composer rather than pushing another copy of the page. A head without a
     // composer offers no reply.
     final onReply = isThreadHead ? restoreComposerFocus : null;
-    final replyMessages = isThreadHead && onReply == null ? null : allMessages;
-    final VoidCallback? onMediaReply = replyMessages == null || !startsThreads
+    final readReplyMessages = isThreadHead && onReply == null
+        ? null
+        : readAllMessages;
+    final VoidCallback? onMediaReply =
+        readReplyMessages == null || !startsThreads
         ? null
         : onReply ??
               () {
                 if (!context.mounted) return;
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ThreadDetailPage(
-                      threadHead: message,
-                      allMessages: replyMessages,
-                      channelId: channelId,
-                      currentPubkey: currentPubkey,
-                      isMember: isMember,
-                      isArchived: isArchived,
-                    ),
+                pushThreadPage(
+                  context,
+                  ThreadDetailPage(
+                    threadHead: message,
+                    allMessages: readReplyMessages(),
+                    channelId: channelId,
+                    currentPubkey: currentPubkey,
+                    isMember: isMember,
+                    isArchived: isArchived,
                   ),
                 );
               };
@@ -86,19 +90,26 @@ class _ThreadMessage extends HookConsumerWidget {
         ref.watch(agentMentionPubkeysProvider(channelId)).contains(pk) ||
         profile?.ownerPubkey != null;
 
-    final userCache = ref.watch(userCacheProvider);
+    // Watch only profiles referenced by this message, as channel bubbles do,
+    // so one arriving profile doesn't rebuild every reply on screen.
+    final mentionProfiles = <String, UserProfile?>{
+      for (final pubkey in message.mentionPubkeys)
+        pubkey.toLowerCase(): ref.watch(
+          userCacheProvider.select((cache) => cache[pubkey.toLowerCase()]),
+        ),
+    };
     final knownAgentPubkeys = agentPubkeysWithProfileOwners(
       knownAgentPubkeys: ref.watch(agentMentionPubkeysProvider(channelId)),
       profileOwnedAgentPubkeys: [
-        for (final profile in userCache.values)
-          if (profile.ownerPubkey != null) profile.pubkey,
+        for (final entry in mentionProfiles.entries)
+          if (entry.value?.ownerPubkey != null) entry.key,
       ],
     );
     final mentionNames = <String, String>{};
     final agentMentionPubkeys = <String>{};
     for (final mpk in message.mentionPubkeys) {
       final normalizedPubkey = mpk.toLowerCase();
-      final p = userCache[normalizedPubkey];
+      final p = mentionProfiles[normalizedPubkey];
       if (p?.displayName != null) {
         mentionNames[normalizedPubkey] = p!.displayName!;
       }
@@ -125,7 +136,7 @@ class _ThreadMessage extends HookConsumerWidget {
         message: message,
         channelId: channelId,
         canManageMessage: readCanManageMessage(ref, pk, currentPubkey),
-        allMessages: replyMessages,
+        allMessages: readReplyMessages?.call(),
         onReply: onReply,
         currentPubkey: currentPubkey,
         isMember: isMember,
@@ -468,7 +479,7 @@ class _ThreadMessage extends HookConsumerWidget {
     return MessageSwipeReply(
       contentKey: swipeContentKey,
       message: message,
-      allMessages: replyMessages,
+      readAllMessages: readReplyMessages,
       onReply: onReply,
       channelId: channelId,
       currentPubkey: currentPubkey,

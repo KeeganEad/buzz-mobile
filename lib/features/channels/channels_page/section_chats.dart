@@ -12,7 +12,9 @@ SectionChatContent _watchSectionChats(
   final viewer = ref.watch(myPubkeyProvider);
   final layout = ref.watch(sidebarLayoutProvider);
   final stars = ref.watch(channelStarsProvider).store.channels;
-  final mutes = ref.watch(channelMutesProvider).store.channels;
+  final mutesState = ref.watch(channelMutesProvider);
+  final muted = mutedChannelIdsOf(mutesState);
+  final confirmedMutes = mutesState.confirmedMutedChannelIds;
   bool solo(Channel c) => c.isSoloChat(legacy);
   final members = all.where((c) => c.isMember && !c.isArchived);
   final rows = members.where((c) {
@@ -43,11 +45,15 @@ SectionChatContent _watchSectionChats(
         )
       : sortChannelsForList(rows, sort);
   final read = ref.watch(readStateProvider);
+  final forced = ref.watch(forcedUnreadChannelIdsProvider);
   final highlights = computeChannelListHighlights(
     channels: rows.where((c) => !solo(c)).toList(),
     readState: read,
     channelsNotifier: ref.watch(channelsProvider.notifier),
   );
+  final targets = messages
+      ? ref.watch(messagesActivityTargetsProvider)
+      : const <String, MessagesActivityTarget>{};
   final section = key.startsWith('group:')
       ? layout.section(key.substring(6))
       : null;
@@ -59,20 +65,28 @@ SectionChatContent _watchSectionChats(
         : _ChannelTile(
             key: ValueKey(c.id),
             channel: c,
-            isUnread: highlights.unread.contains(c.id),
-            boldUnread: highlights.rowUnread.contains(c.id),
-            hasAttention: highlights.attention.contains(c.id),
-            isMuted: mutes[c.id]?.muted == true,
+            unread: messagesRowUnread(
+              c,
+              unread: highlights.unread.contains(c.id),
+              rowUnread: highlights.rowUnread.contains(c.id),
+              attention: highlights.attention.contains(c.id),
+              muted: muted.contains(c.id),
+              markedUnread: forced.contains(c.id),
+              confirmedMuted:
+                  muted.contains(c.id) && confirmedMutes.contains(c.id),
+              target: targets[c.id],
+            ),
+            isMuted: muted.contains(c.id),
             currentPubkey: viewer,
             sectionId: section?.teamId,
             onTap: onTap!,
           ),
-    buildDetail: (c) => solo(c)
-        ? ChannelDetailPage(
+    conversationFor: (c) => solo(c)
+        ? ConversationTarget(
             channel: c,
             personalChat: c.isPersonalChat(viewer, legacy),
           )
-        : ChannelDetailPage(
+        : ConversationTarget(
             channel: c,
             placement: ChannelRoutePlacement.ordinary,
           ),

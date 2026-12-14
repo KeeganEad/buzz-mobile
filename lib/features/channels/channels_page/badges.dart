@@ -1,13 +1,13 @@
 part of '../channels_page.dart';
 
-class _EphemeralBadge extends StatelessWidget {
+class _EphemeralBadge extends HookWidget {
   final Channel channel;
 
   const _EphemeralBadge({required this.channel});
 
   @override
   Widget build(BuildContext context) {
-    final display = ephemeralChannelDisplay(channel);
+    final display = useEphemeralChannelDisplay(channel);
     if (display == null) return const SizedBox.shrink();
 
     return Tooltip(

@@ -3,9 +3,11 @@ import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/rendering.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
@@ -14,7 +16,7 @@ import 'package:flutter/foundation.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
-import 'package:buzz/features/activity/feed_item.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/reminders_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -33,6 +35,7 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -44,8 +47,10 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/thread_ids.dart';
+import '../../helpers/top_level_header_expectations.dart';
 
 part 'activity_page_test/tabs_journey.dart';
+part 'activity_page_test/top_level_header_journey.dart';
 
 void main() {
   final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -149,6 +154,8 @@ void main() {
     Set<String> knownAgentPubkeys = const {},
     List<Override> overrides = const [],
     UserCacheNotifier Function()? userCache,
+    TextDirection textDirection = TextDirection.ltr,
+    bool tab = false,
   }) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -182,13 +189,31 @@ void main() {
           data: MediaQuery.of(
             context,
           ).copyWith(textScaler: textScaler, padding: mediaPadding),
-          child: child!,
+          child: Directionality(textDirection: textDirection, child: child!),
         ),
         home: withPane
             ? AdaptiveConversationDestination(
                 child: ActivityPage(tabReselection: tabReselection),
               )
-            : ActivityPage(tabReselection: tabReselection),
+            : ActivityPage(
+                tabReselection: tabReselection,
+                // As a top-level tab, Activity gets the shared header.
+                showClose: !tab,
+                leading: tab
+                    ? const SizedBox.square(
+                        key: ValueKey('tab-leading'),
+                        dimension: 44,
+                      )
+                    : null,
+                actions: tab
+                    ? const [
+                        SizedBox.square(
+                          key: ValueKey('tab-action'),
+                          dimension: 44,
+                        ),
+                      ]
+                    : const [],
+              ),
       ),
     );
   }
@@ -350,6 +375,11 @@ void main() {
         ),
   );
 
+  _activityTopLevelHeaderJourneys(
+    ({feed, mediaPadding = EdgeInsets.zero}) =>
+        buildTestable(tab: true, feed: feed, mediaPadding: mediaPadding),
+  );
+
   testWidgets('shows loading skeleton while feed loads', (tester) async {
     await tester.pumpWidget(
       await buildTestable(activityNotifier: _PendingActivityNotifier.new),
@@ -429,10 +459,44 @@ void main() {
     final tabReselection = ValueNotifier(0);
     addTearDown(tabReselection.dispose);
     await tester.pumpWidget(
-      await buildTestable(tabReselection: tabReselection),
+      await buildTestable(
+        tabReselection: tabReselection,
+        drafts: [
+          for (var i = 0; i < 12; i++)
+            ComposeDraft(
+              key: 'ch1:draft-$i',
+              channelId: 'ch1',
+              threadHeadId: 'draft-$i',
+              text: 'Draft $i',
+              updatedAt: 1700000000 - i,
+            ),
+        ],
+        reminders: [
+          for (var i = 0; i < 12; i++)
+            Reminder(
+              id: 'reminder-$i',
+              notBefore: 1700000000 + i,
+              status: 'pending',
+              target: null,
+              note: 'Reminder $i',
+              createdAt: 1690000000,
+              eventId: 'reminder-event-$i',
+            ),
+        ],
+      ),
     );
     await tester.pumpAndSettle();
 
+    ScrollPosition position() => tester
+        .state<ScrollableState>(
+          find
+              .descendant(
+                of: find.byType(CustomScrollView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        )
+        .position;
     final scrollable = tester.state<ScrollableState>(
       find
           .descendant(
@@ -453,6 +517,17 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(scrollable.position.pixels, scrollable.position.minScrollExtent);
+    // Drafts and Reminders are separate lists, so each opens at its top
+    // instead of at the last list's offset.
+    tester.view.physicalSize = const Size(320, 360);
+    await tester.pumpAndSettle();
+    expect(position().maxScrollExtent, greaterThan(0));
+    position().jumpTo(position().maxScrollExtent);
+    await tester.pump();
+    await _chooseActivityType(tester, 'Drafts');
+    expect(find.text('Draft 0'), findsOneWidget);
+    expect(position().maxScrollExtent, greaterThan(0));
+    expect(position().pixels, position().minScrollExtent);
   });
 
   testWidgets('shows error view with retry button', (tester) async {
@@ -517,7 +592,7 @@ void main() {
     final material = tester.widget<Material>(surface);
     final shape = material.shape! as RoundedRectangleBorder;
     expect(shape.borderRadius, BorderRadius.circular(Radii.popover));
-    expect(shape.side.color, Colors.black.withValues(alpha: 0.04));
+    expect(shape.side.color, tester.element(surface).buzz.borderStandard);
     expect(material.elevation, appPopoverElevation);
     expect(
       material.shadowColor,
@@ -828,7 +903,7 @@ void main() {
 
     await tester.drag(
       find.byKey(const ValueKey('inbox-row-dm-r2')),
-      const Offset(-500, 0),
+      const Offset(500, 0),
     );
     await tester.pumpAndSettle();
 
@@ -1031,7 +1106,7 @@ void main() {
       await _chooseActivityType(tester, 'Threads');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-dm-reply')),
-        const Offset(-500, 0),
+        const Offset(500, 0),
       );
       await tester.pumpAndSettle();
       expect(
@@ -1091,7 +1166,7 @@ void main() {
       await chooseSender('People');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-p1')),
-        const Offset(-500, 0),
+        const Offset(500, 0),
       );
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('inbox-unread-dot-p1')), findsNothing);
@@ -1107,7 +1182,7 @@ void main() {
       await chooseSender('Agents');
       await tester.drag(
         find.byKey(const ValueKey('inbox-row-g1')),
-        const Offset(-500, 0),
+        const Offset(500, 0),
       );
       await tester.pumpAndSettle();
       // With the agent reply read too, the synced marker covers both.
@@ -1207,6 +1282,81 @@ void main() {
     expect(find.text('No direct messages yet'), findsOneWidget);
   });
 
+  testWidgets('an idle reminder list shows a reminder coming due', (
+    tester,
+  ) async {
+    final dueAt = clock.now().millisecondsSinceEpoch ~/ 1000 + 90;
+    await tester.pumpWidget(
+      await buildTestable(
+        reminders: [
+          Reminder(
+            id: 'reminder-soon',
+            notBefore: dueAt,
+            status: 'pending',
+            target: null,
+            note: 'Call back',
+            createdAt: dueAt - 600,
+            eventId: 'reminder-event-soon',
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _chooseActivityType(tester, 'Reminders');
+    expect(find.textContaining('Due '), findsOneWidget);
+    expect(find.text('Due now'), findsNothing);
+
+    await tester.pump(const Duration(minutes: 2));
+    await tester.pump();
+    expect(find.text('Due now'), findsOneWidget);
+  });
+
+  testWidgets('an idle inbox row turns its time into Yesterday at midnight', (
+    tester,
+  ) async {
+    // A fixed local evening, so the run never starts just after midnight.
+    final start = tester.binding.clock.now();
+    final evening = DateTime(2026, 6, 1, 23, 58);
+    final pinned = Clock(
+      () => evening.add(tester.binding.clock.now().difference(start)),
+    );
+    await withClock(pinned, () async {
+      final now = clock.now();
+      await tester.pumpWidget(
+        await buildTestable(
+          feed: HomeFeedResponse(
+            mentions: [
+              FeedItem(
+                id: 'm1',
+                kind: 9,
+                pubkey: testMention.pubkey,
+                content: 'Late question',
+                createdAt: now.millisecondsSinceEpoch ~/ 1000 - 60,
+                channelId: 'ch1',
+                channelName: 'general',
+                tags: const [],
+                category: 'mention',
+              ),
+            ],
+            needsAction: const [],
+            activity: const [],
+            agentActivity: const [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      String timestamp() => tester
+          .widget<Text>(find.byKey(const ValueKey('activity-timestamp-m1')))
+          .data!;
+      expect(timestamp(), isNot('Yesterday'));
+
+      final midnight = DateTime(now.year, now.month, now.day + 1);
+      await tester.pump(midnight.difference(clock.now()));
+      await tester.pump();
+      expect(timestamp(), 'Yesterday');
+    });
+  });
+
   testWidgets('sender menu supports accessibility text scaling', (
     tester,
   ) async {
@@ -1294,11 +1444,10 @@ void main() {
       expect(page.channel.id, channelId);
       expect(page.initialThreadRootId, threadIdParentDashReply);
       expect(page.initialMessageId, 'reply-event');
+      // The thread is the page itself, so one Back returns to Activity.
       expect(
         page.initialThreadRouteBehavior,
-        scenario.wide
-            ? InitialThreadRouteBehavior.push
-            : InitialThreadRouteBehavior.replaceCurrentRoute,
+        InitialThreadRouteBehavior.inPlace,
       );
       if (scenario.wide) {
         final controller = ConversationPaneScope.maybeOf(
@@ -1460,20 +1609,29 @@ void main() {
     await tester.pumpAndSettle();
 
     final first = reminders.saved.single;
-    expect(first.target.eventId, 'm1');
-    expect(first.target.channelId, 'ch1');
-    expect(first.target.preview, 'Hey check this out');
-    expect(first.dTag, isNull);
+    expect(first.content['target'], {
+      'eventId': 'm1',
+      'channelId': 'ch1',
+      'preview': 'Hey check this out',
+      'authorPubkey':
+          'a11ce00000000000000000000000000000000000000000000000000000000000',
+    });
+    expect(first.content['status'], 'pending');
+    expect(first.content.containsKey('label'), isFalse);
+    // A new reminder gets a fresh random `d` tag.
+    expect(first.dTag, matches(RegExp(r'^[0-9a-f]{32}$')));
     expect(find.text('Reminder set'), findsOneWidget);
     expect(remindersNotifier.refreshes, 1);
   });
 
   testWidgets('long-press reschedules an existing reminder instead of adding '
-      'one', (tester) async {
+      'one, keeping its note and label', (tester) async {
     final reminders = _CapturingReminderService();
-    final existing = Reminder(
+    // An undated saved item another client labeled, and a dated reminder
+    // with a note and no label.
+    final bookmark = Reminder(
       id: 'reminder-d1',
-      notBefore: now + 600,
+      notBefore: null,
       status: 'pending',
       target: const ReminderTarget(
         eventId: 'm1',
@@ -1483,12 +1641,31 @@ void main() {
             'a11ce00000000000000000000000000000000000000000000000000000000000',
       ),
       note: 'Reply after standup',
+      label: 'bookmark',
       createdAt: now - 60,
       eventId: 'reminder-event-1',
     );
+    final unlabeled = Reminder(
+      id: 'reminder-d2',
+      notBefore: now + 600,
+      status: 'pending',
+      target: const ReminderTarget(
+        eventId: 'a1',
+        channelId: 'ch2',
+        preview: 'Deployed the fix',
+        authorPubkey: 'bob_pk',
+      ),
+      note: 'Check the dashboards',
+      createdAt: now - 60,
+      eventId: 'reminder-event-2',
+    );
+    final remindersNotifier = _FakeRemindersNotifier(
+      [bookmark, unlabeled],
+      heads: {'reminder-d1': 'bookmark'},
+    );
     await tester.pumpWidget(
       await buildTestable(
-        reminders: [existing],
+        remindersNotifier: () => remindersNotifier,
         overrides: [
           reminder.reminderServiceProvider.overrideWithValue(reminders),
         ],
@@ -1496,17 +1673,99 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.longPress(find.byKey(const ValueKey('inbox-row-m1')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Remind me'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('In 1 hour'));
-    await tester.pumpAndSettle();
+    Future<void> remindInAnHour(String rowId) async {
+      await tester.longPress(find.byKey(ValueKey('inbox-row-$rowId')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remind me'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('In 1 hour'));
+      await tester.pumpAndSettle();
+    }
 
+    await remindInAnHour('m1');
     final saved = reminders.saved.single;
     expect(saved.dTag, 'reminder-d1');
-    expect(saved.note, 'Reply after standup');
+    expect(saved.notBefore, greaterThan(now));
+    expect(saved.content['note'], 'Reply after standup');
+    expect(saved.content['status'], 'pending');
+    expect(saved.content['label'], 'bookmark');
     expect(find.text('Reminder updated'), findsOneWidget);
+
+    await remindInAnHour('a1');
+    final second = reminders.saved.last;
+    expect(second.dTag, 'reminder-d2');
+    expect(second.content['note'], 'Check the dashboards');
+    expect(second.content.containsKey('label'), isFalse);
+    expect(remindersNotifier.currentLabelCalls, ['reminder-d1']);
+  });
+
+  group('rescheduling a labeled reminder keeps the relay head label', () {
+    Reminder bookmarked() => Reminder(
+      id: 'reminder-d1',
+      notBefore: null,
+      status: 'pending',
+      target: const ReminderTarget(
+        eventId: 'm1',
+        channelId: 'ch1',
+        preview: 'Hey check this out',
+        authorPubkey:
+            'a11ce00000000000000000000000000000000000000000000000000000000000',
+      ),
+      note: 'Reply after standup',
+      label: 'bookmark',
+      createdAt: now - 60,
+      eventId: 'reminder-event-1',
+    );
+
+    Future<_CapturingReminderService> rescheduleWithHead(
+      WidgetTester tester,
+      Object? head,
+    ) async {
+      final reminders = _CapturingReminderService();
+      await tester.pumpWidget(
+        await buildTestable(
+          remindersNotifier: () => _FakeRemindersNotifier(
+            [bookmarked()],
+            heads: {'reminder-d1': head},
+          ),
+          overrides: [
+            reminder.reminderServiceProvider.overrideWithValue(reminders),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.longPress(find.byKey(const ValueKey('inbox-row-m1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remind me'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('In 1 hour'));
+      await tester.pumpAndSettle();
+      return reminders;
+    }
+
+    testWidgets('a label removed elsewhere stays removed', (tester) async {
+      final reminders = await rescheduleWithHead(tester, null);
+      final saved = reminders.saved.single;
+      expect(saved.dTag, 'reminder-d1');
+      expect(saved.content['note'], 'Reply after standup');
+      expect(saved.content.containsKey('label'), isFalse);
+    });
+
+    testWidgets('a label changed elsewhere keeps the new label', (
+      tester,
+    ) async {
+      final reminders = await rescheduleWithHead(tester, 'read-later');
+      expect(reminders.saved.single.content['label'], 'read-later');
+    });
+
+    testWidgets('a failed head read publishes nothing', (tester) async {
+      final reminders = await rescheduleWithHead(
+        tester,
+        Exception('relay unavailable'),
+      );
+      expect(reminders.saved, isEmpty);
+      expect(find.text('Couldn’t set reminder. Try again.'), findsOneWidget);
+    });
   });
 
   testWidgets('long-press omits Follow in a Solo chat', (tester) async {
@@ -1563,10 +1822,10 @@ void main() {
 
     final row = find.byKey(const ValueKey('inbox-row-m1'));
     final originalLeft = tester.getTopLeft(row).dx;
-    await tester.drag(row, const Offset(-200, 0));
+    await tester.drag(row, const Offset(200, 0));
     await tester.pumpAndSettle();
 
-    expect(tester.getTopLeft(row).dx, lessThan(originalLeft));
+    expect(tester.getTopLeft(row).dx, greaterThan(originalLeft));
     expect(find.byKey(const ValueKey('inbox-swipe-read-m1')), findsOneWidget);
     expect(find.byKey(const ValueKey('inbox-swipe-open-m1')), findsNothing);
     expect(
@@ -1591,7 +1850,7 @@ void main() {
 
     expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsOneWidget);
 
-    await tester.drag(row, const Offset(-200, 0));
+    await tester.drag(row, const Offset(200, 0));
     await tester.pumpAndSettle();
     final markReadAction = find.byKey(const ValueKey('inbox-swipe-read-m1'));
     final markReadMaterial = tester.widget<Material>(
@@ -1601,74 +1860,141 @@ void main() {
     expect(markReadMaterial.color, isNot(markUnreadMaterial.color));
   });
 
-  testWidgets('swipe action reveals its label with one threshold haptic', (
-    tester,
-  ) async {
-    final hapticCalls = <MethodCall>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-          if (call.method == 'HapticFeedback.vibrate') {
-            hapticCalls.add(call);
-          }
-          return null;
-        });
-    addTearDown(
-      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(SystemChannels.platform, null),
-    );
+  testWidgets(
+    'swipe action is icon-only and ticks when open and at the commit point',
+    (tester) async {
+      final hapticCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'HapticFeedback.vibrate') {
+              hapticCalls.add(call);
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
 
-    await tester.pumpWidget(
-      await buildTestable(
-        readContexts: {'ch1': now, 'ch2': now, 'thread:$threadIdRoot1': now},
-      ),
-    );
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        await buildTestable(
+          readContexts: {'ch1': now, 'ch2': now, 'thread:$threadIdRoot1': now},
+        ),
+      );
+      await tester.pumpAndSettle();
 
-    final row = find.byKey(const ValueKey('inbox-row-m1'));
-    final gesture = await tester.startGesture(tester.getCenter(row));
-    for (var step = 1; step <= 7; step++) {
+      final row = find.byKey(const ValueKey('inbox-row-m1'));
+      final gesture = await tester.startGesture(tester.getCenter(row));
+      for (var step = 1; step <= 7; step++) {
+        await gesture.moveBy(
+          const Offset(10, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+
+      final action = find.byKey(const ValueKey('inbox-swipe-read-m1'));
+      expect(action, findsOneWidget);
+      expect(
+        find.descendant(of: action, matching: find.byIcon(BuzzIcons.mail)),
+        findsOneWidget,
+      );
+      expect(find.text('Mark unread'), findsNothing);
+      expect(hapticCalls, isEmpty);
+
+      for (var step = 8; step <= 9; step++) {
+        await gesture.moveBy(
+          const Offset(10, 0),
+          timeStamp: Duration(milliseconds: step * 50),
+        );
+        await tester.pump();
+      }
+      expect(find.text('Mark unread'), findsNothing);
+      expect(
+        find.descendant(
+          of: action,
+          matching: find.bySemanticsLabel('Mark unread'),
+        ),
+        findsOneWidget,
+      );
+      expect(hapticCalls, hasLength(1));
+      expect(hapticCalls.single.arguments, 'HapticFeedbackType.selectionClick');
+
       await gesture.moveBy(
-        const Offset(-10, 0),
-        timeStamp: Duration(milliseconds: step * 50),
+        const Offset(-20, 0),
+        timeStamp: const Duration(milliseconds: 650),
       );
       await tester.pump();
-    }
-
-    final action = find.byKey(const ValueKey('inbox-swipe-read-m1'));
-    expect(action, findsOneWidget);
-    expect(
-      find.descendant(of: action, matching: find.byIcon(BuzzIcons.mail)),
-      findsOneWidget,
-    );
-    expect(find.text('Mark unread'), findsNothing);
-    expect(hapticCalls, isEmpty);
-
-    for (var step = 8; step <= 10; step++) {
       await gesture.moveBy(
-        const Offset(-10, 0),
-        timeStamp: Duration(milliseconds: step * 50),
+        const Offset(20, 0),
+        timeStamp: const Duration(milliseconds: 600),
       );
       await tester.pump();
-    }
-    expect(find.text('Mark unread'), findsOneWidget);
-    expect(hapticCalls, hasLength(1));
-    expect(hapticCalls.single.arguments, 'HapticFeedbackType.selectionClick');
+      expect(hapticCalls, hasLength(1));
 
-    await gesture.moveBy(
-      const Offset(20, 0),
-      timeStamp: const Duration(milliseconds: 550),
-    );
-    await tester.pump();
-    await gesture.moveBy(
-      const Offset(-20, 0),
-      timeStamp: const Duration(milliseconds: 600),
-    );
-    await tester.pump();
-    expect(hapticCalls, hasLength(1));
+      // Crossing the commit point ticks each time, out and back.
+      final commitAt = tester.getSize(row).width * .58;
+      final reveal =
+          Grid.gutter -
+          (Grid.xl - Grid.inventoryIconSize) / 2 +
+          tester.getSize(action).width +
+          Grid.half;
+      final pastCommit = commitAt - reveal + 10;
+      var at = 700;
+      for (final (dx, ticks) in [
+        (pastCommit, 2),
+        (-20.0, 3),
+        (20.0, 4),
+        (-20.0, 5),
+      ]) {
+        await gesture.moveBy(
+          Offset(dx, 0),
+          timeStamp: Duration(milliseconds: at += 50),
+        );
+        await tester.pump();
+        expect(hapticCalls, hasLength(ticks));
+      }
 
-    await gesture.up();
-    await tester.pumpAndSettle();
-  });
+      await gesture.up(timeStamp: Duration(milliseconds: at + 500));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsNothing);
+    },
+  );
+
+  for (final direction in TextDirection.values) {
+    testWidgets(
+      'the swipe icon lines up with the row avatar (${direction.name})',
+      (tester) async {
+        await tester.pumpWidget(
+          await buildTestable(
+            textDirection: direction,
+            readContexts: {
+              'ch1': now,
+              'ch2': now,
+              'thread:$threadIdRoot1': now,
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        final row = find.byKey(const ValueKey('inbox-row-m1'));
+        final avatar = tester.getRect(
+          find.descendant(of: row, matching: find.byType(AvatarImage)).first,
+        );
+        final toTrailing = direction == TextDirection.ltr ? 1.0 : -1.0;
+        await tester.drag(row, Offset(60 * toTrailing, 0));
+        await tester.pumpAndSettle();
+        final icon = tester.getRect(
+          find.descendant(
+            of: find.byKey(const ValueKey('inbox-swipe-read-m1')),
+            matching: find.byType(Icon),
+          ),
+        );
+        direction == TextDirection.ltr
+            ? expect(icon.left, closeTo(avatar.left, .01))
+            : expect(icon.right, closeTo(avatar.right, .01));
+      },
+    );
+  }
 
   testWidgets('commits the inbox read-state action past the swipe threshold', (
     tester,
@@ -1681,7 +2007,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final row = find.byKey(const ValueKey('inbox-row-m1'));
-    await tester.drag(row, const Offset(-500, 0));
+    await tester.drag(row, const Offset(500, 0));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('inbox-unread-dot-m1')), findsOneWidget);
@@ -1787,7 +2113,7 @@ void main() {
         }
 
         final row = find.byKey(ValueKey('inbox-row-${scenario.row}'));
-        await tester.drag(row, const Offset(-200, 0));
+        await tester.drag(row, const Offset(200, 0));
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(ValueKey('inbox-swipe-read-${scenario.row}')),
@@ -1895,6 +2221,7 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     state = state.copyWithContext(contextId, unixTimestamp);
   }
@@ -1923,9 +2250,22 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
 
 class _FakeRemindersNotifier extends RemindersNotifier {
   final List<Reminder> _reminders;
-  _FakeRemindersNotifier(this._reminders);
+  _FakeRemindersNotifier(this._reminders, {this.heads = const {}});
 
   int refreshes = 0;
+
+  /// The relay's current head label per `d` tag; an [Exception] value makes
+  /// [currentLabel] throw it. A missing key reads as no head.
+  final Map<String, Object?> heads;
+  final currentLabelCalls = <String>[];
+
+  @override
+  Future<String?> currentLabel(String dTag) async {
+    currentLabelCalls.add(dTag);
+    final head = heads[dTag];
+    if (head is Exception) throw head;
+    return head as String?;
+  }
 
   @override
   Future<List<Reminder>> build() async => _reminders;
@@ -1942,29 +2282,62 @@ class _FakeComposeDraftsNotifier extends ComposeDraftsNotifier {
   List<ComposeDraft> build() => _drafts;
 }
 
+/// The real [reminder.ReminderService] over a relay that records what it
+/// would publish, so tests read back the decrypted reminder it wrote.
 class _CapturingReminderService extends reminder.ReminderService {
-  _CapturingReminderService._(nostr.Keys keys)
-    : super(
-        signedEventRelay: SignedEventRelay(
-          session: RelaySessionNotifier(),
-          nsec: keys.nsec,
+  final _RecordingReminderRelay _relay;
+  final reminder.ReminderCrypto _crypto;
+
+  _CapturingReminderService._(this._relay, this._crypto)
+    : super(signedEventRelay: _relay, crypto: _crypto);
+
+  factory _CapturingReminderService() {
+    final keys = nostr.Keys.generate();
+    return _CapturingReminderService._(
+      _RecordingReminderRelay(keys.nsec),
+      reminder.ReminderCrypto(keys.nsec, keys.public),
+    );
+  }
+
+  /// Each published reminder: its tags and decrypted JSON content.
+  List<({String dTag, int notBefore, Map<String, dynamic> content})>
+  get saved => [
+    for (final event in _relay.submitted)
+      (
+        dTag: event.tags.firstWhere((tag) => tag.first == 'd')[1],
+        notBefore: int.parse(
+          event.tags.firstWhere((tag) => tag.first == 'not_before')[1],
         ),
-        crypto: reminder.ReminderCrypto(keys.nsec, keys.public),
-      );
+        content:
+            jsonDecode(_crypto.decrypt(event.content)) as Map<String, dynamic>,
+      ),
+  ];
+}
 
-  factory _CapturingReminderService() =>
-      _CapturingReminderService._(nostr.Keys.generate());
+class _RecordingReminderRelay extends SignedEventRelay {
+  _RecordingReminderRelay(String nsec)
+    : super(session: RelaySessionNotifier(), nsec: nsec);
 
-  final saved =
-      <({reminder.ReminderTarget target, String? note, String? dTag})>[];
+  final submitted = <({String content, List<List<String>> tags})>[];
 
   @override
-  Future<void> createReminder({
-    required reminder.ReminderTarget target,
-    required int notBefore,
-    String? note,
-    String? replacingDTag,
+  Future<NostrEvent> submit({
+    required int kind,
+    required String content,
+    required List<List<String>> tags,
+    int? createdAt,
+    FutureOr<void> Function(NostrEvent event)? onSigned,
+    Future<bool> Function()? mayPublish,
   }) async {
-    saved.add((target: target, note: note, dTag: replacingDTag));
+    submitted.add((content: content, tags: tags));
+    return NostrEvent(
+      id: 'ok',
+      pubkey: '',
+      createdAt: 0,
+      kind: kind,
+      tags: const [],
+      content: '',
+      sig: '',
+    );
   }
 }

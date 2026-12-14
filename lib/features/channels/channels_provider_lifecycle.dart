@@ -49,7 +49,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
           if (_lifecycleRef.mounted) _removeUndesiredLiveChunks();
         })
         .catchError((Object error, StackTrace stack) {
-          if (error is! _StaleChannelRefresh) {
+          if (error is! StaleChannelRefresh) {
             debugPrint(
               '[ChannelsNotifier] live subscription sync failed: $error\n$stack',
             );
@@ -175,7 +175,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
       if (!_lifecycleRef.mounted || !fence.isCurrent) {
         _liveSubscriptionsByChunk.remove(chunkKey);
         unsubscribe();
-        if (!fence.isCurrent) throw const _StaleChannelRefresh();
+        if (!fence.isCurrent) throw const StaleChannelRefresh();
         return false;
       }
       if (subscriptionVersion != _subscriptionVersion ||
@@ -192,7 +192,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         unsubscribe();
         return true;
       }
-    } on _StaleChannelRefresh {
+    } on StaleChannelRefresh {
       rethrow;
     } catch (error) {
       if (_liveSubscriptionsByChunk[chunkKey] == subscription) {
@@ -393,7 +393,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
           subscriptionVersion,
           fence,
         );
-      } on _StaleChannelRefresh {
+      } on StaleChannelRefresh {
         // Leave it for the next attempt below.
       }
       if (_liveSubscriptionsByChunk.containsKey(chunkKey)) {

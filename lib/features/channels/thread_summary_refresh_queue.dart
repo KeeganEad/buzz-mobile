@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import '../../shared/relay/relay.dart';
-import 'channel_window.dart';
+import '../../shared/relay/channel_window.dart';
 
 /// Coalesces visible-thread recounts, with at most two concurrent scans.
 class ThreadSummaryRefreshQueue {

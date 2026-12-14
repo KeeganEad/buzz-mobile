@@ -1,3 +1,7 @@
+import '../../shared/extensions/extension_registry.dart';
+import '../../shared/extensions/extension_visibility.dart';
+import '../../shared/settings/follow_up_behavior.dart';
+import '../../shared/widgets/buzz_setting_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
@@ -47,6 +51,7 @@ part 'settings_page/notifications_section.dart';
 part 'settings_page/builderlab_account_section.dart';
 part 'settings_page/diagnostics_section.dart';
 part 'settings_page/home_voice_section.dart';
+part 'settings_page/extensions_section.dart';
 
 Widget _emptyProfileEditPage(BuildContext context) => const SizedBox.shrink();
 
@@ -113,8 +118,10 @@ class SettingsPage extends HookConsumerWidget {
         ),
       ),
       if (directNova) ('Home voice', const _HomeVoiceSection()),
+      ('Follow-up behavior', const _FollowUpSetting()),
       if (_notificationsVisible(ref))
         ('Notifications', const _NotificationsSection()),
+      if (_extensionsVisible(ref)) ('Extensions', const _ExtensionsSection()),
       (
         'Connection',
         _ConnectionSection(
@@ -260,7 +267,10 @@ class SettingsPage extends HookConsumerWidget {
                       onEditProfileDescription: onEditProfileDescription,
                     ),
                     if (directNova) const _HomeVoiceSection(showTitle: true),
+                    const _FollowUpSetting(),
                     const _NotificationsSection(),
+                    if (_extensionsVisible(ref))
+                      const _ExtensionsSection(label: 'Extensions'),
                     _ConnectionSection(
                       identityRecoveryPageBuilder: identityRecoveryPageBuilder,
                     ),
@@ -362,6 +372,33 @@ class _RowChevron extends StatelessWidget {
       BuzzIcons.chevronRight,
       size: 18,
       color: context.colors.onSurfaceVariant,
+    );
+  }
+}
+
+class _FollowUpSetting extends ConsumerWidget {
+  const _FollowUpSetting();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final queued = ref.watch(followUpBehavior);
+    return AppListCard(
+      verticalPadding: Grid.twelve,
+      children: [
+        BuzzSettingMenu<bool>(
+          controlKey: const ValueKey('follow-up-behavior'),
+          grouped: true,
+          enabled: true,
+          label: 'Follow-up behavior',
+          value: queued,
+          valueLabel: queued ? 'Queue' : 'Send immediately',
+          options: const [
+            BuzzSettingMenuOption(label: 'Send immediately', value: false),
+            BuzzSettingMenuOption(label: 'Queue', value: true),
+          ],
+          onSelected: ref.read(followUpBehavior.notifier).setQueued,
+        ),
+      ],
     );
   }
 }

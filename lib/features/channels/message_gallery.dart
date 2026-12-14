@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import 'message_media.dart';
+import 'message_content/bubble_segments.dart';
 import 'message_content/link_normalizer.dart';
 import 'message_content/markdown_escapes.dart';
 
@@ -39,12 +40,17 @@ class TrailingImageGallery {
   const TrailingImageGallery({required this.content, required this.items});
 }
 
+final _galleryImagePattern = RegExp(r'^!\[([^\]]*)\]\((https?://[^)\s]+)\)$');
+
 /// Groups trailing images, optionally including videos for message stacks.
 TrailingImageGallery? extractTrailingImageGallery(
   String content,
   Map<String, ImetaEntry> imetaByUrl, {
   bool includeVideos = false,
+  bool includeSinglePhoto = false,
+  bool includeSingleVideo = false,
 }) {
+  if (!content.contains('![')) return null;
   final lines = content.split('\n');
   var cursor = lines.length - 1;
   while (cursor >= 0 && lines[cursor].trim().isEmpty) {
@@ -52,9 +58,8 @@ TrailingImageGallery? extractTrailingImageGallery(
   }
 
   final items = <MessageGalleryItem>[];
-  final imagePattern = RegExp(r'^!\[([^\]]*)\]\((https?://[^)\s]+)\)$');
   while (cursor >= 0) {
-    final match = imagePattern.firstMatch(lines[cursor].trim());
+    final match = _galleryImagePattern.firstMatch(lines[cursor].trim());
     if (match == null) break;
     // CommonMark unescapes link destinations, as it does labels below.
     final url = unshieldMarkdownEscapes(shieldMarkdownEscapes(match.group(2)!));
@@ -86,7 +91,19 @@ TrailingImageGallery? extractTrailingImageGallery(
     cursor -= 1;
   }
 
-  if (items.length < 2) return null;
+  if (items.isEmpty) return null;
+  if (items.length == 1) {
+    if (items.single.isVideo ? !includeSingleVideo : !includeSinglePhoto) {
+      return null;
+    }
+    final item = items.single;
+    final isGif =
+        item.mimeType == 'image/gif' ||
+        (Uri.tryParse(item.url)?.path.toLowerCase().endsWith('.gif') ?? false);
+    if (isGif || !messageBubbleSegments(content, imetaByUrl).last.attachment) {
+      return null;
+    }
+  }
   return TrailingImageGallery(
     content: lines.take(cursor + 1).join('\n').trimRight(),
     items: items.reversed.toList(),

@@ -89,7 +89,7 @@ internal class HuddleMediaPlugin(
     }
 
     private fun requestMicrophonePermission(result: MethodChannel.Result) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || hasMicrophonePermission()) {
+        if (hasMicrophonePermission()) {
             result.success("granted")
             return
         }
@@ -485,8 +485,7 @@ internal class HuddleMediaPlugin(
     }
 
     private fun hasMicrophonePermission(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+        activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
     private companion object {

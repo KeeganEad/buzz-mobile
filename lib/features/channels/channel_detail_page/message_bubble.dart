@@ -12,7 +12,7 @@ class _MessageBubble extends HookConsumerWidget {
   final Map<String, String> channelNames;
   final String currentChannelId;
   final String? currentPubkey;
-  final List<TimelineMessage>? allMessages;
+  final List<TimelineMessage> Function()? readAllMessages;
   final bool isMember;
   final bool isArchived;
   final FocusNode? composerFocusNode;
@@ -30,7 +30,7 @@ class _MessageBubble extends HookConsumerWidget {
     required this.channelNames,
     required this.currentChannelId,
     required this.currentPubkey,
-    this.allMessages,
+    this.readAllMessages,
     this.isMember = false,
     this.isArchived = false,
     this.composerFocusNode,
@@ -126,7 +126,7 @@ class _MessageBubble extends HookConsumerWidget {
         message: message,
         channelId: currentChannelId,
         canManageMessage: readCanManageMessage(ref, pk, currentPubkey),
-        allMessages: allMessages,
+        allMessages: readAllMessages?.call(),
         currentPubkey: currentPubkey,
         isMember: isMember,
         isArchived: isArchived,
@@ -163,18 +163,17 @@ class _MessageBubble extends HookConsumerWidget {
             targetsOnly: true,
             // Tap opens existing threads; long-press can start a new one.
             // MessageContent handles mention, channel-link, and media taps.
-            onTap: (!hasReplies && !hasLocalReplies) || allMessages == null
+            onTap: (!hasReplies && !hasLocalReplies) || readAllMessages == null
                 ? null
-                : () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ThreadDetailPage(
-                        threadHead: message,
-                        allMessages: allMessages!,
-                        channelId: currentChannelId,
-                        currentPubkey: currentPubkey,
-                        isMember: isMember,
-                        isArchived: isArchived,
-                      ),
+                : () => pushThreadPage(
+                    context,
+                    ThreadDetailPage(
+                      threadHead: message,
+                      allMessages: readAllMessages!(),
+                      channelId: currentChannelId,
+                      currentPubkey: currentPubkey,
+                      isMember: isMember,
+                      isArchived: isArchived,
                     ),
                   ),
             child: Padding(
@@ -368,26 +367,22 @@ class _MessageBubble extends HookConsumerWidget {
                                         mediaCarouselTrailingOverflow:
                                             Grid.gutter,
                                         onMediaReply:
-                                            allMessages == null ||
+                                            readAllMessages == null ||
                                                 !startsThreads
                                             ? null
                                             : () {
                                                 if (!context.mounted) return;
-                                                Navigator.of(context).push(
-                                                  MaterialPageRoute<void>(
-                                                    builder: (_) =>
-                                                        ThreadDetailPage(
-                                                          threadHead: message,
-                                                          allMessages:
-                                                              allMessages!,
-                                                          channelId:
-                                                              currentChannelId,
-                                                          currentPubkey:
-                                                              currentPubkey,
-                                                          isMember: isMember,
-                                                          isArchived:
-                                                              isArchived,
-                                                        ),
+                                                pushThreadPage(
+                                                  context,
+                                                  ThreadDetailPage(
+                                                    threadHead: message,
+                                                    allMessages:
+                                                        readAllMessages!(),
+                                                    channelId: currentChannelId,
+                                                    currentPubkey:
+                                                        currentPubkey,
+                                                    isMember: isMember,
+                                                    isArchived: isArchived,
                                                   ),
                                                 );
                                               },
@@ -503,7 +498,7 @@ class _MessageBubble extends HookConsumerWidget {
     return MessageSwipeReply(
       contentKey: swipeContentKey,
       message: message,
-      allMessages: allMessages,
+      readAllMessages: readAllMessages,
       channelId: currentChannelId,
       currentPubkey: currentPubkey,
       isMember: isMember,
@@ -534,6 +529,7 @@ class _UserAvatar extends StatelessWidget {
     return AvatarImage(
       imageUrl: avatarUrl,
       radius: size / 2,
+      notificationSender: pubkey,
       backgroundColor: context.controlSurface,
       fallback: Text(
         initial,

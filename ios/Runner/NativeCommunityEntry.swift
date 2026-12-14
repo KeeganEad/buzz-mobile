@@ -120,14 +120,14 @@ private final class NativeCommunityEntryController: UIViewController, UITextFiel
       green: CGFloat((argb >> 8) & 255) / 255, blue: CGFloat(argb & 255) / 255, alpha: 1)
     navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close,
       primaryAction: UIAction { [weak self] _ in self?.close() })
-    if #available(iOS 17.0, *) { view.keyboardLayoutGuide.usesBottomSafeArea = false }
+    view.keyboardLayoutGuide.usesBottomSafeArea = false
     scroll.contentInsetAdjustmentBehavior = .always
     scroll.translatesAutoresizingMaskIntoConstraints = false
     stack.translatesAutoresizingMaskIntoConstraints = false
     stack.axis = .vertical
     stack.spacing = 12
     NavigationTopEdge.configure(scroll, item: navigationItem)
-    if #available(iOS 15.0, *) { setContentScrollView(scroll) }
+    setContentScrollView(scroll)
     view.addSubview(scroll)
     scroll.addSubview(stack)
     NSLayoutConstraint.activate([

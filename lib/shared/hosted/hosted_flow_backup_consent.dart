@@ -96,8 +96,7 @@ extension HostedFlowBackupConsent on HostedFlow {
   Future<bool> _allowBackup(
     HostedIdentityResult resolved,
     String subject,
-    int generation,
-    bool canSealBackup, {
+    int generation, {
     ({String subject, String pubkey})? approvedBackup,
   }) async {
     final saved = await store.forSubject(subject).read();
@@ -112,14 +111,6 @@ extension HostedFlowBackupConsent on HostedFlow {
               subject: subject,
             ) ??
             false);
-    final needsBackup =
-        resolved.state == HostedIdentityState.needsSetup ||
-        resolved.state == HostedIdentityState.needsBackup ||
-        (resolved.state == HostedIdentityState.needsBinding && !confirmed);
-    if (!bindingOnly && needsBackup && !canSealBackup) {
-      _set(HostedFlowStage.blocked, HostedFlowProblem.unsupportedPlatform);
-      return false;
-    }
     final pubkey = resolved.pubkey;
     if ((resolved.state == HostedIdentityState.needsBinding ||
             (!bindingOnly &&

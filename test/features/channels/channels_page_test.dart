@@ -1,7 +1,19 @@
+import 'dart:math' as math;
+
+import 'package:buzz/features/home/catch_up_page.dart';
+import '../../helpers/widget_helpers.dart';
+
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
+import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
+import 'package:buzz/shared/widgets/section_state_chevron.dart';
+import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
+import 'package:buzz/shared/widgets/filter_chip_bar.dart';
+import 'package:buzz/shared/widgets/unread_count_badge.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_provider.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_manager.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_store.dart';
@@ -13,12 +25,20 @@ import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/hosted/known_communities_provider.dart';
 import 'package:buzz/shared/hosted/organization_sign_in.dart';
-import 'package:buzz/features/channels/default_agent_launcher.dart';
 import 'package:buzz/features/agents/agents_page.dart';
+import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
+import 'package:buzz/features/channels/channel_detail_page.dart';
+import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
+import 'package:buzz/features/channels/conversation_row_icon.dart';
+import 'package:buzz/features/channels/me/me_page.dart';
+import 'package:buzz/features/channels/me/me_unread_provider.dart';
+import 'package:buzz/shared/shortcuts/keyboard_shortcuts.dart';
 
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:buzz/shared/read_state/read_state_storage.dart';
+import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/widgets/app_route_observer.dart';
 import 'package:buzz/features/pairing/pairing_provider.dart';
@@ -36,6 +56,8 @@ import '../profile/presence_snapshot_test.dart'
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:clock/clock.dart';
+
 import 'package:buzz/shared/widgets/buzz_sheet_header.dart';
 import 'package:buzz/shared/widgets/concentric_sheet_surface.dart';
 import 'package:flutter/rendering.dart';
@@ -45,18 +67,23 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/navigation_control_finders.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
+import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_provider.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_storage.dart';
+import 'package:buzz/features/channels/channels_page/messages_display.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
+import 'package:buzz/features/channels/channel_sections/workspace_layout.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_storage.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/channels/mentions/mention_ranking.dart';
@@ -77,17 +104,21 @@ import 'package:buzz/shared/me/me_groups.dart';
 import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
+import 'package:buzz/shared/widgets/swipe_read_action.dart';
 import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/frosted_scroll_under_scope.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
+import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 
 import '../../shared/community/community_storage_test.dart'
     show FakeSecureStorage;
 import '../../helpers/recipient_directory_session.dart';
 import '../../helpers/thread_ids.dart';
+import '../../helpers/fake_relay.dart';
 
 part 'channels_page_test/presence_tests.dart';
 part 'channels_page_test/native_creation_tests.dart';
@@ -96,6 +127,10 @@ part 'channels_page_test/unread_readiness_tests.dart';
 part 'channels_page_test/filter_feedback_tests.dart';
 part 'channels_page_test/home_community_flight.dart';
 part 'channels_page_test/read_seed_journey.dart';
+part 'channels_page_test/messages_activity_journey.dart';
+part 'channels_page_test/messages_chip_tests.dart';
+part 'channels_page_test/messages_row_unread_tests.dart';
+part 'channels_page_test/live_list_work.dart';
 
 Future<void> _chooseSectionOption(
   WidgetTester tester,
@@ -142,11 +177,16 @@ void main() {
     ValueChanged<double>? onSettingsTransitionProgress,
     _FakeProfileNotifier? profile,
     bool realHome = false,
+    bool messages = false,
+    VoidCallback? onSearch,
     Widget? soloSliver,
     ConversationPaneController? pane,
+    ConversationStepperSlot? conversationStepper,
     SharedPreferences? prefs,
+    TextDirection textDirection = TextDirection.ltr,
   }) {
     final channelsPage = ChannelsPage(
+      unreadsPageBuilder: ChannelUnreadsPage.new,
       settingsPageBuilder: _buildSettingsPage,
       communityInvitePageBuilder: (_) =>
           const Scaffold(body: Text('Invite destination')),
@@ -154,12 +194,15 @@ void main() {
           const Scaffold(body: Text('Appearance destination')),
       onSettingsTransitionProgress: onSettingsTransitionProgress ?? (_) {},
       soloSliver: soloSliver,
+      onSearch: onSearch,
+      messagesActionsBuilder: messages ? (_, _) => [] : null,
+      conversationStepper: conversationStepper,
     );
     return ProviderScope(
       overrides: [
         // Provide a fake profile and presence so the avatar doesn't hit the
         // network. [profile] swaps the current user for tests keyed to a
-        // different identity (the page reads its pubkey from profileProvider).
+        // different identity (without a signing key the page falls back to it).
         profileProvider.overrideWith(() => profile ?? _FakeProfileNotifier()),
         presenceProvider.overrideWith(() => _FakePresenceNotifier()),
         knownCommunitiesProvider.overrideWith((ref) async => const []),
@@ -185,15 +228,12 @@ void main() {
             padding: EdgeInsets.only(bottom: bottomPadding),
             viewInsets: EdgeInsets.only(bottom: keyboardInset),
           ),
-          child: child!,
+          child: Directionality(textDirection: textDirection, child: child!),
         ),
         home: realHome
             ? HomePage(
                 onAgents: showAgents,
                 openBestieConversation: (_, _, _) async {},
-                defaultAgentBuilder: (context) => DefaultAgentLauncher(
-                  onChooseAgent: () => showAgents(context),
-                ),
                 settingsPageBuilder: _buildSettingsPage,
               )
             : pane == null
@@ -247,6 +287,11 @@ void main() {
     ),
   ];
 
+  _messagesActivityJourney(buildTestable, () => emptyPrefs, testChannels);
+  _messagesChipTests(buildTestable, () => emptyPrefs);
+  _messagesRowUnreadTests(buildTestable, () => emptyPrefs);
+  _liveListWorkTests(buildTestable, testChannels);
+
   testWidgets('See all uses the portrait row throughout the route push', (
     tester,
   ) async {
@@ -269,7 +314,7 @@ void main() {
                     title: 'Team',
                     channels: testChannels,
                     buildRow: (channel, [onTap]) => Text(channel.name),
-                    buildDetail: (_) => const SizedBox(),
+                    conversationFor: (c) => ConversationTarget(channel: c),
                   ),
                 );
               },
@@ -328,20 +373,49 @@ void main() {
   testWidgets('See all opens a searchable section page and selects a chat', (
     tester,
   ) async {
-    Channel? opened;
+    // Rooms enough to scroll the filtered list, each a real chat on the relay.
+    final rooms = [
+      for (var i = 0; i < 24; i++)
+        Channel(
+          id: 'design-room-$i',
+          name: 'design-room-$i',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'abc',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+        ),
+    ];
+    final relay = FakeRelay();
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    relay.seed([
+      relay.sign(
+        kind: EventKind.streamMessage,
+        content: 'Room 20 kickoff notes',
+        createdAt: now - 60,
+        tags: [
+          ['h', 'design-room-20'],
+        ],
+      ),
+    ]);
     await tester.pumpWidget(
       ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(emptyPrefs),
+          appLifecycleProvider.overrideWith(_CommunitySettingsLifecycle.new),
+        ],
         child: MaterialApp(
+          theme: AppTheme.light(),
           home: Scaffold(
             body: SectionShowMore(
               buildRow: (channel, [onTap]) =>
                   TextButton(onPressed: onTap, child: Text(channel.name)),
               title: 'Team',
-              channels: testChannels,
-              buildDetail: (c) {
-                opened = c;
-                return Scaffold(appBar: AppBar(), body: Text(c.name));
-              },
+              channels: [...testChannels, ...rooms],
+              conversationFor: (c) => ConversationTarget(channel: c),
             ),
           ),
         ),
@@ -381,7 +455,7 @@ void main() {
           find.ancestor(of: field, matching: find.byType(DecoratedBox)).first,
         );
         final decoration = box.decoration as BoxDecoration;
-        expect(decoration.color, const Color(0xFFF5F5F6));
+        expect(decoration.color, BuzzTokens.light.surfaceApp);
         expect(decoration.border, isNotNull);
         return;
       }
@@ -422,7 +496,7 @@ void main() {
       await tester.pageBack();
     }
     await tester.pumpAndSettle();
-    expect(opened, isNull);
+    expect(find.byType(ChannelDetailPage), findsNothing);
     await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
     final editable = tester.state<EditableTextState>(find.byType(EditableText));
@@ -469,18 +543,53 @@ void main() {
     await tester.pump();
     expect(find.text('general'), findsNothing);
     final sectionRoute = ModalRoute.of(tester.element(find.byType(TextField)))!;
-    await tester.tap(find.text('design-forum'));
+    // Resolved once: the row it is found by scrolls away.
+    final listElement = tester.element(
+      find
+          .ancestor(
+            of: find.text('design-forum'),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    final list = find.byElementPredicate(
+      (element) => identical(element, listElement),
+    );
+    await tester.scrollUntilVisible(
+      find.text('design-room-20'),
+      200,
+      scrollable: list,
+    );
+    await tester.pumpAndSettle();
+    final scrolled = tester.state<ScrollableState>(list).position.pixels;
+    expect(scrolled, greaterThan(0));
+    await tester.tap(find.text('design-room-20'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(sectionRoute.secondaryAnimation!.value, 0);
     await tester.pumpAndSettle();
-    expect(opened?.id, '2');
+    expect(
+      tester
+          .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+          .channel
+          .id,
+      'design-room-20',
+    );
+    expect(find.text('Room 20 kickoff notes'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    await tester.pageBack();
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
+    expect(find.byType(ChannelDetailPage), findsNothing);
     expect(
       tester.widget<TextField>(find.byType(TextField)).controller!.text,
       'DESIGN',
+    );
+    expect(tester.state<ScrollableState>(list).position.pixels, scrolled);
+    expect(find.text('design-room-20'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('design-forum'),
+      -200,
+      scrollable: list,
     );
     expect(find.text('design-forum'), findsOneWidget);
     if (defaultTargetPlatform == TargetPlatform.iOS) {
@@ -533,7 +642,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getTopRight(find.byType(TextField)).dx, lessThan(400));
       expect(
-        tester.getTopLeft(find.text('general').last).dx,
+        tester.getTopLeft(find.byType(ChannelDetailPage)).dx,
         greaterThanOrEqualTo(375),
       );
       expect(find.byType(TextField), findsOneWidget);
@@ -583,6 +692,7 @@ void main() {
           ],
         ),
       );
+      WidgetHelpers.selectMessagesTab(tester);
       await tester.pumpAndSettle();
       final container = ProviderScope.containerOf(
         tester.element(find.byType(HomePage)),
@@ -594,7 +704,12 @@ void main() {
       final rowHeight = tester
           .getSize(find.byKey(const ValueKey('team-0')))
           .height;
-      await tester.ensureVisible(find.text('See all'));
+      // Mid-screen, clear of the header and its chips.
+      await Scrollable.ensureVisible(
+        tester.element(find.text('See all')),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('See all'));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(first).dx, left);
@@ -617,10 +732,1111 @@ void main() {
     },
   );
 
+  for (final reducedMotion in [false, true]) {
+    testWidgets('swiping Messages and Solo rows toggles read state'
+        '${reducedMotion ? ' with reduced motion' : ''}', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 900);
+      addTearDown(tester.view.reset);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final team = Channel(
+        id: 'swipe-team',
+        name: 'swipe-team',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'alice',
+        createdAt: DateTime(2025),
+        lastMessageAt: DateTime.fromMillisecondsSinceEpoch((now - 10) * 1000),
+        memberCount: 2,
+        isMember: true,
+      );
+      final solo = Channel(
+        id: 'swipe-solo',
+        name: 'Swipe planning',
+        channelType: 'stream',
+        labels: const ['buzz.solo'],
+        visibility: 'private',
+        description: '',
+        createdBy: 'aabb',
+        createdAt: DateTime(2025),
+        memberCount: 1,
+        isMember: true,
+      );
+      final read = _FakeReadStateNotifier(
+        ReadStateState(
+          isReady: true,
+          pubkey: 'aabb',
+          contexts: {team.id: now - 60, solo.id: now - 60},
+          version: 1,
+        ),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('messages-display.v1:swipe', '{"mode":"all"}');
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          disableAnimations: reducedMotion,
+          prefs: prefs,
+          soloSliver: const MePage(sliver: true),
+          overrides: [
+            mobileSectionOrderKeyProvider.overrideWithValue('swipe'),
+            channelsProvider.overrideWith(
+              () => _FakeNotifier(
+                [team, solo],
+                observedEventsByChannel: {
+                  team.id: [_observed(id: 'team-post', createdAt: now - 10)],
+                  solo.id: [_observed(id: 'solo-post', createdAt: now - 5)],
+                },
+              ),
+            ),
+            meGroupsProvider.overrideWith(
+              (_) => Stream.value(const MeGroups()),
+            ),
+            readStateProvider.overrideWith(() => read),
+            activityProvider.overrideWith(
+              () => _MessagesActivityTestFeed(
+                HomeFeedResponse(
+                  mentions: const [],
+                  needsAction: const [],
+                  activity: const [],
+                  agentActivity: const [],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      FontWeight? weight(Channel channel) =>
+          tester.widget<Text>(find.text(channel.name).first).style?.fontWeight;
+      Future<void> swipe(Channel channel) async {
+        final row = find.byKey(ValueKey(channel.id)).first;
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await tester.drag(row, Offset(tester.getSize(row).width * .85, 0));
+        await tester.pumpAndSettle();
+      }
+
+      for (final channel in [team, solo]) {
+        expect(weight(channel), FontWeight.w600, reason: channel.name);
+        await swipe(channel);
+        expect(
+          read.markedContexts[channel.id],
+          channel == solo ? now - 5 : now - 10,
+          reason: channel.name,
+        );
+        expect(weight(channel), FontWeight.w400, reason: channel.name);
+        await swipe(channel);
+        expect(read.markedUnread, contains(channel.id));
+        expect(weight(channel), FontWeight.w600, reason: channel.name);
+      }
+
+      // Assistive tech gets the swipe as a row action with the same label.
+      final action = tester
+          .widget<Semantics>(
+            find
+                .descendant(
+                  of: find.byKey(ValueKey(team.id)).first,
+                  matching: find.byWidgetPredicate(
+                    (w) =>
+                        w is Semantics &&
+                        w.properties.customSemanticsActions != null,
+                  ),
+                )
+                .first,
+          )
+          .properties
+          .customSemanticsActions!;
+      expect(action.keys.single.label, 'Mark as read');
+      read.markedContexts.clear();
+      action.values.single();
+      await tester.pumpAndSettle();
+      expect(read.markedContexts[team.id], now - 10);
+
+      // The row that swipes keeps its long-press actions and still opens
+      // its conversation.
+      for (final channel in [team, solo]) {
+        final row = find.byKey(ValueKey(channel.id)).first;
+        await tester.longPress(row);
+        await tester.pumpAndSettle();
+        expect(find.byType(AppMenuRow), findsWidgets, reason: channel.name);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(AppMenuRow), findsNothing, reason: channel.name);
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ChannelDetailPage>(find.byType(ChannelDetailPage))
+              .channel
+              .id,
+          channel.id,
+        );
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(ChannelDetailPage), findsNothing);
+      }
+    });
+  }
+
+  testWidgets(
+    'search and the chips hold their place for an empty chip and an empty account',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(402, 874);
+      addTearDown(tester.view.reset);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final team = Channel(
+        id: 'still-team',
+        name: 'still-team',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'alice',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('messages-display.v1:still', '{"mode":"all"}');
+      Future<void> pumpAccount(List<Channel> channels) async {
+        await tester.pumpWidget(
+          KeyedSubtree(
+            key: ValueKey(channels.length),
+            child: buildTestable(
+              messages: true,
+              prefs: prefs,
+              onSearch: () {},
+              overrides: [
+                mobileSectionOrderKeyProvider.overrideWithValue('still'),
+                channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+                readStateProvider.overrideWith(
+                  () => _FakeReadStateNotifier(
+                    ReadStateState(
+                      isReady: true,
+                      pubkey: 'aabb',
+                      contexts: {for (final c in channels) c.id: now},
+                      version: 1,
+                    ),
+                  ),
+                ),
+                activityProvider.overrideWith(
+                  () => _MessagesActivityTestFeed(
+                    HomeFeedResponse(
+                      mentions: const [],
+                      needsAction: const [],
+                      activity: const [],
+                      agentActivity: const [],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // The large title is native; its header holds it.
+      final title = find.byType(FrostedAppBar);
+      final bar = find.byWidgetPredicate((w) => w is FilterChipBar);
+      List<Rect> header() => [tester.getRect(title), tester.getRect(bar)];
+
+      await pumpAccount([team]);
+      final onAll = header();
+      expect(find.text('still-team'), findsOneWidget);
+      // The native glass chip is a platform view; press it as UIKit would.
+      tester
+          .widget<IosGlassNavigationButton>(
+            find.byWidgetPredicate(
+              (w) => w is IosGlassNavigationButton && w.label == 'Unreads',
+            ),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.text('still-team'), findsNothing);
+      expect(find.text("You're all caught up"), findsOneWidget);
+      expect(header(), onAll);
+
+      // An account with no chats lays out the same. A scroll there
+      // collapses the title and carries the chips up under it, and both
+      // settle back where they started.
+      await pumpAccount(const []);
+      expect(find.text('still-team'), findsNothing);
+      expect(header(), onAll);
+      final drag = await tester.startGesture(
+        tester.getRect(bar).bottomCenter + const Offset(0, 80),
+      );
+      await drag.moveBy(const Offset(0, -40));
+      await drag.moveBy(const Offset(0, -40));
+      await tester.pump();
+      final [movedTitle, movedBar] = header();
+      expect(movedTitle.height, lessThan(onAll[0].height));
+      expect(movedBar.top, lessThan(onAll[1].top));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(header(), onAll);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    testWidgets(
+      'the chips sit evenly between the title and the list on ${platform.name}',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = platform;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(402, 874);
+        addTearDown(tester.view.reset);
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final team = Channel(
+          id: 'gap-team',
+          name: 'gap-team',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'alice',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('messages-display.v1:gap', '{"mode":"all"}');
+        await tester.pumpWidget(
+          buildTestable(
+            messages: true,
+            prefs: prefs,
+            onSearch: () {},
+            overrides: [
+              mobileSectionOrderKeyProvider.overrideWithValue('gap'),
+              channelsProvider.overrideWith(() => _FakeNotifier([team])),
+              readStateProvider.overrideWith(
+                () => _FakeReadStateNotifier(
+                  ReadStateState(
+                    isReady: true,
+                    pubkey: 'aabb',
+                    contexts: {team.id: now},
+                    version: 1,
+                  ),
+                ),
+              ),
+              activityProvider.overrideWith(
+                () => _MessagesActivityTestFeed(
+                  HomeFeedResponse(
+                    mentions: const [],
+                    needsAction: const [],
+                    activity: const [],
+                    agentActivity: const [],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final heading = tester.getRect(
+          find.descendant(
+            of: find.widgetWithText(SectionHeadingLabel, 'Team'),
+            matching: find.text('Team'),
+          ),
+        );
+        final chip = tester.getRect(
+          find
+              .descendant(
+                of: find.byWidgetPredicate((w) => w is FilterChipBar),
+                matching: find.byType(
+                  platform == TargetPlatform.iOS
+                      ? IosGlassNavigationButton
+                      : FilterChip,
+                ),
+              )
+              .first,
+        );
+        // The chips are in the header, and the list follows them with no
+        // gap left from the search field it used to hold. The label's line
+        // box carries Grid.half above its capitals.
+        final belowChips = heading.top + Grid.half - chip.bottom;
+        // Android draws the title in Flutter: the chips sit as far below it
+        // as the list sits below them. iOS's native title and glass chips
+        // are checked by screenshot.
+        if (platform == TargetPlatform.android) {
+          final title = tester.getRect(find.text('Messages').first);
+          expect(belowChips, chip.top - title.bottom);
+        }
+        // On both, the list starts below the see-through header, which
+        // takes taps.
+        expect(
+          heading.top,
+          greaterThanOrEqualTo(
+            tester.getRect(find.byType(FrostedAppBar)).bottom,
+          ),
+        );
+        debugDefaultTargetPlatformOverride = null;
+      },
+    );
+  }
+
+  testWidgets('Solo stays collapsed when the pins above it go', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 900);
+    addTearDown(tester.view.reset);
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    Channel solo(String id, String name) => Channel(
+      id: id,
+      name: name,
+      channelType: 'stream',
+      labels: const ['buzz.solo'],
+      visibility: 'private',
+      description: '',
+      createdBy: 'aabb',
+      createdAt: DateTime(2025),
+      memberCount: 1,
+      isMember: true,
+    );
+    final unread = solo('collapse-unread', 'Unread planning');
+    final quiet = solo('collapse-quiet', 'Quiet planning');
+    final read = _FakeReadStateNotifier(
+      ReadStateState(
+        isReady: true,
+        pubkey: 'aabb',
+        contexts: {unread.id: now - 60, quiet.id: now},
+        version: 1,
+      ),
+    );
+    final pins = _ActivityPins();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('messages-display.v1:collapse', '{"mode":"all"}');
+    await tester.pumpWidget(
+      buildTestable(
+        messages: true,
+        prefs: prefs,
+        soloSliver: const MePage(sliver: true),
+        overrides: [
+          mobileSectionOrderKeyProvider.overrideWithValue('collapse'),
+          channelPinsProvider.overrideWith(() => pins),
+          channelsProvider.overrideWith(
+            () => _FakeNotifier(
+              [unread, quiet],
+              observedEventsByChannel: {
+                unread.id: [_observed(id: 'unread-post', createdAt: now - 5)],
+              },
+            ),
+          ),
+          meGroupsProvider.overrideWith((_) => Stream.value(const MeGroups())),
+          readStateProvider.overrideWith(() => read),
+          activityProvider.overrideWith(
+            () => _MessagesActivityTestFeed(
+              HomeFeedResponse(
+                mentions: const [],
+                needsAction: const [],
+                activity: const [],
+                agentActivity: const [],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    // The unread chat sits in Solo with the quiet one, bold.
+    expect(find.text('Unread'), findsNothing);
+    expect(find.text(quiet.name), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.text(unread.name)).style?.fontWeight,
+      FontWeight.w600,
+    );
+
+    // Pinning it puts a pins card above Solo, which then collapses.
+    pins.show({unread.id});
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Open pinned ${unread.name}'), findsOneWidget);
+    await tester.tap(find.text('Solo'));
+    await tester.pumpAndSettle();
+    expect(find.text(quiet.name), findsNothing);
+
+    // The pins above it go; Solo keeps its collapsed state.
+    pins.show({});
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Open pinned ${unread.name}'), findsNothing);
+    expect(find.text('Solo'), findsOneWidget);
+    expect(find.text(quiet.name), findsNothing);
+    expect(find.text(unread.name), findsNothing);
+  });
+
+  for (final direction in TextDirection.values) {
+    testWidgets(
+      'Messages and Solo swipe icons line up with the row icon (${direction.name})',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(800, 900);
+        addTearDown(tester.view.reset);
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final team = Channel(
+          id: 'align-team',
+          name: 'align-team',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'aabb',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: true,
+        );
+        final solo = Channel(
+          id: 'align-solo',
+          name: 'Align planning',
+          channelType: 'stream',
+          labels: const ['buzz.solo'],
+          visibility: 'private',
+          description: '',
+          createdBy: 'aabb',
+          createdAt: DateTime(2025),
+          memberCount: 1,
+          isMember: true,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('messages-display.v1:align', '{"mode":"all"}');
+        await tester.pumpWidget(
+          buildTestable(
+            messages: true,
+            prefs: prefs,
+            textDirection: direction,
+            soloSliver: const MePage(sliver: true),
+            overrides: [
+              mobileSectionOrderKeyProvider.overrideWithValue('align'),
+              channelsProvider.overrideWith(() => _FakeNotifier([team, solo])),
+              meGroupsProvider.overrideWith(
+                (_) => Stream.value(const MeGroups()),
+              ),
+              readStateProvider.overrideWith(
+                () => _FakeReadStateNotifier(
+                  ReadStateState(
+                    isReady: true,
+                    pubkey: 'aabb',
+                    contexts: {team.id: now, solo.id: now},
+                    version: 1,
+                  ),
+                ),
+              ),
+              activityProvider.overrideWith(
+                () => _MessagesActivityTestFeed(
+                  HomeFeedResponse(
+                    mentions: const [],
+                    needsAction: const [],
+                    activity: const [],
+                    agentActivity: const [],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final toTrailing = direction == TextDirection.ltr ? 1.0 : -1.0;
+        for (final channel in [team, solo]) {
+          final row = find.byKey(ValueKey(channel.id)).first;
+          final rowIcon = tester.getRect(
+            find.descendant(of: row, matching: find.byType(Icon)).first,
+          );
+          await tester.drag(row, Offset(60 * toTrailing, 0));
+          await tester.pumpAndSettle();
+          // One row is open at a time, so its action's icon is the only one.
+          final icon = tester.getRect(
+            find.descendant(
+              of: find.byType(SwipeReadAction),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Icon &&
+                    (w.icon == BuzzIcons.mail || w.icon == BuzzIcons.mailOpen),
+              ),
+            ),
+          );
+          direction == TextDirection.ltr
+              ? expect(
+                  icon.left,
+                  closeTo(rowIcon.left, .01),
+                  reason: channel.name,
+                )
+              // Solo's row has no end padding, so its icon meets the edge;
+              // the action stops at the edge rather than pass it.
+              : expect(
+                  icon.right,
+                  closeTo(
+                    math.min(
+                      rowIcon.right,
+                      800 - (Grid.xl - Grid.inventoryIconSize) / 2,
+                    ),
+                    .01,
+                  ),
+                  reason: channel.name,
+                );
+        }
+      },
+    );
+  }
+
+  for (final direction in TextDirection.values) {
+    testWidgets(
+      'an open swipe keeps its icon aligned when the badge clears (${direction.name})',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(800, 900);
+        addTearDown(tester.view.reset);
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final team = Channel(
+          id: 'badge-team',
+          name: 'badge-team',
+          channelType: 'stream',
+          visibility: 'open',
+          description: '',
+          createdBy: 'alice',
+          createdAt: DateTime(2025),
+          lastMessageAt: DateTime.fromMillisecondsSinceEpoch((now - 5) * 1000),
+          memberCount: 2,
+          isMember: true,
+        );
+        final read = _FakeReadStateNotifier(
+          ReadStateState(
+            isReady: true,
+            pubkey: 'aabb',
+            contexts: {team.id: now - 60},
+            version: 1,
+          ),
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('messages-display.v1:badge', '{"mode":"all"}');
+        await tester.pumpWidget(
+          buildTestable(
+            messages: true,
+            prefs: prefs,
+            textDirection: direction,
+            overrides: [
+              mobileSectionOrderKeyProvider.overrideWithValue('badge'),
+              channelsProvider.overrideWith(() => _FakeNotifier([team])),
+              readStateProvider.overrideWith(() => read),
+              activityProvider.overrideWith(
+                () => _MessagesActivityTestFeed(
+                  HomeFeedResponse(
+                    mentions: [
+                      for (final age in [10, 5])
+                        FeedItem(
+                          id: 'badge-$age',
+                          kind: 9,
+                          pubkey: 'alice',
+                          content: 'Update $age',
+                          createdAt: now - age,
+                          channelId: team.id,
+                          channelName: team.name,
+                          tags: const [
+                            ['p', 'aabb'],
+                          ],
+                          category: 'mention',
+                        ),
+                    ],
+                    needsAction: const [],
+                    activity: const [],
+                    agentActivity: const [],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        final row = find.byKey(ValueKey(team.id)).first;
+        expect(find.text('2'), findsOneWidget);
+        final toTrailing = direction == TextDirection.ltr ? 1.0 : -1.0;
+        await tester.drag(row, Offset(60 * toTrailing, 0));
+        await tester.pumpAndSettle();
+
+        // Reading both mentions elsewhere clears the status while the row
+        // rests open. (One left would leave the attention dot.)
+        read.markContextRead(msgContextKey('badge-10'), now);
+        read.markContextRead(msgContextKey('badge-5'), now);
+        await tester.pumpAndSettle();
+        expect(find.text('2'), findsNothing);
+        final icon = find.descendant(
+          of: find.byType(SwipeReadAction),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Icon &&
+                (w.icon == BuzzIcons.mail || w.icon == BuzzIcons.mailOpen),
+          ),
+        );
+        expect(icon, findsOneWidget);
+        final iconRect = tester.getRect(icon);
+        // Closed again, the row's own icon sits where the action's did.
+        await tester.drag(row, Offset(-60 * toTrailing, 0));
+        await tester.pumpAndSettle();
+        expect(icon, findsNothing);
+        final rowIcon = tester.getRect(
+          find.byKey(ValueKey('channel-icon-${team.id}')),
+        );
+        direction == TextDirection.ltr
+            ? expect(iconRect.left, closeTo(rowIcon.left, .01))
+            : expect(iconRect.right, closeTo(rowIcon.right, .01));
+      },
+    );
+  }
+
+  for (final row in ['channel', 'Solo', 'DM']) {
+    testWidgets('Android long press on a $row keeps main\'s actions', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 900);
+      addTearDown(tester.view.reset);
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final team = Channel(
+        id: 'menu-team',
+        name: 'menu-team',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'aabb',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+      );
+      final solo = Channel(
+        id: 'menu-solo',
+        name: 'Menu planning',
+        channelType: 'stream',
+        labels: const ['buzz.solo'],
+        visibility: 'private',
+        description: '',
+        createdBy: 'aabb',
+        createdAt: DateTime(2025),
+        memberCount: 1,
+        isMember: true,
+      );
+      final dm = testChannels.last;
+      expect(dm.isDm, isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('messages-display.v1:menus', '{"mode":"all"}');
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          prefs: prefs,
+          soloSliver: const MePage(sliver: true),
+          overrides: [
+            mobileSectionOrderKeyProvider.overrideWithValue('menus'),
+            currentPubkeyProvider.overrideWithValue('aabb'),
+            channelsProvider.overrideWith(
+              () => _FakeNotifier([team, solo, dm]),
+            ),
+            for (final channel in [team, solo])
+              channelMembersProvider(channel.id).overrideWith(
+                (_) async => [
+                  ChannelMember(
+                    pubkey: 'aabb',
+                    role: 'owner',
+                    joinedAt: DateTime(2025),
+                  ),
+                ],
+              ),
+            meGroupsProvider.overrideWith(
+              (_) => Stream.value(const MeGroups()),
+            ),
+            readStateProvider.overrideWith(
+              () => _FakeReadStateNotifier(
+                ReadStateState(
+                  isReady: true,
+                  pubkey: 'aabb',
+                  contexts: {team.id: now, solo.id: now, dm.id: now},
+                  version: 1,
+                ),
+              ),
+            ),
+            activityProvider.overrideWith(
+              () => _MessagesActivityTestFeed(
+                HomeFeedResponse(
+                  mentions: const [],
+                  needsAction: const [],
+                  activity: const [],
+                  agentActivity: const [],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Main showed channels and Solo through the same popover item builder
+      // (natively on Android), and DMs through the actions sheet.
+      if (row != 'DM') {
+        await tester.longPress(
+          find.text(row == 'Solo' ? solo.name : team.name).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(BottomSheet), findsNothing);
+        expect(
+          [
+            for (final item in tester.widgetList<AppMenuRow>(
+              find.byType(AppMenuRow),
+            ))
+              item.label,
+          ],
+          ['Mark unread', 'Pin', 'Rename', 'Move to section…', 'Archive'],
+        );
+      } else {
+        await tester.longPress(find.byKey(ValueKey(dm.id)).first);
+        await tester.pumpAndSettle();
+        expect(find.byType(AppMenuRow), findsNothing);
+        final sheet = find.byType(BottomSheet);
+        for (final action in [
+          'Mark Unread',
+          'Mute conversation',
+          'Pin',
+          'Star',
+          'Copy conversation name',
+          'Copy conversation ID',
+        ]) {
+          expect(
+            find.descendant(of: sheet, matching: find.text(action)),
+            findsOneWidget,
+          );
+        }
+      }
+      debugDefaultTargetPlatformOverride = null;
+    });
+  }
+
+  testWidgets('See all sort shows, saves and yields to the page-wide sort', (
+    tester,
+  ) async {
+    // Newest first is the reverse of A–Z, so the order shows the sort.
+    final channels = [
+      for (var i = 0; i < 8; i++)
+        Channel(
+          id: 'team-$i',
+          name: 'Team chat $i',
+          description: '',
+          memberCount: 1,
+          channelType: 'stream',
+          visibility: 'open',
+          createdBy: 'abc',
+          createdAt: DateTime(2025),
+          lastMessageAt: DateTime(2025, 1, 1 + i),
+          isMember: true,
+        ),
+    ];
+    await tester.pumpWidget(
+      buildTestable(
+        realHome: true,
+        overrides: [
+          channelFilterProvider.overrideWithValue(
+            _filterTestManager(
+              cached: ChannelFilterStore.empty().edit(
+                'channels',
+                ChannelFilterMode.all,
+              ),
+            ),
+          ),
+          channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+          channelSortProvider.overrideWith(_SavedSort.new),
+        ],
+      ),
+    );
+    WidgetHelpers.selectMessagesTab(tester);
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    );
+    expect(container.read(channelSortProvider).store.groups, isEmpty);
+    // Mid-screen, clear of the header and its chips.
+    await Scrollable.ensureVisible(
+      tester.element(find.text('See all')),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('See all'));
+    await tester.pumpAndSettle();
+    double top(int i) => tester.getTopLeft(find.text('Team chat $i')).dy;
+    expect(top(7), lessThan(top(6)));
+    final sortMenu = find.byKey(const ValueKey('section-menu-Sort'));
+    Future<void> openOptions() async {
+      await tester.tap(find.byTooltip('Team options').last);
+      await tester.pumpAndSettle();
+    }
+
+    // Fresh preferences: the sheet shows the Recent order the list uses, and
+    // choosing A–Z saves it.
+    await openOptions();
+    expect(
+      find.descendant(of: sortMenu, matching: find.text('Recent')),
+      findsOneWidget,
+    );
+    await tester.tap(sortMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(MenuItemButton, 'A–Z'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Apply changes'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(channelSortProvider).store.groups['channels'],
+      ChannelSortMode.alpha,
+    );
+    expect(top(0), lessThan(top(1)));
+    await openOptions();
+    expect(
+      find.descendant(of: sortMenu, matching: find.text('A–Z')),
+      findsOneWidget,
+    );
+
+    // A sort synced while the sheet is open shows there, and Apply without
+    // touching Sort keeps it rather than saving the old one back.
+    container
+        .read(channelSortProvider.notifier)
+        .setSortModeFor('channels', ChannelSortMode.recent);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: sortMenu, matching: find.text('Recent')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('Apply changes'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(channelSortProvider).store.groups['channels'],
+      ChannelSortMode.recent,
+    );
+    container
+        .read(channelSortProvider.notifier)
+        .setSortModeFor('channels', ChannelSortMode.alpha);
+    await tester.pumpAndSettle();
+
+    // A page-wide sort owns every section: the section's sort shows it,
+    // can't change, and says why.
+    await container
+        .read(messagesDisplayProvider.notifier)
+        .update(const MessagesDisplay(sort: ChannelSortMode.recent));
+    await tester.pumpAndSettle();
+    expect(top(7), lessThan(top(6)));
+    await openOptions();
+    expect(find.text('Sort follows Display options'), findsOneWidget);
+    expect(
+      find.descendant(of: sortMenu, matching: find.text('Recent')),
+      findsOneWidget,
+    );
+    expect(tester.widget<AppListRow>(sortMenu).onTap, isNull);
+    await tester.tap(find.byTooltip('Discard changes'));
+    await tester.pumpAndSettle();
+
+    // Per section hands the order back to the section's saved A–Z.
+    await container
+        .read(messagesDisplayProvider.notifier)
+        .update(const MessagesDisplay());
+    await tester.pumpAndSettle();
+    expect(top(0), lessThan(top(1)));
+    expect(
+      container.read(channelSortProvider).store.groups['channels'],
+      ChannelSortMode.alpha,
+    );
+  });
+
+  testWidgets(
+    'Messages keeps a desktop Unreads section when only its window changes',
+    (tester) async {
+      final keys = nostr.Keys.generate();
+      final crypto = ChannelSortCrypto(keys.nsec, keys.public);
+      final remote = NostrEvent.fromJson(
+        nostr.Event.from(
+          kind: EventKind.readState,
+          tags: [
+            ['d', 'channel-filter'],
+          ],
+          content: crypto.encrypt(
+            jsonEncode(
+              ChannelFilterStore.empty()
+                  .edit('channels', ChannelFilterMode.unreads)
+                  .toJson(),
+            ),
+          ),
+          secretKey: nostr.Nip19.decode(payload: keys.nsec).data,
+          createdAt: 10,
+          verify: false,
+        ).toMap(),
+      );
+      final manager = _filterTestManager(
+        fetch: () async => [remote],
+        testKeys: keys,
+      );
+      final channels = [
+        for (var i = 0; i < 8; i++)
+          Channel(
+            id: 'team-$i',
+            name: 'Team chat $i',
+            description: '',
+            memberCount: 1,
+            channelType: 'stream',
+            visibility: 'open',
+            createdBy: 'abc',
+            createdAt: DateTime(2025),
+            lastMessageAt: DateTime(2025, 1, 1 + i),
+            isMember: true,
+          ),
+      ];
+      await tester.pumpWidget(
+        buildTestable(
+          realHome: true,
+          overrides: [
+            channelFilterProvider.overrideWithValue(manager),
+            channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+          ],
+        ),
+      );
+      WidgetHelpers.selectMessagesTab(tester);
+      await manager.refresh();
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('channels'), ChannelFilterMode.unreads);
+      await tester.ensureVisible(find.text('See all'));
+      await tester.tap(find.text('See all'));
+      await tester.pumpAndSettle();
+      Future<void> openOptions() async {
+        await tester.tap(find.byTooltip('Team options').last);
+        await tester.pumpAndSettle();
+      }
+
+      // Messages has no Unreads view: the section reads as Active, and
+      // changing only its window saves the window beside desktop's Unreads.
+      await openOptions();
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('section-menu-View')),
+          matching: find.text('Active'),
+        ),
+        findsOneWidget,
+      );
+      await _chooseSectionOption(tester, 'Active in the past', '3 days');
+      await tester.tap(find.byTooltip('Apply changes'));
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('channels'), ChannelFilterMode.unreads);
+      expect(manager.store.windowFor('channels'), 3 * 86400);
+
+      // Picking a view on Messages is a choice, and saves it.
+      await openOptions();
+      expect(find.text('3 days'), findsOneWidget);
+      await _chooseSectionOption(tester, 'View', 'Active');
+      await _chooseSectionOption(tester, 'Active in the past', '7 days');
+      await tester.tap(find.byTooltip('Apply changes'));
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('channels'), ChannelFilterMode.active);
+      expect(manager.store.windowFor('channels'), 7 * 86400);
+      await tester.pumpWidget(const SizedBox());
+      manager.dispose();
+    },
+  );
+
+  testWidgets('See all saves a sort against the sections live at the time', (
+    tester,
+  ) async {
+    final channels = [
+      for (var i = 0; i < 8; i++)
+        Channel(
+          id: 'team-$i',
+          name: 'Team chat $i',
+          description: '',
+          memberCount: 1,
+          channelType: 'stream',
+          visibility: 'open',
+          createdBy: 'abc',
+          createdAt: DateTime(2025),
+          lastMessageAt: DateTime(2025, 1, 1 + i),
+          isMember: true,
+        ),
+    ];
+    final sort = _LiveIdSort();
+    await tester.pumpWidget(
+      buildTestable(
+        realHome: true,
+        overrides: [
+          channelFilterProvider.overrideWithValue(
+            _filterTestManager(
+              cached: ChannelFilterStore.empty().edit(
+                'channels',
+                ChannelFilterMode.all,
+              ),
+            ),
+          ),
+          channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+          channelSortProvider.overrideWith(() => sort),
+          _testLayoutProvider.overrideWith(_TestLayout.new),
+          sidebarLayoutProvider.overrideWith(
+            (ref) => ref.watch(_testLayoutProvider),
+          ),
+        ],
+      ),
+    );
+    WidgetHelpers.selectMessagesTab(tester);
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    );
+    await tester.ensureVisible(find.text('See all'));
+    await tester.tap(find.text('See all'));
+    await tester.pumpAndSettle();
+    // A section syncs in while See all is open.
+    container.read(_testLayoutProvider.notifier).state = const WorkspaceLayout(
+      sections: [WorkspaceSection(id: 'synced', name: 'Synced', order: 0)],
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Team options').last);
+    await tester.pumpAndSettle();
+    await _chooseSectionOption(tester, 'Sort', 'A–Z');
+    await tester.tap(find.byTooltip('Apply changes'));
+    await tester.pumpAndSettle();
+    expect(sort.saved, [('channels', ChannelSortMode.alpha)]);
+    // The synced section counts as live, so its saved sort isn't pruned.
+    expect(sort.liveIds.single, contains('synced'));
+  });
+
   presenceListTests(
     (overrides) => buildTestable(overrides: overrides),
     testChannels,
   );
+
+  testWidgets('a filter refresh that reads the same store keeps the list', (
+    tester,
+  ) async {
+    final manager = _filterTestManager(cached: ChannelFilterStore.empty())
+      ..ready = true;
+    await tester.pumpWidget(
+      buildTestable(
+        overrides: [
+          channelsProvider.overrideWith(() => _FakeNotifier(testChannels)),
+          channelFilterProvider.overrideWithValue(manager),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    var listBuilds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (element.widget.runtimeType.toString() == '_SliverChannelsList') {
+        listBuilds++;
+      }
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+
+    // A resume refresh notifies busy, then settles on an equal store.
+    await manager.refresh();
+    await tester.pumpAndSettle();
+    expect(listBuilds, 0);
+
+    await manager.save('channels', ChannelFilterMode.unreads);
+    await tester.pumpAndSettle();
+    expect(listBuilds, greaterThan(0));
+    expect(find.text('general'), findsNothing);
+
+    debugOnRebuildDirtyWidget = previous;
+    await tester.pumpWidget(const SizedBox());
+    manager.dispose();
+  });
 
   testWidgets('read-only filter retains an empty header when no chats match', (
     tester,
@@ -1349,8 +2565,8 @@ void main() {
     );
     await tester.pumpWidget(
       buildTestable(
-        // The tile reads the current user's pubkey from profileProvider, so
-        // the self-DM needs the fake profile keyed to the same participant.
+        // Without a signing key the tile falls back to the profile's pubkey,
+        // so the self-DM needs the fake profile keyed to the same participant.
         profile: _FakeProfileNotifier(pubkey: b0b),
         overrides: [
           channelsProvider.overrideWith(() => _FakeNotifier([selfDm])),
@@ -1364,6 +2580,96 @@ void main() {
     expect(find.text(shortPubkey(b0b)), findsOneWidget);
     expect(_dmTileAvatarInitial(tester, shortPubkey(b0b)), 'B');
   });
+
+  testWidgets('a 1:1 DM row leaves out the viewer before a profile loads', (
+    tester,
+  ) async {
+    // A fresh invite join has a signing key but no saved profile, so the
+    // relay labels the viewer by compact npub.
+    const me =
+        'c0de000000000000000000000000000000000000000000000000000000000000';
+    const carol =
+        'ca40100000000000000000000000000000000000000000000000000000000000';
+    final dm = Channel(
+      id: 'dm-carol',
+      name: 'DM',
+      channelType: 'dm',
+      visibility: 'open',
+      description: 'Direct message',
+      createdBy: carol,
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      participants: ['Carol', shortPubkey(me)],
+      participantPubkeys: const [carol, me],
+      isMember: true,
+    );
+    await tester.pumpWidget(
+      buildTestable(
+        profile: _NoProfileNotifier(),
+        overrides: [
+          myPubkeyProvider.overrideWithValue(me),
+          channelsProvider.overrideWith(() => _FakeNotifier([dm])),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Carol'), findsOneWidget);
+    expect(find.textContaining(shortPubkey(me)), findsNothing);
+    // A single counterpart gets its own avatar, not a "2" group count.
+    expect(_dmTileAvatarInitial(tester, 'Carol'), 'C');
+  });
+
+  testWidgets(
+    'a DM peer with no profile is not asked for again on presence changes',
+    (tester) async {
+      const me =
+          'c0de000000000000000000000000000000000000000000000000000000000000';
+      const peer =
+          'ca40100000000000000000000000000000000000000000000000000000000000';
+      final dm = Channel(
+        id: 'dm-without-profiles',
+        name: 'DM',
+        channelType: 'dm',
+        visibility: 'private',
+        description: 'Direct message',
+        createdBy: peer,
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        participants: [shortPubkey(peer), shortPubkey(me)],
+        participantPubkeys: const [peer, me],
+        isMember: true,
+      );
+      // The relay answers every profile query empty, so the peer stays unnamed.
+      final relay = _PeerProfileQueryRelay(peer)..emptySnapshots = true;
+      await tester.pumpWidget(
+        buildTestable(
+          messages: true,
+          profile: _NoProfileNotifier(),
+          overrides: [
+            myPubkeyProvider.overrideWithValue(me),
+            channelsProvider.overrideWith(() => _FakeNotifier([dm])),
+            relaySessionProvider.overrideWith(() => relay),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(shortPubkey(peer)), findsOneWidget);
+      expect(relay.subscriptions, greaterThan(0));
+      final initial = relay.peerProfileQueries;
+      for (final (index, status) in ['online', 'away', 'online'].indexed) {
+        relay.emit(presenceEvent(peer, status, timestamp: 1000 + index));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpAndSettle();
+      }
+      // The empty answer is remembered, so presence rebuilds don't re-ask.
+      expect(relay.peerProfileQueries, initial);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('sizes the community header for accessible text', (tester) async {
     await tester.pumpWidget(
@@ -1386,7 +2692,9 @@ void main() {
           .getSize(
             find.descendant(
               of: find.byType(FrostedAppBar).last,
-              matching: find.byType(ClipRect),
+              matching: find.byKey(
+                const ValueKey('frosted-app-bar-background'),
+              ),
             ),
           )
           .height,
@@ -1564,7 +2872,7 @@ void main() {
     expect(appBar.frosted, isTrue);
   });
 
-  testWidgets('Home keeps header blur after returning from search', (
+  testWidgets('Home keeps its header fade after returning from search', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(320, 320);
@@ -1581,6 +2889,7 @@ void main() {
         ],
       ),
     );
+    WidgetHelpers.selectMessagesTab(tester);
     await tester.pumpAndSettle();
     final position = tester
         .state<ScrollableState>(
@@ -1592,23 +2901,48 @@ void main() {
               .first,
         )
         .position;
-    position.jumpTo(position.maxScrollExtent);
-    await tester.pumpAndSettle();
     final header = find.byType(FrostedAppBar).first;
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
+    // Messages is always frosted, so check the scrolled-under state itself.
+    bool scrolledUnder() => tester
+        .widget<FrostedScrollUnderScope>(
+          find
+              .ancestor(
+                of: header,
+                matching: find.byType(FrostedScrollUnderScope),
+              )
+              .first,
+        )
+        .isScrolledUnder;
+    final headerFade = find.byWidgetPredicate(
+      (w) => w is NavigationBackdrop && w.fade,
     );
+    expect(scrolledUnder(), isFalse);
+    // Keep the inline search field reachable with the header scrolled.
+    position.jumpTo(24);
+    await tester.pumpAndSettle();
+    // Content scrolled under the header fades out toward the top.
+    expect(scrolledUnder(), isTrue);
+    expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
     final offset = position.pixels;
-    await tester.tap(find.byTooltip('Search'));
+    await tester.tap(find.byTooltip('Search').hitTestable().first);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('search-close')));
     await tester.pumpAndSettle();
     expect(position.pixels, offset);
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
-    );
+    expect(scrolledUnder(), isTrue);
+    expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
+    // On a tablet the list fills the screen behind the header, and screen
+    // readers still reach the title and chips before the channels.
+    tester.view.physicalSize = const Size(1024, 600);
+    await tester.pumpAndSettle();
+    final order = [
+      for (final node in tester.semantics.simulatedAccessibilityTraversal())
+        node.label,
+    ];
+    final firstChannel = order.indexOf('general');
+    expect(firstChannel, isNot(-1));
+    expect(order.indexOf('Messages'), inInclusiveRange(0, firstChannel - 1));
+    expect(order.indexOf('Favorites'), inInclusiveRange(0, firstChannel - 1));
   });
 
   for (final routeKind in ['material', 'custom']) {
@@ -1769,6 +3103,33 @@ void main() {
     );
   }
 
+  testWidgets('a custom section with a built-in ID sits beside that section', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      buildTestable(
+        messages: true,
+        overrides: [
+          channelsProvider.overrideWith(() => _FakeNotifier(testChannels)),
+          channelSectionsProvider.overrideWith(
+            () => _FakeChannelSectionsNotifier(
+              const ChannelSectionStore(
+                sections: [
+                  ChannelSection(id: 'channels', name: 'Launch', order: 0),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Launch'), findsOneWidget);
+    expect(find.text('Team'), findsOneWidget);
+  });
+
   testWidgets('truncates long custom section names beside the menu', (
     tester,
   ) async {
@@ -1924,6 +3285,7 @@ void main() {
             ],
           ),
         );
+        WidgetHelpers.selectMessagesTab(tester);
         await tester.pumpAndSettle();
         Future<void> menuAction(
           String trigger,
@@ -1943,18 +3305,10 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        tester
-            .widget<IosGlassNavigationButton>(
-              find.byWidgetPredicate(
-                (w) =>
-                    w is IosGlassNavigationButton &&
-                    w.semanticLabel == 'Messages options',
-              ),
-            )
-            .onPressed!();
+        pressNativeNavigationControl(tester, 'Messages options');
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Edit Sections'));
-        await tester.tap(find.text('Edit Sections'));
+        await tester.ensureVisible(find.text('Edit sections'));
+        await tester.tap(find.text('Edit sections'));
         await tester.pumpAndSettle();
         expect(find.text('Display Options'), findsNothing);
         expect(find.byType(ReorderableListView), findsOneWidget);
@@ -1986,8 +3340,8 @@ void main() {
         expect(find.byType(ReorderableListView), findsOneWidget);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
-        final newMenu = find.byKey(const ValueKey('horizontal-create-menu'));
-        expect(ModalRoute.of(tester.element(newMenu))!.isCurrent, isTrue);
+        final options = nativeNavigationControl('Messages options');
+        expect(ModalRoute.of(tester.element(options))!.isCurrent, isTrue);
         expect(tester.takeException(), isNull);
       } finally {
         debugDefaultTargetPlatformOverride = null;
@@ -4690,6 +6044,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
+      tester.getSemantics(find.byKey(const ValueKey('1'))).value,
+      'Unread',
+    );
+    expect(
       tester.widget<Text>(find.text('general')).style?.fontWeight,
       FontWeight.w600,
     );
@@ -4977,9 +6335,13 @@ void main() {
         mutes.setMute(muted: true, relayMuted: true);
         await tester.pump();
         expect(attentionDot, findsNothing);
+        // A screen reader hears what the quiet row shows, not its hidden dot.
+        final shownBold =
+            tester.widget<Text>(find.text('general')).style?.fontWeight ==
+            FontWeight.w600;
         expect(
           tester.getSemantics(find.byKey(const ValueKey('1'))).value,
-          'Needs your attention',
+          shownBold ? 'Unread' : '',
         );
 
         mutes.setMute(muted: false, relayMuted: true);
@@ -5308,6 +6670,12 @@ class _FakeProfileNotifier extends ProfileNotifier {
       UserProfile(pubkey: pubkey, displayName: 'Test');
 }
 
+/// The viewer before any profile loads, as on a fresh invite join.
+class _NoProfileNotifier extends _FakeProfileNotifier {
+  @override
+  Future<UserProfile?> build() async => null;
+}
+
 class _FakePresenceNotifier extends PresenceNotifier {
   @override
   Future<String> build() async => 'online';
@@ -5383,9 +6751,33 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     int unixTimestamp, {
     bool clearForcedMessages = false,
     bool explicit = false,
+    bool fromReadingDwell = false,
   }) {
     markedContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
+  }
+
+  final List<String> markedUnread = [];
+
+  @override
+  bool markContextUnread(
+    String contextId, {
+    required String channelId,
+    String? threadRootId,
+    bool channelCatchUp = false,
+  }) {
+    markedUnread.add(contextId);
+    state = ReadStateState(
+      isReady: state.isReady,
+      pubkey: state.pubkey,
+      contexts: state.contexts,
+      version: state.version + 1,
+      forcedUnreadContexts: {
+        ...state.forcedUnreadContexts,
+        contextId: channelId,
+      },
+    );
+    return true;
   }
 }
 
@@ -5555,4 +6947,75 @@ class _RefusingCreateActions implements ChannelActions {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Counts kind-0 history queries that name [peer].
+class _PeerProfileQueryRelay extends PresenceTestRelay {
+  _PeerProfileQueryRelay(this.peer);
+
+  final String peer;
+  int peerProfileQueries = 0;
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (filter.kinds.contains(EventKind.profile) &&
+        filter.authors?.contains(peer) == true) {
+      peerProfileQueries++;
+    }
+    return [];
+  }
+}
+
+final _testLayoutProvider = NotifierProvider<_TestLayout, WorkspaceLayout>(
+  _TestLayout.new,
+);
+
+class _TestLayout extends Notifier<WorkspaceLayout> {
+  @override
+  WorkspaceLayout build() => const WorkspaceLayout();
+
+  @override
+  set state(WorkspaceLayout value) => super.state = value;
+}
+
+/// Records each section sort saved and the sections it counted as live.
+class _LiveIdSort extends ChannelSortNotifier {
+  final saved = <(String, ChannelSortMode)>[];
+  final liveIds = <List<String>>[];
+
+  @override
+  ChannelSortState build() => const ChannelSortState(isReady: true);
+
+  @override
+  void setSortModeFor(
+    String groupKey,
+    ChannelSortMode mode, {
+    Iterable<String>? liveSectionIds,
+  }) {
+    saved.add((groupKey, mode));
+    liveIds.add([...?liveSectionIds]);
+  }
+}
+
+/// Keeps section sorts in memory, as a saved preference would.
+class _SavedSort extends ChannelSortNotifier {
+  @override
+  ChannelSortState build() => const ChannelSortState(isReady: true);
+
+  @override
+  void setSortModeFor(
+    String groupKey,
+    ChannelSortMode mode, {
+    Iterable<String>? liveSectionIds,
+  }) {
+    if (state.store.groups[groupKey] == mode) return;
+    state = ChannelSortState(
+      isReady: true,
+      store: ChannelSortStore(groups: {...state.store.groups, groupKey: mode}),
+      version: state.version + 1,
+    );
+  }
 }

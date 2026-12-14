@@ -54,6 +54,7 @@ void main() {
         'chat',
         'Plan my trip',
         agent,
+        project: 'workspace-deleted-since-drafting',
         initialMessage: message,
       );
       Future<String> send(MeChatCreation intent) => intent.complete(
@@ -131,7 +132,19 @@ void main() {
           expect(pending.initialMessage!.id, isNot(old.id));
           expect(pending.initialMessage!.content, old.content);
           expect(pending.initialMessage!.pubkey, owner.public);
-          expect(pending.initialMessage!.tags, old.tags);
+          // The re-sign keeps the client-id and takes a fresh `ms`.
+          expect(
+            pending.initialMessage!.tags.where((tag) => tag.first != 'ms'),
+            [
+              ...old.tags.where((tag) => tag.first != 'ms'),
+              if (!old.tags.any((tag) => tag.first == 'client-id'))
+                ['client-id', isA<String>()],
+            ],
+          );
+          final ms = pending.initialMessage!.tags.singleWhere(
+            (tag) => tag.first == 'ms',
+          )[1];
+          expect(int.parse(ms), inInclusiveRange(0, 999));
           expect(await run(pending), 'chat');
           expect(relay.attempts.toSet(), {pending.initialMessage!.id});
         } else {

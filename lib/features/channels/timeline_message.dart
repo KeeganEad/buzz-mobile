@@ -5,10 +5,13 @@ import 'package:flutter/foundation.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/mentions/mention_tags.dart';
-import 'channel_event_order.dart';
-import 'channel_window.dart';
+import '../../shared/relay/channel_event_order.dart';
+import '../../shared/relay/channel_window.dart';
+import '../../shared/relay/thread_summary.dart';
 import 'message_media.dart';
 import 'message_content/bubble_segments.dart';
+
+export '../../shared/relay/thread_summary.dart';
 
 enum SystemEventType {
   memberJoined,
@@ -231,38 +234,22 @@ class TimelineMessage {
       ).any((segment) => segment.attachment);
 }
 
-@immutable
-class ThreadSummary {
-  final String threadHeadId;
-  final int replyCount;
-
-  /// Whether this count is a minimum pending a complete recount.
-  final bool isLowerBound;
-
-  /// The last known total is awaiting reconciliation and should not be displayed.
-  final bool isCountPending;
-
-  /// Up to 3 most recent unique participant pubkeys.
-  final List<String> participantPubkeys;
-  final int? lastReplyAt;
-
-  const ThreadSummary({
-    required this.threadHeadId,
-    required this.replyCount,
-    this.isLowerBound = false,
-    this.isCountPending = false,
-    required this.participantPubkeys,
-    this.lastReplyAt,
-  });
-}
-
 /// A main-timeline entry: a root message with an optional thread summary.
 @immutable
 class MainTimelineEntry {
   final TimelineMessage message;
   final ThreadSummary? summary;
 
-  const MainTimelineEntry({required this.message, this.summary});
+  /// Earliest matching `huddleEnded` timestamp at or after a `huddleStarted`
+  /// entry, computed once during timeline filtering so huddle cards do not
+  /// scan `allMessages`.
+  final int? huddleEndedAt;
+
+  const MainTimelineEntry({
+    required this.message,
+    this.summary,
+    this.huddleEndedAt,
+  });
 }
 
 /// Whether [message] is a self-join or a voluntary leave. Like desktop, the
@@ -300,10 +287,20 @@ bool _isGroupableMembership(MainTimelineEntry entry) {
 /// leave out [isHiddenMembershipNotice] entries first.
 ///
 /// Each inner list is one renderable timeline item. Non-grouped entries are
-/// returned as single-item lists.
+/// returned as single-item lists. A repeated message id keeps only its first
+/// entry, since the list keys rendered items by message id.
 List<List<MainTimelineEntry>> groupMembershipTimelineEntries(
-  List<MainTimelineEntry> entries,
+  List<MainTimelineEntry> timeline,
 ) {
+  assert(() {
+    debugOnGroupMembershipEntries?.call();
+    return true;
+  }());
+  final seenIds = <String>{};
+  final entries = [
+    for (final entry in timeline)
+      if (seenIds.add(entry.message.id)) entry,
+  ];
   final groupsByStart = <int, int>{};
 
   for (var end = entries.length - 1; end >= 0;) {
@@ -339,6 +336,42 @@ List<List<MainTimelineEntry>> groupMembershipTimelineEntries(
 @visibleForTesting
 VoidCallback? debugOnFormatTimeline;
 
+/// Debug-only instrumentation for main-timeline entry construction.
+@visibleForTesting
+VoidCallback? debugOnBuildMainTimelineEntries;
+
+/// Debug-only instrumentation for membership-notice grouping.
+@visibleForTesting
+VoidCallback? debugOnGroupMembershipEntries;
+
+typedef _FormattedTimelineEntry = ({
+  NostrEvent event,
+  NostrEvent? editEvent,
+  TimelineMessage message,
+});
+
+/// Incremental timeline formatter that recomputes fold maps (deletions, edits,
+/// reactions) on every pass and reuses the previous [TimelineMessage] instance
+/// only when the source [NostrEvent] is identical and every derived value
+/// (applied edit and reactions in insertion order) matches.
+class TimelineFormatter {
+  Map<String, _FormattedTimelineEntry> _previousById = const {};
+
+  /// Formats [events] using the previous pass's entries for structural sharing.
+  List<TimelineMessage> format(
+    List<NostrEvent> events, {
+    String? currentPubkey,
+    Map<String, String> agentOwners = const {},
+    String? relayPubkey,
+  }) => _formatTimeline(
+    events,
+    currentPubkey: currentPubkey,
+    agentOwners: agentOwners,
+    relayPubkey: relayPubkey,
+    formatter: this,
+  );
+}
+
 /// Process a chronologically-sorted list of [NostrEvent]s into a list of
 /// [TimelineMessage]s, applying deletions, edits, reactions, and system event
 /// parsing.
@@ -353,6 +386,19 @@ List<TimelineMessage> formatTimeline(
   String? currentPubkey,
   Map<String, String> agentOwners = const {},
   String? relayPubkey,
+}) => _formatTimeline(
+  events,
+  currentPubkey: currentPubkey,
+  agentOwners: agentOwners,
+  relayPubkey: relayPubkey,
+);
+
+List<TimelineMessage> _formatTimeline(
+  List<NostrEvent> events, {
+  String? currentPubkey,
+  Map<String, String> agentOwners = const {},
+  String? relayPubkey,
+  TimelineFormatter? formatter,
 }) {
   assert(() {
     debugOnFormatTimeline?.call();
@@ -373,15 +419,16 @@ List<TimelineMessage> formatTimeline(
     }
   }
 
-  // 2. Build edit map: targetId → latest edit content.
-  final targets = {for (final event in events) event.id.toLowerCase(): event};
-  final edits = <String, _Edit>{};
+  // 2. Build edit map: targetId → latest edit event.
+  Map<String, NostrEvent>? targets;
+  final edits = <String, NostrEvent>{};
   for (final event in events) {
     if (event.kind != EventKind.streamMessageEdit) continue;
     if (deletedIds.contains(event.id)) continue;
 
     final targetId = _firstEditTarget(event.tags);
     if (targetId == null || deletedIds.contains(targetId)) continue;
+    targets ??= {for (final item in events) item.id.toLowerCase(): item};
     final target = targets[targetId];
     if (target == null ||
         !_mayEditMessage(event, target, agentOwners, relayPubkey)) {
@@ -395,67 +442,26 @@ List<TimelineMessage> formatTimeline(
         event.createdAt > existing.createdAt ||
         (event.createdAt == existing.createdAt &&
             event.id.compareTo(existing.id) > 0)) {
-      edits[targetId] = _Edit(
-        id: event.id,
-        content: event.content,
-        createdAt: event.createdAt,
-        tags: event.tags,
-      );
+      edits[targetId] = event;
     }
   }
 
-  // 3. Aggregate reactions: targetId → { emoji → { pubkey → eventId } }.
-  final reactionMap = <String, Map<String, Map<String, String>>>{};
-  final reactionEmojiUrls = <String, Map<String, String>>{};
-  for (final event in events) {
-    if (event.kind != EventKind.reaction) continue;
-    if (deletedIds.contains(event.id)) continue;
-
-    final targetId = _lastETag(event.tags);
-    if (targetId == null || deletedIds.contains(targetId)) continue;
-
-    final emoji = event.content.trim();
-    if (emoji.isEmpty) continue;
-
-    reactionMap
-            .putIfAbsent(targetId, () => {})
-            .putIfAbsent(emoji, () => {})[event.pubkey.toLowerCase()] =
-        event.id;
-
-    final shortcode = normalizeShortcode(emoji);
-    if (shortcode != null) {
-      for (final tag in event.tags) {
-        if (tag.length < 3 || tag[0] != 'emoji') continue;
-        if (normalizeShortcode(tag[1]) == shortcode) {
-          reactionEmojiUrls.putIfAbsent(targetId, () => {})[emoji] = tag[2];
-          break;
-        }
-      }
-    }
-  }
-
+  final aggregatedReactions = _aggregateTimelineReactions(events, deletedIds);
+  final reactionMap = aggregatedReactions.reactionMap;
+  final reactionEmojiUrls = aggregatedReactions.reactionEmojiUrls;
   final normalizedCurrentPubkey = currentPubkey?.toLowerCase();
 
-  List<TimelineReaction> reactionsFor(String eventId) {
-    final emojiMap = reactionMap[eventId];
-    if (emojiMap == null) return const [];
+  List<TimelineReaction> reactionsFor(String targetId) =>
+      _buildTimelineReactions(
+        reactionMap[targetId],
+        reactionEmojiUrls[targetId],
+        normalizedCurrentPubkey,
+      );
 
-    return [
-      for (final entry in emojiMap.entries)
-        TimelineReaction(
-          emoji: entry.key,
-          count: entry.value.length,
-          reactedByCurrentUser:
-              normalizedCurrentPubkey != null &&
-              entry.value.containsKey(normalizedCurrentPubkey),
-          userPubkeys: entry.value.keys.toList(),
-          emojiUrl: reactionEmojiUrls[eventId]?[entry.key],
-          currentUserReactionId: normalizedCurrentPubkey != null
-              ? entry.value[normalizedCurrentPubkey]
-              : null,
-        ),
-    ];
-  }
+  final previousById = formatter?._previousById;
+  final nextById = formatter != null
+      ? <String, _FormattedTimelineEntry>{}
+      : null;
 
   // 4. Filter to visible content events and build TimelineMessages.
   final result = <TimelineMessage>[];
@@ -463,45 +469,83 @@ List<TimelineMessage> formatTimeline(
     if (deletedIds.contains(event.id)) continue;
 
     if (event.kind == EventKind.systemMessage) {
+      final previous = previousById?[event.id];
+      if (previous != null &&
+          identical(previous.event, event) &&
+          _sameReactions(
+            previous.message.reactions,
+            reactionMap[event.id],
+            reactionEmojiUrls[event.id],
+            normalizedCurrentPubkey,
+          )) {
+        result.add(previous.message);
+        nextById![event.id] = previous;
+        continue;
+      }
       final systemEvent = SystemEvent.fromContent(event.content);
       // Purpose is legacy metadata with no mobile surface. Omit its activity
       // before grouping so it cannot leave blank rows or split sender groups.
       if (systemEvent?.type == SystemEventType.purposeChanged) continue;
       if (systemEvent != null) {
-        result.add(
-          TimelineMessage(
-            id: event.id,
-            pubkey: event.pubkey,
-            createdAt: event.createdAt,
-            createdAtMs: channelEventMilliseconds(event),
-            content: event.content,
-            tags: event.tags,
-            isSystem: true,
-            systemEvent: systemEvent,
-            reactions: reactionsFor(event.id),
-          ),
+        final message = TimelineMessage(
+          id: event.id,
+          pubkey: event.pubkey,
+          createdAt: event.createdAt,
+          createdAtMs: channelEventMilliseconds(event),
+          content: event.content,
+          tags: event.tags,
+          isSystem: true,
+          systemEvent: systemEvent,
+          reactions: reactionsFor(event.id),
         );
+        result.add(message);
+        if (nextById != null) {
+          nextById[event.id] = (
+            event: event,
+            editEvent: null,
+            message: message,
+          );
+        }
       }
       continue;
     }
 
     if (event.kind == EventKind.huddleStarted ||
         event.kind == EventKind.huddleEnded) {
+      final previous = previousById?[event.id];
+      if (previous != null &&
+          identical(previous.event, event) &&
+          _sameReactions(
+            previous.message.reactions,
+            reactionMap[event.id],
+            reactionEmojiUrls[event.id],
+            normalizedCurrentPubkey,
+          )) {
+        result.add(previous.message);
+        nextById![event.id] = previous;
+        continue;
+      }
       final systemEvent = SystemEvent.fromHuddleEvent(event);
       if (systemEvent != null) {
-        result.add(
-          TimelineMessage(
-            id: event.id,
-            pubkey: event.pubkey,
-            createdAt: event.createdAt,
-            createdAtMs: channelEventMilliseconds(event),
-            content: event.content,
-            tags: event.tags,
-            isSystem: true,
-            systemEvent: systemEvent,
-            reactions: reactionsFor(event.id),
-          ),
+        final message = TimelineMessage(
+          id: event.id,
+          pubkey: event.pubkey,
+          createdAt: event.createdAt,
+          createdAtMs: channelEventMilliseconds(event),
+          content: event.content,
+          tags: event.tags,
+          isSystem: true,
+          systemEvent: systemEvent,
+          reactions: reactionsFor(event.id),
         );
+        result.add(message);
+        if (nextById != null) {
+          nextById[event.id] = (
+            event: event,
+            editEvent: null,
+            message: message,
+          );
+        }
       }
       continue;
     }
@@ -509,7 +553,25 @@ List<TimelineMessage> formatTimeline(
     if (event.kind == EventKind.streamMessage ||
         event.kind == EventKind.streamMessageV2 ||
         event.kind == EventKind.streamMessageDiff) {
-      final edit = edits[event.id.toLowerCase()];
+      final edit = edits.isEmpty ? null : edits[event.id.toLowerCase()];
+      final previous = previousById?[event.id];
+      if (previous != null &&
+          identical(previous.event, event) &&
+          _sameAppliedEdit(previous, edit) &&
+          _sameReactions(
+            previous.message.reactions,
+            reactionMap[event.id],
+            reactionEmojiUrls[event.id],
+            normalizedCurrentPubkey,
+          )) {
+        result.add(previous.message);
+        nextById![event.id] = (
+          event: event,
+          editEvent: edit,
+          message: previous.message,
+        );
+        continue;
+      }
       final effectiveTags = edit?.tags ?? event.tags;
       // Include both notify (`p`) and reference-only (`mention`) tags —
       // mirrors desktop's resolveMentionNames, so names in messages sent
@@ -518,25 +580,85 @@ List<TimelineMessage> formatTimeline(
 
       final threadRef = event.threadReference;
 
-      result.add(
-        TimelineMessage(
-          id: event.id,
-          pubkey: event.pubkey,
-          createdAt: event.createdAt,
-          createdAtMs: channelEventMilliseconds(event),
-          content: edit?.content ?? event.content,
-          tags: effectiveTags,
-          edited: edit != null,
-          mentionPubkeys: mentions,
-          reactions: reactionsFor(event.id),
-          parentId: threadRef.parentId,
-          rootId: threadRef.rootId,
-        ),
+      final message = TimelineMessage(
+        id: event.id,
+        pubkey: event.pubkey,
+        createdAt: event.createdAt,
+        createdAtMs: channelEventMilliseconds(event),
+        content: edit?.content ?? event.content,
+        tags: effectiveTags,
+        edited: edit != null,
+        mentionPubkeys: mentions,
+        reactions: reactionsFor(event.id),
+        parentId: threadRef.parentId,
+        rootId: threadRef.rootId,
       );
+      result.add(message);
+      if (nextById != null) {
+        nextById[event.id] = (event: event, editEvent: edit, message: message);
+      }
     }
   }
 
+  if (formatter != null) {
+    formatter._previousById = nextById!;
+  }
   return result;
+}
+
+bool _sameAppliedEdit(_FormattedTimelineEntry previous, NostrEvent? edit) {
+  if (edit == null) return !previous.message.edited;
+  if (!previous.message.edited) return false;
+  if (identical(previous.editEvent, edit)) return true;
+  return previous.message.content == edit.content &&
+      _sameTags(previous.message.tags, edit.tags);
+}
+
+bool _sameTags(List<List<String>> a, List<List<String>> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final rowA = a[i];
+    final rowB = b[i];
+    if (identical(rowA, rowB)) continue;
+    if (rowA.length != rowB.length) return false;
+    for (var j = 0; j < rowA.length; j++) {
+      if (rowA[j] != rowB[j]) return false;
+    }
+  }
+  return true;
+}
+
+bool _sameReactions(
+  List<TimelineReaction> previous,
+  Map<String, Map<String, String>>? emojiMap,
+  Map<String, String>? emojiUrls,
+  String? normalizedCurrentPubkey,
+) {
+  if (emojiMap == null) return previous.isEmpty;
+  if (previous.length != emojiMap.length) return false;
+  var index = 0;
+  for (final entry in emojiMap.entries) {
+    final existing = previous[index++];
+    if (existing.emoji != entry.key) return false;
+    final users = entry.value;
+    if (existing.count != users.length) return false;
+    final reacted =
+        normalizedCurrentPubkey != null &&
+        users.containsKey(normalizedCurrentPubkey);
+    if (existing.reactedByCurrentUser != reacted) return false;
+    final currentId = normalizedCurrentPubkey != null
+        ? users[normalizedCurrentPubkey]
+        : null;
+    if (existing.currentUserReactionId != currentId) return false;
+    if (existing.emojiUrl != emojiUrls?[entry.key]) return false;
+    if (existing.userPubkeys.length != users.length) return false;
+    var userIndex = 0;
+    for (final pubkey in users.keys) {
+      if (existing.userPubkeys[userIndex++] != pubkey) return false;
+    }
+  }
+  return true;
 }
 
 /// Build main-timeline entries: only root messages (parentId == null),
@@ -546,11 +668,20 @@ List<TimelineMessage> formatTimeline(
 List<MainTimelineEntry> buildMainTimelineEntries(
   List<TimelineMessage> messages, {
   Map<String, ChannelWindowThreadSummary>? relaySummaries,
+  Map<String, int> huddleEndedAtByStartId = const {},
   bool flat = false,
 }) {
+  assert(() {
+    debugOnBuildMainTimelineEntries?.call();
+    return true;
+  }());
   if (flat) {
     return [
-      for (final message in messages) MainTimelineEntry(message: message),
+      for (final message in messages)
+        MainTimelineEntry(
+          message: message,
+          huddleEndedAt: huddleEndedAtByStartId[message.id],
+        ),
     ];
   }
   // Index descendant stats by ancestor, so a nested reply updates every summary
@@ -567,6 +698,7 @@ List<MainTimelineEntry> buildMainTimelineEntries(
             descendantStats,
             relaySummaries?[msg.id],
           ),
+          huddleEndedAt: huddleEndedAtByStartId[msg.id],
         ),
   ];
 }
@@ -598,7 +730,7 @@ ThreadSummary? _buildSummary(
   ChannelWindowThreadSummary? relaySummary,
 ) {
   final local = _buildLocalSummary(messageId, descendantStats);
-  final relay = _buildRelaySummary(messageId, relaySummary);
+  final relay = threadSummaryFromRelay(messageId, relaySummary);
   if (relay == null) return local;
   if (local == null) return relay;
 
@@ -709,29 +841,6 @@ class _DescendantStats {
   final List<String> recentParticipantsNewestFirst = [];
 }
 
-/// Summary from the relay's recount, or null when it reports no replies.
-ThreadSummary? _buildRelaySummary(
-  String messageId,
-  ChannelWindowThreadSummary? relaySummary,
-) {
-  if (relaySummary == null) return null;
-  // The relay counts direct children on every parent, but descendants only on
-  // the outer root. Broadcast replies can therefore have valid 1/0 counters.
-  final useDirectCount = relaySummary.replyCount > relaySummary.descendantCount;
-  final count = useDirectCount
-      ? relaySummary.replyCount
-      : relaySummary.descendantCount;
-  if (count <= 0) return null;
-  return ThreadSummary(
-    threadHeadId: messageId,
-    replyCount: count,
-    isLowerBound: relaySummary.isLowerBound || useDirectCount,
-    isCountPending: relaySummary.isCountPending,
-    participantPubkeys: relaySummary.participantPubkeys.take(3).toList(),
-    lastReplyAt: relaySummary.lastReplyAt,
-  );
-}
-
 int? _laterOf(int? left, int? right) {
   if (left == null) return right;
   if (right == null) return left;
@@ -756,20 +865,6 @@ List<String> _mergeParticipants(
     if (merged.length == 3) break;
   }
   return merged;
-}
-
-class _Edit {
-  final String id;
-  final String content;
-  final int createdAt;
-  final List<List<String>> tags;
-
-  const _Edit({
-    required this.id,
-    required this.content,
-    required this.createdAt,
-    required this.tags,
-  });
 }
 
 final _editHex = RegExp(r'^[0-9a-fA-F]{64}$');
@@ -894,4 +989,86 @@ String? _canonicalHuddleRoomId(Object? value) {
     return null;
   }
   return text.toLowerCase();
+}
+
+typedef _AggregatedTimelineReactions = ({
+  Map<String, Map<String, Map<String, String>>> reactionMap,
+  Map<String, Map<String, String>> reactionEmojiUrls,
+});
+
+_AggregatedTimelineReactions _aggregateTimelineReactions(
+  List<NostrEvent> events,
+  Set<String> deletedIds,
+) {
+  // 3. Aggregate reactions: targetId → { emoji → { pubkey → eventId } }.
+  final reactionMap = <String, Map<String, Map<String, String>>>{};
+  final reactionEmojiUrls = <String, Map<String, String>>{};
+  for (final event in events) {
+    if (event.kind != EventKind.reaction) continue;
+    if (deletedIds.contains(event.id)) continue;
+
+    final targetId = _lastETag(event.tags);
+    if (targetId == null || deletedIds.contains(targetId)) continue;
+
+    final emoji = event.content.trim();
+    if (emoji.isEmpty) continue;
+
+    reactionMap
+            .putIfAbsent(targetId, () => {})
+            .putIfAbsent(emoji, () => {})[event.pubkey.toLowerCase()] =
+        event.id;
+
+    final shortcode = normalizeShortcode(emoji);
+    if (shortcode != null) {
+      for (final tag in event.tags) {
+        if (tag.length < 3 || tag[0] != 'emoji') continue;
+        if (normalizeShortcode(tag[1]) == shortcode) {
+          reactionEmojiUrls.putIfAbsent(targetId, () => {})[emoji] = tag[2];
+          break;
+        }
+      }
+    }
+  }
+  return (reactionMap: reactionMap, reactionEmojiUrls: reactionEmojiUrls);
+}
+
+List<TimelineReaction> _buildTimelineReactions(
+  Map<String, Map<String, String>>? emojiMap,
+  Map<String, String>? emojiUrls,
+  String? normalizedCurrentPubkey,
+) {
+  if (emojiMap == null) return const [];
+  return [
+    for (final entry in emojiMap.entries)
+      TimelineReaction(
+        emoji: entry.key,
+        count: entry.value.length,
+        reactedByCurrentUser:
+            normalizedCurrentPubkey != null &&
+            entry.value.containsKey(normalizedCurrentPubkey),
+        userPubkeys: entry.value.keys.toList(),
+        emojiUrl: emojiUrls?[entry.key],
+        currentUserReactionId: normalizedCurrentPubkey != null
+            ? entry.value[normalizedCurrentPubkey]
+            : null,
+      ),
+  ];
+}
+
+Map<String, List<TimelineReaction>> timelineReactionsByMessage(
+  List<NostrEvent> events,
+  Set<String> deletedIds,
+  String? currentPubkey,
+) {
+  final aggregated = _aggregateTimelineReactions(events, deletedIds);
+  final normalizedCurrentPubkey = currentPubkey?.toLowerCase();
+
+  return {
+    for (final message in aggregated.reactionMap.entries)
+      message.key: _buildTimelineReactions(
+        message.value,
+        aggregated.reactionEmojiUrls[message.key],
+        normalizedCurrentPubkey,
+      ),
+  };
 }

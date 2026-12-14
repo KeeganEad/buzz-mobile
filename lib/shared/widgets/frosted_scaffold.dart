@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/semantics.dart' show OrdinalSortKey;
 import 'ios_navigation_bar.dart';
 import 'duo_toolbar.dart';
 import 'ios_scroll_to_top.dart';
@@ -16,8 +18,39 @@ import 'frosted_scroll_under_scope.dart';
 /// floating above it. The body is responsible for adding its own top spacing
 /// using [frostedAppBarHeight] so content starts below the bar.
 class FrostedScaffold extends HookWidget {
+  static double visibleHeaderHeightOf(BuildContext context) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<_HeaderVisibility>();
+    if (scope == null || scope.hidden) return 0;
+    final bar = scope.bar;
+    return frostedAppBarHeight(
+      context,
+      bottomHeight: bar.bottomHeight,
+      titleStyle: bar.titleStyle,
+      titleContentHeight: bar.titleContentHeight,
+      nativeLargeTitle: bar.nativeLargeTitle,
+      useNativeNavigation: bar.useNativeNavigation,
+      alignWithStatusRegion: bar.alignWithStatusRegion,
+    );
+  }
+
+  /// Whether the page around [context] has hidden its header for a
+  /// landscape keyboard, leaving only the status bar above its body.
+  static bool headerYieldedOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_HeaderVisibility>()?.hidden ??
+      false;
+
+  /// Whether a page with [yieldHeaderToLandscapeKeyboard] hides its header
+  /// at this route [size] with this [keyboard] inset.
+  static bool yieldsHeaderToKeyboard(Size size, double keyboard) =>
+      size.width > size.height && keyboard > 0 && size.height - keyboard < 260;
+
   /// The frosted app bar displayed at the top of the screen.
   final FrostedAppBar appBar;
+
+  /// Keeps header overlays mounted but out of the way while editing on a
+  /// landscape phone.
+  final bool yieldHeaderToLandscapeKeyboard;
 
   /// The primary content of the scaffold. Must handle its own top spacing
   /// using [frostedAppBarHeight] — the scaffold does NOT add automatic padding.
@@ -53,9 +86,13 @@ class FrostedScaffold extends HookWidget {
   /// Lets a conversation header span the rail while its body stays inset.
   final bool extendHeaderUnderRail;
 
+  /// The body places its own rail insets around individual sections.
+  final bool extendBodyUnderRail;
+
   const FrostedScaffold({
     super.key,
     required this.appBar,
+    this.yieldHeaderToLandscapeKeyboard = false,
     required this.body,
     this.foreground,
     this.floatingActionButton,
@@ -66,6 +103,7 @@ class FrostedScaffold extends HookWidget {
     this.nativePinnedBody = false,
     this.navigationScrollOffset,
     this.extendHeaderUnderRail = false,
+    this.extendBodyUnderRail = false,
   });
 
   @override
@@ -146,6 +184,9 @@ class FrostedScaffold extends HookWidget {
       });
     }
 
+    // A scrollable reports from the same context on every frame it moves, and
+    // the walk up to the root costs more than the rest of this handler.
+    final insideEditableText = useMemoized(Expando<bool>.new);
     final observedBody = NotificationListener<Notification>(
       onNotification: (notification) {
         final ScrollMetrics metrics;
@@ -166,8 +207,10 @@ class FrostedScaffold extends HookWidget {
         if (depth != 0 || metrics.axis != Axis.vertical) return false;
         // EditableText has its own depth-zero scrollable. Composer edits and
         // caret scrolling must not replace the page's scroll-under state.
-        if (sourceContext?.findAncestorWidgetOfExactType<EditableText>() !=
-            null) {
+        if (sourceContext != null &&
+            (insideEditableText[sourceContext] ??=
+                sourceContext.findAncestorWidgetOfExactType<EditableText>() !=
+                null)) {
           return false;
         }
         // Reversed chats start at zero at the newest message. Older content
@@ -195,9 +238,53 @@ class FrostedScaffold extends HookWidget {
               : metrics.viewportDimension;
           final next = finiteDepth.clamp(0.0, double.infinity);
           if (next.isFinite && (scrollOffset.value - next).abs() > 0.1) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (context.mounted) scrollOffset.value = next;
-            });
+            // A drag or fling reports outside build and layout: move the
+            // header in the same frame as the list so the title tracks the
+            // finger. Layout-time metrics changes still wait a frame.
+            final phase = SchedulerBinding.instance.schedulerPhase;
+            if (phase == SchedulerPhase.persistentCallbacks) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (context.mounted) scrollOffset.value = next;
+              });
+            } else {
+              scrollOffset.value = next;
+            }
+          }
+          // Like UIKit, never leave a large title half collapsed: once the
+          // scroll settles inside the collapse range, finish it either way.
+          if (notification is ScrollEndNotification &&
+              appBar.nativeLargeTitle &&
+              defaultTargetPlatform == TargetPlatform.iOS &&
+              metrics.axisDirection == AxisDirection.down &&
+              sourceContext != null) {
+            final range = IosNavigationMetrics.of(context).largeTitleHeight;
+            final pixels = metrics.pixels;
+            // A list too short to scroll the whole range ends inside it, so a
+            // snap would fight the list's end. Leave short lists where they are.
+            if (metrics.maxScrollExtent >= range &&
+                pixels > 0.5 &&
+                pixels < range - 0.5) {
+              final position = Scrollable.maybeOf(sourceContext)?.position;
+              final target = pixels < range / 2 ? 0.0 : range;
+              if (position != null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!context.mounted ||
+                      position.isScrollingNotifier.value ||
+                      (position.pixels - pixels).abs() > 0.5) {
+                    return;
+                  }
+                  if (MediaQuery.disableAnimationsOf(context)) {
+                    position.jumpTo(target);
+                  } else {
+                    position.animateTo(
+                      target,
+                      duration: BuzzMotion.headerSettle,
+                      curve: BuzzMotion.headerSettleCurve,
+                    );
+                  }
+                });
+              }
+            }
           }
         }
         final next = topContentDepth > 0.5;
@@ -245,11 +332,23 @@ class FrostedScaffold extends HookWidget {
         ),
       ),
     );
-    if (!useUtilitySurfaceTheme) return scaffold;
-    return Theme(
-      data: utilitySurfaceThemeData(Theme.of(context)),
-      child: scaffold,
+    final page = Builder(
+      builder: (context) {
+        // Read the route's insets before Scaffold consumes them for its body.
+        return _HeaderVisibility(
+          bar: appBar,
+          hidden:
+              yieldHeaderToLandscapeKeyboard &&
+              yieldsHeaderToKeyboard(
+                MediaQuery.sizeOf(context),
+                MediaQuery.viewInsetsOf(context).bottom,
+              ),
+          child: scaffold,
+        );
+      },
     );
+    if (!useUtilitySurfaceTheme) return page;
+    return Theme(data: utilitySurfaceThemeData(Theme.of(context)), child: page);
   }
 
   List<Widget> _stackChildren(
@@ -295,9 +394,7 @@ class FrostedScaffold extends HookWidget {
     // only samples pixels that were already painted behind it. This is the
     // same composition as channel navigation, so top-level headers blur their
     // content rather than only the fixed gradient.
-    return [
-      ...backdrop,
-      Padding(padding: bodyInsets, child: bodyMotion),
+    final overlays = <Widget>[
       appBar,
       if (foreground != null)
         Positioned.fill(
@@ -307,7 +404,53 @@ class FrostedScaffold extends HookWidget {
           ),
         ),
     ];
+    // The body fills the screen behind the header, so screen readers would
+    // sort it first by position on wide screens. Read the header first.
+    return [
+      ...backdrop,
+      Semantics(
+        sortKey: const OrdinalSortKey(1),
+        container: true,
+        explicitChildNodes: true,
+        child: Padding(
+          padding: extendBodyUnderRail ? EdgeInsets.zero : bodyInsets,
+          child: bodyMotion,
+        ),
+      ),
+      Positioned.fill(
+        child: Semantics(
+          sortKey: const OrdinalSortKey(0),
+          container: true,
+          explicitChildNodes: true,
+          child: Builder(
+            builder: (context) {
+              final visibility = context
+                  .dependOnInheritedWidgetOfExactType<_HeaderVisibility>()!;
+              return Offstage(
+                offstage: visibility.hidden,
+                child: Stack(children: overlays),
+              );
+            },
+          ),
+        ),
+      ),
+    ];
   }
+}
+
+class _HeaderVisibility extends InheritedWidget {
+  final FrostedAppBar bar;
+  const _HeaderVisibility({
+    required this.bar,
+    required this.hidden,
+    required super.child,
+  });
+
+  final bool hidden;
+
+  @override
+  bool updateShouldNotify(_HeaderVisibility oldWidget) =>
+      oldWidget.hidden != hidden || oldWidget.bar != bar;
 }
 
 class _PinnedGradientBackground extends StatelessWidget {

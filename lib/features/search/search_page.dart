@@ -28,6 +28,7 @@ import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/message_author_meta.dart';
 import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
+import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
 import '../channels/channel_link_navigation.dart';
 import '../channels/channel_management_provider.dart';
@@ -41,6 +42,7 @@ import '../forum/forum_thread_page.dart';
 import '../profile/profile_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/user_profile.dart';
+import '../../shared/relay/thread_reference.dart';
 import 'recent_searches_provider.dart';
 import 'search_provider.dart';
 
@@ -732,10 +734,9 @@ class _PeopleSection extends ConsumerWidget {
                 .read(channelActionsProvider)
                 .openDm(pubkeys: [user.pubkey], waitForChannelList: false);
             if (!context.mounted) return;
-            await openConversationPane(
+            await openConversation(
               context,
-              channel.id,
-              (_) => ChannelDetailPage(
+              ConversationTarget(
                 channel: channel,
                 placement: ChannelRoutePlacement.ordinary,
               ),
@@ -802,13 +803,23 @@ extension on _SearchFilter {
 }
 
 /// Let the destination resolve placement once, including on a fresh launch.
-Future<void> _openSearchChannel(BuildContext context, Channel channel) async {
+Future<void> _openSearchChannel(
+  BuildContext context,
+  Channel channel, {
+  String? messageId,
+  String? threadRootId,
+}) async {
   try {
     if (!context.mounted) return;
-    await openConversationPane(
+    await openConversation(
       context,
-      channel.id,
-      (_) => ChannelDetailPage(channel: channel),
+      ConversationTarget(
+        channel: channel,
+        messageId: messageId,
+        threadRootId: threadRootId,
+        // A channel result's unread anchor reads at once, as on main.
+        awaitsWindow: messageId != null,
+      ),
     );
   } catch (_) {
     if (!context.mounted) return;

@@ -68,6 +68,18 @@ class LocalMessageSendTransition extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // A row that first mounted without a claim starts settled. A later
+    // claim leaves it settled and keeps its child mounted.
+    final animatedOnMount = useMemoized(() => animate);
+    if (!animatedOnMount) {
+      return LocalSendProgress(
+        progress: 1,
+        widthProgress: 1,
+        startOffset: 24 * startOffsetFactor,
+        child: LocalSendRow(progress: 1, child: child),
+      );
+    }
+
     final origin = useMemoized(
       () => !animate || channelId == null || messageId == null
           ? null

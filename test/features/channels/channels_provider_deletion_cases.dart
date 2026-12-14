@@ -144,11 +144,34 @@ void _unreadDeletionCases() {
             for (var i = 0; i < 1000; i++) 'unreact-b-$i': _channelB,
           },
         );
-        final container = _buildContainer(session: session);
+        final mention = message('deleted-mention', 50);
+        final target = (channelId: _channelA, messageId: mention.id);
+        final container = _buildContainer(
+          session: session,
+          overrides: [
+            catchUpParentProvider(target).overrideWith((_) async => mention),
+          ],
+        );
         addTearDown(container.dispose);
         await container.read(channelsProvider.future);
         await _settle();
-        final mention = message('deleted-mention', 50);
+        // The timeline may be detached, leaving either local cache as the
+        // source of a parent that the channel list subsequently deletes.
+        final cachedParent = container.listen(
+          catchUpParentProvider(target),
+          (_, _) {},
+        );
+        await container.read(catchUpParentProvider(target).future);
+        if (format.$2) {
+          container.read(channelTimelineSnapshotProvider(_channelA)).value = [
+            mention,
+          ];
+        }
+        final preview = container.listen(
+          channelThreadPreviewParentProvider(target),
+          (_, _) {},
+        );
+        expect(preview.read()?.id, mention.id);
         session.emit(mention);
         await _settle();
         final notifier = container.read(channelsProvider.notifier);
@@ -158,6 +181,9 @@ void _unreadDeletionCases() {
         );
         session.emit(deletion('delete', mention.id, 60));
         await _settle();
+        expect(preview.read(), isNull);
+        preview.close();
+        cachedParent.close();
         expect(
           notifier.observedUnreadEventsByChannel[_channelA] ?? {},
           isEmpty,

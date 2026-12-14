@@ -11,7 +11,9 @@ class SectionHeadingLabel extends StatelessWidget {
     required this.expanded,
     this.icon,
   });
-  final bool expanded;
+
+  /// Null for a heading with no disclosure, which shows no chevron.
+  final bool? expanded;
   final String label;
   final Widget? icon;
 
@@ -27,7 +29,8 @@ class SectionHeadingLabel extends StatelessWidget {
           style: navigationBucketHeadingStyle(context),
         ),
       ),
-      SectionStateChevron(key: ValueKey(label), expanded: expanded),
+      if (expanded case final expanded?)
+        SectionStateChevron(key: ValueKey(label), expanded: expanded),
     ],
   );
 }

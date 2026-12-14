@@ -356,10 +356,11 @@ class ChannelDetailsPage extends HookConsumerWidget {
             return;
           }
           // They ended up in another DM: leave these details for that DM.
+          if (!mayCoverConversation(context)) return;
           Navigator.of(context)
             ..pop()
             ..push(
-              MaterialPageRoute<void>(
+              ConversationPageRoute<void>(
                 builder: (_) => ChannelDetailPage(
                   channel: dm,
                   placement: ChannelRoutePlacement.ordinary,
