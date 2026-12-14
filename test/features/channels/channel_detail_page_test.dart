@@ -32,6 +32,7 @@ import 'package:buzz/features/channels/bestie_welcome.dart';
 import 'package:buzz/features/channels/bestie_welcome_storage.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/landing_highlight.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
@@ -4140,8 +4141,8 @@ void main() {
       expect(readState.markedContexts, {'msg:tall': 1100});
     });
 
-    testWidgets('a tall linked message is read when the jump leaves it cut '
-        'off', (tester) async {
+    testWidgets('a tall linked message lands with its top under the header '
+        'and is read', (tester) async {
       final readState = _SynchronousReadStateNotifier(
         const ReadStateState(
           isReady: true,
@@ -4183,10 +4184,14 @@ void main() {
       final screen = tester.getRect(
         find.byKey(const ValueKey('channel-message-list')),
       );
-      // The jump leaves the row's top above the screen, with later messages
-      // below it, so it neither fits nor fills the screen.
-      expect(row.top, lessThan(screen.top));
-      expect(row.bottom, lessThan(screen.bottom));
+      final headerBottom = tester
+          .getRect(find.byType(FrostedAppBar).first)
+          .bottom;
+      // Too tall to fit, it shows where it starts: its top just under the
+      // header, the rest running past the bottom of the screen.
+      expect(row.top, greaterThanOrEqualTo(headerBottom));
+      expect(row.top, lessThan(headerBottom + Grid.md));
+      expect(row.bottom, greaterThan(screen.bottom));
       expect(readState.markedContexts, {'msg:tall': 1100});
     });
 
@@ -10717,6 +10722,22 @@ void main() {
         find.byKey(const ValueKey('channel-jump-to-latest')),
         findsOneWidget,
       );
+      // It lands centred between the header and the composer, tinted.
+      final target = find.byKey(const ValueKey('channel-message-group-msg5'));
+      final headerBottom = tester
+          .getRect(find.byType(FrostedAppBar).first)
+          .bottom;
+      final composerTop = tester
+          .getRect(find.byKey(const ValueKey('channel-composer-dock')))
+          .top;
+      expect(
+        tester.getCenter(target).dy,
+        moreOrLessEquals((headerBottom + composerTop) / 2, epsilon: 1),
+      );
+      expect(
+        _landingDecoration(tester, target).color!.a,
+        closeTo(landingHighlightOpacity, 0.001),
+      );
 
       messagesNotifier.setMessages([
         ...initialMessages,
@@ -10731,7 +10752,149 @@ void main() {
 
       expect(findRichText('Message 5'), findsOneWidget);
       expect(findRichText('Newest live update'), findsNothing);
+
+      await tester.pump(landingHighlightHold + landingHighlightFadeIn);
+      await tester.pumpAndSettle();
+      expect(_landingDecoration(tester, target).color, Colors.transparent);
     });
+
+    // A link to one of the newest messages can't centre it: the list stops
+    // with the newest row on the composer, and the row must not spring there.
+    for (final id in ['msg5', 'msg20', 'msg37', 'msg39']) {
+      testWidgets('a link to $id first shows where it lands, and stays', (
+        tester,
+      ) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              // Alternating authors keep every message in its own row.
+              for (var i = 0; i < 40; i++)
+                _textMsg(
+                  id: 'msg$i',
+                  pubkey: i.isEven ? 'alice' : 'bob',
+                  content: 'Message $i',
+                  createdAt: 1000 + i * 60,
+                ),
+            ],
+            initialMessageId: id,
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+              'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+            },
+          ),
+        );
+        final target = find.byKey(ValueKey('channel-message-group-$id'));
+        final list = find.ancestor(
+          of: find.byKey(const ValueKey('channel-message-list')),
+          matching: find.byType(Opacity),
+        );
+        final shownAt = <double>[];
+        for (var frame = 0; frame < 60; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (target.evaluate().isEmpty) continue;
+          if (tester.widget<Opacity>(list.first).opacity == 0) continue;
+          shownAt.add(tester.getRect(target).top);
+        }
+        await tester.pumpAndSettle();
+
+        expect(shownAt, isNotEmpty);
+        final row = tester.getRect(target);
+        expect(shownAt, everyElement(moreOrLessEquals(row.top, epsilon: 0.5)));
+        final headerBottom = tester
+            .getRect(find.byType(FrostedAppBar).first)
+            .bottom;
+        final composerTop = tester
+            .getRect(find.byKey(const ValueKey('channel-composer-dock')))
+            .top;
+        expect(row.top, greaterThanOrEqualTo(headerBottom));
+        expect(row.bottom, lessThanOrEqualTo(composerTop + 0.5));
+      });
+    }
+
+    testWidgets('a tall newest message lands with its top under the header', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 10; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: 'alice',
+                content: 'Message $i',
+                createdAt: 1000 + i,
+              ),
+            _textMsg(
+              id: 'tall',
+              pubkey: 'alice',
+              content: List.filled(120, 'A long answer line.').join('\n\n'),
+              createdAt: 1100,
+            ),
+          ],
+          initialMessageId: 'tall',
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final row = tester.getRect(
+        find.byKey(const ValueKey('channel-message-group-tall')),
+      );
+      final headerBottom = tester
+          .getRect(find.byType(FrostedAppBar).first)
+          .bottom;
+      expect(row.top, greaterThanOrEqualTo(headerBottom));
+      expect(row.top, lessThan(headerBottom + Grid.md));
+    });
+
+    for (final (name, data) in [
+      ('Android', const MediaQueryData(disableAnimations: true)),
+      ('iOS', null),
+    ]) {
+      testWidgets('with $name Reduce Motion the tint goes the frame it ends', (
+        tester,
+      ) async {
+        if (data == null) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(reduceMotion: true);
+          addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+          );
+        }
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              for (var i = 0; i < 40; i++)
+                _textMsg(
+                  id: 'msg$i',
+                  pubkey: 'alice',
+                  content: 'Message $i',
+                  createdAt: 1000 + i,
+                ),
+            ],
+            initialMessageId: 'msg5',
+            disableAnimations: data != null,
+            users: const {
+              'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        final target = find.byKey(const ValueKey('channel-message-group-msg5'));
+        expect(
+          _landingDecoration(tester, target).color!.a,
+          closeTo(landingHighlightOpacity, 0.001),
+        );
+
+        await tester.pump(landingHighlightHold);
+        expect(_landingDecoration(tester, target).color, Colors.transparent);
+      });
+    }
 
     testWidgets(
       'gives an initial deep link precedence over unread navigation',
@@ -20947,6 +21110,74 @@ void main() {
   });
 
   group('Deep-link navigation', () {
+    for (final last in [true, false]) {
+      testWidgets(
+        'a thread opened at its ${last ? 'last' : 'middle'} reply shows it '
+        'where it lands, and it stays',
+        (tester) async {
+          final root = _textMsg(
+            id: threadIdRoot,
+            pubkey: 'alice',
+            content: 'Thread root',
+            createdAt: 1000,
+          );
+          final replies = [
+            for (var i = 0; i < 20; i++)
+              _textMsg(
+                id: 'reply$i',
+                pubkey: 'bob',
+                content: 'Reply $i',
+                createdAt: 1100 + i,
+                extraTags: const [
+                  ['e', threadIdRoot, '', 'reply'],
+                ],
+              ),
+          ];
+          final targetId = last ? 'reply19' : 'reply10';
+          final timelineMessages = formatTimeline([root, ...replies]);
+          final threadHead = timelineMessages.firstWhere(
+            (message) => message.id == root.id,
+          );
+
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: [root, ...replies],
+              threadReplies: {threadIdRoot: replies},
+              home: ThreadDetailPage(
+                threadHead: threadHead,
+                allMessages: timelineMessages,
+                channelId: _testChannel.id,
+                currentPubkey: null,
+                isMember: true,
+                isArchived: false,
+                initialMessageId: targetId,
+              ),
+            ),
+          );
+          final target = find.byKey(ValueKey('thread-message-$targetId'));
+          final list = find.ancestor(
+            of: find.byKey(const ValueKey('thread-message-list')),
+            matching: find.byType(Opacity),
+          );
+          final shownAt = <double>[];
+          for (var frame = 0; frame < 60; frame++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            if (target.evaluate().isEmpty || list.evaluate().isEmpty) continue;
+            if (tester.widget<Opacity>(list.first).opacity == 0) continue;
+            shownAt.add(tester.getRect(target).top);
+          }
+          await tester.pumpAndSettle();
+
+          expect(shownAt, isNotEmpty);
+          final row = tester.getRect(target);
+          expect(
+            shownAt,
+            everyElement(moreOrLessEquals(row.top, epsilon: 0.5)),
+          );
+        },
+      );
+    }
+
     testWidgets('fades the target highlight in after the thread route lands', (
       tester,
     ) async {
@@ -21014,49 +21245,40 @@ void main() {
           ModalRoute.of(tester.element(find.byType(ThreadDetailPage)))!
               as MaterialPageRoute<void>;
       expect(threadRoute.animation!.status, AnimationStatus.forward);
-      final transitionDecoration =
-          tester
-                  .widget<DecoratedBox>(
-                    find.byKey(const ValueKey('thread-message-target')),
-                  )
-                  .decoration
-              as BoxDecoration;
+      final transitionDecoration = _landingDecoration(
+        tester,
+        find.byKey(const ValueKey('thread-message-target')),
+      );
       expect(transitionDecoration.color, Colors.transparent);
 
       await tester.pump(threadRoute.transitionDuration);
       expect(threadRoute.animation!.status, AnimationStatus.completed);
       await tester.pump();
       await tester.pump();
-      final landedDecoration =
-          tester
-                  .widget<DecoratedBox>(
-                    find.byKey(const ValueKey('thread-message-target')),
-                  )
-                  .decoration
-              as BoxDecoration;
+      final landedDecoration = _landingDecoration(
+        tester,
+        find.byKey(const ValueKey('thread-message-target')),
+      );
       expect(landedDecoration.color, Colors.transparent);
 
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.pump(const Duration(milliseconds: 150));
-      final enteringDecoration =
-          tester
-                  .widget<DecoratedBox>(
-                    find.byKey(const ValueKey('thread-message-target')),
-                  )
-                  .decoration
-              as BoxDecoration;
+      await tester.pump(const Duration(milliseconds: 100));
+      final enteringDecoration = _landingDecoration(
+        tester,
+        find.byKey(const ValueKey('thread-message-target')),
+      );
       expect(enteringDecoration.color!.a, greaterThan(0));
-      expect(enteringDecoration.color!.a, lessThan(0.12));
+      expect(enteringDecoration.color!.a, lessThan(landingHighlightOpacity));
 
       await tester.pump(const Duration(milliseconds: 150));
-      final visibleDecoration =
-          tester
-                  .widget<DecoratedBox>(
-                    find.byKey(const ValueKey('thread-message-target')),
-                  )
-                  .decoration
-              as BoxDecoration;
-      expect(visibleDecoration.color!.a, closeTo(0.12, 0.001));
+      final visibleDecoration = _landingDecoration(
+        tester,
+        find.byKey(const ValueKey('thread-message-target')),
+      );
+      expect(
+        visibleDecoration.color!.a,
+        closeTo(landingHighlightOpacity, 0.001),
+      );
     });
 
     testWidgets('waits for a delayed target jump before highlighting', (
@@ -21129,7 +21351,7 @@ void main() {
 
       replyCompleter.complete(replies);
       // Flush hydration, target placement, and the paint gate without
-      // advancing the 50 ms highlight delay through the Latest control's own
+      // advancing the highlight's fade in through the Latest control's own
       // entrance animation.
       for (var frame = 0; frame < 8; frame += 1) {
         await tester.pump();
@@ -21137,16 +21359,14 @@ void main() {
 
       final target = find.byKey(const ValueKey('thread-message-reply-30'));
       expect(target, findsOneWidget);
-      final landedDecoration =
-          tester.widget<DecoratedBox>(target).decoration as BoxDecoration;
+      final landedDecoration = _landingDecoration(tester, target);
       expect(landedDecoration.color, Colors.transparent);
 
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.pump(const Duration(milliseconds: 150));
-      final enteringDecoration =
-          tester.widget<DecoratedBox>(target).decoration as BoxDecoration;
+      await tester.pump(const Duration(milliseconds: 100));
+      final enteringDecoration = _landingDecoration(tester, target);
       expect(enteringDecoration.color!.a, greaterThan(0));
-      expect(enteringDecoration.color!.a, lessThan(0.12));
+      expect(enteringDecoration.color!.a, lessThan(landingHighlightOpacity));
     });
 
     testWidgets('waits for a retry before jumping to a hydrated target', (
@@ -21220,26 +21440,23 @@ void main() {
 
       final targetFinder = find.byKey(const ValueKey('thread-message-target'));
       expect(targetFinder, findsOneWidget);
-      final retryingDecoration =
-          tester.widget<DecoratedBox>(targetFinder).decoration as BoxDecoration;
+      final retryingDecoration = _landingDecoration(tester, targetFinder);
       expect(retryingDecoration.color, Colors.transparent);
       expect(attempts, 1);
 
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.pump(const Duration(milliseconds: 150));
-      final stillRetryingDecoration =
-          tester.widget<DecoratedBox>(targetFinder).decoration as BoxDecoration;
+      await tester.pump(const Duration(milliseconds: 100));
+      final stillRetryingDecoration = _landingDecoration(tester, targetFinder);
       expect(stillRetryingDecoration.color, Colors.transparent);
 
       await tester.pump(const Duration(milliseconds: 2800));
       expect(attempts, 1);
-      final expiredJumpDecoration =
-          tester.widget<DecoratedBox>(targetFinder).decoration as BoxDecoration;
+      final expiredJumpDecoration = _landingDecoration(tester, targetFinder);
       expect(expiredJumpDecoration.color, Colors.transparent);
 
       await tester.pump(const Duration(seconds: 30));
       // Settle the retry's microtasks without advancing the shared Latest
-      // control's entrance animation past the highlight's 50 ms delay.
+      // control's entrance animation into the highlight's fade in.
       for (var frame = 0; frame < 8; frame += 1) {
         await tester.pump();
       }
@@ -21249,14 +21466,12 @@ void main() {
         find.byKey(const ValueKey('thread-message-group-target')),
         findsOneWidget,
       );
-      final landedDecoration =
-          tester.widget<DecoratedBox>(targetFinder).decoration as BoxDecoration;
+      final landedDecoration = _landingDecoration(tester, targetFinder);
       expect(landedDecoration.color, Colors.transparent);
 
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.pump(const Duration(milliseconds: 150));
-      final highlightedDecoration =
-          tester.widget<DecoratedBox>(targetFinder).decoration as BoxDecoration;
+      await tester.pump(const Duration(milliseconds: 100));
+      final highlightedDecoration = _landingDecoration(tester, targetFinder);
       expect(highlightedDecoration.color!.a, greaterThan(0));
     });
 
@@ -21305,8 +21520,7 @@ void main() {
 
       final targetFinder = find.byKey(const ValueKey('thread-message-target'));
       expect(targetFinder, findsOneWidget);
-      final loadingDecoration =
-          tester.widget<DecoratedBox>(targetFinder).decoration as BoxDecoration;
+      final loadingDecoration = _landingDecoration(tester, targetFinder);
       expect(loadingDecoration.color, Colors.transparent);
 
       replyCompleter.completeError(Exception('thread query failed'));
@@ -21314,12 +21528,11 @@ void main() {
         await tester.pump();
       }
       await tester.pump(const Duration(milliseconds: 50));
-      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 100));
 
-      final highlightedDecoration =
-          tester.widget<DecoratedBox>(targetFinder).decoration as BoxDecoration;
+      final highlightedDecoration = _landingDecoration(tester, targetFinder);
       expect(highlightedDecoration.color!.a, greaterThan(0));
-      expect(highlightedDecoration.color!.a, lessThan(0.12));
+      expect(highlightedDecoration.color!.a, lessThan(landingHighlightOpacity));
     });
 
     testWidgets(
@@ -21683,14 +21896,11 @@ void main() {
           );
           expect(page.threadHead.id, threadIdParent);
           expect(page.initialMessageId, 'target');
-          final decoration =
-              tester
-                      .widget<DecoratedBox>(
-                        find.byKey(const ValueKey('thread-message-target')),
-                      )
-                      .decoration
-                  as BoxDecoration;
-          expect(decoration.color!.a, closeTo(0.12, 0.001));
+          final decoration = _landingDecoration(
+            tester,
+            find.byKey(const ValueKey('thread-message-target')),
+          );
+          expect(decoration.color!.a, closeTo(landingHighlightOpacity, 0.001));
           expect(find.text('Newer reply'), findsOneWidget);
         },
       );
@@ -21750,46 +21960,23 @@ void main() {
       expect(threadPage.threadHead.id, threadIdParent);
       expect(threadPage.initialMessageId, 'target');
 
-      final highlighted = tester.widget<DecoratedBox>(
-        find.byKey(const ValueKey('thread-message-target')),
-      );
-      final decoration = highlighted.decoration as BoxDecoration;
-      final initialHighlight = decoration.color!;
-      expect(initialHighlight, isNot(Colors.transparent));
-      expect(initialHighlight.a, closeTo(0.12, 0.001));
+      final row = find.byKey(const ValueKey('thread-message-target'));
+      final initialHighlight = _landingDecoration(tester, row).color!;
+      expect(initialHighlight.a, closeTo(landingHighlightOpacity, 0.001));
 
-      await tester.pump(const Duration(milliseconds: 2999));
-      final heldDecoration =
-          tester
-                  .widget<DecoratedBox>(
-                    find.byKey(const ValueKey('thread-message-target')),
-                  )
-                  .decoration
-              as BoxDecoration;
-      expect(heldDecoration.color, initialHighlight);
+      // Settling ran the fade in; the tint holds well past it.
+      await tester.pump(const Duration(seconds: 1));
+      expect(_landingDecoration(tester, row).color, initialHighlight);
 
-      await tester.pump(const Duration(milliseconds: 1));
-      await tester.pump(const Duration(milliseconds: 150));
+      // The hold ends; the fade starts on the next frame.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 100));
+      final fading = _landingDecoration(tester, row).color!;
+      expect(fading.a, greaterThan(0));
+      expect(fading.a, lessThan(initialHighlight.a));
 
-      final fadingDecoration =
-          tester
-                  .widget<DecoratedBox>(
-                    find.byKey(const ValueKey('thread-message-target')),
-                  )
-                  .decoration
-              as BoxDecoration;
-      expect(fadingDecoration.color!.a, greaterThan(0));
-      expect(fadingDecoration.color!.a, lessThan(initialHighlight.a));
-
-      await tester.pump(const Duration(milliseconds: 150));
-      final dismissedDecoration =
-          tester
-                  .widget<DecoratedBox>(
-                    find.byKey(const ValueKey('thread-message-target')),
-                  )
-                  .decoration
-              as BoxDecoration;
-      expect(dismissedDecoration.color, Colors.transparent);
+      await tester.pump(landingHighlightFadeOut);
+      expect(_landingDecoration(tester, row).color, Colors.transparent);
     });
 
     testWidgets('does not replace a newer route after delayed hydration', (
@@ -28230,4 +28417,18 @@ void _ephemeralCountdownTests() {
     });
     debugDefaultTargetPlatformOverride = null;
   });
+}
+
+/// The landing tint on the row [row] finds.
+BoxDecoration _landingDecoration(WidgetTester tester, Finder row) {
+  final highlight = find.descendant(
+    of: row,
+    matching: find.byType(LandingHighlight),
+    matchRoot: true,
+  );
+  final box = find.descendant(
+    of: highlight,
+    matching: find.byType(DecoratedBox),
+  );
+  return tester.widget<DecoratedBox>(box.first).decoration as BoxDecoration;
 }

@@ -4,8 +4,9 @@ FrostedAppBar _threadAppBar(
   BuildContext context,
   WidgetRef ref,
   Channel? channel,
-  String? currentPubkey,
-) {
+  String? currentPubkey, {
+  required String rootId,
+}) {
   final channelDisplayName = channel == null
       ? ''
       : channel.isDm
@@ -29,8 +30,8 @@ FrostedAppBar _threadAppBar(
 
   // The title is the way into the conversation; native iOS and Flutter chrome
   // share this one action. Over its own channel it returns there, keeping any
-  // work in the thread; elsewhere it opens the channel unless covering the
-  // thread would lose a recording.
+  // work in the thread; elsewhere it opens the channel at the thread's root
+  // unless covering the thread would lose a recording.
   void openConversationFromTitle(Channel channel) {
     final route = ModalRoute.of(context);
     if (route is ThreadPageRoute &&
@@ -41,7 +42,7 @@ FrostedAppBar _threadAppBar(
     unawaited(
       openConversation(
         context,
-        ConversationTarget(channel: channel),
+        ConversationTarget(channel: channel, messageId: rootId),
         usePane: false,
       ),
     );

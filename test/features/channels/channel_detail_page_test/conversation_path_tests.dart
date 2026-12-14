@@ -100,6 +100,44 @@ void _conversationPathTests() {
       expect(tester.element(find.byType(ChannelDetailPage)), same(channel));
     });
 
+    testWidgets('a thread shown in place opens its channel over itself at '
+        'the root, and Back returns to the thread', (tester) async {
+      final stack = _RouteStack();
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [root],
+          threadReplies: const {threadIdRoot: []},
+          users: users,
+          initialThreadRootId: threadIdRoot,
+          initialThreadRouteBehavior: InitialThreadRouteBehavior.inPlace,
+          navigatorObservers: [stack],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+      expect(stack.routes, hasLength(1));
+
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+
+      expect(stack.routes, hasLength(2));
+      final channel = find.byType(ChannelDetailPage).last;
+      expect(
+        tester.widget<ChannelDetailPage>(channel).initialMessageId,
+        root.id,
+      );
+      final rootRow = find.byKey(ValueKey('channel-message-group-${root.id}'));
+      expect(
+        _landingDecoration(tester, rootRow).color!.a,
+        closeTo(landingHighlightOpacity, 0.001),
+      );
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(stack.routes, hasLength(1));
+      expect(find.byType(ThreadDetailPage), findsOneWidget);
+    });
+
     testWidgets('a plain open keeps the chat on top, even one opened at a '
         'message', (tester) async {
       final stack = _RouteStack();

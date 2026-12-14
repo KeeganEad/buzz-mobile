@@ -11,6 +11,7 @@ import '../../shared/widgets/ios_navigation_bar.dart';
 import 'bestie_transcription_status.dart';
 import '../../shared/widgets/duo_toolbar.dart';
 import 'composer_geometry.dart';
+import 'landing_highlight.dart';
 import 'message_author_visibility.dart';
 
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -144,6 +145,7 @@ import 'edit_authority.dart';
 
 part 'channel_detail_page/message_list.dart';
 part 'channel_detail_page/initial_thread_route.dart';
+part 'channel_detail_page/initial_message_landing.dart';
 part 'channel_detail_page/jump_to_oldest_unread_button.dart';
 part 'channel_detail_page/row_cache.dart';
 part 'channel_detail_page/placement_route.dart';

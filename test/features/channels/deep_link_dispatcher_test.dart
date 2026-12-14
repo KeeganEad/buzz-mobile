@@ -5,6 +5,7 @@ import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
+import 'package:buzz/features/channels/landing_highlight.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
@@ -824,6 +825,36 @@ void main() {
     navigator.pop();
     await tester.pumpAndSettle();
     expect(find.text('Start'), findsOneWidget);
+  });
+
+  testWidgets('a link to a missing message clears the last target tint', (
+    tester,
+  ) async {
+    final (open, _) = await _pumpChannelLinks(tester);
+    open('$_messageLink&id=$_rootId');
+    await tester.pumpAndSettle();
+    final channelPage = tester.element(find.byType(ChannelDetailPage));
+    Color? tint() {
+      final box = tester.widget<DecoratedBox>(
+        find
+            .descendant(
+              of: find.byKey(ValueKey('channel-message-group-$_rootId')),
+              matching: find.descendant(
+                of: find.byType(LandingHighlight),
+                matching: find.byType(DecoratedBox),
+              ),
+            )
+            .first,
+      );
+      return (box.decoration as BoxDecoration).color;
+    }
+
+    expect(tint()!.a, closeTo(landingHighlightOpacity, 0.001));
+
+    open('$_messageLink&id=${'f' * 64}');
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byType(ChannelDetailPage)), same(channelPage));
+    expect(tint(), Colors.transparent);
   });
 
   testWidgets('a link opens over a thread that took over its chat', (

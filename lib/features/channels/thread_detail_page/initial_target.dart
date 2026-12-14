@@ -101,37 +101,62 @@ void _useKeepLinkedReplyVisible({
   }, [enabled, target]);
 }
 
+/// Marks the initial target ready once it is laid out, after [place] has
+/// moved it to where the reader looks for it (its height is known by then).
+/// [place] returns whether it jumped; readiness then waits for the jump's
+/// layout, so whatever reads the target's position next sees the new spot.
+/// A reader who dragged meanwhile keeps their place.
 void _useInitialTargetReady(
   BuildContext context,
   int? targetIndex,
   ItemPositionsListener itemPositionsListener,
   ValueNotifier<bool> initialTargetReadyForHighlight,
-  ValueNotifier<bool> initialViewportReady,
-) {
+  ValueNotifier<bool> initialViewportReady, {
+  required ObjectRef<bool> userScrolled,
+  required bool Function(int index) place,
+}) {
   useEffect(() {
     if (targetIndex == null || initialTargetReadyForHighlight.value) {
       return null;
     }
+    final positions = itemPositionsListener.itemPositions;
+    var cancelled = false;
     var completionScheduled = false;
+    void markReady() {
+      if (cancelled || !context.mounted) return;
+      initialTargetReadyForHighlight.value = true;
+      initialViewportReady.value = true;
+    }
+
+    void afterPlaced() {
+      positions.removeListener(afterPlaced);
+      markReady();
+    }
+
     void markReadyAfterTargetLayout() {
       if (completionScheduled ||
-          !itemPositionsListener.itemPositions.value.any(
-            (position) => position.index == targetIndex,
-          )) {
+          !positions.value.any((position) => position.index == targetIndex)) {
         return;
       }
       completionScheduled = true;
+      positions.removeListener(markReadyAfterTargetLayout);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!context.mounted) return;
-        initialTargetReadyForHighlight.value = true;
-        initialViewportReady.value = true;
+        if (cancelled || !context.mounted) return;
+        if (!userScrolled.value && place(targetIndex)) {
+          positions.addListener(afterPlaced);
+        } else {
+          markReady();
+        }
       });
     }
 
-    itemPositionsListener.itemPositions.addListener(markReadyAfterTargetLayout);
+    positions.addListener(markReadyAfterTargetLayout);
     markReadyAfterTargetLayout();
-    return () => itemPositionsListener.itemPositions.removeListener(
-      markReadyAfterTargetLayout,
-    );
+    return () {
+      cancelled = true;
+      positions
+        ..removeListener(markReadyAfterTargetLayout)
+        ..removeListener(afterPlaced);
+    };
   }, [targetIndex, initialTargetReadyForHighlight.value]);
 }

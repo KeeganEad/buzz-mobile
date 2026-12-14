@@ -1,7 +1,5 @@
 part of '../thread_detail_page.dart';
 
-const _landingHighlightOpacity = 0.12;
-
 class _ThreadMessage extends HookConsumerWidget {
   final TimelineMessage message;
   final Map<String, String> channelNames;
@@ -150,31 +148,6 @@ class _ThreadMessage extends HookConsumerWidget {
       );
     }
 
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final highlightController = useAnimationController(
-      duration: _landingHighlightTransitionDuration,
-    );
-    final highlightProgress = useAnimation(highlightController);
-    useEffect(() {
-      if (reducedMotion) {
-        highlightController.value = isHighlighted ? 1 : 0;
-      } else {
-        unawaited(
-          highlightController.animateTo(
-            isHighlighted ? 1 : 0,
-            duration: _landingHighlightTransitionDuration,
-            curve: Curves.easeOutCubic,
-          ),
-        );
-      }
-      return null;
-    }, [highlightController, isHighlighted, reducedMotion]);
-    final highlightColor = highlightProgress == 0
-        ? Colors.transparent
-        : context.colors.primary.withValues(
-            alpha: _landingHighlightOpacity * highlightProgress,
-          );
-
     final content = NotificationListener<MessageGalleryScrollNotification>(
       onNotification: (notification) {
         mediaOffset.value = notification.offset;
@@ -182,12 +155,9 @@ class _ThreadMessage extends HookConsumerWidget {
       },
       child: Padding(
         padding: EdgeInsets.only(top: showAuthor && !startsDay ? Grid.xs : 0),
-        child: DecoratedBox(
+        child: LandingHighlight(
           key: ValueKey('thread-message-${message.id}'),
-          decoration: BoxDecoration(
-            color: highlightColor,
-            borderRadius: BorderRadius.circular(Radii.md),
-          ),
+          highlighted: isHighlighted,
           child: Material(
             color: Colors.transparent,
             borderRadius: BorderRadius.circular(Radii.md),
