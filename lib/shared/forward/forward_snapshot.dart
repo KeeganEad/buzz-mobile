@@ -353,6 +353,8 @@ String? forwardSizeProblem(ForwardPayload payload, String content) {
 /// so the new copy names the original author.
 ///
 /// Throws [ForwardProblem] when the message can't be forwarded as is.
+/// [workflow] says [authorPubkey] owns a workflow that sent the message (see
+/// [workflowOwner]).
 ForwardPayload snapshotForForward({
   required String id,
   required String channelId,
@@ -362,6 +364,7 @@ ForwardPayload snapshotForForward({
   required String content,
   required List<List<String>> tags,
   Map<String, String> mentionNames = const {},
+  bool workflow = false,
 }) {
   final imeta = <List<String>>[];
   final imetaUrls = <String>[];
@@ -433,6 +436,7 @@ ForwardPayload snapshotForForward({
           : authorName,
       createdAt: createdAt,
       content: content,
+      workflow: workflow,
       attachmentUrls: _attachmentUrls(content, imetaUrls),
       mentionLabels: displayedMentionLabels(content, {
         for (final entry in mentionNames.entries) entry.key: [entry.value],
@@ -664,4 +668,24 @@ bool _listEquals(List<String> a, List<String> b) {
     if (a[i] != b[i]) return false;
   }
   return true;
+}
+
+/// The owner of the workflow that sent a message with [tags], or null when a
+/// person sent it. A workflow message is signed by the relay and names its
+/// owner with `["p", <owner>, "", "owner"]` beside `["buzz:workflow", "true"]`;
+/// a forward attributes it to that owner, as desktop does.
+String? workflowOwner(List<List<String>> tags) {
+  final workflow = tags.any(
+    (tag) => tag.length == 2 && tag[0] == 'buzz:workflow' && tag[1] == 'true',
+  );
+  if (!workflow) return null;
+  for (final tag in tags) {
+    if (tag.length >= 4 &&
+        tag[0] == 'p' &&
+        tag[3] == 'owner' &&
+        _hex.hasMatch(tag[1].toLowerCase())) {
+      return tag[1].toLowerCase();
+    }
+  }
+  return null;
 }

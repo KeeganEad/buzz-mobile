@@ -221,6 +221,45 @@ void main() {
   });
 
   group('snapshotForForward', () {
+    test('a workflow message is attributed to the workflow owner', () {
+      final owner = 'e' * 64;
+      final tags = [
+        ['buzz:workflow', 'true'],
+        ['p', owner, '', 'owner'],
+      ];
+      expect(workflowOwner(tags), owner);
+      expect(
+        workflowOwner([
+          ['p', owner, '', 'owner'],
+        ]),
+        isNull,
+      );
+      expect(
+        workflowOwner([
+          ['buzz:workflow', 'true'],
+        ]),
+        isNull,
+      );
+
+      final snapshot = snapshotForForward(
+        id: sourceId,
+        channelId: 'private-source',
+        authorPubkey: owner,
+        authorName: 'Ops',
+        createdAt: 100,
+        content: 'Deploy finished',
+        tags: tags,
+        workflow: true,
+      ).snapshot;
+      expect(snapshot.authorId, owner);
+      expect(jsonDecode(snapshot.tag[2]), containsPair('workflow', true));
+      expect(
+        snapshot.body(''),
+        'Forwarded message from Workflow · owned by Ops · '
+        '1970-01-01T00:01:40.000Z\n\n> Deploy finished',
+      );
+    });
+
     test('copies attachments and never copies recipients', () {
       final imeta = [
         'imeta',

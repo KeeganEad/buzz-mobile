@@ -15,11 +15,15 @@ ForwardPayload forwardPayloadFor(
   required TimelineMessage message,
 }) {
   final names = ref.read(channelIdentityNamesProvider(channelId));
+  // A workflow's message is relay-signed; it is attributed to its owner.
+  final owner = workflowOwner(message.tags);
+  final author = owner ?? message.pubkey;
   return snapshotForForward(
     id: message.id,
     channelId: channelId,
-    authorPubkey: message.pubkey,
-    authorName: names.labelFor(message.pubkey),
+    authorPubkey: author,
+    authorName: names.labelFor(author),
+    workflow: owner != null,
     createdAt: message.createdAt,
     content: message.content,
     tags: message.tags,
