@@ -27,8 +27,9 @@ import kotlin.test.fail
  * community stays until a wake reads that community or the app has been open
  * and connected to it, a wake still running when the app takes its card
  * over posts it again for the communities the app did not report, and for
- * a message it lost track of unless the user dismissed the card, the
- * messages it alerted for are posted without a
+ * a message it lost track of, in both cases unless the user dismissed the
+ * card, whose dismissal then covers the communities the wake could not
+ * read, the messages it alerted for are posted without a
  * second alert, one posted silently alerted for none until a later post of
  * it alerts, a wake that posts only those and still can't read a
  * community posts it again to alert, and one the user dismissed tells later
@@ -414,6 +415,52 @@ class WakeNotifierGenericTest {
         )
         drain()
         assertEquals(Generic.NONE, generic())
+        assertFalse(notifier.cancelGeneric())
+        assertNull(pending.read())
+
+        // The user dismisses a wake's 2-second card, which covers every
+        // community, and the app then connects to the first. The result
+        // says the wake could not read the second. A card the user
+        // dismissed is not posted again, though the app reported since,
+        // and its dismissal now covers the second community.
+        val swiped = takenOver + 300
+        clock = swiped
+        assertTrue(notifier.standIn(null, emptySet(), postedThisWake = false).posted)
+        awaitGeneric(Generic.SHOWING)
+        dismissGeneric()
+        assertFalse(notifier.seenInForeground(FIRST))
+        assertEquals(dismissedThrough(swiped), notifier.dismissedWakeArguments())
+        assertEquals(
+            GenericPost(posted = true, alerted = false),
+            notifier.standIn(setOf(SECOND), setOf(FIRST), postedThisWake = true),
+        )
+        drain()
+        assertEquals(Generic.NONE, generic())
+        assertEquals(dismissedThrough(swiped, SECOND), notifier.dismissedWakeArguments())
+        assertFalse(notifier.cancelGeneric())
+        assertNull(pending.read())
+
+        // The same, and the result says the wake could not read the first
+        // community alone, where the app was open. The wake is not taken
+        // to have read it, which would forget the dismissal: the record
+        // waits on the first, and the next wake is told the dismissal
+        // covers it.
+        clock = swiped + 100
+        assertTrue(notifier.standIn(null, emptySet(), postedThisWake = false).posted)
+        awaitGeneric(Generic.SHOWING)
+        dismissGeneric()
+        assertFalse(notifier.seenInForeground(FIRST))
+        assertEquals(
+            GenericPost(posted = true, alerted = false),
+            notifier.standIn(setOf(FIRST), setOf(FIRST), postedThisWake = true),
+        )
+        drain()
+        assertEquals(Generic.NONE, generic())
+        assertEquals(
+            PendingGeneric(swiped + 100, setOf(FIRST), swiped + 100, setOf(FIRST), alertedAtMillis = swiped + 100),
+            pending.read(),
+        )
+        assertEquals(dismissedThrough(swiped + 100, FIRST), notifier.dismissedWakeArguments())
         assertFalse(notifier.cancelGeneric())
         assertNull(pending.read())
 

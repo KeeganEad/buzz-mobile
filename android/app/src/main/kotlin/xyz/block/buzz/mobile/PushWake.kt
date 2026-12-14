@@ -74,7 +74,8 @@ internal object PushWake {
      * generic notification over there (see [WakeNotifier.seenInForeground]).
      * That can remove the notification a wake posted before its result. A
      * wake still running remembers the community, and at its result waits
-     * again on what it could not read and the app did not report (see
+     * again on what it could not read and the app did not report, unless
+     * the user dismissed its notification (see
      * [WakeNotifier.standIn]), or posts the notification again when the
      * result reports a lost message (see [WakeNotifier.keepGeneric]). Call
      * it on the main thread.
@@ -306,7 +307,8 @@ internal object PushWake {
          * generic notification then waits on, or null when the wake can't
          * say which it missed. It does not wait on one the app reported
          * while this wake ran, and is posted again when that report removed
-         * it (see [WakeNotifier.standIn]).
+         * it. One the user dismissed is not posted again, and waits on all
+         * of [failed] (see [WakeNotifier.standIn]).
          */
         private fun showGeneric(failed: Set<String>? = null, silent: Boolean = false) {
             val postedThisWake = genericShown

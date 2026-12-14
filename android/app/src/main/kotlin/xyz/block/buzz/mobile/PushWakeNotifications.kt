@@ -155,9 +155,9 @@ internal data class GenericPost(val posted: Boolean, val alerted: Boolean)
  * [postGeneric]). Messages it alerted for are then posted without
  * a second alert (see [postConversations]), the open app takes over from it
  * one community at a time (see [seenInForeground]), a wake that was still
- * running then waits again on what the app did not take over (see
- * [standIn]) and posts it again for a message it lost track of (see
- * [keepGeneric]), and one the user
+ * running then waits again on what the app did not take over, unless the
+ * user dismissed its notification (see [standIn]), and posts it again for
+ * a message it lost track of (see [keepGeneric]), and one the user
  * dismissed keeps later wakes from notifying for the messages it stood for
  * (see [dismissedWakeArguments]).
  */
@@ -171,7 +171,7 @@ internal class WakeNotifier(
     // posted, or null when it has posted none. A wake has a notifier of
     // its own, so this is the notification its wake posted. Its delete
     // intent names that time, which is how a dismissal of it is told
-    // from the app taking it over (see [keepGeneric]).
+    // from the app taking it over (see [standIn] and [keepGeneric]).
     private var genericPostedAtMillis: Long? = null
 
     companion object {
@@ -453,6 +453,11 @@ internal class WakeNotifier(
      * community the wake could not read, the wake is treated as having
      * read them all (see [PendingGeneric.standInAfter]).
      *
+     * None of that is done for a notification the user dismissed. It is
+     * not posted again, and its record waits on every community in
+     * [failedCommunityIds], reported or not, so the dismissal goes on
+     * covering them.
+     *
      * Returns whether the wake has the notification posted, and whether
      * this call posted it with an alert.
      */
@@ -467,6 +472,7 @@ internal class WakeNotifier(
             seenCommunityIds,
             postedThisWake,
             showing = activeGeneric() != null,
+            dismissed = PendingGeneric.userDismissed(pending.read(), genericPostedAtMillis),
         )
         val alerted = when (decision.step) {
             WakeStandIn.Step.POST -> postGeneric(silent = silent, failedCommunityIds = decision.unread)

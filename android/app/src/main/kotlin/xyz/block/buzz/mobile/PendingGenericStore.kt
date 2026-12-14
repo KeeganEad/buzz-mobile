@@ -320,20 +320,33 @@ internal data class PendingGeneric(
          * the app did not report and no notification is [showing], the wake
          * posts it again to wait on them. Without a report a notification
          * that is not showing was cleared by the user, and stays cleared.
-         * With one, the report is taken to be what removed it, though the
-         * user may have. A wake that can't say what it missed posts
-         * nothing again: that notification would wait on nothing.
+         * With one, the report is taken to be what removed it, though a
+         * tap may have, which tells the app nothing. A wake that can't say
+         * what it missed posts nothing again: that notification would wait
+         * on nothing.
          *
          * With no report during the wake this is what a wake does anyway:
          * it posts the notification, or names what the one it posted waits
          * on.
+         *
+         * When the user [dismissed] the notification the wake posted (see
+         * [userDismissed]), the result only names what the wake could not
+         * read, whatever the app reported: all of [failed], the reported
+         * communities among them. The notification is not posted again,
+         * since the user cleared it. Nor is the wake treated as having read
+         * what the app reported, which would end the dismissal there: the
+         * dismissal then covers the communities the wake could not read,
+         * and the next wake that reads one withholds the dismissed
+         * messages in it.
          */
         fun standInAfter(
             failed: Set<String>?,
             seenInForeground: Set<String>,
             postedThisWake: Boolean,
             showing: Boolean,
+            dismissed: Boolean,
         ): WakeStandIn {
+            if (dismissed) return WakeStandIn(WakeStandIn.Step.NAME, failed)
             val unread = failed?.minus(seenInForeground)
             val step = when {
                 !failed.isNullOrEmpty() && unread.isNullOrEmpty() -> WakeStandIn.Step.SETTLE
@@ -487,7 +500,9 @@ internal data class PendingGeneric(
  * What a wake's result does with the generic notification that stands in
  * for the communities it could not read (see [PendingGeneric.standInAfter]).
  * [unread] are those communities, less the ones the app took over while the
- * wake ran, or null when the wake can't say which it missed.
+ * wake ran, or null when the wake can't say which it missed. For a
+ * notification the user dismissed it is every community the wake could not
+ * read.
  */
 internal data class WakeStandIn(val step: Step, val unread: Set<String>?) {
     enum class Step {

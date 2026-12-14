@@ -9,8 +9,10 @@ import kotlin.test.assertEquals
  * already alerted for, which is none unless a post of it alerted, when it
  * alerts for a wake that would otherwise be
  * silent, what a wake does with it once the app has taken it over while
- * the wake ran, also when the wake lost track of a message and unless the
- * user dismissed it, what a wake is told once the user dismisses it, which
+ * the wake ran, also when the wake lost track of a message, and in both
+ * cases unless the user dismissed it, when the wake's result only names
+ * what it could not read and the dismissal goes on covering that, what a
+ * wake is told once the user dismisses it, which
  * communities that dismissal goes on covering, what the app's report
  * leaves of a dismissal that covers every community, and what a
  * notification stands for once a wake could not say which communities it
@@ -623,6 +625,7 @@ class PendingGenericTest {
         val showing: Boolean,
         val step: WakeStandIn.Step,
         val unread: Set<String>?,
+        val dismissed: Boolean = false,
     )
 
     @Test
@@ -664,11 +667,23 @@ class PendingGenericTest {
             HandOff("a wake that can't say what it missed posts nothing again", null, a, true, false, name, null),
             HandOff("and posts as usual when it has not posted", null, a, false, false, post, null),
             HandOff("a wake that read everything posts nothing again", none, a, true, false, name, none),
+
+            // The user dismissed the wake's notification, and the app then
+            // reported the first community. The result only names what the
+            // wake could not read, the app's community included: nothing
+            // is posted again, and the wake is not taken to have read what
+            // the app reported.
+            HandOff("a dismissed one is not posted again for another community", b, a, true, false, name, b, true),
+            HandOff("the wake could not read only what the app reported", a, a, true, false, name, a, true),
+            HandOff("it could read neither, and names both", both, a, true, false, name, both, true),
+            HandOff("a wake that can't say what it missed names nothing", null, a, true, false, name, null, true),
+            HandOff("the app reported every community the wake missed", both, both, true, false, name, both, true),
+            HandOff("with no report it names what it could not read", b, none, true, false, name, b, true),
         )
         for (row in rows) {
             assertEquals(
                 WakeStandIn(row.step, row.unread),
-                PendingGeneric.standInAfter(row.failed, row.seen, row.postedThisWake, row.showing),
+                PendingGeneric.standInAfter(row.failed, row.seen, row.postedThisWake, row.showing, row.dismissed),
                 row.why,
             )
         }
@@ -683,6 +698,34 @@ class PendingGenericTest {
         assertEquals(PendingGeneric(NOW, b), again)
         assertEquals(again, again.afterSeenInForeground("a"))
         assertEquals(null, again.afterSeenInForeground("b"))
+
+        // The record when the user dismisses the wake's own notification
+        // before the app reports. The dismissal covers every community,
+        // and the report in the first leaves it as it is, so the result
+        // finds it on record.
+        val swiped = own.afterDismissal(1_000)
+        assertEquals(PendingGeneric(1_000, none, dismissedThroughMillis = 1_000), swiped)
+        assertEquals(swiped, swiped.afterSeenInForeground("a"))
+        assertEquals(true, PendingGeneric.userDismissed(swiped.afterSeenInForeground("a"), 1_000))
+        // A result that names the first community, where the app was open,
+        // leaves the dismissal covering it, and the next wake is told so.
+        // Taking the wake to have read that community would end the
+        // dismissal, and the wake that then reads it would post what the
+        // user dismissed.
+        val inFirst = PendingGeneric.afterFailure(swiped, a, NOW)
+        assertEquals(PendingGeneric(1_000, a, 1_000, a), inFirst)
+        assertEquals(
+            mapOf("dismissedThroughMillis" to 1_000L, "dismissedCommunityIds" to listOf("a")),
+            inFirst.wakeArguments(),
+        )
+        assertEquals(null, swiped.afterWake(none))
+        // A result that names the second covers that one, and one that
+        // names both covers both.
+        assertEquals(PendingGeneric(1_000, b, 1_000, b), PendingGeneric.afterFailure(swiped, b, NOW))
+        assertEquals(
+            mapOf("dismissedThroughMillis" to 1_000L, "dismissedCommunityIds" to listOf("a", "b")),
+            PendingGeneric.afterFailure(swiped, both, NOW).wakeArguments(),
+        )
     }
 
     private class Lost(
