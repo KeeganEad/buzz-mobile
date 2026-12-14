@@ -14,6 +14,9 @@
 ///
 /// While the next query loads, the rows an earlier query listed are ranked
 /// against the new text and stay where a name still matches it.
+///
+/// Text that is a public key ([typedPublicKey]) names its person exactly,
+/// though no name matches it: that person is a match at tier 0.
 library;
 
 import 'dart:isolate';
@@ -23,6 +26,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../shared/mentions/name_match.dart';
 import '../../shared/profile/user_profile.dart';
+import '../../shared/utils/string_utils.dart';
 import '../../shared/verified_profiles/verified_profile.dart';
 import '../channels/channel_management_provider.dart';
 import 'people_bands.dart';
@@ -192,10 +196,30 @@ List<CachedPersonMatch> _matches(
   return matches;
 }
 
+/// The cached person a typed public [key] names, at tier 0, under the rules
+/// [_candidates] applies. Two map reads, whatever the cache size.
+List<CachedPersonMatch> _cachedByKey(
+  String key, {
+  required Map<String, UserProfile> profiles,
+  required Map<String, VerifiedProfile> verified,
+  required String? self,
+  required Set<String> archived,
+}) {
+  final candidates = _candidates(
+    profiles: {key: ?profiles[key]},
+    verified: {key: ?verified[key]},
+    self: self,
+    archived: archived,
+  );
+  // Zero-filled: every candidate is at tier 0.
+  return _matches(candidates, Int8List(candidates.pubkeys.length), profiles);
+}
+
 /// The cached people whose shown name matches [query], in cache order:
 /// [profiles] with a display name, then [verified] people with no profile.
 /// Leaves out [self], [archived] identities and agents. Both maps are keyed
-/// by lowercase public key, as [self] and [archived] are.
+/// by lowercase public key, as [self] and [archived] are. A [query] that is
+/// a public key finds only the person it names, by key.
 ///
 /// One pass over both maps, with at most four names matched per person. It
 /// runs on the calling isolate whatever the cache size: search uses
@@ -207,6 +231,15 @@ List<CachedPersonMatch> cachedPeopleMatches(
   String? self,
   Set<String> archived = const {},
 }) {
+  if (typedPublicKey(query) case final key?) {
+    return _cachedByKey(
+      key,
+      profiles: profiles,
+      verified: verified,
+      self: self,
+      archived: archived,
+    );
+  }
   // An empty query matches every name, which would list the whole cache.
   if (_needle(query).isEmpty) return const [];
   final candidates = _candidates(
@@ -229,6 +262,15 @@ Future<List<CachedPersonMatch>> findCachedPeople(
   String? self,
   Set<String> archived = const {},
 }) async {
+  if (typedPublicKey(query) case final key?) {
+    return _cachedByKey(
+      key,
+      profiles: profiles,
+      verified: verified,
+      self: self,
+      archived: archived,
+    );
+  }
   if (_needle(query).isEmpty) return const [];
   final candidates = _candidates(
     profiles: profiles,
@@ -253,6 +295,9 @@ Future<List<CachedPersonMatch>> findCachedPeople(
 /// matches goes last. That keep is for this query's answer only: a [stale]
 /// row stays while a shown or hidden name of it matches [query], and is
 /// dropped otherwise. [verified] names the rows' verified profiles.
+///
+/// When [query] is a public key, the relay or earlier row of the person it
+/// names leads, as an exact name does.
 List<DirectoryUser> rankSearchPeople(
   String query, {
   required int limit,
@@ -272,17 +317,20 @@ List<DirectoryUser> rankSearchPeople(
     for (var key = 0; key <= _lastOrderKey; key++) <DirectoryUser>[],
   ];
   final seen = <String>{};
+  final key = typedPublicKey(query);
+  int tierOf(DirectoryUser user, String pubkey) =>
+      pubkey == key ? 0 : _relayTier(user, verified[pubkey], needle);
   void place(DirectoryUser user, String pubkey, int tier) =>
       ordered[_orderKey(tier, bands.of(pubkey))].add(user);
   for (final user in relay) {
     final pubkey = user.pubkey.toLowerCase();
     if (!seen.add(pubkey)) continue;
-    place(user, pubkey, _relayTier(user, verified[pubkey], needle));
+    place(user, pubkey, tierOf(user, pubkey));
   }
   for (final user in stale) {
     final pubkey = user.pubkey.toLowerCase();
     if (!seen.add(pubkey)) continue;
-    final tier = _relayTier(user, verified[pubkey], needle);
+    final tier = tierOf(user, pubkey);
     if (tier != _unmatchedTier) place(user, pubkey, tier);
   }
   for (final (:user, :tier) in cached) {

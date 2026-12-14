@@ -326,7 +326,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(channels.directoryRequests, 1);
     session.searches.removeAt(0).complete(const []);
-    actions.searches.removeAt(0).complete(const []);
+    // A "#" asks for a channel, so no people search was sent to wait for.
+    expect(actions.searches, isEmpty);
     await tester.pump();
     expect(spinner, findsNothing);
     directoryStatus.markError(communityScope);
@@ -635,11 +636,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // Each query starts with "#", which searches no people.
     Future<void> search(String query) async {
       await tester.enterText(find.byType(TextField), query);
       await tester.pump(const Duration(milliseconds: 300));
       session.searches.removeAt(0).complete(const []);
-      actions.searches.removeAt(0).complete(const []);
+      expect(actions.searches, isEmpty);
       await tester.pumpAndSettle();
     }
 

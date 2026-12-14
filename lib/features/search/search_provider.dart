@@ -114,6 +114,15 @@ String _channelNeedle(String query) =>
 /// Whether [query] searches open channels. A bare "#" does not, as on desktop.
 bool _searchesOpenChannels(String query) => _channelNeedle(query).isNotEmpty;
 
+/// The text a trimmed search [query] asks people for, as desktop search
+/// does: the query without one leading "@". Null when it asks for nobody: a
+/// leading "#" asks for a channel, and a bare "@" names no one.
+String? _peopleText(String query) {
+  if (query.startsWith('#')) return null;
+  final text = query.startsWith('@') ? query.substring(1).trim() : query;
+  return text.isEmpty ? null : text;
+}
+
 /// Most channel rows one query shows, ranked best first.
 const searchChannelResultLimit = 8;
 
@@ -255,42 +264,49 @@ class SearchNotifier extends Notifier<SearchState> {
       return;
     }
 
+    // Messages and channels are searched by the typed text.
+    final people = _peopleText(trimmed);
     final generation = ++_generation;
     // Pending from the keystroke, so a channel-list change during the
     // debounce cannot show "No results" before the lookups start.
     _messagesPending = true;
-    _usersPending = true;
+    _usersPending = people != null;
     // The people an earlier query listed stay while this text matches them,
     // so People does not empty between keystrokes. Still loading, so "No
-    // results" waits for the relay as before.
+    // results" waits for the relay as before. Text that asks for nobody
+    // lists nobody.
     state = SearchState(
       query: trimmed,
       isLoading: true,
-      userResults: _unchangedPeople(
-        rankSearchPeople(
-          trimmed,
-          limit: _peopleSearchLimit,
-          stale: _earlierPeople,
-          verified: ref.read(verifiedProfilesProvider),
-          // As the last search ranked them: a keystroke reads no roster.
-          bands: _bands,
-        ),
-      ),
+      userResults: people == null
+          ? const []
+          : _unchangedPeople(
+              rankSearchPeople(
+                people,
+                limit: _peopleSearchLimit,
+                stale: _earlierPeople,
+                verified: ref.read(verifiedProfilesProvider),
+                // As the last search ranked them: a keystroke reads no roster.
+                bands: _bands,
+              ),
+            ),
     );
 
     _debounce = Timer(const Duration(milliseconds: 300), () {
-      _executeSearch(trimmed, generation);
+      _executeSearch(trimmed, people, generation);
     });
   }
 
-  void _executeSearch(String query, int generation) {
+  /// Runs the lookups for the typed [query], and for the [people] text when
+  /// the query asks for people.
+  void _executeSearch(String query, String? people, int generation) {
     if (generation != _generation) return;
 
     // Like desktop, a bare "#" lists joined channels without the directory.
     if (_searchesOpenChannels(query)) _loadDirectory();
     _refreshChannels();
     _searchMessages(query, generation);
-    _searchUsers(query, generation);
+    if (people != null) _searchUsers(people, generation);
   }
 
   bool get _isLoading =>
@@ -417,10 +433,10 @@ class SearchNotifier extends Notifier<SearchState> {
     }
   }
 
-  /// People asked of the directory search, and kept for the page: more than
-  /// [searchPeopleShown], so archived people the page leaves out do not
-  /// leave it short.
-  static const _peopleSearchLimit = 3 * searchPeopleShown;
+  /// People asked of the directory search, as desktop search asks, and kept
+  /// for the page: more than [searchPeopleShown], so archived people the
+  /// page leaves out do not leave it short.
+  static const _peopleSearchLimit = 30;
 
   /// The people an earlier query listed, for [rankSearchPeople] to keep
   /// where the typed text still matches: the last answered relay page in
@@ -436,8 +452,10 @@ class SearchNotifier extends Notifier<SearchState> {
   List<DirectoryUser> _unchangedPeople(List<DirectoryUser> people) =>
       _samePeople(state.userResults, people) ? state.userResults : people;
 
-  /// Lists the relay's people for [query] with the cached people it did not
-  /// return, best name match first ([rankSearchPeople]).
+  /// Lists the relay's people for [query], a people text, with the cached
+  /// people it did not return, best name match first ([rankSearchPeople]).
+  /// For a public key the relay reads that person's profile instead
+  /// ([ChannelActions.searchUsers]): still one request.
   ///
   /// The profile caches are read here, once per settled query, and never
   /// watched: people rows are a snapshot per query, as channel rows are, so a

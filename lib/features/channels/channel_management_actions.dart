@@ -684,11 +684,22 @@ class ChannelActions {
   }
 
   /// User search by profile name ([RelaySessionNotifier.searchProfiles]).
+  /// Text that is a public key ([typedPublicKey]) names one person: their
+  /// profile is read in place of the search, in one request.
   Future<List<DirectoryUser>> searchUsers(String query, {int limit = 8}) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
 
-    final events = await _session.searchProfiles(trimmed, limit: limit);
+    final key = typedPublicKey(trimmed);
+    final events = key == null
+        ? await _session.searchProfiles(trimmed, limit: limit)
+        : [
+            for (final event in await _session.queryRelay([
+              NostrFilters.profile(key),
+            ]))
+              // Only the profile asked for names a row.
+              if (event.kind == 0 && event.pubkey.toLowerCase() == key) event,
+          ];
     final people = await _ref
         .read(verifiedProfilesProvider.notifier)
         .searched(events);

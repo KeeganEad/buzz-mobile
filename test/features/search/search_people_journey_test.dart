@@ -29,7 +29,9 @@ import '../../helpers/widget_helpers.dart';
 // Main Search lists the people the relay returns for the query together with
 // the people this device already knows, so a coworker the relay's page misses
 // is still found, the people the viewer already talks to lead, and the people
-// who still match stay listed while the next query loads. The page,
+// who still match stay listed while the next query loads. The people text is
+// the typed text without a leading "@"; a "#" asks for no people, and a
+// pasted public key reads that one person. The page,
 // the search notifier, the channel actions, the channel list and the profile
 // cache are real; only the relay session and stored state are faked.
 
@@ -53,6 +55,11 @@ final _archived = [
 // Found only by the relay.
 final _ace = 'c1' * 32;
 final _zed = 'c2' * 32;
+// No name the viewer types finds Pat: only their public key does.
+final _pat = 'c3' * 32;
+
+String _npub(String pubkey) =>
+    nostr.Nip19.encode(prefix: nostr.Nip19Prefix.npub, data: pubkey);
 
 // The relay's full page for "sam", in the order it ranked them. One is named
 // exactly "Sam", one is Sam Reyes, and one shares a channel with the viewer.
@@ -337,6 +344,72 @@ void main() {
     expect(session.requests, requests);
     expect(_row('d1' * 32), findsNothing);
 
+    // A single letter is searched like any other text, and every people
+    // search asks the relay for 30, all of which reach the page's list.
+    session.searches.clear();
+    session.answers['sa'] = [
+      for (var i = 0; i < 40; i++)
+        _profile((0x60 + i).toRadixString(16) * 32, {
+          'display_name': 'Sacha Person $i',
+        }),
+    ];
+    await search('s');
+    expect(_row(_sam), findsOneWidget);
+    await search('sa');
+    expect(session.searches, ['s', 'sa']);
+    expect(session.limits, everyElement(30));
+    expect(container.read(searchProvider).userResults, hasLength(30));
+
+    // A leading "@" asks for a person: people are searched without it, and
+    // the rows the text matches stay from the keystroke. Messages are still
+    // searched by the typed text.
+    await search('sam');
+    final sams = [_sams[_exactSam], _sam, _sams[_teammate]];
+    await type('@sam');
+    expectListed(sams);
+    await settle();
+    expect(session.searches.last, 'sam');
+    expect(session.messageSearches.last, '@sam');
+    expectListed(sams);
+
+    // A leading "#" asks for a channel, and a bare "@" names nobody: people
+    // go at the keystroke, nothing is asked about people, and the cached Sam
+    // is not listed either.
+    final asked = [...session.searches];
+    await type('#sam');
+    expectListed(const [], gone: [...sams, _verifiedSam]);
+    await settle();
+    expectListed(const [], gone: [...sams, _verifiedSam]);
+    expect(session.messageSearches.last, '#sam');
+    await search('@');
+    expect(session.searches, asked);
+    expect(session.keyReads, isEmpty);
+
+    // A pasted public key reads that one person's profile in place of the
+    // search, and lists them, though no name of theirs matches the text.
+    session.profiles[_pat] = _profile(_pat, {'display_name': 'Pat Quill'});
+    await search(_npub(_pat));
+    expect(_inRow(_pat, 'Pat Quill'), findsOneWidget);
+    expect(_row(_zed), findsNothing);
+    // They stay listed while the same key is read again, with its "@".
+    await type('@${_npub(_pat)}');
+    expect(_row(_pat), findsOneWidget);
+    await settle();
+    expect(_row(_pat), findsOneWidget);
+    // The relay has no profile for Sam Rivera's key, but this device does.
+    await search(_sam.toUpperCase());
+    expect(_inRow(_sam, 'Sam Rivera'), findsOneWidget);
+    expect(_row(_pat), findsNothing);
+    // The viewer's own key lists nobody.
+    session.profiles[viewer.public] = _profile(viewer.public, {
+      'display_name': 'Viewer',
+    });
+    await search(viewer.public);
+    expect(_row(viewer.public), findsNothing);
+    // One read per key, and no search.
+    expect(session.keyReads, [_pat, _pat, _sam, viewer.public]);
+    expect(session.searches, asked);
+
     // Another community has its own people. After a switch, text the last
     // community's page matches lists nobody.
     await search('sam');
@@ -458,6 +531,17 @@ class _PeopleSession extends RecipientDirectorySession {
   /// Every read and write the app sent.
   var requests = 0;
 
+  /// The limit each people search asked for.
+  final limits = <int>[];
+
+  /// The text each message search asked for.
+  final messageSearches = <String>[];
+
+  /// The relay's kind:0 profile for a public key, and each key one was read
+  /// for.
+  final profiles = <String, NostrEvent>{};
+  final keyReads = <String>[];
+
   @override
   Future<List<NostrEvent>> searchProfiles(
     String query, {
@@ -465,6 +549,7 @@ class _PeopleSession extends RecipientDirectorySession {
     Duration timeout = const Duration(seconds: 8),
   }) {
     requests++;
+    limits.add(limit);
     return super.searchProfiles(query, limit: limit, timeout: timeout);
   }
 
@@ -482,6 +567,18 @@ class _PeopleSession extends RecipientDirectorySession {
           filter.until == null,
     );
     if (rosters) return Future.value(_channelEvents(39002, _channels.keys));
+    // One person's profile, asked for by key.
+    if (filters case [
+      NostrFilter(kinds: [0], authors: [final key], search: null),
+    ]) {
+      keyReads.add(key);
+      // The relay answers with what it holds; only that key's profile may
+      // name a row.
+      return Future.value([
+        ?profiles[key],
+        _profile(_zed, {'display_name': 'Zed'}),
+      ]);
+    }
     return super.queryRelay(filters, timeout: timeout);
   }
 
@@ -519,6 +616,7 @@ class _PeopleSession extends RecipientDirectorySession {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     requests++;
+    if (filter.search case final text?) messageSearches.add(text);
     final ids = filter.tags['#d'] ?? const <String>[];
     return [
       for (final kind in const [39000, 39002])

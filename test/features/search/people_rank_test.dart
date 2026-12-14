@@ -262,6 +262,32 @@ void main() {
           verified: const {},
           expected: ['answer', 'earlier', 'unmatched'],
         ),
+        (
+          name:
+              'a typed public key names its person exactly, though no name '
+              'matches it',
+          query: ' ${_key('keyed').toUpperCase()} ',
+          relay: [
+            _relay('other', shown: 'Zed'),
+            _relay('keyed', shown: 'Pat'),
+          ],
+          stale: const [],
+          cached: const [],
+          verified: const {},
+          expected: ['keyed', 'other'],
+        ),
+        (
+          name: "an earlier query's row stays while the typed key is its own",
+          query: _key('keyed'),
+          relay: const [],
+          stale: [
+            _relay('gone', shown: 'Sam Lee'),
+            _relay('keyed', shown: 'Pat'),
+          ],
+          cached: const [],
+          verified: const {},
+          expected: ['keyed'],
+        ),
       ];
 
   for (final row in ranking) {
@@ -635,6 +661,18 @@ void main() {
         [(_key('verified-profile'), 'Sammy', 1)],
       ),
       ('no match lists nobody', 'zed', []),
+      (
+        'a typed public key finds its person by key, whatever their name',
+        _key('named').toUpperCase(),
+        [(_key('named'), 'Sam Rivera', 0)],
+      ),
+      (
+        'a typed key finds a verified person with no profile',
+        _key('verified-only'),
+        [(_key('verified-only'), 'Sam Okafor', 0)],
+      ),
+      for (final hidden in [self, archived, _key('agent'), _key('nameless')])
+        ('a typed key lists no hidden or nameless person: $hidden', hidden, []),
       ('text that folds to nothing lists nobody', '́', []),
     ];
     for (final (name, query, expected) in cases) {
