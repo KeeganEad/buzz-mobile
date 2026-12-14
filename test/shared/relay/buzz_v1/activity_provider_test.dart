@@ -379,6 +379,31 @@ void main() {
     },
   );
 
+  test('the heal follows NIP-RS live: while it reloads, the heal waits', () {
+    final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+    prefs.setString(key, jsonEncode({'v': 1, 'carried': true}));
+    relay.put(channelRow('news', at: 1, unread: true));
+    ownReads = {'news': 5};
+    fakeAsync((async) {
+      start();
+      // The list answers first.
+      async.elapse(const Duration(seconds: 20));
+      // Settled for a moment (a tick, so the provider passes it on), then
+      // reloading before the heal's jitter is up.
+      settled.set(true);
+      async.elapse(const Duration(milliseconds: 1));
+      settled.set(false);
+      async.elapse(const Duration(seconds: 20));
+      expect(relay.intents, isEmpty, reason: 'NIP-RS is reloading');
+
+      settled.set(true);
+      async.elapse(const Duration(seconds: 10));
+      expect(relay.intents.map((i) => (i as Map)['target']), [
+        {'channel_id': 'news'},
+      ]);
+    });
+  });
+
   test('a refusal of the list read asks discovery again, and a relay that '
       'dropped buzz_v1 goes dark', () {
     fakeAsync((async) {
@@ -460,6 +485,43 @@ void main() {
       [IntentOutcome.applied],
     );
     expect(relay.intents, hasLength(2));
+  });
+
+  test('the carryover follows NIP-RS live: while it reloads, nothing is '
+      'carried from what it shows', () async {
+    carry.mutes = null;
+    final container = start();
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    settled.set(true);
+    await pumpEventQueue();
+    settled.set(false);
+    await pumpEventQueue();
+
+    carry
+      ..mutes = {}
+      ..carryInputs = const CarryInputs(
+        contexts: {},
+        overridden: {},
+        channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+      );
+    await notifier.syncActivity();
+    await pumpEventQueue();
+    expect(relay.intents, isEmpty, reason: 'NIP-RS is reloading');
+
+    carry.carryInputs = const CarryInputs(
+      contexts: {'general': 5},
+      overridden: {},
+      channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+    );
+    settled.set(true);
+    await pumpEventQueue();
+    expect(relay.intents, [
+      {
+        'type': 'carry_unread',
+        'target': {'channel_id': 'general'},
+      },
+    ]);
   });
 
   test('marks held when the relay goes dark complete as unknown', () async {

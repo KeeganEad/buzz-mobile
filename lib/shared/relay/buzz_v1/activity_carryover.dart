@@ -23,7 +23,8 @@ class CarryChannel {
   final String id;
   final bool dm;
 
-  /// The row shows unread messages (bold), not counting a hand-made unread.
+  /// The row shows unread messages (bold), as the channel list does: a
+  /// hand-made unread bolds it too.
   final bool rowUnread;
 
   /// An unread mention, DM message or followed thread reply (the dot).
@@ -185,8 +186,8 @@ class ActivityCarryover {
   final ActivityStore _store;
   final CarryoverSource _source;
 
-  /// NIP-RS has settled, and stays settled once it has: a later failed read
-  /// does not hold the carryover again.
+  /// Whether NIP-RS has settled, now. Followed live, unlike the marks'
+  /// gate: while NIP-RS reloads, what it shows is not what it holds.
   final ValueListenable<bool> _settled;
   final math.Random _random;
   Future<void>? _running;
@@ -237,6 +238,8 @@ class ActivityCarryover {
       if (_closed) return _Stop.waiting;
       _store.settleMutes();
     }
+    // NIP-RS may have started reloading while the mutes went out.
+    if (!_settled.value) return _Stop.waiting;
     if (!_source.confirmed) return _Stop.waiting;
     final ready = _source.evidenceReady || _source.inputs().storesNothing;
     _unready = ready ? 0 : _unready + 1;

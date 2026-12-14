@@ -323,6 +323,60 @@ void main() {
     expect(run.store.carried, isTrue);
   });
 
+  test('NIP-RS reloading after the mutes moved holds the carries until it '
+      'settles again', () async {
+    relay.put(channelRow('general', at: 1, unread: true));
+    final source = _Source(channels: [unreadGeneral])..confirmed = false;
+    final run = start(source);
+    await trigger(run);
+    await run.carryover.run();
+    expect(run.store.mutesMoved, isTrue);
+
+    // A reload shows nothing stored yet.
+    run.settled.value = false;
+    source
+      ..confirmed = true
+      ..contexts = {};
+    await run.carryover.run();
+    expect(posts(), isEmpty);
+    expect(run.store.carried, isFalse);
+
+    run.settled.value = true;
+    source.contexts = {'general': 5};
+    await run.carryover.run();
+    expect(posts(), [
+      [carry('general')],
+    ]);
+  });
+
+  test('NIP-RS reloading while the mutes go out holds the carries', () async {
+    relay
+      ..put(channelRow('general', at: 1, unread: true))
+      ..put(channelRow('news', at: 1));
+    final source = _Source(mutes: {'news'}, channels: [unreadGeneral]);
+    final run = start(source);
+    await run.store.sync();
+    final hold = relay.hold = Completer<void>();
+    final pass = run.carryover.run();
+    await pumpEventQueue();
+
+    run.settled.value = false;
+    source.contexts = {};
+    relay.hold = null;
+    hold.complete();
+    await pass;
+    expect(posts(), [
+      [mute('news')],
+    ]);
+    expect(run.store.mutesMoved, isTrue);
+    expect(run.store.carried, isFalse);
+
+    run.settled.value = true;
+    source.contexts = {'general': 5};
+    await run.carryover.run();
+    expect(posts().last, [carry('general')]);
+  });
+
   test('an unknown outcome is sent again with the same operands; one that '
       'stays unknown backs off and leaves the marks held', () {
     fakeAsync((async) {

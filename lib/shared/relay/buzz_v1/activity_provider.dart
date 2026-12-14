@@ -100,14 +100,18 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     final random = ref.read(buzzV1RandomProvider);
     final carrySource = ref.read(buzzV1CarrySourceProvider);
     // Marks wait for NIP-RS, whose unread state the relay's first list read
-    // would otherwise start counting from. Once settled it stays settled for
-    // this person on this relay: a later failed read leaves what was read,
-    // and must not hold marks again.
+    // would otherwise start counting from. Once settled the gate stays open
+    // for this person on this relay: a later failed read leaves what was
+    // read, and must not hold marks again. The carryover and heal read what
+    // NIP-RS shows, so they follow it live: while it reloads they wait.
     final settled = ValueNotifier(ref.read(nipRsSettledProvider));
+    final settledNow = ValueNotifier(settled.value);
     ref.onDispose(settled.dispose);
+    ref.onDispose(settledNow.dispose);
     late final _ActivityBinding binding;
     ref.listen(nipRsSettledProvider, (_, next) {
       if (next) settled.value = true;
+      settledNow.value = next;
       binding.stepsTrigger();
     });
     ref.listen(buzzV1CarryChangesProvider, (_, _) => binding.stepsTrigger());
@@ -138,13 +142,13 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           store: store,
           heal: ActivityHeal(
             store: store,
-            source: _ReadStateHealSource(ref, settled),
+            source: _ReadStateHealSource(ref, settledNow),
             random: random,
           ),
           carryover: ActivityCarryover(
             store: store,
             source: carrySource,
-            settled: settled,
+            settled: settledNow,
             random: random,
           ),
           mutes: ActivityMuteFollower(
