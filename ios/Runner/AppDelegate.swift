@@ -66,6 +66,7 @@ import os.log
   private var nativeProfileSetupCoordinator: NativeProfileSetupCoordinator?
   private var nativeCommunityEntryCoordinator: NativeCommunityEntryCoordinator?
   private var nativeProfileTextEditorCoordinator: NativeProfileTextEditorCoordinator?
+  private var interactiveKeyboardCoordinator: InteractiveKeyboardCoordinator?
   private var identityFilePlugin: IdentityFilePlugin?
   private var photoLibrarySaver: PhotoLibrarySaver?
   private var hostedHpkeChannel: FlutterMethodChannel?
@@ -463,9 +464,12 @@ import os.log
       messenger: messenger, parentViewController: controller)
     nativeProfileTextEditorCoordinator = NativeProfileTextEditorCoordinator(
       messenger: messenger, parentViewController: controller)
+    interactiveKeyboardCoordinator = InteractiveKeyboardCoordinator(
+      messenger: messenger, parentViewController: controller)
   }
 
   private func detachCoordinators() {
+    interactiveKeyboardCoordinator = nil
     nativeMessagePresentationCoordinator = nil
     nativePhotoZoomCoordinator = nil
     nativeAttachmentPopoverCoordinator = nil

@@ -300,7 +300,17 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
     required this.onKeyboardShown,
     required this.onKeyboardHidden,
     this.onKeyboardInsetChanged,
-  }) : _wasVisible = view.viewInsets.bottom > 0;
+  }) : _wasVisible = InteractiveKeyboard.isVisible(view) {
+    InteractiveKeyboard.inset.addListener(_followInteractiveDrag);
+  }
+
+  // A drag that moves the keyboard reports it through
+  // [InteractiveKeyboard.inset] while the engine reports none.
+  void _followInteractiveDrag() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    _reconcile();
+  }
 
   // iOS drops the keyboard inset while the app is inactive (Control Center,
   // the app switcher) and restores the keyboard natively after it resumes.
@@ -335,7 +345,10 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
     _reconcile();
   }
 
-  void dispose() => _cancelRestoreGrace();
+  void dispose() {
+    InteractiveKeyboard.inset.removeListener(_followInteractiveDrag);
+    _cancelRestoreGrace();
+  }
 
   void _cancelRestoreGrace() {
     _restoreGrace?.cancel();
@@ -343,8 +356,10 @@ class _ComposerKeyboardMetricsObserver with WidgetsBindingObserver {
   }
 
   void _reconcile() {
-    onKeyboardInsetChanged?.call(view.viewInsets.bottom);
-    final isVisible = view.viewInsets.bottom > 0;
+    onKeyboardInsetChanged?.call(
+      InteractiveKeyboard.logicalBottomInset(view) * view.devicePixelRatio,
+    );
+    final isVisible = InteractiveKeyboard.isVisible(view);
     if (!_wasVisible && isVisible) onKeyboardShown();
     if (_wasVisible && !isVisible) onKeyboardHidden();
     _wasVisible = isVisible;

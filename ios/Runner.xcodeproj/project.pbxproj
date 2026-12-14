@@ -14,6 +14,7 @@
 		BZZ00000000000000000052 /* BuzzControlIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = BZZ00000000000000000055 /* BuzzControlIntents.swift */; };
 		BZZ00000000000000000053 /* BuzzControls.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BZZ00000000000000000057 /* BuzzControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		ACAF00000000000000000001 /* ToastLayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAF00000000000000000002 /* ToastLayer.swift */; };
+		ACAF0000000000000000F001 /* InteractiveKeyboardCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAF0000000000000000F002 /* InteractiveKeyboardCoordinator.swift */; };
 		BC0010000000000000000003 /* BrowserAuthBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0010000000000000000004 /* BrowserAuthBridgeTests.swift */; };
 		BC0010000000000000000001 /* BuzzBrowserAuthBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0010000000000000000002 /* BuzzBrowserAuthBridge.swift */; };
 		DAAC00000000000000000005 /* HomeScreenShortcutsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAC00000000000000000006 /* HomeScreenShortcutsTests.swift */; };
@@ -133,6 +134,7 @@
 		BZZ00000000000000000056 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BZZ00000000000000000057 /* BuzzControls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BuzzControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		ACAF00000000000000000002 /* ToastLayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToastLayer.swift; sourceTree = "<group>"; };
+		ACAF0000000000000000F002 /* InteractiveKeyboardCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractiveKeyboardCoordinator.swift; sourceTree = "<group>"; };
 		BC0010000000000000000004 /* BrowserAuthBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserAuthBridgeTests.swift; sourceTree = "<group>"; };
 		BC0010000000000000000002 /* BuzzBrowserAuthBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuzzBrowserAuthBridge.swift; sourceTree = "<group>"; };
 		DAAC00000000000000000006 /* HomeScreenShortcutsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeScreenShortcutsTests.swift; sourceTree = "<group>"; };
@@ -353,6 +355,7 @@
 				BZZ00000000000000000027 /* PushEndpointGrantStore.swift */,
 				BZZ0000000000000000002A /* PushSnapshotBridge.swift */,
 				ACAF00000000000000000002 /* ToastLayer.swift */,
+				ACAF0000000000000000F002 /* InteractiveKeyboardCoordinator.swift */,
 				DCAF00000000000000000002 /* IosNavigationBar.swift */,
 				DF1400000000000000000002 /* NavigationTitleView.swift */,
 				DCAF00000000000000000032 /* NavigationTopEdge.swift */,
@@ -713,6 +716,7 @@
 				BZZ00000000000000000026 /* PushEndpointGrantStore.swift in Sources */,
 				BZZ00000000000000000029 /* PushSnapshotBridge.swift in Sources */,
 				ACAF00000000000000000001 /* ToastLayer.swift in Sources */,
+				ACAF0000000000000000F001 /* InteractiveKeyboardCoordinator.swift in Sources */,
 				DCAF00000000000000000001 /* IosNavigationBar.swift in Sources */,
 				DF1400000000000000000001 /* NavigationTitleView.swift in Sources */,
 				DCAF00000000000000000031 /* NavigationTopEdge.swift in Sources */,

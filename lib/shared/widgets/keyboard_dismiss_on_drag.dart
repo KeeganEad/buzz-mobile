@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
+import 'interactive_keyboard.dart';
+
 /// How far a finger must travel downward before the keyboard is dismissed.
 ///
 /// Large enough that reading-speed scrolling never trips it, small enough that
@@ -88,6 +90,10 @@ class KeyboardDismissOnDrag extends HookWidget {
         return false;
       }
 
+      // On iOS the keyboard follows a drag into it instead (see
+      // [InteractiveKeyboardDismissRegion]), as in the system Messages app.
+      if (InteractiveKeyboard.enabled) return false;
+
       final dy = drag.delta.dy;
       if (dy <= 0) {
         downwardTravel.value = 0;
@@ -101,9 +107,11 @@ class KeyboardDismissOnDrag extends HookWidget {
       return false;
     }
 
-    return NotificationListener<ScrollNotification>(
-      onNotification: handle,
-      child: child,
+    return InteractiveKeyboardDismissRegion(
+      child: NotificationListener<ScrollNotification>(
+        onNotification: handle,
+        child: child,
+      ),
     );
   }
 }
