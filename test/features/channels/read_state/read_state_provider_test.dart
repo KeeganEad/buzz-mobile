@@ -405,16 +405,26 @@ void main() {
   });
 
   // Relay marks wait for NIP-RS: a snapshot that read, or a relay that
-  // refused read state outright, settles it; a failed one does not, and a
-  // publish failure after a good snapshot says nothing about it.
+  // doesn't offer read state, settles it; a failed one does not, nor one
+  // the relay holds but can't serve, and a publish failure after a good
+  // snapshot says nothing about it.
   for (final (name, error, settled) in <(String, Object?, bool)>[
     ('reads', null, true),
     (
-      'is refused for good',
+      'is not offered',
       const FormatException('Atomic read-state snapshot not discovered'),
       true,
     ),
     ('times out', TimeoutException('offline'), false),
+    ('is too large to serve', RelayException(413, ''), false),
+    (
+      'is unreadable',
+      RelayException(
+        503,
+        jsonEncode({'error': 'read_state_snapshot_unreadable'}),
+      ),
+      false,
+    ),
   ]) {
     test('NIP-RS is settled only once its snapshot $name', () async {
       final notifier = await pumpNotifier();

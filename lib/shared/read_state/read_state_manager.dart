@@ -381,6 +381,7 @@ class ReadStateManager {
   bool _publishAgain = false;
   Completer<void>? _publishCompleter;
   bool _remoteUnsupported = false;
+  bool _remoteAbsent = false;
   int _maxFetchedCreatedAt = 0;
   final Set<String> _pendingSyncedAdvances = {};
 
@@ -416,6 +417,10 @@ class ReadStateManager {
   /// Whether the relay refused read state for this session, so publishing
   /// stays off until the next manager (restart, sign-in, community switch).
   bool get remoteUnsupported => _remoteUnsupported;
+
+  /// Whether the relay doesn't offer NIP-RS at all, rather than refusing a
+  /// snapshot it holds: there is nothing on the relay to load.
+  bool get remoteAbsent => _remoteAbsent;
 
   Map<String, int> get effectiveContexts => Map.unmodifiable(_effectiveState);
 

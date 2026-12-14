@@ -43,6 +43,12 @@ const _notDiscovered = 'Atomic read-state snapshot not discovered';
 /// The relay's stable error for a stored event it cannot read back.
 const readStateSnapshotUnreadableError = 'read_state_snapshot_unreadable';
 
+/// The relay doesn't offer NIP-RS snapshots: its NIP-11 document has no
+/// version-1 read-state descriptor. Unlike an unreadable snapshot (413, 503
+/// `read_state_snapshot_unreadable`), there is no state on the relay to load.
+bool isReadStateNotOfferedError(Object error) =>
+    error is FormatException && error.message == _notDiscovered;
+
 /// Whether a snapshot read failed in a way every retry repeats: the relay
 /// offers no snapshot, the state exceeds its limits, or the relay cannot
 /// read a stored event back. Anything else may be temporary.

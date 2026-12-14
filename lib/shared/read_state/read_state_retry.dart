@@ -65,6 +65,7 @@ extension ReadStateRetry on ReadStateManager {
       return _scheduleSnapshotRetry();
     }
     _remoteUnsupported = true;
+    _remoteAbsent = isReadStateNotOfferedError(error);
     _applySeedBaseline();
   }
 

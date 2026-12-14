@@ -36,6 +36,9 @@ class ReadStateState {
   /// Whether the newest NIP-RS snapshot read succeeded.
   final bool snapshotRead;
 
+  /// Whether the relay doesn't offer NIP-RS at all.
+  final bool nipRsAbsent;
+
   /// Forced-unread contexts, each mapped to the channel it belongs to so
   /// channel tiles and badges can surface message-level forces: channels
   /// with a live synced manual unread (keyed by the channel id), and this
@@ -70,6 +73,7 @@ class ReadStateState {
     this.syncUnsupported = false,
     this.loadPending = false,
     this.snapshotRead = false,
+    this.nipRsAbsent = false,
   });
 
   const ReadStateState.inert()
@@ -82,18 +86,21 @@ class ReadStateState {
       syncUnsupported = false,
       loadPending = false,
       snapshotRead = false,
+      nipRsAbsent = false,
       forcedUnreadContexts = const {},
       threadFollows = const {},
       threadFollowsIncomplete = true,
       syncError = null,
       failedClears = const {};
 
-  /// Whether NIP-RS has settled: its newest snapshot read succeeded, or the
-  /// relay refused it for the session. A failed or timed-out read and a load
-  /// still pending are not settled. A publish or capacity failure, which
+  /// Whether NIP-RS has settled: its newest snapshot loaded and decrypted,
+  /// or the relay doesn't offer NIP-RS. A failed or timed-out read, a load
+  /// still pending, and a snapshot the relay can't serve (413, 503
+  /// `read_state_snapshot_unreadable`) are not settled: the relay holds
+  /// state this device never loaded. A publish or capacity failure, which
   /// [syncError] carries too, says nothing about the snapshot.
   bool get nipRsSettled =>
-      isReady && (syncUnsupported || (snapshotRead && !loadPending));
+      isReady && (nipRsAbsent || (snapshotRead && !loadPending));
 
   /// Channels that should surface as unread because of a forced-unread flag —
   /// either forced directly, or containing a forced message.
@@ -139,6 +146,7 @@ class ReadStateState {
       syncUnsupported: syncUnsupported,
       loadPending: loadPending,
       snapshotRead: snapshotRead,
+      nipRsAbsent: nipRsAbsent,
     );
   }
 }
@@ -476,6 +484,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       a.syncFailed == b.syncFailed &&
       a.loadPending == b.loadPending &&
       a.snapshotRead == b.snapshotRead &&
+      a.nipRsAbsent == b.nipRsAbsent &&
       setEquals(a.failedClears, b.failedClears);
 
   ReadStateState _stateFromManager(
@@ -503,6 +512,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       syncUnsupported: manager.remoteUnsupported,
       loadPending: manager.loadPending,
       snapshotRead: manager.snapshotRead,
+      nipRsAbsent: manager.remoteAbsent,
       failedClears: manager.failedClears,
     );
   }
