@@ -468,6 +468,29 @@ void main() {
     expect(state().nipRsSettled, isTrue);
   });
 
+  test('a snapshot a changed connection throws away unmerged leaves NIP-RS '
+      'unsettled after a failed one', () async {
+    final notifier = await pumpNotifier();
+    session.snapshotError = TimeoutException('offline');
+    session.setStatus(SessionStatus.connected);
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isFalse);
+
+    // A flush's own snapshot reads, but the socket changed while it was out.
+    session
+      ..snapshotError = null
+      ..connectionChanges = true;
+    notifier.markContextRead(channelId, now);
+    await notifier.flush().catchError((Object _) {});
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isFalse);
+
+    session.connectionChanges = false;
+    await notifier.retrySync();
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isTrue);
+  });
+
   test('a snapshot with an own record that does not decrypt leaves NIP-RS '
       'unsettled until one that does', () async {
     final notifier = await pumpNotifier();
@@ -708,6 +731,17 @@ class _FakeRelaySession extends RelaySessionNotifier {
 
   /// Makes every publish fail.
   bool failPublishes = false;
+
+  /// Makes every connection fence captured from now on throw, as when the
+  /// socket changes while a snapshot is out.
+  bool connectionChanges = false;
+
+  @override
+  void Function() captureConnectionFence() => () {
+    if (connectionChanges) {
+      throw StateError('Relay connection changed; fresh snapshot required');
+    }
+  };
 
   @override
   Future<NostrEvent> publish(

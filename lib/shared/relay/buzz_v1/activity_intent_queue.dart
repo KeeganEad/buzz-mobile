@@ -168,12 +168,13 @@ class ActivityIntentQueue {
   }
 
   /// The job's intents, a request at a time, until each is settled or given
-  /// up on. Progress (a response that settles any) starts the resend and
-  /// backoff counts again, so a batch the relay commits a prefix of per
-  /// request keeps going.
+  /// up on. Resends are counted per intent, so one that becomes sendable
+  /// part way through starts at none. Progress (a response that settles any)
+  /// starts the resend and backoff counts again, so a batch the relay
+  /// commits a prefix of per request keeps going.
   Future<_Step> _run(_Job job, int epoch) async {
     var failures = 0;
-    var resends = 0;
+    final resends = <int, int>{};
     while (true) {
       if (_stale(epoch)) return _Step.dropped;
       final owed = job.sendable();
@@ -191,7 +192,7 @@ class ActivityIntentQueue {
       if (failure is HostedRequestExpired) return _Step.paused;
       if (attempt.answer case final answer? when _settle(job, owed, answer)) {
         failures = 0;
-        resends = 0;
+        resends.clear();
       } else if (failure != null && _refusal(failure)) {
         // Access may be gone: ask the store, and wait for the next trigger.
         _paused = true;
@@ -205,10 +206,8 @@ class ActivityIntentQueue {
       if (left.isEmpty) continue;
       failures++;
       final clears = failure != null && isTransientActivityFailure(failure);
-      if (!clears && ++resends > _maxResends) {
-        job.finished.addAll(left);
-        // The next intent to go out starts its own counts.
-        resends = 0;
+      if (!clears && _giveUp(job, left, resends)) {
+        // The next intent to go out starts its own backoff.
         failures = 0;
         continue;
       }
@@ -217,6 +216,17 @@ class ActivityIntentQueue {
         asked: failure != null && activityRetryAsked(failure),
       );
     }
+  }
+
+  /// Counts a resend for each of [left], the intents just sent and still
+  /// unsettled, and gives up on those past the limit. Returns whether it
+  /// gave up on all of them.
+  static bool _giveUp(_Job job, List<int> left, Map<int, int> resends) {
+    for (final at in left) {
+      final count = resends[at] = (resends[at] ?? 0) + 1;
+      if (count > _maxResends) job.finished.add(at);
+    }
+    return left.every(job.finished.contains);
   }
 
   /// A refusal that resending won't change: the relay's, or an account

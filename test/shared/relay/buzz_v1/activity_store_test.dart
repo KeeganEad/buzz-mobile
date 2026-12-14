@@ -1268,7 +1268,11 @@ void main() {
         expect(gets(relay.requests.skip(sent)), isEmpty);
 
         async.elapse(const Duration(seconds: 2));
-        expect(gets(relay.requests.skip(sent)), contains('limit=500'));
+        // Page one, not the expired marker again.
+        expect(gets(relay.requests.skip(sent)), [
+          'limit=500',
+          'limit=500&before=1',
+        ]);
         expect(store.state.status, ActivityStatus.ready);
       });
     });
@@ -1301,7 +1305,12 @@ void main() {
         store.sync();
         async.flushMicrotasks();
         final sent = relay.requests.length;
-        relay.queuedWrites.add(slowDown());
+        // The write is told to wait, then never names the mark again: only
+        // the held fill itself is owed a read once the wait is over.
+        relay.queuedWrites.addAll([
+          slowDown(),
+          for (var i = 0; i < 4; i++) answer(['unknown']),
+        ]);
         store.send([mark(1)]);
         async.flushMicrotasks();
         hold!.complete();
@@ -1433,8 +1442,103 @@ void main() {
       });
     });
 
+    test('a read a mark owes, held by a wait the relay asks for while a '
+        'read is out, runs once the wait is over', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1, unread: true));
+        final activity = client().activity;
+        Completer<void>? hold;
+        final store = open(
+          read: ({since, before}) async {
+            final page = activity(since: since, before: before);
+            if (hold case final gate?) await gate.future;
+            return page;
+          },
+        );
+        store.sync();
+        async.flushMicrotasks();
+
+        hold = Completer();
+        store.sync();
+        async.flushMicrotasks();
+        // The first mark applies; the next is told to wait, so the read the
+        // first one owes is asked for, then held by that wait.
+        relay.queuedWrites.addAll([
+          answer(['applied']),
+          slowDown(),
+          for (var i = 0; i < 4; i++) answer(['unknown']),
+        ]);
+        store.send([mark(1)]);
+        async.flushMicrotasks();
+        store.send([mark(2)]);
+        async.flushMicrotasks();
+        final sent = relay.requests.length;
+        hold.complete();
+        hold = null;
+        async.flushMicrotasks();
+        expect(gets(relay.requests.skip(sent)), isEmpty);
+        async.elapse(const Duration(seconds: 59));
+        expect(gets(relay.requests.skip(sent)), isEmpty);
+        async.elapse(const Duration(seconds: 2));
+        expect(gets(relay.requests.skip(sent)), hasLength(1));
+      });
+    });
+
+    test('a fill a pause stopped, resumed by a mark applied after it, reads '
+        'since once it installs: its page one predates the mark', () {
+      fakeAsync((async) {
+        relay
+          ..pageSize = 1
+          ..put(channelRow('general', at: 3, unread: true))
+          ..put(channelRow('random', at: 2))
+          ..put(channelRow('dm1', at: 1, kind: 'dm'));
+        final activity = client().activity;
+        late final ActivityStore store;
+        var pauseOnce = false;
+        store = open(
+          read: ({since, before}) {
+            final page = activity(since: since, before: before);
+            // The app leaves while page two is on its way.
+            if (before != null && pauseOnce) {
+              pauseOnce = false;
+              store.pause();
+            }
+            return page;
+          },
+        );
+        store.sync();
+        async.flushMicrotasks();
+        expect(store.state.rows, hasLength(3));
+
+        // The marker has expired: page one runs again, then the app leaves.
+        relay.expired.add(relay.marker);
+        pauseOnce = true;
+        store.sync();
+        async.flushMicrotasks();
+        final sent = relay.requests.length;
+
+        // Back, the mark applies before any sync: the read it owes resumes
+        // the fill, whose page one still has general unread.
+        relay
+          ..expired.clear()
+          ..queuedWrites.add(answer(['applied']))
+          ..put(channelRow('general', at: 4));
+        store
+          ..unpause()
+          ..send([mark(1)]);
+        async.flushMicrotasks();
+        expect(posts(), hasLength(1));
+        expect(gets(relay.requests.skip(sent)), [
+          'limit=500&before=2',
+          'since=4.0',
+        ]);
+        expect(store.state.status, ActivityStatus.ready);
+        expect(store.state.rows['channel:general']!.unread, isFalse);
+      });
+    });
+
     test('a read owed by a mark applied while a read is out, then paused, '
-        'runs on unpause', () {
+        'runs once, on the resume\'s sync', () {
       fakeAsync((async) {
         relay.put(channelRow('general', at: 1, unread: true));
         final activity = client().activity;
@@ -1463,13 +1567,19 @@ void main() {
         async.elapse(const Duration(minutes: 10));
         expect(relay.requests, hasLength(sent));
 
+        // Unpausing reads nothing itself; the resume's sync reads once.
         store.unpause();
         async.flushMicrotasks();
+        expect(gets(relay.requests.skip(sent)), isEmpty);
+        store.sync();
+        async.flushMicrotasks();
+        async.elapse(const Duration(minutes: 10));
         expect(gets(relay.requests.skip(sent)), hasLength(1));
       });
     });
 
-    test('a read owed by a mark that a pause stops unsent runs on unpause', () {
+    test('a read owed by a mark that a pause stops unsent runs once, on the '
+        'resume\'s sync', () {
       fakeAsync((async) {
         relay.put(channelRow('general', at: 1, unread: true));
         final activity = client().activity;
@@ -1503,8 +1613,11 @@ void main() {
         expect(reads, 3);
         final sent = relay.requests.length;
 
-        store.unpause();
+        store
+          ..unpause()
+          ..sync();
         async.flushMicrotasks();
+        async.elapse(const Duration(minutes: 10));
         expect(gets(relay.requests.skip(sent)), hasLength(1));
       });
     });
@@ -1581,6 +1694,43 @@ void main() {
         // waits 1 s before its resend, not the 16 s the first had reached.
         async.elapse(const Duration(seconds: 9));
         expect(outcomes, [IntentOutcome.unknown, IntentOutcome.applied]);
+      });
+    });
+
+    test('an intent that becomes sendable part way through a retry gets '
+        'its own resends', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final store = open(random: _TopRandom());
+        store.sync();
+        async.flushMicrotasks();
+        // The unread settles at once and frees the later mark of general,
+        // which joins the resends of the random mark: that one is given up
+        // on after three, the general mark after its own three.
+        relay.queuedWrites.addAll([
+          answer(['unknown', 'applied']),
+          for (var i = 0; i < 3; i++) answer(['unknown', 'unknown']),
+          answer(['applied']),
+        ]);
+        List<IntentOutcome>? outcomes;
+        store
+            .send([
+              ReadIntent.markThrough('random', hex('1')),
+              ReadIntent.markUnread('general', messageId: hex('7')),
+              mark(3),
+            ])
+            .then((o) => outcomes = o);
+        async.elapse(const Duration(minutes: 2));
+        expect(posts(), [
+          [hex('1'), hex('7')],
+          for (var i = 0; i < 3; i++) [hex('1'), hex('3')],
+          [hex('3')],
+        ]);
+        expect(outcomes, [
+          IntentOutcome.unknown,
+          IntentOutcome.applied,
+          IntentOutcome.applied,
+        ]);
       });
     });
 
@@ -1669,8 +1819,8 @@ void main() {
       });
     });
 
-    test('the read owed after a write that lands while paused runs on '
-        'unpause', () {
+    test('the read owed after a write that lands while paused runs once, on '
+        'the resume\'s sync', () {
       fakeAsync((async) {
         relay.put(channelRow('general', at: 1, unread: true));
         late final ActivityStore store;
@@ -1697,8 +1847,11 @@ void main() {
           hasLength(reads),
         );
 
-        store.unpause();
+        store
+          ..unpause()
+          ..sync();
         async.flushMicrotasks();
+        async.elapse(const Duration(minutes: 10));
         expect(
           relay.requests.where((r) => r.method == 'GET'),
           hasLength(reads + 1),
@@ -2163,8 +2316,11 @@ void main() {
         ..unpause()
         ..sync();
       async.flushMicrotasks();
+      // The resumed fill covers only what its page one did, from before the
+      // app left; the resume's sync is owed a since read from its marker.
       expect(relay.requests.map((r) => r.url.query).skip(2), [
         'limit=500&before=2',
+        'since=4.0',
       ]);
       expect(store.state.status, ActivityStatus.ready);
       expect(store.state.rows, hasLength(3));

@@ -187,6 +187,8 @@ void main() {
 
   for (final entry in <String, Object?>{
     'absent': {},
+    // A descriptor that is there but null is one this client can't use.
+    'null': {'read_state_snapshot': null},
     'wrong version': {
       'read_state_snapshot': {'version': 2, 'community_id': _community},
     },

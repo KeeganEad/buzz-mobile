@@ -127,9 +127,10 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           nsec: nsec,
           pubkey: pubkey,
           http: RelayHttpQueryClient(
-            // A request waiting on sign-in when the app leaves isn't sent.
+            // A request waiting on sign-in when the app leaves, or when the
+            // relay asks for a wait, isn't sent.
             client: ref.read(hostedHttpClientFactoryProvider)(
-              canSend: () => !store.paused,
+              canSend: () => store.sending,
             ),
           ),
         );
@@ -246,6 +247,10 @@ class _ActivityBinding {
   bool _background = false;
   bool _closed = false;
 
+  /// Completes at the next resume, or at dispose: what waits for the
+  /// foreground before it may ask the relay anything.
+  Completer<void>? _foreground;
+
   /// Whether a request may go out now: in the foreground, not closed.
   bool get sending => !_background && !_closed;
   Timer? _jitter;
@@ -328,9 +333,19 @@ class _ActivityBinding {
   }
 
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) async {
-    // Opened by this call: an open already under way reads when it ends.
-    final opening = _store == null && _opening == null;
-    final store = _closed || _absent ? null : _store ?? await _open();
+    var opening = false;
+    ActivityStore? store;
+    // Discovery waits for the foreground, as every request does: a mark
+    // made in the background with no store yet is held until the resume,
+    // as is one whose discovery the app left before it answered.
+    do {
+      while (_background && _store == null && !_closed) {
+        await (_foreground ??= Completer<void>()).future;
+      }
+      // Opened by this call: an open already under way reads when it ends.
+      opening = _store == null && _opening == null;
+      store = _closed || _absent ? null : _store ?? await _open();
+    } while (store == null && _background && !_closed && !_absent);
     if (store == null) return [for (final _ in intents) IntentOutcome.unknown];
     // Marks wait for a list read: a store opened here reads now rather
     // than at the next trigger.
@@ -348,11 +363,13 @@ class _ActivityBinding {
   /// `buzz_v1` is dark: the list and its saved copy go, so nothing stale
   /// lingers. One that still does keeps its list, stale, for the next
   /// trigger to read. A discovery that fails waits for the next trigger.
+  /// In the background it asks nothing: [_recheck] stays set for the next
+  /// foreground [sync].
   Future<void> _recheckAccess() async {
     if (_rechecking || _closed) return;
     _rechecking = true;
     try {
-      while (_recheck && !_closed) {
+      while (_recheck && !_closed && !_background) {
         final store = _store;
         final seen = _refusals;
         final advertised = await _discoverAgain();
@@ -453,6 +470,7 @@ class _ActivityBinding {
     _background = false;
     _resuming = true;
     _store?.unpause();
+    _wakeForeground();
   }
 
   /// The session was still connected after a resume: read now, unless a
@@ -481,5 +499,11 @@ class _ActivityBinding {
     _rediscover?.cancel();
     _store?.dispose();
     _close?.call();
+    _wakeForeground();
+  }
+
+  void _wakeForeground() {
+    _foreground?.complete();
+    _foreground = null;
   }
 }
