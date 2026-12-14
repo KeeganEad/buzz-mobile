@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../../hosted/builderlab_account.dart' show AccountFailure;
 import 'activity_client.dart';
 
 const _backoffBase = Duration(seconds: 1);
@@ -9,12 +10,14 @@ const _backoffMax = Duration(minutes: 5);
 const _retryAfterMax = Duration(hours: 1);
 
 /// A failure that may clear by itself: the network, a timeout (including
-/// 408), the relay busy (429) or failing (5xx). Any other refusal or a
-/// malformed answer won't.
+/// 408), the relay busy (429) or failing (5xx), or sign-in that couldn't
+/// reach its server. Any other refusal, an account signed out or denied, or
+/// a malformed answer won't.
 bool isTransientActivityFailure(Object error) => switch (error) {
   BuzzV1Exception(:final status) =>
     status == 408 || status == 429 || status >= 500,
-  FormatException() => false,
+  AccountFailure.unavailable => true,
+  AccountFailure() || FormatException() => false,
   _ => true,
 };
 

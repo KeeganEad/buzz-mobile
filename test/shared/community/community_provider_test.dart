@@ -930,8 +930,22 @@ void main() {
           'restored',
           'https://orphan.example',
         );
-        await prefs.setString(oldActivity, '{}');
-        await prefs.setString(orphanActivity, '{}');
+        Future<File> seedActivity(String key) async {
+          final file = activityStorageFile(mediaRoot, key);
+          await file.parent.create(recursive: true);
+          await file.writeAsString('{}');
+          return file;
+        }
+
+        Future<bool> eventuallyFileExists(File file) async {
+          for (var i = 0; i < 100 && await file.exists(); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return file.exists();
+        }
+
+        final oldActivityFile = await seedActivity(oldActivity);
+        final orphanActivityFile = await seedActivity(orphanActivity);
         final oldMedia = await seedMedia(
           MediaDiskCache.directoryFor(mediaRoot, community.id, oldKeys.public),
         );
@@ -952,8 +966,8 @@ void main() {
         expect(cache.read(oldKeys.public, community.relayUrl), isNotNull);
         expect(cache.read('restored', 'https://orphan.example'), isNull);
         expect(await cache.write(restoredToken, snapshot), isFalse);
-        expect(prefs.getString(oldActivity), isNotNull);
-        expect(prefs.getString(orphanActivity), isNull);
+        expect(await eventuallyFileExists(orphanActivityFile), isFalse);
+        expect(await oldActivityFile.exists(), isTrue);
         expect(await eventuallyExists(orphanMedia), isFalse);
         expect(await oldMedia.exists(), isTrue);
         expect(await oldAvatars.exists(), isTrue);
@@ -969,6 +983,7 @@ void main() {
         expect(await eventuallyExists(oldMedia), isFalse);
         expect(await eventuallyExists(oldAvatars), isFalse);
         expect(await eventuallyExists(oldDirectory), isFalse);
+        expect(await eventuallyFileExists(oldActivityFile), isFalse);
         expect(
           await eventuallyExists(
             MediaDiskCache.communityDirectory(mediaRoot, community.id),
@@ -982,7 +997,6 @@ void main() {
           ChannelListSnapshotStorage.key('restored', 'https://orphan.example'),
           '{"v":1,"channels":[],"hidden_dm_ids":[]}',
         );
-        await prefs.setString(orphanActivity, '{}');
         container = createContainer(
           overrides: [savedPrefsProvider.overrideWithValue(prefs)],
         );

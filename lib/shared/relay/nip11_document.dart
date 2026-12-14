@@ -7,6 +7,14 @@ import '../http/app_http_client.dart';
 
 const _maxDocumentBytes = 256 * 1024;
 
+/// The relay answered its NIP-11 request with a status other than 200.
+class Nip11StatusException extends http.ClientException {
+  Nip11StatusException(this.statusCode, Uri uri)
+    : super('NIP-11 status $statusCode', uri);
+
+  final int statusCode;
+}
+
 /// How long a NIP-11 read may take, headers and body together.
 const nip11Deadline = Duration(seconds: 10);
 
@@ -36,7 +44,7 @@ Future<Object?> fetchNip11Document(
     final response = await client.send(request);
     final iterator = body = StreamIterator(response.stream);
     if (response.statusCode != 200) {
-      throw http.ClientException('NIP-11 status ${response.statusCode}', uri);
+      throw Nip11StatusException(response.statusCode, uri);
     }
     final bytes = <int>[];
     while (await iterator.moveNext()) {

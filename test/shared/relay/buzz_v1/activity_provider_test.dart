@@ -2,14 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/http/app_http_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
+import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/relay.dart';
-import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,7 +18,6 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fake_buzz_v1_relay.dart';
 
@@ -30,7 +30,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late FakeBuzzV1Relay relay;
-  late SharedPreferences prefs;
+  late Map<String, SavedActivity> saved;
   late _Lifecycle lifecycle;
   late _Session session;
   late _Config config;
@@ -41,9 +41,8 @@ void main() {
   Object? advertised;
   Completer<void>? discoveryHold;
 
-  setUp(() async {
-    SharedPreferences.setMockInitialValues({});
-    prefs = await SharedPreferences.getInstance();
+  setUp(() {
+    saved = {};
     relay = FakeBuzzV1Relay(pubkey: _keys.public)
       ..put(channelRow('general', at: 1, unread: true));
     lifecycle = _Lifecycle();
@@ -62,7 +61,9 @@ void main() {
     BuzzV1ActivitySwitch.debugEnabledOverride = enabled;
     final container = ProviderContainer(
       overrides: [
-        savedPrefsProvider.overrideWithValue(prefs),
+        buzzV1ActivityStorageProvider.overrideWithValue(
+          (key) => _SharedStorage(saved, key),
+        ),
         relayConfigProvider.overrideWith(() => config),
         appLifecycleProvider.overrideWith(() => lifecycle),
         relaySessionProvider.overrideWith(() => session),
@@ -74,8 +75,8 @@ void main() {
           // The answer is the relay's as of this call, however long it takes.
           final answer = advertised;
           await discoveryHold?.future;
-          if (answer is Exception) throw answer;
-          return answer! as bool;
+          if (answer is bool) return answer;
+          throw answer!;
         }),
         hostedHttpClientFactoryProvider.overrideWithValue(({
           HttpTraffic traffic = HttpTraffic.api,
@@ -114,7 +115,7 @@ void main() {
     expect(discovered, isEmpty);
     expect(transports, 0);
     expect(relay.requests, isEmpty);
-    expect(prefs.getKeys(), isEmpty);
+    expect(saved, isEmpty);
   });
 
   test('a relay without buzz_v1 gets only its NIP-11 read', () async {
@@ -324,7 +325,7 @@ void main() {
         _keys.public,
         'https://relay.example.org',
       );
-      expect(prefs.getString(listKey), isNotNull);
+      expect(saved[listKey], isNotNull);
 
       void foreground() {
         lifecycle.set(AppLifecycleState.paused);
@@ -352,7 +353,7 @@ void main() {
 
       // No longer advertised: nothing stale lingers, and nothing is read.
       expect(container.read(buzzV1ActivityProvider), isNull);
-      expect(prefs.getString(listKey), isNull);
+      expect(saved[listKey], isNull);
       final requests = relay.requests.length;
       foreground();
       expect(relay.requests, hasLength(requests));
@@ -430,7 +431,7 @@ void main() {
     final container = start();
     await pumpEventQueue();
     final first = activityStorageKey(_keys.public, 'https://relay.example.org');
-    expect(prefs.getString(first), isNotNull);
+    expect(saved[first], isNotNull);
 
     config.switchTo('https://other.example.org');
     container.read(buzzV1ActivityProvider);
@@ -438,13 +439,11 @@ void main() {
 
     expect(discovered.last, Uri.parse('https://other.example.org'));
     expect(
-      prefs.getString(
-        activityStorageKey(_keys.public, 'https://other.example.org'),
-      ),
+      saved[activityStorageKey(_keys.public, 'https://other.example.org')],
       isNotNull,
     );
     // The first relay's list stays for when the person switches back.
-    expect(prefs.getString(first), isNotNull);
+    expect(saved[first], isNotNull);
 
     // Another account on the first relay never sees the first one's list.
     final other = nostr.Keys.generate();
@@ -453,12 +452,244 @@ void main() {
     await pumpEventQueue();
     expect(container.read(buzzV1ActivityProvider)!.rows, isEmpty);
     expect(
-      prefs.getString(
-        activityStorageKey(other.public, 'https://relay.example.org'),
-      ),
+      saved[activityStorageKey(other.public, 'https://relay.example.org')],
       isNull,
     );
   });
+
+  test('a resume after the session dropped reads once, when it reconnects, '
+      'without the reconnect wait', () {
+    fakeAsync((async) {
+      start();
+      async.flushMicrotasks();
+      expect(queries(), ['limit=500']);
+
+      // Past the background grace the session closes.
+      lifecycle.set(AppLifecycleState.paused);
+      session.set(SessionStatus.disconnected);
+      async.elapse(const Duration(minutes: 1));
+      lifecycle.set(AppLifecycleState.resumed);
+      session.set(SessionStatus.reconnecting);
+      async.flushMicrotasks();
+      expect(queries(), hasLength(1));
+
+      session.set(SessionStatus.connected);
+      async.flushMicrotasks();
+      expect(queries(), hasLength(2));
+      async.elapse(const Duration(seconds: 10));
+      expect(queries(), hasLength(2));
+      expect(queries().last, startsWith('since='));
+    });
+  });
+
+  test('a resume with the session still connected reads once', () {
+    fakeAsync((async) {
+      start();
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.paused);
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(queries(), hasLength(2));
+      async.elapse(const Duration(seconds: 10));
+      expect(queries(), hasLength(2));
+    });
+  });
+
+  test('a reconnect wait still running when the app backgrounds reads '
+      'nothing', () {
+    fakeAsync((async) {
+      start();
+      async.flushMicrotasks();
+      session.set(SessionStatus.reconnecting);
+      session.set(SessionStatus.connected);
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.paused);
+      async.elapse(const Duration(seconds: 10));
+      expect(queries(), hasLength(1));
+    });
+  });
+
+  test('a relay that refuses its NIP-11 document for good is not asked again '
+      'until it reconnects', () {
+    fakeAsync((async) {
+      advertised = Nip11StatusException(
+        404,
+        Uri.parse('https://relay.example.org/'),
+      );
+      final container = start();
+      async.flushMicrotasks();
+      async.elapse(const Duration(minutes: 30));
+      container.read(buzzV1ActivityProvider.notifier).syncActivity();
+      async.flushMicrotasks();
+      expect(discovered, hasLength(1));
+
+      advertised = true;
+      session.set(SessionStatus.reconnecting);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 10));
+      expect(discovered, hasLength(2));
+      expect(queries(), ['limit=500']);
+    });
+  });
+
+  test('a relay that refuses its NIP-11 document to this account waits for '
+      'the next trigger, not a reconnect', () {
+    fakeAsync((async) {
+      advertised = Nip11StatusException(
+        401,
+        Uri.parse('https://relay.example.org/'),
+      );
+      final container = start();
+      async.flushMicrotasks();
+      async.elapse(const Duration(minutes: 30));
+      expect(discovered, hasLength(1));
+
+      advertised = true;
+      container.read(buzzV1ActivityProvider.notifier).syncActivity();
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+      expect(queries(), ['limit=500']);
+    });
+  });
+
+  test('a connection made in the background reads nothing until the '
+      'resume', () {
+    fakeAsync((async) {
+      start();
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.paused);
+      session.set(SessionStatus.disconnected);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 10));
+      expect(queries(), hasLength(1));
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(queries(), hasLength(2));
+    });
+  });
+
+  test('a first connection made in the background waits for the '
+      'resume', () {
+    fakeAsync((async) {
+      session.status = SessionStatus.disconnected;
+      advertised = AccountFailure.signedOut;
+      start();
+      async.flushMicrotasks();
+      expect(discovered, hasLength(1));
+
+      advertised = true;
+      lifecycle.set(AppLifecycleState.paused);
+      session.set(SessionStatus.connected);
+      async.elapse(const Duration(seconds: 10));
+      expect(discovered, hasLength(1));
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+      expect(queries(), ['limit=500']);
+    });
+  });
+
+  test('an app started in the background reads nothing until it comes to '
+      'the foreground', () {
+    fakeAsync((async) {
+      lifecycle.initial = AppLifecycleState.paused;
+      start();
+      async.elapse(const Duration(minutes: 1));
+      expect(discovered, isEmpty);
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(discovered, hasLength(1));
+      expect(queries(), ['limit=500']);
+    });
+  });
+
+  test('a discovery retry waiting when the app backgrounds runs on the '
+      'resume instead', () {
+    fakeAsync((async) {
+      advertised = Nip11StatusException(
+        503,
+        Uri.parse('https://relay.example.org/'),
+      );
+      start();
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.paused);
+      async.elapse(const Duration(minutes: 10));
+      expect(discovered, hasLength(1));
+
+      advertised = true;
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+    });
+  });
+
+  test('a NIP-11 document that isn\'t JSON waits for the next trigger', () {
+    fakeAsync((async) {
+      advertised = const FormatException('not JSON');
+      start();
+      async.flushMicrotasks();
+      async.elapse(const Duration(minutes: 30));
+      expect(discovered, hasLength(1));
+    });
+  });
+
+  test('a NIP-11 status that may clear by itself is asked again by '
+      'itself', () {
+    fakeAsync((async) {
+      advertised = Nip11StatusException(
+        503,
+        Uri.parse('https://relay.example.org/'),
+      );
+      start();
+      async.flushMicrotasks();
+      async.elapse(const Duration(milliseconds: 6250));
+      expect(discovered, hasLength(2));
+    });
+  });
+
+  test('discovery for an account signed out waits for the next trigger', () {
+    fakeAsync((async) {
+      advertised = AccountFailure.signedOut;
+      final container = start();
+      async.flushMicrotasks();
+      async.elapse(const Duration(minutes: 30));
+      expect(discovered, hasLength(1));
+
+      advertised = true;
+      container.read(buzzV1ActivityProvider.notifier).syncActivity();
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+      expect(queries(), ['limit=500']);
+    });
+  });
+}
+
+/// One saved list per key that outlives each store, as the file does.
+class _SharedStorage implements ActivityStorage {
+  _SharedStorage(this._saved, this._key);
+
+  final Map<String, SavedActivity> _saved;
+  final String _key;
+  bool _closed = false;
+
+  @override
+  Future<SavedActivity?> load() async => _closed ? null : _saved[_key];
+
+  @override
+  void save(SavedActivity saved) {
+    if (!_closed) _saved[_key] = saved;
+  }
+
+  @override
+  void clear() {
+    if (!_closed) _saved.remove(_key);
+  }
+
+  @override
+  void close() => _closed = true;
 }
 
 final _settledProvider = NotifierProvider<_Settled, bool>(_Settled.new);
@@ -472,8 +703,10 @@ class _Settled extends Notifier<bool> {
 }
 
 class _Lifecycle extends AppLifecycleNotifier {
+  AppLifecycleState initial = AppLifecycleState.resumed;
+
   @override
-  AppLifecycleState build() => AppLifecycleState.resumed;
+  AppLifecycleState build() => initial;
 
   void set(AppLifecycleState next) => state = next;
 }

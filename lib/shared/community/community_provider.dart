@@ -26,7 +26,7 @@ import '../push/push_lease_revocation_outbox.dart';
 import '../push/push_subscription.dart';
 import '../push/shown_message_store.dart';
 import '../relay/buzz_v1/activity_store.dart'
-    show activityPrefsProvider, activityStorageKey, removeOrphanActivityLists;
+    show activityStorageKey, removeOrphanActivityLists;
 import '../relay/media_disk_cache.dart';
 import '../relay/nostr_models.dart';
 import '../relay/relay_session.dart';
@@ -612,17 +612,23 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         for (final scope in scopes)
           HomeFeedSnapshotStorage.key(scope.pubkey, scope.relay),
       }),
-      if (ref.read(activityPrefsProvider) case final prefs?)
-        removeOrphanActivityLists(prefs, {
-          for (final scope in scopes)
-            activityStorageKey(scope.pubkey, scope.relay),
-        }),
+      _removeOrphanActivityLists({
+        for (final scope in scopes)
+          activityStorageKey(scope.pubkey, scope.relay),
+      }),
       ref.read(savedMessageStoreProvider).removeOrphans({
         for (final community in communities)
           if (_channelSnapshotPubkey(community) case final pubkey?)
             (communityId: community.id, pubkey: pubkey),
       }),
     ]);
+  }
+
+  /// Deletes the saved relay unread lists not in [retained]. With no caches
+  /// root there are none.
+  Future<void> _removeOrphanActivityLists(Set<String> retained) async {
+    final root = await ref.read(mediaCacheRootProvider.future);
+    if (root != null) await removeOrphanActivityLists(root, retained);
   }
 
   /// Deletes the image caches and saved channel directories of communities no
