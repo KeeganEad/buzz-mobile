@@ -185,6 +185,12 @@ class _ActivityList {
     marker = page.marker ?? marker;
   }
 
+  /// Whether any row or total differs from [other]'s.
+  bool differsFrom(_ActivityList other) =>
+      rows.length != other.rows.length ||
+      rows.entries.any((entry) => other.rows[entry.key] != entry.value) ||
+      !mapEquals(totals?.toWire(), other.totals?.toWire());
+
   Map<String, Object?> toSaved() => {
     'v': _savedVersion,
     'marker': marker,
@@ -450,11 +456,10 @@ class ActivityStore extends ChangeNotifier {
           ..totals = list.totals
           ..marker = list.marker
           ..apply(page);
-        final changed =
-            page.rows.isNotEmpty ||
-            page.removed.isNotEmpty ||
-            page.totals != null;
-        return (list: next, changed: changed);
+        // A since read repeats rows changed in the 30 seconds before the
+        // marker, so only a row or total that differs from the held one is
+        // a change.
+        return (list: next, changed: next.differsFrom(list));
       }
     }
     return (list: await _fill(dropped), changed: true);
@@ -533,8 +538,7 @@ class ActivityStore extends ChangeNotifier {
     return _sync(trigger: true);
   }
 
-  /// [trigger] false (the retry timer, a read after a write) waits out any
-  /// backoff.
+  /// [trigger] false (a read after a write) waits out any backoff.
   Future<void> _sync({required bool trigger}) {
     final retryAt = _retryAt;
     final waiting =

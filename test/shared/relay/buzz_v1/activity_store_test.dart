@@ -385,6 +385,28 @@ void main() {
       expect(store.state.rows.keys, {'channel:general', 'channel:random'});
     },
   );
+
+  test('a since read that repeats unchanged rows is not a change', () async {
+    relay.repeatVersions = 100;
+    relay.put(channelRow('general', at: 1));
+    final store = open();
+    await store.sync();
+    final settled = store.state;
+    final saved = prefs.getString(key);
+    var notified = 0;
+    store.addListener(() => notified++);
+
+    await store.sync();
+    expect(relay.requests.last.url.query, startsWith('since='));
+    expect(notified, 0);
+    expect(store.state, same(settled));
+    expect(prefs.getString(key), saved);
+
+    relay.put(channelRow('general', at: 2));
+    await store.sync();
+    expect(notified, 1);
+    expect(store.state.rows['channel:general']!.at, 2);
+  });
   test('a marker that moved with nothing new is saved once a run, then '
       'daily', () {
     fakeAsync((async) {
@@ -797,6 +819,46 @@ void main() {
         expect(posts().skip(5), [
           [hex('7'), hex('8'), hex('9')],
           [hex('8')],
+        ]);
+
+        // Only a later intent of a kind that would be undone counts: a mark
+        // leaves an unknown mute to resend, and a single read leaves an
+        // unknown mark. A later mute still settles an earlier one.
+        List<String> sentSince(int from) => [
+          for (final request in relay.requests.skip(from))
+            if (request.method == 'POST')
+              [
+                for (final intent
+                    in (jsonDecode(request.body) as Map)['intents'] as List)
+                  '${(intent as Map)['type']} '
+                      '${intent['message_id'] ?? intent['state']}',
+              ].join(', '),
+        ];
+        final before = relay.requests.length;
+        final kinds = <List<IntentOutcome>>[];
+        for (final job in [
+          [ReadIntent.setState('general', muted: true), mark(10)],
+          [mark(11), ReadIntent.markRead('general', hex('12'))],
+          [
+            ReadIntent.setState('general', muted: true),
+            ReadIntent.setState('general', muted: false),
+          ],
+        ]) {
+          relay.queued.add(answer(['unknown', 'applied']));
+          store.send(job).then(kinds.add);
+          async.elapse(const Duration(minutes: 1));
+        }
+        expect(sentSince(before), [
+          'set_state muted, mark_through ${hex('10')}',
+          'set_state muted',
+          'mark_through ${hex('11')}, mark_read ${hex('12')}',
+          'mark_through ${hex('11')}',
+          'set_state muted, set_state default',
+        ]);
+        expect(kinds, [
+          [IntentOutcome.applied, IntentOutcome.applied],
+          [IntentOutcome.applied, IntentOutcome.applied],
+          [IntentOutcome.unknown, IntentOutcome.applied],
         ]);
       });
     });

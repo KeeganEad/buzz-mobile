@@ -163,8 +163,9 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   Future<void> syncActivity() => _binding?.sync() ?? Future.value();
 
   /// Queues read-state marks for the relay: see [ActivityStore.send]. Each
-  /// outcome is [IntentOutcome.unknown] while relay unreads are off, and
-  /// nothing is sent.
+  /// outcome is [IntentOutcome.unknown], and nothing is sent or queued,
+  /// while relay unreads are off or when discovery doesn't find the relay's
+  /// activity API (it failed, or the relay doesn't offer it).
   Future<List<IntentOutcome>> sendReadState(List<ReadIntent> intents) =>
       _binding?.send(intents) ??
       Future.value([for (final _ in intents) IntentOutcome.unknown]);
