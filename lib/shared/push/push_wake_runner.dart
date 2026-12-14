@@ -22,12 +22,11 @@ class PushWakeRunner {
 
   /// Runs one pass within [PushWakeTimeouts.total], which also says when the
   /// generic notification shows and how much of the pass to leave for a
-  /// rerun. `withheld` is what the user dismissed with an earlier generic
-  /// notification, and what the app was showing when it took one over,
-  /// which the pass must not notify for.
+  /// rerun. `dismissed` is what the user dismissed with an earlier generic
+  /// notification, which the pass must not notify for.
   final Future<PushWakeResult> Function(
     PushWakeTimeouts timeouts,
-    PushWakeWithheld? withheld,
+    PushWakeDismissal? dismissed,
   )
   _resolve;
 
@@ -46,14 +45,13 @@ class PushWakeRunner {
   /// ready). A new run takes the shorter of it and [budget]; a joined call
   /// changes nothing, since the run in progress already ends inside it.
   /// [untilGeneric] is how long the caller waits before its generic
-  /// notification, which a pass's avatar read never runs past. [withheld]
-  /// is what the user had dismissed, and what the app had shown, when the
-  /// run started; every pass of the run uses it, and a joined call's is not
-  /// looked at.
+  /// notification, which a pass's avatar read never runs past. [dismissed]
+  /// is what the user had dismissed when the run started; every pass of the
+  /// run uses it, and a joined call's is not looked at.
   Future<PushWakeResult> wake({
     Duration? remaining,
     Duration? untilGeneric,
-    PushWakeWithheld? withheld,
+    PushWakeDismissal? dismissed,
   }) {
     final running = _running;
     if (running != null) {
@@ -66,14 +64,14 @@ class PushWakeRunner {
     return _running = _loop(
       runBudget,
       untilGeneric,
-      withheld,
+      dismissed,
     ).whenComplete(() => _running = null);
   }
 
   Future<PushWakeResult> _loop(
     Duration budget,
     Duration? untilGeneric,
-    PushWakeWithheld? withheld,
+    PushWakeDismissal? dismissed,
   ) async {
     final elapsed = Stopwatch()..start();
     final notifications = <PushWakeNotification>[];
@@ -97,7 +95,7 @@ class PushWakeRunner {
             // Only a pass a rerun could follow keeps time for one.
             reserve: total > minimumPass ? minimumPass : Duration.zero,
           ),
-          withheld,
+          dismissed,
         );
       } on Object {
         // A rerun that fails must not discard what earlier passes claimed,

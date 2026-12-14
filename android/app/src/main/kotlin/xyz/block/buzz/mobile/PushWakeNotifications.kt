@@ -159,9 +159,7 @@ internal data class GenericPost(val posted: Boolean, val alerted: Boolean)
  * [standIn]) and posts it again for a message it lost track of (see
  * [keepGeneric]), and one the user
  * dismissed keeps later wakes from notifying for the messages it stood for
- * (see [dismissedWakeArguments]). The communities the app took it over in
- * keep later wakes from notifying for what the app was showing (see
- * [seenWakeArguments]).
+ * (see [dismissedWakeArguments]).
  */
 internal class WakeNotifier(
     private val context: Context,
@@ -432,15 +430,6 @@ internal class WakeNotifier(
     fun dismissedWakeArguments(): Map<String, Any> = pending.read()?.wakeArguments().orEmpty()
 
     /**
-     * What a wake tells Dart about the communities the app took the generic
-     * notification over in (see [seenInForeground]): Dart records as shown,
-     * and returns none of, their messages created by the time of the app's
-     * report, since the app was showing them (see
-     * [SeenThrough.wakeArguments]). Empty when the app took over in none.
-     */
-    fun seenWakeArguments(): Map<String, Any> = pending.seenWakeArguments()
-
-    /**
      * Names the communities the generic notification waits on, for a wake
      * that posted it before it knew which it could not read. Does nothing
      * when the notification was never posted.
@@ -521,26 +510,20 @@ internal class WakeNotifier(
      * lost message. Returns whether it still waits.
      *
      * The app makes this report on every connection and has read nothing
-     * from the relay for it, so nothing is recorded as shown here. A wake
-     * does that, from the time saved below.
+     * from the relay for it, so nothing is recorded as shown here, and
+     * nothing of the report is kept for a wake. A later wake notifies for
+     * the messages it finds in that community, unless the app received
+     * them while it was connected. The time of the report can't say which
+     * those are: a message sent before it can reach the relay after it.
      *
      * The record goes with the notification, except for a dismissal that
      * covers every community: this is one community, so the dismissal still
      * holds for the others. The record then says that the notification
      * posted since that dismissal has been handed over (see
      * [PendingGeneric.afterSeenInForeground]).
-     *
-     * When the app had something to take over there
-     * ([PendingGeneric.handsOverIn]: the record waits on that community or
-     * can't name every community it stands for, or a generic notification
-     * is showing with no record, kept for a lost message), the time of
-     * this call is
-     * saved for the community first, and every later wake is told it
-     * ([seenWakeArguments]), so no wake notifies for a message the app was
-     * showing. Otherwise nothing is saved.
      */
     fun seenInForeground(communityId: String): Boolean {
-        val record = pending.recordSeenInForeground(communityId, showing = activeGeneric() != null)
+        val record = pending.recordSeenInForeground(communityId)
         if (record != null && !record.dismissedEverywhere) return true
         manager.cancel(GENERIC_TAG, GENERIC_ID)
         return false

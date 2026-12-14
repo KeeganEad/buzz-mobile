@@ -35,8 +35,6 @@ import java.util.concurrent.TimeUnit
  * wake that reads the messages it was posted for posts them silently when
  * it alerted for them (see [WakeNotifier.postConversations]), or not at all
  * once the user has dismissed it (see [WakeNotifier.dismissedWakeArguments]).
- * Nor does a wake notify for a message the app was showing when it took the
- * notification over (see [WakeNotifier.seenWakeArguments]).
  * A wake that posts only such messages and could not read every community
  * posts the generic notification again, to alert: its push may be for a
  * message it could not read (see [PendingGeneric.standsInForWake]).
@@ -217,9 +215,6 @@ internal object PushWake {
             // Dart records the messages a dismissed generic notification
             // stood for, and leaves them out of its answer.
             arguments.putAll(notifier.dismissedWakeArguments())
-            // And the messages the app was showing when it took a generic
-            // notification over.
-            arguments.putAll(notifier.seenWakeArguments())
             channel!!.invokeMethod(
                 "wake",
                 arguments,

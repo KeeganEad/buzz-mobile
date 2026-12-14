@@ -20,12 +20,12 @@ import android.content.SharedPreferences
  *
  * A record that names communities may also stand for some it can't name
  * ([unnamed]): a wake since they were named could not say which it missed.
- * Until a wake names what it could not read, the app takes the notification
- * over in any community, and a dismissal of it covers every one.
+ * Until a wake names what it could not read, or the app has been open in
+ * any community, a dismissal of it covers every one.
  *
  * The two times also say whether a notification has been posted since the
  * one the user dismissed: [firstPostedAtMillis] is then the later (see
- * [handsOverIn]).
+ * [userDismissed]).
  *
  * Posting the notification is not the same as alerting with it. Only
  * [alertedAtMillis] says that it alerted, and so which messages a later
@@ -72,9 +72,8 @@ internal data class PendingGeneric(
      * can't say what it waits on at all, and has rules of its own.
      *
      * It lasts until a wake names what it could not read, or the app has
-     * been open in any community ([waitingOn]). While it lasts the app has
-     * something to take over in every community ([handsOverIn]), and the
-     * user dismissing the notification covers every community
+     * been open in any community ([waitingOn]). While it lasts, the user
+     * dismissing the notification covers every community
      * ([afterDismissal]). It adds nothing to what a wake waits on: like a
      * record that names none, the unnamed part goes with the first wake
      * that names what it missed.
@@ -87,9 +86,9 @@ internal data class PendingGeneric(
      * The dismissal covers every community, as [wakeArguments] tells each
      * wake, so it is not forgotten until a wake has read every one, however
      * long that takes: a wake that reads the messages it covers after the
-     * record was forgotten would post them. The app has nothing to take
-     * over for it, except from a notification posted since (see
-     * [handsOverIn]).
+     * record was forgotten would post them. The app's report does not end
+     * it either: it removes a notification posted since, and leaves the
+     * dismissal (see [afterSeenInForeground]).
      *
      * A notification kept for a lost message by a wake that read every
      * community names none either, and its dismissal reads the same way.
@@ -163,23 +162,28 @@ internal data class PendingGeneric(
     /**
      * The record once the app has been on screen and connected to
      * [communityId], or null once it has nothing left to wait for. The app
-     * shows what is unread there, and the time of its report is saved for
-     * later wakes ([SeenThrough]), so the notification has nothing left to
+     * shows what is unread there, so the notification has nothing left to
      * stand for in that community.
+     *
+     * The report changes the record and nothing else. It withholds no
+     * message from a later wake: one that reads this community notifies
+     * for what it finds there, unless the app received it while it was
+     * connected. The time of the report says nothing of which messages the
+     * app had, since one sent before it can reach the relay after it.
      *
      * A dismissal that covers every community is kept: the app has been
      * open in this community alone, and the record can't name the others.
      * A notification posted since the dismissal has now been handed over,
      * so the first post time goes back to the dismissed notification's,
      * which is how the record says that nothing has been posted since. The
-     * app then has nothing more to take over (see [handsOverIn]). The time
-     * it alerted goes back as far, so messages the newer notification
+     * time it alerted goes back as far, so messages the newer notification
      * alerted for in other communities alert again when a wake reads them
      * ([alertedFor]), as they do once any generic notification has been
      * handed over.
      *
      * A dismissal that names its communities stops covering [communityId]
-     * with the record (see [waitingOn]).
+     * with the record (see [waitingOn]). A wake that reads that community
+     * afterwards is told of no dismissal there.
      *
      * An [unnamed] record is taken over in whichever community this is, as
      * one that names none is: the report ends what it could not name, and
@@ -280,48 +284,6 @@ internal data class PendingGeneric(
         const val DISMISSED_COMMUNITIES_ARGUMENT = "dismissedCommunityIds"
 
         /**
-         * Whether the app, on screen and connected to [communityId], has
-         * anything to take over. The app reports every connection, and
-         * only a report that takes something over saves its time for later
-         * wakes (see [PendingGenericStore.recordSeenInForeground]).
-         *
-         * - A [record] that names communities: when [communityId] is one of
-         *   them. One report for each ends it.
-         * - One that names communities and is [unnamed]: always. The
-         *   message its last wake missed may be in this community, and the
-         *   app is showing it. The report ends that part
-         *   ([afterSeenInForeground]), so the app takes it over once.
-         * - One that names none and was not dismissed: always. The first
-         *   community the app is open in takes it over, which ends it.
-         * - A dismissal that covers every community: only when a
-         *   notification has been posted since, which is a first post time
-         *   later than the dismissed one's. The app's report ends that
-         *   ([afterSeenInForeground]), and so does a dismissal of the newer
-         *   notification ([afterDismissal]), so the app takes over once
-         *   from each notification. The record answers, and not what is
-         *   showing: a tap removes the notification before the app can
-         *   report.
-         * - No record: while a notification is [showing], kept for a lost
-         *   message. [showing] is not read otherwise.
-         *
-         * The dismissed notification itself leaves nothing to take over.
-         * It is not showing, and every wake is told of the dismissal
-         * ([wakeArguments]), so the messages it covers are withheld
-         * whenever a wake reads them, with no time saved for the app's
-         * report. The app's report does not end such a record, and no wake
-         * ends it while wakes are ignored, as they are with notifications
-         * turned off. A yes would save a time on every connection for as
-         * long as that lasted.
-         */
-        fun handsOverIn(record: PendingGeneric?, communityId: String, showing: Boolean): Boolean {
-            if (record == null) return showing
-            if (record.unnamed) return true
-            if (record.failedCommunityIds.isNotEmpty()) return communityId in record.failedCommunityIds
-            val dismissedThrough = record.dismissedThroughMillis ?: return true
-            return record.firstPostedAtMillis > dismissedThrough
-        }
-
-        /**
          * Whether the generic notification stands in for a wake's push once
          * its result is in: the wake could not read every community
          * ([incomplete]) and nothing it posted alerted, so the push may be
@@ -348,10 +310,9 @@ internal data class PendingGeneric(
          * or null when it can't say which it missed.
          *
          * [seenInForeground] are the communities the app reported it was on
-         * screen and connected to while the wake ran. It has recorded their
-         * unshown messages as shown, so the notification waits on what the
-         * wake could not read less those, and on nothing once none is
-         * left.
+         * screen and connected to while the wake ran. It shows what is
+         * unread there, so the notification waits on what the wake could
+         * not read less those, and on nothing once none is left.
          *
          * A report during the wake can also remove the notification the
          * wake posted before its result ([postedThisWake]), since that one
@@ -489,9 +450,10 @@ internal data class PendingGeneric(
          * with its notification, when the user opened the app from it.
          *
          * The new notification's time is later than the dismissed one's,
-         * which is how the record says it was posted since (see
-         * [handsOverIn]). On a clock set back since the dismissal it is
-         * given the next millisecond after it.
+         * which is how the record says it was posted since, and that the
+         * dismissal is not of this one (see [userDismissed]). On a clock
+         * set back since the dismissal it is given the next millisecond
+         * after it.
          *
          * [alerts] is whether this post alerted. It then alerted at its
          * first post time, and otherwise has not alerted: whether an
@@ -563,59 +525,6 @@ internal data class LostStandIn(val step: Step, val waiting: Set<String>?) {
 }
 
 /**
- * When the app last took the generic notification over in each community:
- * the time, by community id, of its latest report that it was on screen and
- * connected there while something was waiting for it (see
- * [PendingGeneric.handsOverIn]). The app was showing what was unread there,
- * so a wake that reads a message of that community created by then must not
- * notify for it (see [wakeArguments]).
- *
- * It is kept apart from [PendingGeneric], whose rules it changes none of,
- * and outlives the record: the wake that reads those messages may come
- * long after the notification is gone. No wake removes a time. A later
- * report for the community replaces it, and it goes when
- * [MAX_COMMUNITIES] others are newer. An old time withholds nothing new:
- * a relay accepts no message dated more than 15 minutes back.
- */
-internal data class SeenThrough(val millisByCommunity: Map<String, Long> = emptyMap()) {
-    /**
-     * These times once the app has taken over in [communityId] at
-     * [nowMillis], which replaces that community's time even on a clock set
-     * back. Of the other communities the newest are kept, up to
-     * [MAX_COMMUNITIES] in all.
-     */
-    fun after(communityId: String, nowMillis: Long): SeenThrough {
-        val others = (millisByCommunity - communityId).entries
-            .sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
-            .take(MAX_COMMUNITIES - 1)
-        return SeenThrough(others.associate { it.key to it.value } + (communityId to nowMillis))
-    }
-
-    /**
-     * What a wake tells Dart about these times, which then records as shown
-     * and returns none of the messages they cover: those of a community
-     * created at or before its time. Empty when there is none to tell.
-     *
-     * A time later than [nowMillis] is left out: the phone's clock has
-     * gone back since it was saved, and it would withhold messages sent
-     * after the app was last open there.
-     *
-     * The times are this phone's and the messages' times are their senders'.
-     */
-    fun wakeArguments(nowMillis: Long): Map<String, Any> {
-        val told = millisByCommunity.filterValues { it <= nowMillis }
-        return if (told.isEmpty()) emptyMap() else mapOf(ARGUMENT to told)
-    }
-
-    companion object {
-        const val ARGUMENT = "seenThroughMillis"
-
-        /** As many as iOS keeps of the app's visits. */
-        const val MAX_COMMUNITIES = 64
-    }
-}
-
-/**
  * The record of the generic notification: when it was first posted, which
  * communities it waits on, whether it also stands for some it can't name,
  * what the user dismissed, which of those communities that covers, and
@@ -629,11 +538,7 @@ internal data class SeenThrough(val millisByCommunity: Map<String, Long> = empty
  * up: it describes a notification on this phone.
  *
  * Every change goes through [recordFailure], [recordWake],
- * [recordSeenInForeground], [clear], [markDismissed] or [purge].
- *
- * Beside the record it saves when the app last took the notification over
- * in each community ([SeenThrough]), which [recordSeenInForeground] writes
- * and only [purge] removes.
+ * [recordSeenInForeground], [clear] or [markDismissed].
  *
  * [preferences] is where the record is saved, and [now] the clock a new
  * notification's first post time is read from.
@@ -688,16 +593,6 @@ internal class PendingGenericStore(
     }
 
     /**
-     * Whether the app has anything to take over once it is on screen and
-     * connected to [communityId], given whether a generic notification is
-     * [showing] (see [PendingGeneric.handsOverIn]). It reads the record and
-     * changes nothing. [recordSeenInForeground] saves a time only when
-     * this is true.
-     */
-    fun handsOverIn(communityId: String, showing: Boolean): Boolean =
-        PendingGeneric.handsOverIn(read(), communityId, showing)
-
-    /**
      * Records a wake that left the generic notification standing, having
      * failed to read [failedCommunityIds], or null when it can't say which
      * communities it missed (see [PendingGeneric.afterFailure]). The first
@@ -740,45 +635,11 @@ internal class PendingGenericStore(
     /**
      * Records that the app has been on screen and connected to
      * [communityId] (see [PendingGeneric.afterSeenInForeground]). Returns
-     * the record that is left, or null when there is none.
-     *
-     * When the app has something to take over there, given whether a
-     * generic notification is [showing] ([handsOverIn]), the current time
-     * is saved first as the time that community was seen through
-     * ([SeenThrough.after]). Otherwise no time is saved, so an ordinary
-     * connection writes nothing and changes nothing for a wake.
+     * the record that is left, or null when there is none. With no record
+     * it writes nothing, and nothing but the record is saved.
      */
-    fun recordSeenInForeground(communityId: String, showing: Boolean): PendingGeneric? = synchronized(lock) {
-        if (handsOverIn(communityId, showing)) {
-            val seen = readSeenThrough()
-            val next = seen.after(communityId, now())
-            if (next != seen) writeSeenThrough(next)
-        }
+    fun recordSeenInForeground(communityId: String): PendingGeneric? =
         update { it.afterSeenInForeground(communityId) }
-    }
-
-    /**
-     * When the app last took the generic notification over in each
-     * community. An entry that is not as this store saves it is left out.
-     */
-    fun readSeenThrough(): SeenThrough = synchronized(lock) {
-        val seen = mutableMapOf<String, Long>()
-        for (entry in preferences.getStringSet(SEEN_THROUGH_KEY, null).orEmpty()) {
-            val millis = entry.substringBefore(SEEN_THROUGH_SEPARATOR).toLongOrNull() ?: continue
-            val communityId = entry.substringAfter(SEEN_THROUGH_SEPARATOR, "")
-            if (communityId.isEmpty()) continue
-            seen[communityId] = maxOf(millis, seen[communityId] ?: millis)
-        }
-        SeenThrough(seen)
-    }
-
-    /**
-     * What a wake tells Dart about the communities the app took over in:
-     * Dart records as shown, and does not return, their messages created by
-     * the time of that report (see [SeenThrough.wakeArguments]). Empty when
-     * the app took over in none.
-     */
-    fun seenWakeArguments(): Map<String, Any> = readSeenThrough().wakeArguments(now())
 
     private fun update(change: (PendingGeneric) -> PendingGeneric?): PendingGeneric? = synchronized(lock) {
         val current = read() ?: return null
@@ -787,22 +648,7 @@ internal class PendingGenericStore(
         next
     }
 
-    /**
-     * Forgets the record and when the app took over in each community, for
-     * the age restriction's purge, which leaves nothing of any notification.
-     */
-    fun purge() {
-        synchronized(lock) {
-            clear()
-            if (preferences.contains(SEEN_THROUGH_KEY)) save(preferences.edit().remove(SEEN_THROUGH_KEY))
-        }
-    }
-
-    /**
-     * Forgets the record: the notification has nothing left to wait for, or
-     * is gone. When the app took over in each community stays saved, for
-     * the wakes still to come.
-     */
+    /** Forgets the record: the notification has nothing left to wait for, or is gone. */
     fun clear() {
         synchronized(lock) {
             if (!preferences.contains(FIRST_POSTED_AT_KEY)) return
@@ -850,15 +696,6 @@ internal class PendingGenericStore(
         save(editor)
     }
 
-    // One entry for each community: the time, the separator, the id. The
-    // time comes first, since it holds no separator and an id may.
-    private fun writeSeenThrough(seen: SeenThrough) {
-        val entries = seen.millisByCommunity.map { (communityId, millis) ->
-            "$millis$SEEN_THROUGH_SEPARATOR$communityId"
-        }
-        save(preferences.edit().putStringSet(SEEN_THROUGH_KEY, entries.toSet()))
-    }
-
     // Saved with `apply()`, which changes the preferences in memory before
     // it returns and leaves the file to Android, off the caller's thread.
     // That is the main thread for the app's report, a wake's callbacks and
@@ -883,8 +720,6 @@ internal class PendingGenericStore(
         // Saved under [ALERTED_AT_KEY] for a notification that has not
         // alerted. No message was created by then.
         private const val NEVER_ALERTED = Long.MIN_VALUE
-        private const val SEEN_THROUGH_KEY = "seen_through.millis_by_community"
-        private const val SEEN_THROUGH_SEPARATOR = ':'
 
         // One lock for every instance, since the app's share one file.
         private val lock = Any()

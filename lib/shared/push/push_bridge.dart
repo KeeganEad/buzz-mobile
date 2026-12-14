@@ -262,9 +262,9 @@ Future<void> shareSelectedCommunityWithNotifications(
 ///   that community, and its notification extension stops replacing them
 ///   with messages the app has already shown.
 /// - Android stops its "New activity" notification waiting on that
-///   community, and removes it once it waits on no other. When something
-///   was waiting there it keeps the time of the report, and no later wake
-///   notifies for a message of that community created by then.
+///   community, and removes it once it waits on no other. It keeps nothing
+///   of the report for later wakes: a wake still notifies for a message
+///   there, unless the app received it while it was connected.
 ///
 /// The app reads nothing from the relay for this, on either platform.
 ///

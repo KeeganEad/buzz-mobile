@@ -214,33 +214,6 @@ class PushWakeDismissal {
       (communityIds.isEmpty || communityIds.contains(communityId));
 }
 
-/// The messages a wake records as shown and notifies for none of.
-///
-/// Either the user [dismissed] the generic notification that stood for
-/// them, or the open app took that notification over in their community
-/// and was showing them ([seenThrough]): see [resolvePushWake].
-class PushWakeWithheld {
-  const PushWakeWithheld({this.dismissed, this.seenThrough = const {}});
-
-  /// What the user dismissed with the generic notification, or null when
-  /// they dismissed none.
-  final PushWakeDismissal? dismissed;
-
-  /// By community id, when the app last reported that it was on screen and
-  /// connected to that community while a generic notification waited for
-  /// it, by this phone's clock. The app was showing every message of the
-  /// community created up to then.
-  final Map<String, DateTime> seenThrough;
-
-  /// Whether a message of [communityId] created at [createdAt], which is
-  /// the sender's time, is one the user dismissed or the app was showing.
-  bool covers(String communityId, DateTime createdAt) {
-    if (dismissed?.covers(communityId, createdAt) ?? false) return true;
-    final seen = seenThrough[communityId];
-    return seen != null && !createdAt.isAfter(seen);
-  }
-}
-
 /// Sorts newest first and applies [pushWakeMaxPerConversation] and
 /// [pushWakeMaxNotifications].
 List<PushWakeNotification> capPushWakeNotifications(
@@ -331,11 +304,10 @@ const pushWakeAnswerMargin = Duration(milliseconds: 100);
 /// that has none) gets no titles. With [avatars], each notification also gets
 /// its sender's profile picture when the open app has saved it.
 ///
-/// With [withheld] it claims the messages a dismissed generic notification
-/// stood for, and those the open app was showing when it took one over
-/// (see [PushWakeWithheld.covers]), and does not return them, so the user
-/// is not notified for what they dismissed or saw in the app. The rest are
-/// returned as usual.
+/// With [dismissed] it claims the messages the dismissed generic
+/// notification stood for (see [PushWakeDismissal.covers]) and does not
+/// return them, so the user is not notified for what they dismissed. The
+/// rest are returned as usual.
 ///
 /// It runs headless, with no UI and no Riverpod state, so it is safe to run
 /// in a background engine. Callers run it one at a time per process; see
@@ -349,7 +321,7 @@ Future<PushWakeResult> resolvePushWake({
   PushWakeAvatars? avatars,
   PushWakeTimeouts timeouts = const PushWakeTimeouts(),
   DateTime Function()? now,
-  PushWakeWithheld? withheld,
+  PushWakeDismissal? dismissed,
 }) async {
   final clock = now ?? DateTime.now;
   // The budget starts here, so reading the community list spends it too.
@@ -385,7 +357,7 @@ Future<PushWakeResult> resolvePushWake({
           avatars: avatars,
           timeouts: timeouts,
           clock: clock,
-          withheld: withheld,
+          dismissed: dismissed,
         ).catchError((Object error) {
           run.failed.add(community.id);
           if (error is RelayException && error.statusCode == 503) {
@@ -405,10 +377,10 @@ Future<PushWakeResult> resolvePushWake({
     // that finishes after this point is not returned, so it is unreported.
     // A message with nothing to show would not be returned anyway. Its body
     // is formatted only here, so claims that answer in time never pay for it.
-    // A message that is withheld would not be returned either.
+    // A message the user dismissed would not be returned either.
     final unreported = run.claiming.entries.any(
       (claim) =>
-          !(withheld?.covers(claim.key, _createdAt(claim.value)) ?? false) &&
+          !(dismissed?.covers(claim.key, _createdAt(claim.value)) ?? false) &&
           notificationBody(claim.value.content).isNotEmpty,
     );
     for (final community in eligible) {
@@ -500,7 +472,7 @@ Future<void> _resolveCommunity(
   required PushWakeAvatars? avatars,
   required PushWakeTimeouts timeouts,
   required DateTime Function() clock,
-  required PushWakeWithheld? withheld,
+  required PushWakeDismissal? dismissed,
 }) async {
   final nsec = community.nsec!;
   final mine = (community.pubkey ?? pubkeyFromNsec(nsec))?.toLowerCase();
@@ -739,10 +711,9 @@ Future<void> _resolveCommunity(
         run.claiming.remove(community.id);
       }
       if (!won) continue;
-      // A message the user dismissed with the generic notification, or
-      // that the app was showing when it took one over, is recorded like
-      // any other, and not returned.
-      if (withheld?.covers(community.id, createdAt) ?? false) continue;
+      // A message the user dismissed with the generic notification is
+      // recorded like any other, and not returned.
+      if (dismissed?.covers(community.id, createdAt) ?? false) continue;
       final body = notificationBody(event.content);
       // A message with no text (only markup) has nothing to show, but it is
       // recorded so it is not looked at again.

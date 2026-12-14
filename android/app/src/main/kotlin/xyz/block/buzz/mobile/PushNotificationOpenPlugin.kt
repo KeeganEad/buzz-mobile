@@ -18,12 +18,12 @@ import io.flutter.plugin.common.MethodChannel
  * The same channel carries the age gate's purge and restore, as on iOS, and
  * Dart's report that the app is on screen with a community's relay connected
  * (`communitySeenInForeground`), which hands the generic notification over to
- * the app and saves the time for later wakes (see
- * [WakeNotifier.seenInForeground]), and which a wake still
+ * the app (see [WakeNotifier.seenInForeground]), and which a wake still
  * running hears of too (see [PushWake.seenInForeground]). Dart reports on
  * every connection and reads nothing from the relay for it. Whether there
- * is anything to hand over for that community is decided here, and a report
- * with nothing to hand over saves nothing.
+ * is anything to hand over for that community is decided here. A report
+ * with nothing to hand over changes nothing, and none withholds a message
+ * from a later wake.
  *
  * [isForeground] says whether the app is on screen. Dart can't be trusted to
  * know: its lifecycle state reads as resumed until the platform says
@@ -54,9 +54,8 @@ internal class PushNotificationOpenPlugin(
                 "purgeAgeRestrictedNotifications" -> {
                     AgeRestriction.restrict {
                         notifications.cancelAll()
-                        // The generic notification went too, with what it
-                        // waited on and where the app took it over.
-                        pendingGeneric.purge()
+                        // The generic notification went too, with what it waited on.
+                        pendingGeneric.clear()
                     }
                     result.success(null)
                 }

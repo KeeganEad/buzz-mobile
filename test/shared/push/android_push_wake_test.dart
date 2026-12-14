@@ -380,140 +380,73 @@ void main() {
   });
 
   test('a run knows what the user dismissed with the generic '
-      'notification, and where the app took it over', () async {
+      'notification', () async {
     fixture.addCommunity();
-    final told = <PushWakeWithheld?>[];
+    final seen = <PushWakeDismissal?>[];
     final handler = PushWakeChannelHandler(
-      PushWakeRunner((timeouts, withheld) {
-        told.add(withheld);
-        return fixture.wake(timeouts: timeouts, withheld: withheld);
+      PushWakeRunner((timeouts, dismissed) {
+        seen.add(dismissed);
+        return fixture.wake(timeouts: timeouts, dismissed: dismissed);
       }),
     );
     final through = pushWakeClock.subtract(const Duration(minutes: 4));
     final millis = through.millisecondsSinceEpoch;
-    final seen = pushWakeClock.subtract(const Duration(minutes: 3));
-    final seenMillis = seen.millisecondsSinceEpoch;
-    // The communities the dismissal names, or null when the arguments name
-    // no dismissal, and the communities the app took over in. Arguments
-    // that are not what the handler sends name neither, so no notification
-    // is withheld on a guess, and a run told of neither is told nothing.
-    for (final (arguments, communities, seenThrough)
-        in <(Object?, Set<String>?, Map<String, DateTime>)>[
-          (
-            {
-              'dismissedThroughMillis': millis,
-              'dismissedCommunityIds': ['community-1', 'community-0'],
-            },
-            {'community-0', 'community-1'},
-            {},
-          ),
-          // One that could not say which communities it waited on.
-          (
-            {
-              'dismissedThroughMillis': millis,
-              'dismissedCommunityIds': <String>[],
-            },
-            <String>{},
-            {},
-          ),
-          ({'remainingMillis': 4000}, null, {}),
-          (null, null, {}),
-          ({'dismissedThroughMillis': millis}, null, {}),
-          (
-            {
-              'dismissedThroughMillis': '$millis',
-              'dismissedCommunityIds': <String>[],
-            },
-            null,
-            {},
-          ),
-          (
-            {
-              'dismissedThroughMillis': millis,
-              'dismissedCommunityIds': ['community-0', 7],
-            },
-            null,
-            {},
-          ),
-          (
-            {
-              'dismissedCommunityIds': ['community-0'],
-            },
-            null,
-            {},
-          ),
-          // The app took the notification over in two communities.
-          (
-            {
-              'seenThroughMillis': {
-                'community-0': seenMillis,
-                'community-1': millis,
-              },
-            },
-            null,
-            {'community-0': seen, 'community-1': through},
-          ),
-          // And the user dismissed one beside that. Either is read
-          // whatever the other is.
-          (
-            {
-              'dismissedThroughMillis': millis,
-              'dismissedCommunityIds': ['community-1'],
-              'seenThroughMillis': {'community-0': seenMillis},
-            },
-            {'community-1'},
-            {'community-0': seen},
-          ),
-          (
-            {
-              'dismissedThroughMillis': millis,
-              'seenThroughMillis': {'community-0': seenMillis},
-            },
-            null,
-            {'community-0': seen},
-          ),
-          (
-            {
-              'dismissedThroughMillis': millis,
-              'dismissedCommunityIds': <String>[],
-              'seenThroughMillis': ['community-0'],
-            },
-            <String>{},
-            {},
-          ),
-          ({'seenThroughMillis': <String, int>{}}, null, {}),
-          ({'seenThroughMillis': seenMillis}, null, {}),
-          (
-            {
-              'seenThroughMillis': {
-                'community-0': seenMillis,
-                'community-1': '$millis',
-              },
-            },
-            null,
-            {},
-          ),
-          (
-            {
-              'seenThroughMillis': {'community-0': seenMillis, 7: millis},
-            },
-            null,
-            {},
-          ),
-        ]) {
-      told.clear();
-      await handler.wake(withheld: wakeWithheld(arguments));
-      final sent = told.single;
-      if (communities == null && seenThrough.isEmpty) {
-        expect(sent, isNull, reason: '$arguments');
-        continue;
-      }
-      expect(sent!.seenThrough, seenThrough, reason: '$arguments');
+    // The communities the handler names, or null when the arguments name no
+    // dismissal. Arguments that are not what the handler sends name none, so
+    // no notification is withheld on a guess.
+    for (final (arguments, communities) in <(Object?, Set<String>?)>[
+      (
+        {
+          'dismissedThroughMillis': millis,
+          'dismissedCommunityIds': ['community-1', 'community-0'],
+        },
+        {'community-0', 'community-1'},
+      ),
+      // One that could not say which communities it waited on.
+      (
+        {'dismissedThroughMillis': millis, 'dismissedCommunityIds': <String>[]},
+        <String>{},
+      ),
+      ({'remainingMillis': 4000}, null),
+      (null, null),
+      ({'dismissedThroughMillis': millis}, null),
+      (
+        {
+          'dismissedThroughMillis': '$millis',
+          'dismissedCommunityIds': <String>[],
+        },
+        null,
+      ),
+      (
+        {
+          'dismissedThroughMillis': millis,
+          'dismissedCommunityIds': ['community-0', 7],
+        },
+        null,
+      ),
+      (
+        {
+          'dismissedCommunityIds': ['community-0'],
+        },
+        null,
+      ),
+      // A time for the app's report in a community is not a dismissal: the
+      // handler sends none, and a run told of one withholds nothing.
+      (
+        {
+          'seenThroughMillis': {'community-0': millis},
+        },
+        null,
+      ),
+    ]) {
+      seen.clear();
+      await handler.wake(dismissed: wakeDismissal(arguments));
+      final sent = seen.single;
       if (communities == null) {
-        expect(sent.dismissed, isNull, reason: '$arguments');
+        expect(sent, isNull, reason: '$arguments');
       } else {
-        expect(sent.dismissed!.through, through, reason: '$arguments');
-        expect(sent.dismissed!.communityIds, communities, reason: '$arguments');
+        expect(sent!.through, through, reason: '$arguments');
+        expect(sent.communityIds, communities, reason: '$arguments');
       }
     }
   });

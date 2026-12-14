@@ -21,9 +21,10 @@ import 'push_bridge.dart';
 /// to the foreground with the connection still open.
 ///
 /// The report is all the app does, on both platforms: one call to the
-/// platform, and no request to the relay. The platform keeps the time of the
-/// report and compares each message with it, so a message the app was
-/// showing is not notified later.
+/// platform, and no request to the relay. iOS keeps the time of the report,
+/// and does not replace a generic notification with a message created by
+/// then. Android keeps no time, and the report withholds no message from a
+/// later wake.
 ///
 /// It reports the active community, the only one the app connects to. Nothing
 /// is reported in the background, although the connection outlives the
