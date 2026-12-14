@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
+import 'keyboard_dismiss_on_drag.dart';
+
 /// iOS interactive keyboard dismissal: drag a message list down into the
 /// keyboard and the real keyboard follows the finger, then finishes closing
 /// or springs back on release, as in the system Messages app.
@@ -64,12 +66,16 @@ class InteractiveKeyboardInsetScope extends HookWidget {
       valueListenable: InteractiveKeyboard.inset,
       child: child,
       builder: (context, inset, child) {
-        if (inset == null) return child!;
+        // Always the same MediaQuery widget: returning the bare child while
+        // no drag runs would reparent the whole app at each drag's start and
+        // end, rebuilding every element in it.
         final media = MediaQuery.of(context);
         return MediaQuery(
-          data: media.copyWith(
-            viewInsets: media.viewInsets.copyWith(bottom: inset),
-          ),
+          data: inset == null
+              ? media
+              : media.copyWith(
+                  viewInsets: media.viewInsets.copyWith(bottom: inset),
+                ),
           child: child!,
         );
       },
@@ -86,6 +92,7 @@ class InteractiveKeyboardDismissRegion extends HookWidget {
   @override
   Widget build(BuildContext context) {
     final pointers = useRef(<int>{});
+    final start = useRef<PointerDownEvent?>(null);
     useEffect(
       () => () {
         if (pointers.value.isNotEmpty) _arm(false);
@@ -95,13 +102,32 @@ class InteractiveKeyboardDismissRegion extends HookWidget {
     if (!InteractiveKeyboard.enabled) return child;
 
     void down(PointerDownEvent event) {
-      if (pointers.value.isEmpty) _arm(true);
+      if (pointers.value.isEmpty) {
+        _arm(true);
+        start.value = event;
+      } else {
+        start.value = null;
+      }
       pointers.value.add(event.pointer);
     }
 
     void up(PointerEvent event) {
       if (!pointers.value.remove(event.pointer)) return;
-      if (pointers.value.isEmpty) _arm(false);
+      if (pointers.value.isNotEmpty) return;
+      _arm(false);
+      final from = start.value;
+      start.value = null;
+      // UIKit moves the keyboard only once the finger reaches it, so a quick
+      // swipe higher up the list would leave it open. A swipe down closes it
+      // on lift.
+      if (event is PointerUpEvent &&
+          from != null &&
+          isKeyboardDismissSwipe(
+            event.position - from.position,
+            event.timeStamp - from.timeStamp,
+          )) {
+        dismissKeyboard(context);
+      }
     }
 
     return Listener(
@@ -115,4 +141,14 @@ class InteractiveKeyboardDismissRegion extends HookWidget {
   static void _arm(bool armed) => unawaited(
     InteractiveKeyboard._channel.invokeMethod<void>('setArmed', armed),
   );
+}
+
+/// Whether a finger that moved [travel] in [elapsed] swiped the keyboard away:
+/// mostly downward, and either far ([keyboardDismissDragThreshold]) or fast.
+@visibleForTesting
+bool isKeyboardDismissSwipe(Offset travel, Duration elapsed) {
+  if (travel.dy <= travel.dx.abs()) return false;
+  if (travel.dy >= keyboardDismissDragThreshold) return true;
+  final ms = elapsed.inMicroseconds / 1000;
+  return travel.dy >= 16 && ms > 0 && travel.dy / ms >= 0.5;
 }
