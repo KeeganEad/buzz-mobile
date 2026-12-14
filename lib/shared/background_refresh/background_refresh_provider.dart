@@ -33,17 +33,21 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
     holdSession: (maxHold) =>
         ref.read(relaySessionProvider.notifier).holdForBackgroundWork(maxHold),
     prepare: () async {
+      // Only an app that has been opened and has its list loaded refreshes.
+      // A launch in the background can load the list without opening, as the
+      // icon badge does. Checked before the sign-in reads, which such a launch
+      // may find failing or locked.
+      if (!ref.exists(appLifecycleProvider) ||
+          !ref.read(appLifecycleProvider.notifier).beenInForeground ||
+          !ref.exists(channelsProvider) ||
+          !ref.read(channelsProvider.notifier).hasList) {
+        return false;
+      }
       final auth = await ref.read(authProvider.future);
       await ref.read(activeCommunityProvider.future);
       if (auth.status != AuthStatus.authenticated) return false;
       // The app never connects an age-restricted session.
-      if (ref.read(ageSignalProvider) == AgeSignalState.restricted) {
-        return false;
-      }
-      // Only a list the app already loaded is refreshed. A launch in the
-      // background has none, and its first list load is left for the open.
-      return ref.exists(channelsProvider) &&
-          ref.read(channelsProvider.notifier).hasList;
+      return ref.read(ageSignalProvider) != AgeSignalState.restricted;
     },
     connect: (timeout) {
       connectionsBefore = ref.read(channelsProvider.notifier).connections;
