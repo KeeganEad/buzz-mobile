@@ -46,6 +46,16 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     /// Notifications whose removal doesn't take effect, as when the process is
     /// suspended first.
     var keepsDespiteRemoval: Set<String> = []
+    /// What iOS does with a request for the delivered notifications.
+    enum ListAnswer {
+      case atOnce
+      /// It takes the request and never answers.
+      case never
+      /// It answers when `answerLateLists` is called.
+      case late
+    }
+    var listAnswer = ListAnswer.atOnce
+    private var lateLists: [([BuzzDeliveredNotification]) -> Void] = []
 
     private func locked<T>(_ body: () -> T) -> T {
       lock.lock()
@@ -82,11 +92,29 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       locked { entries.removeAll { $0.identifier == identifier } }
     }
 
+    private var delivered: [BuzzDeliveredNotification] {
+      locked {
+        entries.map { BuzzDeliveredNotification(identifier: $0.identifier, userInfo: $0.userInfo) }
+      }
+    }
+
     func deliveredNotifications(completion: @escaping ([BuzzDeliveredNotification]) -> Void) {
-      completion(
-        locked {
-          entries.map { BuzzDeliveredNotification(identifier: $0.identifier, userInfo: $0.userInfo) }
-        })
+      switch listAnswer {
+      case .atOnce: completion(delivered)
+      case .never: break
+      case .late: locked { lateLists.append(completion) }
+      }
+    }
+
+    /// iOS answers the requests for the delivered notifications it had not answered
+    /// yet. Returns how many there were.
+    func answerLateLists() -> Int {
+      let waiting = locked { () -> [([BuzzDeliveredNotification]) -> Void] in
+        defer { lateLists = [] }
+        return lateLists
+      }
+      waiting.forEach { $0(delivered) }
+      return waiting.count
     }
 
     func post(
@@ -368,10 +396,10 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
         resolver: environment.makeResolver(session: session),
         center: center,
         schedule: { delay, action in
-          // Removal checks run at once. Of the two timeouts, only the budget ever
-          // fires, and only when a step says so, at a moment the step picks. So a
-          // pass has the answers to both of its requests before it repairs, in
-          // whichever order they arrive, unless a step keeps one back.
+          // Removal checks run at once. The budget fires only when a step says so,
+          // at a moment the step picks. So a pass has the answers to both of its
+          // requests before it repairs, in whichever order they arrive, unless a
+          // step keeps one back.
           if delay == BuzzGenericRepairPlatform.removalCheckInterval
             || (timeRunsOutAtOnce && delay == BuzzGenericNotificationRepair.defaultBudget)
           {
@@ -1056,6 +1084,56 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), asked.rangeA)
     XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), asked.rangeB)
     XCTAssertEqual(center.addAttempts, total + 7)
+
+    // B's relay can't be reached for a message, whose push is left generic and waits
+    // on B.
+    relays.setUnreachable(["b.example"])
+    _ = try send("Before the list went quiet", to: "b.example")
+    XCTAssertNil(push())
+    let withoutTheList = center.generics
+    XCTAssertEqual(withoutTheList.count, 1)
+    relays.setUnreachable([])
+    asked.newestB = relays.requests(.newest, at: "b.example")
+    asked.rangeB = relays.requests(.timeRange, at: "b.example")
+
+    // iOS takes the next pass's request for the delivered notifications and never
+    // answers it. The push is not kept waiting: B is sent the push's own query all
+    // the same, and the push shows its message. The pass has no list to repair from,
+    // so it ends there, having sent no second request and changed nothing.
+    center.listAnswer = .never
+    _ = try send("Shown without the list", to: "b.example")
+    XCTAssertEqual(push(), "Shown without the list")
+    XCTAssertEqual(relays.requests(.newest, at: "b.example"), asked.newestB + 1)
+    XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), asked.rangeB)
+    XCTAssertEqual(center.generics, withoutTheList)
+    XCTAssertEqual(center.addAttempts, total + 7)
+
+    // iOS answers the next pass's request only once the push's own content is ready.
+    // B had the push's own query before that. The list is too late for this pass:
+    // the push is handed back, and nothing is asked for or repaired with the list.
+    center.listAnswer = .late
+    _ = try send("Shown before the list", to: "b.example")
+    whenOwnContentIsReady = {
+      XCTAssertEqual(
+        relays.requests(.newest, at: "b.example"), asked.newestB + 2,
+        "the relay is asked before the delivered list answers")
+      XCTAssertEqual(center.answerLateLists(), 1)
+    }
+    XCTAssertEqual(push(), "Shown before the list")
+    XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), asked.rangeB)
+    XCTAssertEqual(center.generics, withoutTheList)
+    XCTAssertEqual(center.addAttempts, total + 7)
+
+    // The next pass has its list while the relay is still answering, and replaces
+    // the generic notification.
+    center.listAnswer = .atOnce
+    _ = try send("With the list", to: "b.example")
+    XCTAssertEqual(push(), "With the list")
+    XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), asked.rangeB + 1)
+    XCTAssertEqual(
+      center.replacements.last?.replacement.resolution.body, "Before the list went quiet")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 8)
 
     XCTAssertEqual(
       relays.requestsForBothAtOnce, 0, "the push's own query never asks for a range of time")

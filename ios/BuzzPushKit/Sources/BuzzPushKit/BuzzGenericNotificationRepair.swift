@@ -40,10 +40,6 @@ public enum BuzzGenericRepairPlatform {
   /// false and the extension resolves each push as it did before repairs existed.
   public static let serviceExtensionRepairs = true
 
-  /// Not assumed: that the delivered list always comes back to an extension. A pass
-  /// waits this long for it, then goes on without repairing.
-  static let deliveredListTimeout: TimeInterval = 1
-
   /// Not assumed: that replacing a delivered remote notification works by adding one
   /// under its identifier. A replacement is a new notification named after its
   /// message, and the generic one is removed afterwards. Assumed: adding under an
@@ -200,11 +196,17 @@ struct BuzzGenericRepairPlan: Equatable {
 /// The service extension runs a pass with every push, which also resolves the push's
 /// own message. A caller with no push of its own runs the same pass without one.
 ///
-/// A pass reads each relay twice, in two requests sent together. The push's own
-/// query asks for the newest messages and nothing else, and the push's message is
-/// claimed from its answer alone. The repair's request asks for the time generic
-/// notifications arrived, goes only to the communities one may stand for a message
-/// in, and its answer is used only to replace them.
+/// A pass reads each relay twice, in two requests. The push's own query asks for the
+/// newest messages and nothing else, and the push's message is claimed from its
+/// answer alone. The repair's request asks for the time generic notifications
+/// arrived, goes only to the communities one may stand for a message in, and its
+/// answer is used only to replace them.
+///
+/// The push's own query is sent as the pass begins, beside the request for the
+/// delivered notifications, and waits for nothing. The repair's request is sent once
+/// that list is known. It is not assumed that the list always comes back to an
+/// extension, or quickly: a pass whose list has not arrived when its push's own
+/// content is ready hands that content back and repairs nothing.
 public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   /// What a pass changed in Notification Center.
   public struct Report: Equatable, Sendable {
@@ -277,64 +279,81 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
 
   /// Runs the pass. With `ownPush`, the newest message not yet shown is claimed for
   /// the caller's push first and reported through it as soon as it is ready, before
-  /// any repair and whether or not the repair's request has been answered; pass nil
-  /// when there is no push to resolve.
+  /// any repair and whether or not the delivered list or the repair's request has
+  /// been answered; pass nil when there is no push to resolve. The newest messages
+  /// are asked for at once either way, since their answer also says which relays a
+  /// repair reached.
   ///
   /// `completion` runs once: when the repair is done and its removals have taken
-  /// effect, or when the budget runs out, whether or not the repair's request or the
-  /// cache has answered by then. Both closures run on a private queue.
+  /// effect, when the delivered list has not arrived by the time the push's own
+  /// content is ready, or when the budget runs out, whether or not the repair's
+  /// request or the cache has answered by then. Both closures run on a private queue.
   public func run(
     ownPush: ((BuzzPushResolveOutcome) -> Void)?,
     completion: @escaping (Report) -> Void
   ) {
     queue.async { [self] in
       self.completion = completion
+      let eligible = resolver.eligibleCommunities()
+      // All set on `queue`. The repair starts once `listed`, `own` and `ranged` are.
+      // `ranged` is set after `listed`, and `claimed` with `own`.
+      var listed:
+        (delivered: [BuzzDeliveredNotification], placeholders: [BuzzNotificationRepairPlaceholder])?
+      var own: BuzzPushCandidates?
+      var ranged: BuzzPushCandidates?
+      var claimed: BuzzPushCandidate?
+      let repairOnceAllAnswered = { [self] in
+        guard let listed, let own, let ranged else { return }
+        repair(
+          listed.placeholders, delivered: listed.delivered, own: own, ranged: ranged,
+          claimed: claimed)
+      }
+      // The list is only asked for here. The push's own query, below, is sent
+      // without its answer, and only the repair's request waits for it.
       listDelivered { [self] delivered in
+        // A list that arrives after the pass ended is too late to repair from.
+        guard isActive else { return }
         let placeholders = BuzzGenericRepairPlan.placeholders(in: delivered)
         guard ownPush != nil || !placeholders.isEmpty else {
           finish()
           return
         }
-        let eligible = resolver.eligibleCommunities()
-        // All set on `queue`. The repair starts once `own` and `ranged` are, in
-        // whichever order. `claimed` is set with `own`.
-        var own: BuzzPushCandidates?
-        var ranged: BuzzPushCandidates?
-        var claimed: BuzzPushCandidate?
-        let repairOnceBothAnswered = { [self] in
-          guard let own, let ranged else { return }
-          repair(placeholders, delivered: delivered, own: own, ranged: ranged, claimed: claimed)
-        }
+        listed = (delivered, placeholders)
         resolver.fetchRepairCandidates(covering: placeholders, from: eligible) { [self] fetched in
           queue.async {
             ranged = fetched
-            repairOnceBothAnswered()
+            repairOnceAllAnswered()
           }
         }
-        resolver.fetchCandidates(from: eligible) { [self] fetched in
-          let ownContentReady: (BuzzPushResolveOutcome?, BuzzPushCandidate?) -> Void = {
-            [self] outcome, message in
-            queue.async { [self] in
-              if let outcome { ownPush?(outcome) }
-              guard cache != nil, !placeholders.isEmpty, isActive else {
-                finish()
-                return
-              }
-              // The budget runs from here and ends the pass on `queue`, whatever the
-              // pass is still waiting for: the repair's request, which has its own,
-              // longer timeout, or the cache's lock.
-              schedule(budget) { [self] in queue.async { [self] in finish() } }
-              own = fetched
-              claimed = message
-              repairOnceBothAnswered()
+      }
+      // Without a center the list is known at once, and with no push and nothing to
+      // repair the pass has ended already.
+      guard self.completion != nil else { return }
+      resolver.fetchCandidates(from: eligible) { [self] fetched in
+        let ownContentReady: (BuzzPushResolveOutcome?, BuzzPushCandidate?) -> Void = {
+          [self] outcome, message in
+          queue.async { [self] in
+            if let outcome { ownPush?(outcome) }
+            // The push is never held for the delivered list. Without it there is
+            // nothing to repair from, so the pass ends here and a later one repairs.
+            guard cache != nil, let listed, !listed.placeholders.isEmpty, isActive else {
+              finish()
+              return
             }
+            // The budget runs from here and ends the pass on `queue`, whatever the
+            // pass is still waiting for: the repair's request, which has its own,
+            // longer timeout, or the cache's lock.
+            schedule(budget) { [self] in queue.async { [self] in finish() } }
+            own = fetched
+            claimed = message
+            repairOnceAllAnswered()
           }
-          guard ownPush != nil else {
-            ownContentReady(nil, nil)
-            return
-          }
-          resolver.claimNewest(from: fetched, completion: ownContentReady)
         }
+        guard ownPush != nil else {
+          ownContentReady(nil, nil)
+          return
+        }
+        resolver.claimNewest(from: fetched, completion: ownContentReady)
       }
     }
   }
@@ -361,21 +380,16 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
     if active { completion(report) }
   }
 
+  /// Asks for the delivered notifications and answers on `queue`, whenever the list
+  /// comes back. Nothing here waits for it: if it never comes back the pass repairs
+  /// nothing. Without a center or a cache nothing can be repaired, and the answer is
+  /// an empty list at once.
   private func listDelivered(completion: @escaping ([BuzzDeliveredNotification]) -> Void) {
     guard let center, cache != nil else {
       completion([])
       return
     }
-    var completion: (([BuzzDeliveredNotification]) -> Void)? = completion
-    let answer: ([BuzzDeliveredNotification]) -> Void = { delivered in
-      guard let done = completion else { return }
-      completion = nil
-      done(delivered)
-    }
-    schedule(BuzzGenericRepairPlatform.deliveredListTimeout) { [queue] in
-      queue.async { answer([]) }
-    }
-    center.deliveredNotifications { [queue] delivered in queue.async { answer(delivered) } }
+    center.deliveredNotifications { [queue] delivered in queue.async { completion(delivered) } }
   }
 
   /// Asks the cache which message each generic notification gets, then hands its
