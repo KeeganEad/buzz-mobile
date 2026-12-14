@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -514,11 +515,11 @@ class SearchNotifier extends Notifier<SearchState> {
     // would move rows under a finger. The wait is short, since the pass is
     // linear in the cached names whatever the text's length.
     final cachedLookup = _cachedPeople(query);
-    final retries = ReadRetries();
+    final retries = ReadRetries(random: ref.read(peopleRetryJitterProvider));
     final superseded = _peopleRead = Completer<void>();
     while (true) {
       List<DirectoryUser>? relay;
-      Duration? wait;
+      Object? failure;
       try {
         relay = await ref
             .read(channelActionsProvider)
@@ -530,10 +531,16 @@ class SearchNotifier extends Notifier<SearchState> {
       } catch (error) {
         // User search failure is non-critical: the people listed while it ran
         // stay, and the cached matches still show.
-        if (_peopleShown) wait = retries.waitAfter(error);
+        failure = error;
       }
       final cached = await cachedLookup;
       if (!ref.mounted || generation != _generation) return;
+      // Decided after the cached matches, not when the read failed: the page
+      // may have stopped listing People while they were found, and
+      // [setPeopleShown] had no wait to end then.
+      final wait = failure != null && _peopleShown
+          ? retries.waitAfter(failure)
+          : null;
       _usersPending = wait != null;
       // An answer replaces the earlier rows, whoever is on it. A failed read
       // keeps them, and the page they came from.
@@ -752,6 +759,10 @@ class SearchNotifier extends Notifier<SearchState> {
     state = const SearchState.initial();
   }
 }
+
+/// Draws the jitter of the waits before a failed people search is sent again
+/// ([ReadRetries]). Tests supply it, so a wait's length is known.
+final peopleRetryJitterProvider = Provider<Random>((ref) => Random());
 
 final searchProvider = NotifierProvider<SearchNotifier, SearchState>(
   SearchNotifier.new,

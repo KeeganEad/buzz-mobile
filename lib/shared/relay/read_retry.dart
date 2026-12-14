@@ -29,7 +29,9 @@ const readRetryWindow = Duration(seconds: 10);
 /// deadline. Nor is 429, whose pause the session's rate-limit gate owns, any
 /// other refusal (400, 401, 403, 413, 422), an insecure connection, or a
 /// retired session's [StateError]. A read its owner aborted is not wanted
-/// again, as on desktop.
+/// again, as on desktop. Nor is a read from a device with no connection
+/// ([isOfflineTransportError]): each retry would fail at once, and the read
+/// would only settle later.
 bool isRetryableRead(Object error) {
   // A ClientException, like the connection errors below.
   if (error is http.RequestAbortedException) return false;
@@ -38,9 +40,11 @@ bool isRetryableRead(Object error) {
   }
   if (error is TimeoutException) return false;
   // The native transports say why they failed. One that timed out, was
-  // refused as insecure or gives no known reason is not a lost connection.
+  // refused as insecure or gives no known reason is not a lost connection,
+  // and one that says the device is offline has no connection to try again.
   if (error is NSErrorClientException || error is CronetException) {
-    return transportFailure(error) == TransportFailure.unreachable;
+    return transportFailure(error) == TransportFailure.unreachable &&
+        !isOfflineTransportError(error);
   }
   return error is SocketException || error is http.ClientException;
 }

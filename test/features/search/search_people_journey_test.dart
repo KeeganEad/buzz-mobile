@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/features/search/people_bands.dart';
+import 'package:buzz/features/search/people_rank.dart';
 import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/features/search/search_provider.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
@@ -36,8 +38,8 @@ import '../../helpers/widget_helpers.dart';
 // connection drops is sent again quietly, up to three times, while the page
 // lists People. A read still in flight when its answer stops being wanted is
 // aborted, and not sent again. The page, the search notifier, the channel actions, the
-// channel list and the profile cache are real; only the relay session and
-// stored state are faked.
+// channel list and the profile cache are real; only the relay session, the
+// jitter of the retry waits and stored state are faked.
 
 // The viewer's channels: a DM with Sam Rivera, a channel they share with
 // one of the relay's Sams, and one named as Desmond's name starts.
@@ -85,6 +87,21 @@ NostrEvent _profile(String pubkey, Map<String, String> content) => NostrEvent(
   sig: 'sig',
 );
 
+/// The jitter of the retry waits: always draws [unit], which is in [0, 1), so
+/// each wait is its ceiling times 0.5 + [unit] / 2, to the millisecond.
+class _Jitter implements Random {
+  double unit = 0;
+
+  @override
+  double nextDouble() => unit;
+
+  @override
+  bool nextBool() => throw UnimplementedError();
+
+  @override
+  int nextInt(int max) => throw UnimplementedError();
+}
+
 Finder _row(String pubkey) => find.byKey(ValueKey('search-person-row-$pubkey'));
 
 Finder _inRow(String pubkey, String text) =>
@@ -100,6 +117,7 @@ void main() {
     addTearDown(tester.view.reset);
     final viewer = nostr.Keys.generate();
     final session = _PeopleSession(viewer.public);
+    final jitter = _Jitter();
     debugPeopleBandsBuilt = 0;
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -126,6 +144,7 @@ void main() {
           ),
           savedPrefsProvider.overrideWithValue(prefs),
           meGroupsProvider.overrideWith((ref) => const Stream.empty()),
+          peopleRetryJitterProvider.overrideWithValue(jitter),
         ],
         child: const SearchPage(),
       ),
@@ -321,14 +340,31 @@ void main() {
 
     // The relay is down for a read and for each quiet retry of it. The
     // cached match shows from the first failure, and the spinner stays until
-    // the last retry ends: no error, and no endless spinner.
+    // the last retry ends: no error, and no endless spinner. With the jitter
+    // at its lowest the waits are half their ceilings, so the retries go
+    // 0.5, 1.5 and 3.5 seconds after the read first failed.
     session.failures['river'] = 503;
     await type('river');
     await tester.pump(const Duration(milliseconds: 300));
     expect(_row(_sam), findsOneWidget);
     expect(spinner, findsOneWidget);
-    await tester.pumpAndSettle();
+    for (final (reads, wait) in const [(1, 500), (2, 1000), (3, 2000)]) {
+      await tester.pump(Duration(milliseconds: wait - 1));
+      expect(
+        session.searches.where((text) => text == 'river'),
+        hasLength(reads),
+      );
+      expect(spinner, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(
+        session.searches.where((text) => text == 'river'),
+        hasLength(reads + 1),
+      );
+    }
+    // The fourth read is the last: the spinner settles as it fails.
+    await tester.pump();
     expect(spinner, findsNothing);
+    await tester.pump(const Duration(seconds: 10));
     expect(_row(_sam), findsOneWidget);
     expect(find.text("No results for 'river'"), findsNothing);
     // One relay read per settled query, and three retries of the one read
@@ -358,10 +394,11 @@ void main() {
     expect(session.requests, requests);
     expect(_row('d1' * 32), findsNothing);
 
-    // The relay drops a read twice, then answers. The retries wait half a
-    // second to a second, then one to two. Pat is found on the third read,
-    // and until then the spinner stays in place of "No results".
+    // The relay drops a read twice, then answers. With the jitter at its
+    // middle the retries wait 750 ms, then 1.5 s. Pat is found on the third
+    // read, and until then the spinner stays in place of "No results".
     final noResults = find.byKey(const Key('search-no-results-state'));
+    jitter.unit = 0.5;
     session.searches.clear();
     session.failures
       ..remove('river')
@@ -372,27 +409,27 @@ void main() {
     await type('quill');
     await tester.pump(const Duration(milliseconds: 300));
     expect(session.searches, ['quill']);
-    await tester.pump(const Duration(milliseconds: 499));
+    await tester.pump(const Duration(milliseconds: 749));
     expect(session.searches, ['quill']);
     expect(spinner, findsOneWidget);
     expect(noResults, findsNothing);
-    await tester.pump(const Duration(milliseconds: 501));
+    await tester.pump(const Duration(milliseconds: 1));
     expect(session.searches, ['quill', 'quill']);
     session.failures.remove('quill');
-    // The second wait starts when the first retry fails, which was half a
-    // second to a second in: the third read comes 1.5 to 3 seconds in.
-    await tester.pump(const Duration(milliseconds: 499));
+    // The second wait starts when the first retry fails.
+    await tester.pump(const Duration(milliseconds: 1499));
     expect(session.searches, ['quill', 'quill']);
     expect(spinner, findsOneWidget);
     expect(noResults, findsNothing);
-    await tester.pump(const Duration(milliseconds: 1501));
+    await tester.pump(const Duration(milliseconds: 1));
     await tester.pumpAndSettle();
     expect(session.searches, ['quill', 'quill', 'quill']);
     expect(_inRow(_pat, 'Pat Quill'), findsOneWidget);
     expect(spinner, findsNothing);
 
     // A keystroke during the wait drops the retry: the old text is not asked
-    // for again, and the new text waits out its own half second.
+    // for again, and the new text waits out its own 750 ms. The old text's
+    // wait would have ended 450 ms into it.
     session.searches.clear();
     session.failures
       ..['quip'] = 503
@@ -401,10 +438,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await type('qui');
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump(const Duration(milliseconds: 499));
+    await tester.pump(const Duration(milliseconds: 749));
     expect(session.searches, ['quip', 'qui']);
     session.failures.remove('qui');
-    await tester.pump(const Duration(milliseconds: 501));
+    await tester.pump(const Duration(milliseconds: 1));
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 10));
     expect(session.searches, ['quip', 'qui', 'qui']);
@@ -433,6 +470,42 @@ void main() {
     expect(spinner, findsNothing);
     await tester.pump(const Duration(seconds: 10));
     expect(session.searches, ['quiz', 'quizzes']);
+    await filter('All');
+
+    // Choosing Messages while a failed read still waits for the cached
+    // matches drops the retry too. This device knows enough people that they
+    // are matched off the UI isolate, and that pass is held here.
+    for (var i = 0; i < cachedPeopleInlineNames; i++) {
+      cache.put(
+        UserProfile(
+          pubkey: 'f0${i.toRadixString(16).padLeft(62, '0')}',
+          displayName: 'Wynn $i',
+        ),
+      );
+    }
+    final matched = Completer<void>();
+    final inPlace = debugRunCachedPeopleMatch;
+    addTearDown(() => debugRunCachedPeopleMatch = inPlace);
+    var passes = 0;
+    debugRunCachedPeopleMatch = (match) async {
+      passes++;
+      await matched.future;
+      return match();
+    };
+    session.searches.clear();
+    session.failures['quota'] = 503;
+    await type('quota');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches, ['quota']);
+    expect(passes, 1);
+    await filter('Messages');
+    expect(spinner, findsOneWidget);
+    matched.complete();
+    await tester.pump();
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['quota']);
+    debugRunCachedPeopleMatch = inPlace;
     await filter('All');
 
     // A single letter is searched like any other text, and every people

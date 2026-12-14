@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:buzz/shared/relay/read_retry.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:clock/clock.dart';
+import 'package:cronet_http/cronet_http.dart' show NetworkException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 
@@ -29,6 +30,29 @@ class _Jitter implements Random {
 
   @override
   int nextInt(int max) => throw UnimplementedError();
+}
+
+/// A request Cronet failed with [errorCode], one of its `ERROR_*` constants.
+class _CronetFailure implements NetworkException {
+  _CronetFailure(this.errorCode);
+
+  @override
+  final int errorCode;
+
+  @override
+  int get cronetInternalErrorCode => 0;
+
+  @override
+  bool get immediatelyRetryable => false;
+
+  @override
+  String get message => 'Cronet error $errorCode';
+
+  @override
+  Uri? get uri => null;
+
+  @override
+  String toString() => message;
 }
 
 /// The waits a read gets when each attempt fails with the next of [errors],
@@ -143,6 +167,14 @@ void main() {
       (RelayException(500, ''), true),
       (RelayQueryException(503, 'unavailable'), true),
       (RelayException(599, ''), true),
+      // The native transport could not find the host or lost the connection.
+      (_CronetFailure(1), true),
+      (_CronetFailure(8), true),
+      // The device has no connection: a retry would fail at once.
+      (_CronetFailure(2), false),
+      // The native transport timed out, or gave no known reason.
+      (_CronetFailure(6), false),
+      (_CronetFailure(10), false),
       // The read has already waited out its own deadline.
       (TimeoutException('Relay request timed out'), false),
       (RelayTimeoutException(RelayCall.query, 'Relay query timed out'), false),
