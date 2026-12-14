@@ -613,6 +613,32 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(push(), "Later still")
     XCTAssertEqual(center.generics, [])
     XCTAssertEqual(center.addAttempts, total + 1)
+
+    // A's key alone can't be read while a message arrives there, and B's relay is
+    // down. Neither gave an answer, so the generic notification waits on both.
+    keyReads["community-a"] = .unavailable
+    relays.setUnreachable(["b.example"])
+    _ = try send("While A was locked")
+    XCTAssertNil(push())
+    let waitingOnLocked = center.generics
+    XCTAssertEqual(waitingOnLocked.count, 1)
+    XCTAssertEqual(waitingOnLocked.first.flatMap(center.marker)?.reason, .relayFailed)
+    XCTAssertEqual(
+      waitingOnLocked.first.flatMap(center.marker)?.waitingOn, ["community-b", "community-a"])
+    // B answers, with a message of its own, while A's key still can't be read. A has
+    // not been asked, so the notification stays.
+    relays.setUnreachable([])
+    _ = try send("From B while A is locked", to: "b.example")
+    XCTAssertEqual(push(), "From B while A is locked")
+    XCTAssertEqual(center.generics, waitingOnLocked, "its message may still come from A")
+    XCTAssertEqual(center.addAttempts, total + 1)
+    // Once A's key can be read, its message replaces the notification.
+    keyReads["community-a"] = nil
+    _ = try send("A is unlocked")
+    XCTAssertEqual(push(), "A is unlocked")
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "While A was locked")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 2)
   }
 
   func testAGenericNotificationIsKeptUntilEverythingItWaitsOnHasAnswered() {

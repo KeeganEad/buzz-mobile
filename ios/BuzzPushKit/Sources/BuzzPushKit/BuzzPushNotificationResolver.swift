@@ -63,6 +63,10 @@ public struct BuzzPushResolveOutcome: Equatable, Sendable {
   /// refused it or sent something unreadable, or the account changed meanwhile. The
   /// rest answered, possibly with no messages.
   public let failedCommunityIDs: [String]
+  /// Communities that were not queried only because their signing key could not be
+  /// read for now, while at least one other community was queried. They have an
+  /// account and a policy, and gave no answer either. Empty when nothing was queried.
+  public let deferredCommunityIDs: [String]
   /// Whether a message was claimed for this push. True without a resolution means the
   /// message could not be shown, and no later push will offer it again.
   public let claimedMessage: Bool
@@ -71,11 +75,13 @@ public struct BuzzPushResolveOutcome: Equatable, Sendable {
     resolution: BuzzPushResolution?,
     eligibleCommunityIDs: [String] = [],
     failedCommunityIDs: [String] = [],
+    deferredCommunityIDs: [String] = [],
     claimedMessage: Bool = false
   ) {
     self.resolution = resolution
     self.eligibleCommunityIDs = eligibleCommunityIDs
     self.failedCommunityIDs = failedCommunityIDs
+    self.deferredCommunityIDs = deferredCommunityIDs
     self.claimedMessage = claimedMessage
   }
 }
@@ -108,7 +114,8 @@ struct BuzzPushCandidates {
 /// Resolves the content used to mutate a generic Buzz push notification.
 public protocol BuzzPushNotificationResolving {
   func resolve(completion: @escaping (BuzzPushResolution?) -> Void)
-  /// Like `resolve`, and also reports which communities were queried and which failed.
+  /// Like `resolve`, and also reports which communities were queried, which failed and
+  /// which could not be queried because their key could not be read.
   func resolveOutcome(completion: @escaping (BuzzPushResolveOutcome) -> Void)
   /// Cancels any retry in flight and prevents new ones. Call when the notification is delivered.
   func cancel()
@@ -277,16 +284,20 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     from fetched: BuzzPushCandidates, completion: @escaping (BuzzPushResolveOutcome) -> Void
   ) {
     guard !fetched.communities.isEmpty else {
+      // Nothing was queried, so the outcome names no community: the notification
+      // stands for all of them, and a repair works out which may still answer.
       completion(BuzzPushResolveOutcome(resolution: nil))
       return
     }
     let eligible = fetched.eligibleCommunityIDs
     let failed = fetched.failedCommunityIDs
+    let deferred = fetched.deferredCommunityIDs
     guard let newest = firstUnpresented(fetched.newestFirst, communities: fetched.communities)
     else {
       completion(
         BuzzPushResolveOutcome(
-          resolution: nil, eligibleCommunityIDs: eligible, failedCommunityIDs: failed))
+          resolution: nil, eligibleCommunityIDs: eligible, failedCommunityIDs: failed,
+          deferredCommunityIDs: deferred))
       return
     }
     assertionLock.lock()
@@ -296,7 +307,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       completion(
         BuzzPushResolveOutcome(
           resolution: resolution, eligibleCommunityIDs: eligible, failedCommunityIDs: failed,
-          claimedMessage: true))
+          deferredCommunityIDs: deferred, claimedMessage: true))
     }
   }
 

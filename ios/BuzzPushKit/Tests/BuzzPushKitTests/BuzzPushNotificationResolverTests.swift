@@ -129,29 +129,52 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
   }
 
   /// Every row resolves to nil. Only the outcome tells a relay that could not be asked
-  /// from one that answered with nothing new.
+  /// from one that answered with nothing new, and names a community that was not asked
+  /// because its key could not be read. The second community has no key stored, which
+  /// names nothing, unless the row says its key can't be read.
   func testResolveReturnsNilForNon2xxRelayResponse() throws {
-    let snapshot = try snapshotData([community()])
-    let rows: [(name: String, failed: Bool, handler: (URLRequest) throws -> (HTTPURLResponse, Data))] = [
-      ("non-2xx", true, { Self.response($0, status: 503, data: Data()) }),
-      ("undecodable", true, { Self.response($0, status: 200, data: Data("not events".utf8)) }),
-      ("relay unreachable", true, { _ in throw URLError(.cannotConnectToHost) }),
-      ("no messages", false, { Self.response($0, status: 200, data: Data("[]".utf8)) }),
+    let locked = "community-locked"
+    let snapshot = try snapshotData(
+      [community(), community(id: locked, relayUrl: "https://locked.example")])
+    let rows: [(name: String, failed: Bool, unreadableKeys: Set<String>, handler: (URLRequest) throws -> (HTTPURLResponse, Data))] = [
+      ("non-2xx", true, [], { Self.response($0, status: 503, data: Data()) }),
+      ("undecodable", true, [], { Self.response($0, status: 200, data: Data("not events".utf8)) }),
+      ("relay unreachable", true, [], { _ in throw URLError(.cannotConnectToHost) }),
+      ("no messages", false, [], { Self.response($0, status: 200, data: Data("[]".utf8)) }),
+      ("no messages, and another community's key can't be read", false, [locked], { Self.response($0, status: 200, data: Data("[]".utf8)) }),
+      ("relay unreachable, and another community's key can't be read", true, [locked], { _ in throw URLError(.cannotConnectToHost) }),
     ]
     for row in rows {
       URLProtocolStub.reset()
       URLProtocolStub.handler = row.handler
-      let resolver = makeResolver(communitiesData: snapshot)
+      let resolver = makeResolver(communitiesData: snapshot, unreadableKeys: row.unreadableKeys)
 
       XCTAssertEqual(
         outcome(resolver),
         BuzzPushResolveOutcome(
           resolution: nil, eligibleCommunityIDs: ["community-id"],
-          failedCommunityIDs: row.failed ? ["community-id"] : []),
+          failedCommunityIDs: row.failed ? ["community-id"] : [],
+          deferredCommunityIDs: row.unreadableKeys.sorted()),
         row.name)
       XCTAssertEqual(URLProtocolStub.requests.count, 1, row.name)
       XCTAssertNil(resolve(resolver), row.name)
     }
+
+    // A message that is shown doesn't hide the community that could not be asked.
+    URLProtocolStub.reset()
+    URLProtocolStub.handler = {
+      Self.response($0, status: 200, data: Data("[\(Self.fixtureEvent)]".utf8))
+    }
+    let shown = outcome(makeResolver(communitiesData: snapshot, unreadableKeys: [locked]))
+    XCTAssertEqual(shown.resolution?.body, "Hello Buzz")
+    XCTAssertEqual(shown.deferredCommunityIDs, [locked])
+
+    // With no community to ask, the outcome names none.
+    URLProtocolStub.reset()
+    XCTAssertEqual(
+      outcome(makeResolver(communitiesData: snapshot, unreadableKeys: ["community-id", locked])),
+      BuzzPushResolveOutcome(resolution: nil))
+    XCTAssertTrue(URLProtocolStub.requests.isEmpty)
   }
 
   func testResolveRetriesStaleConnectionOnceWithFreshProof() throws {
@@ -1580,6 +1603,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
   func makeResolver(
     communitiesData: Data?,
     privateKeys: [String: String] = ["community-id": privateKey],
+    unreadableKeys: Set<String> = [],
     presentationCacheData: Data? = nil,
     cacheOverride: BuzzNotificationCache? = nil,
     now: Date = Date(),
@@ -1591,7 +1615,10 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     return BuzzPushNotificationResolver(
       session: URLSession(configuration: configuration),
       loadCommunitiesData: { communitiesData },
-      loadPrivateKey: { privateKeys[$0] },
+      readPrivateKey: {
+        unreadableKeys.contains($0)
+          ? .unavailable : privateKeys[$0].map(BuzzSigningKeyRead.key) ?? .missing
+      },
       notificationCache: cacheOverride ?? makeNotificationCache(communitiesData: communitiesData, fixture: presentationCacheData, now: now),
       assertionIssuer: assertionIssuer,
       now: { now },

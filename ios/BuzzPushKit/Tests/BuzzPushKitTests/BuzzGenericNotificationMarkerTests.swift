@@ -140,9 +140,40 @@ private func delivered(_ userInfo: [AnyHashable: Any]) throws -> [AnyHashable: A
       BuzzPushResolveOutcome(resolution: nil, eligibleCommunityIDs: both),
       BuzzGenericNotificationMarker(reason: .nothingNew, receivedAt: receivedAt)
     ),
+    // A community whose key could not be read was not asked, so it is waited on
+    // like one whose relay failed.
+    (
+      "one relay was unreachable and another community's key could not be read",
+      BuzzPushResolveOutcome(
+        resolution: nil, eligibleCommunityIDs: both, failedCommunityIDs: ["community-b"],
+        deferredCommunityIDs: ["community-c"]),
+      BuzzGenericNotificationMarker(
+        reason: .relayFailed, receivedAt: receivedAt, waitingOn: ["community-b", "community-c"])
+    ),
+    (
+      "every relay answered with nothing new, but another community's key could not be read",
+      BuzzPushResolveOutcome(
+        resolution: nil, eligibleCommunityIDs: both, deferredCommunityIDs: ["community-c"]),
+      BuzzGenericNotificationMarker(
+        reason: .relayFailed, receivedAt: receivedAt, waitingOn: ["community-c"])
+    ),
+    (
+      "a claimed message had nothing to show, and another community's key could not be read",
+      BuzzPushResolveOutcome(
+        resolution: nil, eligibleCommunityIDs: both, deferredCommunityIDs: ["community-c"],
+        claimedMessage: true),
+      nil
+    ),
     (
       "no community could be queried",
       BuzzPushResolveOutcome(resolution: nil),
+      BuzzGenericNotificationMarker(reason: .notQueried, receivedAt: receivedAt)
+    ),
+    // With nothing queried the notification stands for every community, so it names
+    // none. A repair works out which of them may still answer.
+    (
+      "no community was queried, and one's key could not be read",
+      BuzzPushResolveOutcome(resolution: nil, deferredCommunityIDs: ["community-c"]),
       BuzzGenericNotificationMarker(reason: .notQueried, receivedAt: receivedAt)
     ),
   ]

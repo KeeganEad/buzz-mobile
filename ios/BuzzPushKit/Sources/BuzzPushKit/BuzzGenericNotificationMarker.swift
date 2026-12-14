@@ -16,18 +16,21 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
     case expired
     /// No community could be queried: none had an account, key and policy.
     case notQueried = "not_queried"
-    /// At least one community gave no usable answer, and none offered a message.
+    /// At least one community gave no usable answer, and none offered a message. Its
+    /// relay failed, or its key could not be read while other communities were queried.
     case relayFailed = "relay_failed"
-    /// Every queried community answered, and none had a message not yet shown.
+    /// Every queried community answered, and none had a message not yet shown. No
+    /// other community was left out because its key could not be read.
     case nothingNew = "nothing_new"
   }
 
   public let reason: Reason
   /// When the push reached the extension, in whole seconds.
   public let receivedAt: Date
-  /// The communities that gave no usable answer. Empty unless the reason is
-  /// `relayFailed`; use `mayStandFor(messageIn:)` and `isWaiting(on:)` to ask what the
-  /// notification may be replaced from and what it waits for.
+  /// The communities that gave no usable answer: those whose relay failed, then those
+  /// whose key could not be read. Empty unless the reason is `relayFailed`; use
+  /// `mayStandFor(messageIn:)` and `isWaiting(on:)` to ask what the notification may
+  /// be replaced from and what it waits for.
   public let waitingOn: [String]
 
   init(reason: Reason, receivedAt: Date, waitingOn: [String] = []) {
@@ -47,11 +50,13 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
   /// none: a message is shown, or one was claimed and no later push will offer it.
   public init?(outcome: BuzzPushResolveOutcome, receivedAt: Date) {
     guard outcome.resolution == nil, !outcome.claimedMessage else { return nil }
-    if !outcome.failedCommunityIDs.isEmpty {
-      self.init(
-        reason: .relayFailed, receivedAt: receivedAt, waitingOn: outcome.failedCommunityIDs)
-    } else if outcome.eligibleCommunityIDs.isEmpty {
+    // A community whose key could not be read gave no answer either, so the message
+    // may be there. Naming it keeps the notification until it has been asked.
+    let unanswered = outcome.failedCommunityIDs + outcome.deferredCommunityIDs
+    if outcome.eligibleCommunityIDs.isEmpty {
       self.init(reason: .notQueried, receivedAt: receivedAt)
+    } else if !unanswered.isEmpty {
+      self.init(reason: .relayFailed, receivedAt: receivedAt, waitingOn: unanswered)
     } else {
       self.init(reason: .nothingNew, receivedAt: receivedAt)
     }
