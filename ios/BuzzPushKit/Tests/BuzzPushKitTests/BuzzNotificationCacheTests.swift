@@ -448,10 +448,15 @@ struct BuzzNotificationCacheTests {
     let scope = try scope()
     let other = try self.scope(community: "elsewhere")
     var current = [scope, other]
+    // Communities that are still signed in and whose key can't be read for now.
+    var locked: Set<String> = []
     var clock = Self.start + 60 * 60
     let cache = BuzzNotificationCache(
       directory: root, now: { Date(timeIntervalSince1970: TimeInterval(clock)) },
-      isCurrent: { current.contains($0) })
+      standing: {
+        locked.contains($0.communityID)
+          ? .keyUnavailable : current.contains($0) ? .current : .revoked
+      })
     let store = root.appendingPathComponent(scope.directoryName, isDirectory: true)
     let file = store.appendingPathComponent("metadata.json")
     let old = message("old", at: Self.start - 20 * 60)
@@ -499,6 +504,56 @@ struct BuzzNotificationCacheTests {
     #expect(
       try repairs(cache, [behind], [(further, other)], unavailable: ["community"]) == ["behind?"])
     #expect(try repairs(cache, [behind], [(further, other)]) == ["behind>further"])
+
+    // A key can stop being readable during a pass, after the caller worked out which
+    // communities are unavailable. The store is then unreadable, not revoked. A
+    // placeholder paired there stays undecided, whether the other community offers
+    // nothing or a message, which would be its second. The pass that asks then
+    // leaves it showing, although both relays answered and it waits on neither.
+    let paired = message("paired", at: Self.start + 50)
+    let nearer = message("nearer", at: Self.start + 55)
+    let late = placeholder("late", at: Self.start + 60, reason: .nothingNew, waitingOn: [])
+    #expect(try repairs(cache, [late], [(paired, scope)], scopes: [other]) == ["late>paired"])
+    /// What a pass does with `late` when both relays answered and offered `offered`:
+    /// "kept", "removed", or the message it is replaced with.
+    func fate(offered: [Candidate]) throws -> String {
+      let claim = try cache.claimRepairs(
+        for: [late], from: offered, scopes: [scope, other] + offered.map(\.scope))
+      let plan = BuzzGenericRepairPlan(
+        placeholders: [late], claim: claim, candidateEventIDs: offered.map(\.event.id),
+        delivered: ["late"], answered: ["community", "elsewhere"], unanswered: [],
+        seen: BuzzForegroundSeen(seenAt: [:]))
+      if let replacement = plan.replacements.first {
+        return offered[replacement.candidate].event.id
+      }
+      return plan.settled == ["late"] ? "removed" : "kept"
+    }
+    let offers: [(name: String, offered: [Candidate])] = [
+      ("the other community offers nothing", [(paired, scope)]),
+      ("the other community offers a message", [(paired, scope), (nearer, other)]),
+      ("neither offers anything", []),
+    ]
+    locked = ["community"]
+    for (name, offered) in offers {
+      #expect(try repairs(cache, [late], offered, scopes: [scope, other]) == ["late?"], "\(name)")
+      #expect(try fate(offered: offered) == "kept", "\(name)")
+    }
+    // A key that is found to be missing is a revoked store, which has nothing to
+    // offer: the placeholder is not held for it.
+    locked = []
+    current = [other]
+    #expect(try fate(offered: [(paired, scope)]) == "removed")
+    current = [scope, other]
+    // Nothing was recorded for it while the key could not be read: once it can, the
+    // placeholder still has the message it was paired with.
+    #expect(try fate(offered: [(paired, scope), (nearer, other)]) == "paired")
+    // A push does not show a message from a community whose key can't be read, and
+    // does not record it as shown, so a later push still can.
+    let unread = message("unread", at: Self.start + 58)
+    locked = ["community"]
+    #expect(try cache.claimFirstUnpresented([(unread, scope)], scopes: [scope, other]) == nil)
+    locked = []
+    #expect(try cache.claimFirstUnpresented([(unread, scope)], scopes: [scope, other]) == 0)
 
     // A pairing that can't be recorded isn't made.
     try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.path)

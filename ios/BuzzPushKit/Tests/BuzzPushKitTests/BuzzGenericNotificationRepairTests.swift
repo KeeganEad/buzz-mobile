@@ -1274,6 +1274,41 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.generics, [])
     XCTAssertEqual(center.addAttempts, total + 11)
 
+    // B's relay is behind for a message once more, and the pass that pairs the
+    // generic notification with it runs out of time before the message is added.
+    relays.setBehind(["b.example"])
+    _ = try send("Late before the key locked", to: "b.example")
+    XCTAssertNil(push())
+    let pairedInB = center.generics
+    XCTAssertEqual(pairedInB.count, 1)
+    XCTAssertEqual(pairedInB.first.flatMap(center.marker)?.reason, .nothingNew)
+    relays.setBehind([])
+    center.addNeverAnswered = { runOutOfBudget?() }
+    _ = try send("Cut short before the key locked", to: "b.example")
+    XCTAssertEqual(push(), "Cut short before the key locked")
+    center.addNeverAnswered = nil
+    XCTAssertEqual(center.generics, pairedInB)
+    XCTAssertEqual(center.addAttempts, total + 12, "the one add iOS did not answer")
+    // B's key can be read as the next pass begins, so B is asked and answers, and
+    // the push shows its message. The key then stops being readable, before the pass
+    // asks the cache. B's store can't be read, which is not B signed out: the
+    // notification may be paired there, so it stays, although it waits on no
+    // community and the one relay answered.
+    whenOwnContentIsReady = { keyReads["community-b"] = .unavailable }
+    _ = try send("As the key locks", to: "b.example")
+    XCTAssertEqual(push(), "As the key locks")
+    XCTAssertNil(whenOwnContentIsReady)
+    XCTAssertEqual(center.generics, pairedInB, "it is paired where nothing can be read now")
+    XCTAssertEqual(center.addAttempts, total + 12)
+    // Once the key can be read again, the pass that was cut short is finished.
+    keyReads["community-b"] = nil
+    _ = try send("The key is back", to: "b.example")
+    XCTAssertEqual(push(), "The key is back")
+    XCTAssertEqual(
+      center.replacements.last?.replacement.resolution.body, "Late before the key locked")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 13)
+
     XCTAssertEqual(
       relays.requestsForBothAtOnce, 0, "the push's own query never asks for a range of time")
     XCTAssertEqual(Set(center.messages).count, center.messages.count, "no message shows twice")
@@ -1383,6 +1418,29 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     for row in rows {
       XCTAssertEqual(
         BuzzSigningKeyRead.keychain(status: row.status, data: row.data), row.expected, row.name)
+    }
+
+    // What the cache is told of a community's store for each read. Only a community
+    // that is still signed in can have a key that is merely unreadable.
+    let community = PushLeaseCommunity(
+      id: "community-a", name: "a", relayUrl: "https://a.example", pubkey: Fixtures.ownPubkey,
+      policies: [], notificationSessionID: "test-session")
+    let scope = BuzzNotificationCacheScope(community: community)!
+    let stores:
+      [(name: String, signedIn: Bool, key: BuzzSigningKeyRead, expected: BuzzNotificationCacheStanding)] =
+        [
+          ("signed in, with its key", true, .key(Fixtures.privateKey), .current),
+          ("signed in, and the key can't be read for now", true, .unavailable, .keyUnavailable),
+          ("signed in, with no key stored", true, .missing, .revoked),
+          ("signed in, with another account's key", true, .key(Fixtures.profilePrivateKey), .revoked),
+          ("signed out, and the key can't be read for now", false, .unavailable, .revoked),
+          ("signed out, with its key still stored", false, .key(Fixtures.privateKey), .revoked),
+        ]
+    for row in stores {
+      XCTAssertEqual(
+        BuzzNotificationEnvironment.standing(
+          scope, communities: row.signedIn ? [community] : [], key: row.key),
+        row.expected, row.name)
     }
   }
 }
