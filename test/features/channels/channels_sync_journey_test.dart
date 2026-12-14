@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_unread.dart';
+import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/shared/background_refresh/background_refresh.dart';
 import 'package:buzz/shared/background_refresh/background_refresh_provider.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -942,6 +943,12 @@ void main() {
         addTearDown(container.dispose);
         final channels = container.listen(channelsProvider, (_, _) {});
         final background = container.read(backgroundRefreshRunProvider);
+        // The signed-in app keeps presence live.
+        container.listen(presenceProvider, (_, _) {});
+        List<String> presence() => [
+          for (final event in relay.published)
+            if (event.kind == EventKind.presenceUpdate) event.content,
+        ];
         int membershipReads() => relay.queries
             .expand((filters) => filters)
             .where(
@@ -1015,12 +1022,17 @@ void main() {
         async.elapse(const Duration(minutes: 3));
         now = now.add(const Duration(minutes: 3));
         expect(status(), isNot(SessionStatus.connected));
+        expect(presence().last, 'away');
+        final presenceBefore = presence().length;
         addChannel(_added, 'added');
         runRefresh();
         connectWait();
         expect(outcome, BackgroundRefreshOutcome.completed);
         expect(membershipReads(), 2);
         expect(names(), unorderedEquals(['general', 'added']));
+        // The user is still away, so the refresh's connect publishes no
+        // presence.
+        expect(presence(), hasLength(presenceBefore));
         // The hold ends with the run, and the usual grace disconnect follows.
         async.elapse(const Duration(seconds: 6));
         expect(status(), isNot(SessionStatus.connected));

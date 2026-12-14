@@ -281,6 +281,9 @@ class PresenceNotifier extends AsyncNotifier<String> {
   Timer? _heartbeatTimer;
   String? _preferencePubkey;
   String? _manualPresence;
+  // Set in the foreground, so the status for the background goes out once
+  // after leaving it, not on each connect in the background.
+  bool _backgroundStatusOwed = false;
 
   @override
   Future<String> build() {
@@ -305,19 +308,28 @@ class PresenceNotifier extends AsyncNotifier<String> {
     });
 
     final manualPresence = _manualPresence;
+    if (foreground) {
+      _backgroundStatusOwed = true;
+    } else {
+      _heartbeatTimer?.cancel();
+      _heartbeatTimer = null;
+      final status = manualPresence ?? 'away';
+      // A connect in the background, such as for a background refresh,
+      // publishes nothing.
+      if (!_backgroundStatusOwed ||
+          ref.read(relaySessionProvider).status != SessionStatus.connected) {
+        return Future.value(status);
+      }
+      _backgroundStatusOwed = false;
+      return _setPresence(status);
+    }
     if (manualPresence != null) {
       _heartbeatTimer?.cancel();
       _heartbeatTimer = null;
       return _setPresence(manualPresence);
     }
-
-    if (foreground) {
-      _startHeartbeat();
-      return _setPresence('online');
-    }
-    _heartbeatTimer?.cancel();
-    _heartbeatTimer = null;
-    return _setPresence('away');
+    _startHeartbeat();
+    return _setPresence('online');
   }
 
   void _startHeartbeat() {
