@@ -209,12 +209,56 @@ final _carriedThisProcess = <String>{};
 @visibleForTesting
 void debugSimulateProcessRestart() => _carriedThisProcess.clear();
 
-/// What was saved: the list (null when missing, from another version or
-/// unreadable, so the next read is page one) and the one-time flags, which
-/// an older record without them reads as unset.
-typedef _Saved = ({ActivityPage? page, bool carried, bool healed});
+/// The one-time steps that have settled on this installation, saved with
+/// the list. An older record without one reads it as unset.
+@immutable
+class _Flags {
+  const _Flags({
+    this.mutesMoved = false,
+    this.carried = false,
+    this.healed = false,
+  });
 
-const _nothingSaved = (page: null, carried: false, healed: false);
+  _Flags.fromSaved(Map<Object?, Object?> saved)
+    : mutesMoved = saved['mutesMoved'] == true,
+      carried = saved['carried'] == true,
+      healed = saved['healed'] == true;
+
+  /// Mutes went to the relay as `set_state`, the carryover's first step.
+  final bool mutesMoved;
+  final bool carried;
+  final bool healed;
+
+  bool get any => mutesMoved || carried || healed;
+
+  _Flags merge(_Flags other) => _Flags(
+    mutesMoved: mutesMoved || other.mutesMoved,
+    carried: carried || other.carried,
+    healed: healed || other.healed,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      other is _Flags &&
+      other.mutesMoved == mutesMoved &&
+      other.carried == carried &&
+      other.healed == healed;
+
+  @override
+  int get hashCode => Object.hash(mutesMoved, carried, healed);
+
+  Map<String, Object?> toSaved() => {
+    'mutesMoved': mutesMoved,
+    'carried': carried,
+    'healed': healed,
+  };
+}
+
+/// What was saved: the list (null when missing, from another version or
+/// unreadable, so the next read is page one) and the one-time flags.
+typedef _Saved = ({ActivityPage? page, _Flags flags});
+
+const _nothingSaved = (page: null, flags: _Flags());
 
 _Saved _loadSaved(ActivityStorage storage) {
   final raw = storage.load();
@@ -231,29 +275,25 @@ _Saved _loadSaved(ActivityStorage storage) {
   } on FormatException {
     page = null;
   }
-  return (
-    page: page,
-    carried: raw['carried'] == true,
-    healed: raw['healed'] == true,
-  );
+  return (page: page, flags: _Flags.fromSaved(raw));
 }
 
 /// [saved] reduced to its flags, or null when none is set.
-Map<String, Object?>? _onlyFlags(Map<Object?, Object?> saved) =>
-    saved['carried'] == true || saved['healed'] == true
-    ? {
-        'v': _savedVersion,
-        'carried': saved['carried'] == true,
-        'healed': saved['healed'] == true,
-      }
-    : null;
+Map<String, Object?>? _onlyFlags(Map<Object?, Object?> saved) {
+  final flags = _Flags.fromSaved(saved);
+  return flags.any ? {'v': _savedVersion, ...flags.toSaved()} : null;
+}
 
 /// One community's `/buzz/v1` activity list for one person, following
 /// block/buzz `docs/buzz-v1-activity.md` "What a client does": page one
 /// fills the list, a `since` read keeps it current, and the list and marker
 /// survive restarts so a start is a `since` read. [send] queues read-state
-/// marks, which go out once a list read has answered and every one of
-/// [gates] is true.
+/// marks, which go out once a list read has answered, every one of [gates]
+/// is true and the carryover has settled; [carry] queues the carryover's own
+/// intents, which go ahead of them and wait only for the first two.
+///
+/// [awaitCarryover] false sends marks without waiting for the carryover, for
+/// tests of the list and queue alone.
 ///
 /// [onRefused] hears of a list read the relay refused for good (not a
 /// timeout, a busy or failing relay, or a malformed answer): the relay may
@@ -266,6 +306,7 @@ class ActivityStore extends ChangeNotifier {
     Iterable<ValueListenable<bool>> gates = const [],
     VoidCallback? onRefused,
     math.Random? random,
+    bool awaitCarryover = true,
   }) : _read = read,
        _storage = storage,
        _gates = List.of(gates),
@@ -274,13 +315,15 @@ class ActivityStore extends ChangeNotifier {
     final saved = _loadSaved(storage);
     _list = _ActivityList(saved.page);
     _status = saved.page == null ? ActivityStatus.empty : ActivityStatus.ready;
-    _carried = saved.carried;
-    _healed = saved.healed;
+    _flags = saved.flags;
     carriedBefore =
-        saved.carried && !_carriedThisProcess.contains(storage.scope);
+        saved.flags.carried && !_carriedThisProcess.contains(storage.scope);
     _queue = ActivityIntentQueue(
       write: write,
-      isOpen: () => _answered && _gates.every((gate) => gate.value),
+      isOpen: ({required carry}) =>
+          _answered &&
+          _gates.every((gate) => gate.value) &&
+          (carry || _flags.carried || !awaitCarryover),
       onRows: _applyEchoed,
       onApplied: () => unawaited(_sync(trigger: false)),
       onRefused: () => _onRefused?.call(),
@@ -316,12 +359,9 @@ class ActivityStore extends ChangeNotifier {
   /// the saved copy.
   bool _answered = false;
 
-  /// The one-time carryover from NIP-RS has settled on this installation.
-  /// Nothing sets it yet: the carryover is a later change.
-  late bool _carried;
-
-  /// The one-time heal has a known outcome for every mark it sent.
-  late bool _healed;
+  /// The one-time steps settled on this installation: mutes moved, the
+  /// carryover from NIP-RS, the heal.
+  late _Flags _flags;
 
   /// When this run last saved the list; null before its first save.
   DateTime? _savedAt;
@@ -333,8 +373,9 @@ class ActivityStore extends ChangeNotifier {
   /// start of the app, not this process (even by another store).
   late final bool carriedBefore;
 
-  bool get carried => _carried;
-  bool get healed => _healed;
+  bool get mutesMoved => _flags.mutesMoved;
+  bool get carried => _flags.carried;
+  bool get healed => _flags.healed;
 
   /// A list read has answered since this store was made or last cleared:
   /// its rows are the relay's now, not only the saved copy.
@@ -342,20 +383,24 @@ class ActivityStore extends ChangeNotifier {
 
   /// The carryover's outcome is known for every mark it sent: saves
   /// [carried], which [carriedBefore] reads from the next start on.
+  /// Opens [send]'s marks, held until now.
   void settleCarryover() {
-    if (_closed || _carried) return;
+    if (_closed || _flags.carried) return;
     _carriedThisProcess.add(_storage.scope);
-    _setFlag(carried: true);
+    _setFlags(const _Flags(carried: true));
+    _queue.gateChanged();
   }
 
-  /// The heal's outcome is known for every mark it sent.
-  void settleHeal() => _setFlag(healed: true);
+  /// Every mute the carryover sent has a known outcome.
+  void settleMutes() => _setFlags(const _Flags(mutesMoved: true));
 
-  void _setFlag({bool carried = false, bool healed = false}) {
-    final changes = (carried && !_carried) || (healed && !_healed);
-    if (_closed || !changes) return;
-    _carried = _carried || carried;
-    _healed = _healed || healed;
+  /// The heal's outcome is known for every mark it sent.
+  void settleHeal() => _setFlags(const _Flags(healed: true));
+
+  void _setFlags(_Flags set) {
+    final next = _flags.merge(set);
+    if (_closed || next == _flags) return;
+    _flags = next;
     _persist();
   }
 
@@ -383,6 +428,12 @@ class ActivityStore extends ChangeNotifier {
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) =>
       _queue.send(intents);
 
+  /// As [send], for the carryover's own `set_state` and `carry_unread`
+  /// intents: these go ahead of every mark from [send], and don't wait for
+  /// the carryover to settle.
+  Future<List<IntentOutcome>> carry(List<ReadIntent> intents) =>
+      _queue.send(intents, carry: true);
+
   /// The relay's current rows for applied targets, as a write echoed them.
   void _applyEchoed(List<ActivityRow> rows) {
     if (_closed) return;
@@ -405,13 +456,13 @@ class ActivityStore extends ChangeNotifier {
   void _persist() {
     if (_closed) return;
     if (_list.marker == null) return _saveFlags();
-    _storage.save({..._list.toSaved(), 'carried': _carried, 'healed': _healed});
+    _storage.save({..._list.toSaved(), ..._flags.toSaved()});
     _savedAt = clock.now();
   }
 
   /// With no list to save, the flags alone.
   void _saveFlags() {
-    final flags = _onlyFlags({'carried': _carried, 'healed': _healed});
+    final flags = _onlyFlags(_flags.toSaved());
     if (flags != null) _storage.save(flags);
   }
 

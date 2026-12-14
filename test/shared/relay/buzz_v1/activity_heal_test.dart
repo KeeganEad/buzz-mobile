@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_backoff.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_heal.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
@@ -197,14 +198,6 @@ void main() {
       });
     });
   }
-
-  test(
-    'the shared carry vectors need a carryover mobile does not have',
-    () {},
-    skip:
-        'mobile has no carryover yet: its vectors (${(vectors['carry'] as List).length}) '
-        'arrive with that change',
-  );
 
   test('the heal runs once, on a start after the carryover, from a list the '
       'relay answered, once NIP-RS has settled', () async {
@@ -427,7 +420,7 @@ void main() {
 
   test('the heal backs off from 2 s, doubling to 5 minutes, with jitter', () {
     Duration backoff(int failures, double random) =>
-        healBackoff(failures, _Fixed(random));
+        oneTimeBackoff(failures, _Fixed(random));
     expect(backoff(0, 0), const Duration(seconds: 1));
     expect(backoff(0, 1), const Duration(seconds: 2));
     expect(backoff(1, 1), const Duration(seconds: 4));

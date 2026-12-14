@@ -8,6 +8,7 @@ import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/http/app_http_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_carryover.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -37,6 +38,7 @@ void main() {
   late _Session session;
   late _Config config;
   late _Settled settled;
+  late _CarrySource carry;
   late Map<String, int> ownReads;
   late List<Uri> discovered;
   late int transports;
@@ -45,6 +47,8 @@ void main() {
   Completer<void>? discoveryHold;
 
   setUp(() async {
+    // Each test's carryover settles at once; a later one starts afresh.
+    debugSimulateProcessRestart();
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
     relay = FakeBuzzV1Relay(pubkey: _keys.public)
@@ -53,6 +57,7 @@ void main() {
     session = _Session();
     config = _Config(_keys.nsec);
     settled = _Settled();
+    carry = _CarrySource();
     ownReads = {};
     discovered = [];
     transports = 0;
@@ -73,6 +78,8 @@ void main() {
         nipRsSettledProvider.overrideWith((ref) => ref.watch(_settledProvider)),
         _settledProvider.overrideWith(() => settled),
         readStateProvider.overrideWith(() => _ReadState(() => ownReads)),
+        buzzV1CarrySourceProvider.overrideWithValue(carry),
+        buzzV1CarryChangesProvider.overrideWith((ref) => null),
         buzzV1RandomProvider.overrideWithValue(_TopRandom()),
         buzzV1DiscoveryProvider.overrideWithValue((origin) async {
           discovered.add(origin);
@@ -432,6 +439,29 @@ void main() {
     });
   });
 
+  test('once NIP-RS has settled, a later failed read does not hold marks '
+      'again', () async {
+    final container = start();
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    settled.set(true);
+    await pumpEventQueue();
+    expect(
+      await notifier.sendReadState([
+        ReadIntent.markThrough('general', hex('1')),
+      ]),
+      [IntentOutcome.applied],
+    );
+
+    settled.set(false);
+    await pumpEventQueue();
+    expect(
+      await notifier.sendReadState([ReadIntent.markThrough('news', hex('2'))]),
+      [IntentOutcome.applied],
+    );
+    expect(relay.intents, hasLength(2));
+  });
+
   test('marks held when the relay goes dark complete as unknown', () async {
     final container = start();
     await pumpEventQueue();
@@ -519,6 +549,28 @@ void main() {
 }
 
 final _settledProvider = NotifierProvider<_Settled, bool>(_Settled.new);
+
+/// The channel list, mutes and NIP-RS as the carryover reads them: by
+/// default nothing muted and nothing stored, so the carryover settles as
+/// soon as it may run.
+class _CarrySource implements CarryoverSource {
+  Set<String>? mutes = {};
+  @override
+  bool confirmed = true;
+  @override
+  bool evidenceReady = true;
+  CarryInputs carryInputs = const CarryInputs(
+    contexts: {},
+    overridden: {},
+    channels: [],
+  );
+
+  @override
+  Set<String>? muted() => mutes;
+
+  @override
+  CarryInputs inputs() => carryInputs;
+}
 
 /// NIP-RS as settled or not, set by the test.
 class _Settled extends Notifier<bool> {

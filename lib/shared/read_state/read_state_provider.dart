@@ -367,6 +367,11 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   /// keys them; never a peer's. Empty before the manager exists.
   Map<String, int> get ownContexts => _manager?.ownContexts ?? const {};
 
+  /// The channels whose synced unread is in force. Empty before the manager
+  /// exists.
+  Set<String> get activeChannelOverrides =>
+      _manager?.activeChannelOverrides ?? const {};
+
   /// Whether a hand-made unread is in force on a channel, or with
   /// [threadRootId] on that thread: a live synced channel mark (channels
   /// only), or a `msg:` force on this device in that channel (any thread of

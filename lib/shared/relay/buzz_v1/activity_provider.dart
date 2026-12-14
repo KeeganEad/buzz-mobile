@@ -5,11 +5,16 @@ import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../features/activity/inbox_local_state_provider.dart';
+import '../../../features/channels/channel.dart';
+import '../../../features/channels/channel_mutes/channel_mutes_provider.dart';
+import '../../../features/channels/channel_unread.dart';
+import '../../../features/channels/channels_provider.dart';
+import '../../../features/channels/unread_badge/observed_unread_event.dart';
 import '../../hosted/hosted_relay_auth.dart'
     show hostedHttpClientFactoryProvider;
 import '../../read_state/read_state_format.dart' show threadContextKey;
 import '../../read_state/read_state_provider.dart'
-    show nipRsSettledProvider, readStateProvider;
+    show ReadStateState, nipRsSettledProvider, readStateProvider;
 import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import '../app_lifecycle_provider.dart';
 import '../nip11_document.dart';
@@ -18,8 +23,10 @@ import '../relay_provider.dart';
 import '../relay_session.dart' show relaySessionProvider;
 import '../relay_session_types.dart' show SessionStatus;
 import 'activity_api.dart';
+import 'activity_carryover.dart';
 import 'activity_client.dart';
 import 'activity_heal.dart';
+import 'activity_mute_follower.dart';
 import 'activity_store.dart';
 
 /// Relay unreads are built in only with `--dart-define=BUZZ_V1_ACTIVITY=true`.
@@ -91,15 +98,19 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     final origin = Uri.parse(base.origin);
 
     final random = ref.read(buzzV1RandomProvider);
+    final carrySource = ref.read(buzzV1CarrySourceProvider);
     // Marks wait for NIP-RS, whose unread state the relay's first list read
-    // would otherwise start counting from.
+    // would otherwise start counting from. Once settled it stays settled for
+    // this person on this relay: a later failed read leaves what was read,
+    // and must not hold marks again.
     final settled = ValueNotifier(ref.read(nipRsSettledProvider));
     ref.onDispose(settled.dispose);
     late final _ActivityBinding binding;
     ref.listen(nipRsSettledProvider, (_, next) {
-      settled.value = next;
-      binding.healTrigger();
+      if (next) settled.value = true;
+      binding.stepsTrigger();
     });
+    ref.listen(buzzV1CarryChangesProvider, (_, _) => binding.stepsTrigger());
     binding = _ActivityBinding(
       random: random,
       discover: () => ref.read(buzzV1DiscoveryProvider)(origin),
@@ -123,12 +134,26 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
           ),
           random: random,
         );
-        final heal = ActivityHeal(
+        return _ActivityParts(
           store: store,
-          source: _ReadStateHealSource(ref, settled),
-          random: random,
+          heal: ActivityHeal(
+            store: store,
+            source: _ReadStateHealSource(ref, settled),
+            random: random,
+          ),
+          carryover: ActivityCarryover(
+            store: store,
+            source: carrySource,
+            settled: settled,
+            random: random,
+          ),
+          mutes: ActivityMuteFollower(
+            store: store,
+            muted: carrySource.muted,
+            random: random,
+          ),
+          close: client.close,
         );
-        return (store: store, heal: heal, close: client.close);
       },
       onState: (next) {
         if (_binding == binding) state = next;
@@ -171,6 +196,39 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       Future.value([for (final _ in intents) IntentOutcome.unknown]);
 }
 
+/// The store and the one-time steps that run over it.
+class _ActivityParts {
+  _ActivityParts({
+    required this.store,
+    required this.heal,
+    required this.carryover,
+    required this.mutes,
+    required this.close,
+  });
+
+  final ActivityStore store;
+  final ActivityHeal heal;
+  final ActivityCarryover carryover;
+  final ActivityMuteFollower mutes;
+  final void Function() close;
+
+  /// The carryover first: the mute follower waits for mutes to move, and
+  /// the heal for a carryover settled in an earlier start.
+  Future<void> run() async {
+    await carryover.run();
+    mutes.follow();
+    await heal.run();
+  }
+
+  void dispose() {
+    heal.dispose();
+    carryover.dispose();
+    mutes.dispose();
+    store.dispose();
+    close();
+  }
+}
+
 /// Discovery, the store and the triggers for one person on one relay.
 class _ActivityBinding {
   _ActivityBinding({
@@ -181,18 +239,16 @@ class _ActivityBinding {
   });
 
   final Future<bool> Function() discover;
-  final ({ActivityStore store, ActivityHeal heal, void Function() close})
-  Function(VoidCallback onRefused)
-  connect;
+  final _ActivityParts Function(VoidCallback onRefused) connect;
 
   /// Null when the list goes dark.
   final void Function(ActivityState?) onState;
   final math.Random random;
 
-  ActivityStore? _store;
-  ActivityHeal? _heal;
-  void Function()? _close;
+  _ActivityParts? _parts;
   VoidCallback? _listener;
+
+  ActivityStore? get _store => _parts?.store;
   Future<ActivityStore?>? _opening;
 
   /// A list read was refused for good, so the relay may no longer offer
@@ -229,23 +285,20 @@ class _ActivityBinding {
       _absent = true;
       return null;
     }
-    final ({ActivityStore store, ActivityHeal heal, void Function() close})
-    opened;
+    final _ActivityParts parts;
     try {
-      opened = connect(_refused);
+      parts = connect(_refused);
     } on Object catch (error) {
       // Discovery answered; the next trigger builds the store again.
       debugPrint('buzz_v1 activity store failed to open: $error');
       _opening = null;
       return null;
     }
-    final (:store, :heal, :close) = opened;
-    _store = store;
-    _heal = heal;
-    _close = close;
+    _parts = parts;
+    final store = parts.store;
     void listener() {
       onState(store.state);
-      unawaited(heal.run());
+      unawaited(parts.run());
     }
 
     _listener = listener;
@@ -260,12 +313,13 @@ class _ActivityBinding {
     final store = _store ?? await _open();
     if (_closed) return;
     await store?.sync();
-    healTrigger();
+    stepsTrigger();
   }
 
-  /// The heal may be due: the list answered, or NIP-RS settled.
-  void healTrigger() {
-    if (!_closed) unawaited(_heal?.run() ?? Future.value());
+  /// A one-time step may be due: the list answered, NIP-RS settled, or the
+  /// mutes or channel list changed.
+  void stepsTrigger() {
+    if (!_closed) unawaited(_parts?.run() ?? Future.value());
   }
 
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) async {
@@ -306,16 +360,12 @@ class _ActivityBinding {
   }
 
   void _goDark() {
-    final store = _store;
-    if (store == null) return;
-    if (_listener case final listener?) store.removeListener(listener);
-    store.clear();
-    _heal?.dispose();
-    store.dispose();
-    _close?.call();
-    _heal = null;
-    _store = null;
-    _close = null;
+    final parts = _parts;
+    if (parts == null) return;
+    if (_listener case final listener?) parts.store.removeListener(listener);
+    parts.store.clear();
+    parts.dispose();
+    _parts = null;
     _listener = null;
     _opening = null;
     _absent = true;
@@ -360,9 +410,7 @@ class _ActivityBinding {
     _closed = true;
     _jitter?.cancel();
     _rediscover?.cancel();
-    _heal?.dispose();
-    _store?.dispose();
-    _close?.call();
+    _parts?.dispose();
   }
 }
 
@@ -393,4 +441,106 @@ class _ReadStateHealSource implements HealSource {
     final scope = rootId == null ? channelId : threadContextKey(rootId);
     return _ref.read(inboxLocalStateProvider).unreadScopes.containsValue(scope);
   }
+}
+
+/// What the carryover and the mute follower read of this device.
+final buzzV1CarrySourceProvider = Provider<CarryoverSource>(
+  _DeviceCarrySource.new,
+);
+
+/// Changes whenever what [buzzV1CarrySourceProvider] shows may have: the
+/// mutes or the channel list. The unread history settling notifies
+/// nothing; the carryover looks again on its own backoff.
+final buzzV1CarryChangesProvider = Provider<Object?>(
+  (ref) => (
+    ref.watch(channelMutesProvider.select((mutes) => mutes.version)),
+    ref.watch(channelsProvider),
+  ),
+);
+
+/// NIP-RS, the channel list and the mutes, read when the carryover asks.
+class _DeviceCarrySource implements CarryoverSource {
+  _DeviceCarrySource(this._ref);
+
+  final Ref _ref;
+
+  ChannelsNotifier get _channels => _ref.read(channelsProvider.notifier);
+
+  @override
+  Set<String>? muted() {
+    final mutes = _ref.read(channelMutesProvider);
+    return mutes.isReady ? mutedChannelIdsOf(mutes) : null;
+  }
+
+  @override
+  bool get confirmed => _channels.membershipsConfirmed;
+
+  @override
+  bool get evidenceReady =>
+      _channels.unreadCatchUpSettled &&
+      !_ref.read(unreadHistoryIncompleteProvider);
+
+  /// Member channels the list shows, as the channel list highlights them.
+  @override
+  CarryInputs inputs() {
+    final notifier = _channels;
+    final readState = _ref.read(readStateProvider);
+    final hidden = notifier.hiddenDmIds;
+    final channels = [
+      for (final channel
+          in _ref.read(channelsProvider).value ?? const <Channel>[])
+        if (channel.isMember &&
+            !channel.isArchived &&
+            !hidden.contains(channel.id))
+          channel,
+    ];
+    final highlights = computeChannelListHighlights(
+      channels: channels,
+      readState: readState,
+      channelsNotifier: notifier,
+    );
+    final forced = readState.locallyForcedChannelIds;
+    final observed = notifier.observedUnreadEventsByChannel;
+    return CarryInputs(
+      contexts: readState.contexts,
+      overridden: _ref.read(readStateProvider.notifier).activeChannelOverrides,
+      channels: [
+        for (final channel in channels)
+          CarryChannel(
+            id: channel.id,
+            dm: channel.isDm,
+            rowUnread: highlights.rowUnread.contains(channel.id),
+            attention: highlights.attention.contains(channel.id),
+            forced: forced.contains(channel.id),
+            unreadThreads: _unreadThreads(
+              channel.id,
+              observed[channel.id]?.values ?? const [],
+              readState,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Unread replies by root among [events]: the replies that earn attention,
+/// which are the threads the client lists as unread.
+Map<String, int> _unreadThreads(
+  String channelId,
+  Iterable<ObservedUnreadEvent> events,
+  ReadStateState readState,
+) {
+  final threads = <String, int>{};
+  for (final event in events) {
+    final rootId = event.rootId;
+    if (rootId == null || !event.attention) continue;
+    final readAt = observedUnreadEventReadAt(
+      event,
+      channelId,
+      readState.effectiveTimestamp,
+    );
+    if (readAt != null && event.createdAt <= readAt) continue;
+    threads[rootId] = (threads[rootId] ?? 0) + 1;
+  }
+  return threads;
 }

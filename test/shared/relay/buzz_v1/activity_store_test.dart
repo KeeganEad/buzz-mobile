@@ -57,6 +57,7 @@ void main() {
       gates: gates,
       onRefused: onRefused,
       random: random,
+      awaitCarryover: false,
     );
     addTearDown(store.dispose);
     return store;
@@ -502,7 +503,8 @@ void main() {
     }
   });
 
-  test('the carryover and heal flags load unset from an older record, are kept '
+  test('the mutes, carryover and heal flags load unset from an older record, '
+      'are kept '
       'through an access change and a list too large to save, and go with the '
       'record when the community is removed', () async {
     Object? saved() => jsonDecode(prefs.getString(key)!);
@@ -513,12 +515,14 @@ void main() {
     final older = open();
     expect(older.state.status, ActivityStatus.ready);
     expect(
-      [older.carriedBefore, older.carried, older.healed],
-      [false, false, false],
+      [older.carriedBefore, older.mutesMoved, older.carried, older.healed],
+      [false, false, false, false],
     );
 
     relay.put(channelRow('general', at: 1));
     await older.sync();
+    older.settleMutes();
+    expect(saved(), containsPair('mutesMoved', true));
     older.settleCarryover();
     older.settleHeal();
     // Settled in this start: only the next start sees the carryover as done.
@@ -530,11 +534,19 @@ void main() {
     expect(saved(), containsPair('healed', true));
 
     older.clear();
-    expect(saved(), {'v': 1, 'carried': true, 'healed': true});
+    expect(saved(), {
+      'v': 1,
+      'mutesMoved': true,
+      'carried': true,
+      'healed': true,
+    });
     debugSimulateProcessRestart();
     final restarted = open();
     expect(restarted.state.status, ActivityStatus.empty);
-    expect([restarted.carriedBefore, restarted.healed], [true, true]);
+    expect(
+      [restarted.mutesMoved, restarted.carriedBefore, restarted.healed],
+      [true, true, true],
+    );
 
     for (var i = 0; i < 5; i++) {
       relay.put(channelRow('c$i', at: i));
@@ -547,7 +559,12 @@ void main() {
     addTearDown(large.dispose);
     await large.sync();
     expect(large.state.rows, hasLength(6));
-    expect(saved(), {'v': 1, 'carried': true, 'healed': true});
+    expect(saved(), {
+      'v': 1,
+      'mutesMoved': true,
+      'carried': true,
+      'healed': true,
+    });
 
     // Removing the community or account is what runs them again.
     await removeOrphanActivityLists(prefs, {});
@@ -1023,6 +1040,7 @@ void main() {
         read: client().activity,
         write: client().readState,
         storage: storage,
+        awaitCarryover: false,
       );
       addTearDown(store.dispose);
       await store.sync();

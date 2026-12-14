@@ -23,6 +23,18 @@ class _HistoryStatus extends Notifier<bool> {
   void setIncomplete(bool value) => state = value;
 }
 
+/// What the relay unread carryover reads of the channel list.
+extension ChannelCarryReadiness on ChannelsNotifier {
+  /// A complete membership read has committed for this relay and identity,
+  /// so the list is the person's membership, not only a saved copy.
+  bool get membershipsConfirmed => _hasAuthoritativeMemberships;
+
+  /// The unread catch-up for the current live subscriptions has finished.
+  /// It may have hit a gap: see [unreadHistoryIncompleteProvider].
+  bool get unreadCatchUpSettled =>
+      _settledUnreadGeneration == _subscriptionVersion;
+}
+
 typedef _UnreadWindow = ({
   int generation,
   int sentAt,

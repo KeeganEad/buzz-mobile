@@ -5,14 +5,12 @@ import 'package:flutter/foundation.dart';
 
 import '../../read_state/read_state_format.dart' show threadContextKey;
 import 'activity_api.dart';
+import 'activity_backoff.dart';
 import 'activity_store.dart';
 
 /// The longest the heal waits before its first write, so installations
 /// that upgrade together spread their bursts, as reconnects do.
 const healJitter = Duration(seconds: 10);
-
-const _backoffBase = Duration(seconds: 2);
-const _backoffMax = Duration(minutes: 5);
 
 /// What the heal reads of this device's NIP-RS state.
 abstract interface class HealSource {
@@ -60,18 +58,6 @@ ReadIntent? _intentFor(
   if (read == null || read < preview.createdAt) return null;
   if (source.marked(row.channelId, rootId)) return null;
   return ReadIntent.markThrough(row.channelId, preview.id, rootId: rootId);
-}
-
-/// The wait before retry [failures] (from 0): doubling from 2 s up to
-/// 5 minutes, with jitter so many clients don't retry together.
-Duration healBackoff(int failures, math.Random random) {
-  final wait = math.min(
-    _backoffMax.inMilliseconds,
-    _backoffBase.inMilliseconds * (1 << math.min(failures, 20)),
-  );
-  return Duration(
-    milliseconds: (wait * (0.5 + random.nextDouble() / 2)).round(),
-  );
 }
 
 /// The one-time self-heal. After the carryover, a read made only in NIP-RS
@@ -135,7 +121,7 @@ class ActivityHeal {
       // logged, never what the source or a row held.
       debugPrint('buzz_v1 heal failed: ${error.runtimeType}');
     }
-    if (retry) _later(healBackoff(_failures++, _random));
+    if (retry) _later(oneTimeBackoff(_failures++, _random));
   }
 
   /// One pass: saves the heal as done when every outcome is known, and
