@@ -41,6 +41,8 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     /// Runs while iOS is still answering an add it refuses, before the error comes
     /// back to the pass.
     var beforeRefusalReturns: (() -> Void)?
+    /// Set for adds iOS takes and never answers. Runs as each one arrives.
+    var addNeverAnswered: (() -> Void)?
     /// Notifications whose removal doesn't take effect, as when the process is
     /// suspended first.
     var keepsDespiteRemoval: Set<String> = []
@@ -91,6 +93,11 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       _ replacement: BuzzGenericRepairReplacement, communicationStyle: Bool,
       completion: @escaping (Error?) -> Void
     ) {
+      if let addNeverAnswered {
+        locked { attempts += 1 }
+        addNeverAnswered()
+        return
+      }
       let accepted: Bool = locked {
         attempts += 1
         guard !refusesAdds, !(refusesStyledAdds && communicationStyle) else { return false }
@@ -234,9 +241,23 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       return message
     }
     var pushes = 0
-    var budgetRunsOutAtOnce = false
     /// Ends the current pass's budget, for a step that picks the moment itself.
     var runOutOfBudget: (() -> Void)?
+    /// Set for a step in which another run of the extension takes the cache's lock as
+    /// soon as the push's own content is ready, and keeps it until the step lets go.
+    var cacheLockIsTaken = false
+    var heldCacheLock: Int32?
+    var lastPass: BuzzGenericNotificationRepair?
+    /// The other run lets go of the cache's lock. The claim that waited for it
+    /// returns, and whatever that leads the pass to do has been done.
+    func releaseCacheLock() {
+      guard let descriptor = heldCacheLock else { return }
+      heldCacheLock = nil
+      flock(descriptor, LOCK_UN)
+      close(descriptor)
+      lastPass?.claimQueue.sync {}
+      lastPass?.queue.sync {}
+    }
     /// A push arrives. The extension runs a pass and iOS shows what it hands back.
     /// Returns the message the push itself showed, or nil when it stayed generic.
     func push(file: StaticString = #filePath, line: UInt = #line) -> String? {
@@ -248,16 +269,18 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
         center: center,
         schedule: { delay, action in
           // Removal checks run at once. Of the two timeouts, only the budget ever
-          // fires, and only when a step says so: at once, or at a moment the step
-          // picks.
+          // fires, and only when a step says so: at a moment the step picks, or at
+          // once while the cache's lock is held. The claim can't return then, so the
+          // order of the two is not left to chance.
           if delay == BuzzGenericRepairPlatform.removalCheckInterval
-            || (budgetRunsOutAtOnce && delay == BuzzGenericNotificationRepair.defaultBudget)
+            || (heldCacheLock != nil && delay == BuzzGenericNotificationRepair.defaultBudget)
           {
             action()
           } else if delay == BuzzGenericNotificationRepair.defaultBudget {
             runOutOfBudget = action
           }
         })
+      lastPass = repair
       let attemptsBefore = center.addAttempts
       var own: BuzzPushResolveOutcome?
       let finished = expectation(description: "pass finished")
@@ -267,10 +290,31 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
           XCTAssertEqual(
             center.addAttempts, attemptsBefore,
             "the push's own content is ready before anything is repaired", file: file, line: line)
+          if cacheLockIsTaken {
+            let descriptor = open(
+              root.appendingPathComponent("cache", isDirectory: true)
+                .appendingPathComponent("cache.lock").path, O_CREAT | O_RDWR, 0o600)
+            XCTAssertEqual(flock(descriptor, LOCK_EX), 0, file: file, line: line)
+            heldCacheLock = descriptor
+          }
         },
         completion: { _ in finished.fulfill() })
-      wait(for: [finished], timeout: 10)
-      // Whatever the pass had queued when it ended has run before the step looks.
+      // While the step holds the cache's lock, the pass ends all the same and
+      // nothing on its queue waits for the lock. If either fails the lock is let go,
+      // so that nothing below waits on a pass that is itself waiting for it.
+      let unblocked = expectation(description: "pass's queue free")
+      if XCTWaiter().wait(for: [finished], timeout: 10) != .completed {
+        XCTFail("the pass did not end", file: file, line: line)
+        releaseCacheLock()
+      }
+      repair.queue.async { unblocked.fulfill() }
+      if XCTWaiter().wait(for: [unblocked], timeout: 10) != .completed {
+        XCTFail("the pass's queue is waiting for the cache's lock", file: file, line: line)
+        releaseCacheLock()
+      }
+      // Whatever the pass had queued when it ended has run before the step looks,
+      // apart from a claim that is waiting for a lock the step still holds.
+      if heldCacheLock == nil { repair.claimQueue.sync {} }
       repair.queue.sync {}
       guard let outcome = own else {
         XCTFail("the pass finished without resolving its push", file: file, line: line)
@@ -369,18 +413,20 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
 
     // B's relay is behind again for another message, whose push is left generic and
     // waits on no community. By the next push B has caught up, and that pass pairs
-    // the notification with the late message but runs out of time before adding it.
+    // the notification with the late message. It runs out of time while iOS has the
+    // add, which is never answered, so the message does not appear.
     relays.setBehind(["b.example"])
     _ = try send("Late again", to: "b.example")
     XCTAssertNil(push())
     XCTAssertEqual(center.marker("push-7")?.reason, .nothingNew)
     relays.setBehind([])
-    budgetRunsOutAtOnce = true
+    center.addNeverAnswered = { runOutOfBudget?() }
     _ = try send("Cut short")
     XCTAssertEqual(push(), "Cut short")
-    budgetRunsOutAtOnce = false
+    center.addNeverAnswered = nil
     XCTAssertEqual(center.generics, ["push-7"])
-    XCTAssertEqual(center.addAttempts, 3)
+    XCTAssertEqual(center.addAttempts, 4, "the one add iOS did not answer")
+    XCTAssertFalse(center.messages.contains("Late again"))
     // B's relay then fails. The notification waits on no community, but the message
     // it is paired with is B's and no push will show that message, so it stays.
     relays.setUnreachable(["b.example"])
@@ -399,7 +445,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(push(), "B is back")
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Late again")
     XCTAssertEqual(center.generics, [])
-    XCTAssertEqual(center.addAttempts, 4)
+    XCTAssertEqual(center.addAttempts, 5)
 
     // B's relay goes away for a message, and the new generic notification waits on B
     // alone.
@@ -418,7 +464,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     relays.delete(inB, from: "b.example")
     XCTAssertNil(push())
     XCTAssertEqual(center.generics, ["push-14"])
-    XCTAssertEqual(center.addAttempts, 4)
+    XCTAssertEqual(center.addAttempts, 5)
 
     // A generic notification stays until its replacement is in Notification Center.
     relays.setUnreachable(["a.example"])
@@ -426,18 +472,19 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertNil(push())
     XCTAssertEqual(center.generics, ["push-15"], "the one waiting on nothing is cleared again")
     relays.setUnreachable([])
-    // The pass runs out of time before it adds anything.
-    budgetRunsOutAtOnce = true
+    // The pass runs out of time while iOS has the add, and iOS never answers it.
+    center.addNeverAnswered = { runOutOfBudget?() }
     _ = try send("Out of time")
     XCTAssertEqual(push(), "Out of time")
-    XCTAssertEqual(center.addAttempts, 4)
+    center.addNeverAnswered = nil
+    XCTAssertEqual(center.addAttempts, 6)
+    XCTAssertFalse(center.messages.contains("Slow to post"))
     XCTAssertEqual(center.generics, ["push-15"])
-    budgetRunsOutAtOnce = false
     // iOS refuses the add, with and without communication styling.
     center.refusesAdds = true
     _ = try send("Refused")
     XCTAssertEqual(push(), "Refused")
-    XCTAssertEqual(center.addAttempts, 6, "tried once with each styling")
+    XCTAssertEqual(center.addAttempts, 8, "tried once with each styling")
     XCTAssertEqual(center.generics, ["push-15"], "a failed add removes nothing")
     // iOS refuses communication styling only, so the message is added without it.
     center.refusesAdds = false
@@ -674,6 +721,40 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "After the damage")
     XCTAssertEqual(center.generics, [])
     XCTAssertEqual(center.addAttempts, total + 3)
+    XCTAssertEqual(Set(center.messages).count, center.messages.count, "no message shows twice")
+
+    // Two generic notifications wait on A. The first one's message is then deleted,
+    // so a pass that reaches A has one to remove and one to replace.
+    relays.setUnreachable(["a.example"])
+    let deleted = try send("Deleted meanwhile")
+    XCTAssertNil(push())
+    _ = try send("Behind the lock")
+    XCTAssertNil(push())
+    let behindTheLock = center.generics
+    XCTAssertEqual(behindTheLock.count, 2)
+    relays.setUnreachable([])
+    relays.delete(deleted, from: "a.example")
+    // Another run of the extension holds the cache's lock when that pass comes to
+    // pair them, and keeps it past the pass's time. The pass ends on time all the
+    // same, so its push is shown, and it has changed nothing else.
+    cacheLockIsTaken = true
+    _ = try send("While the lock is held")
+    XCTAssertEqual(push(), "While the lock is held")
+    cacheLockIsTaken = false
+    XCTAssertNotNil(heldCacheLock)
+    XCTAssertEqual(center.generics, behindTheLock)
+    XCTAssertEqual(center.addAttempts, total + 3)
+    // The lock is let go and the cache answers a pass that has ended. Its answer is
+    // not acted on: neither notification is removed and nothing is added.
+    releaseCacheLock()
+    XCTAssertEqual(center.generics, behindTheLock, "a pass that has ended removes nothing")
+    XCTAssertEqual(center.addAttempts, total + 3)
+    // The next pass does both.
+    _ = try send("Lock released")
+    XCTAssertEqual(push(), "Lock released")
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Behind the lock")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 4)
     XCTAssertEqual(Set(center.messages).count, center.messages.count, "no message shows twice")
   }
 
