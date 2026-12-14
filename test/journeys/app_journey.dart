@@ -143,9 +143,11 @@ class AppJourney {
   var _clock = 0;
 
   /// Taps the bottom tab named [name], whatever badge its label carries.
-  Future<void> openTab(String name) async {
+  /// With [firstFrameOnly], stops at the frame that brings the tab up, to
+  /// read what it shows the moment it appears.
+  Future<void> openTab(String name, {bool firstFrameOnly = false}) async {
     await tester.tap(find.bySemanticsLabel(RegExp('^$name(,|\$)')).last);
-    await settle();
+    firstFrameOnly ? await tester.pump() : await settle();
   }
 
   Future<void> tapText(String text) async {

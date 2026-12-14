@@ -797,6 +797,9 @@ extension _UnreadCatchUp on ChannelsNotifier {
     final authenticIds = checked.authentic;
     var changed = false;
     for (final event in candidates) {
+      // Only a verified post can change a channel's activity, and only each
+      // channel's newest was verified: one among up to a thousand candidates.
+      if (!authenticIds.contains(event.id)) continue;
       final channelId = event.channelId!;
       if (_unscopedUnreadDeletedIds.contains(event.id) ||
           _unreadDeletedIdsByChannel[channelId]?.contains(event.id) == true) {
