@@ -366,9 +366,22 @@ const _rowColumns =
     'kind, id, channel_id, at, unread, muted, '
     'preview_id, preview_pubkey, preview_created_at';
 
+/// How long sqlite itself waits on another connection's lock before a
+/// statement fails busy.
+@visibleForTesting
+var debugActivityBusyTimeout = const Duration(seconds: 5);
+
+/// How long an operation keeps trying again, all told, while another
+/// connection holds the list's lock (one store closing as the next opens).
+/// sqlite's own busy wait doesn't cover every statement on every platform.
+const _busyLimit = Duration(seconds: 5);
+const _busyPause = Duration(milliseconds: 20);
+
 /// Runs [work] on the database at [path], or returns [missing] when there
 /// is none. An unreadable database, or one that would pass [maxPages], is
-/// deleted and gives [dropped].
+/// deleted and gives [dropped]. Another connection's lock is waited out,
+/// for up to [_busyLimit], rather than failing the operation: each try is
+/// rolled back whole, so trying again repeats nothing.
 T _withDatabase<T>(
   String path, {
   required T missing,
@@ -377,14 +390,41 @@ T _withDatabase<T>(
   int maxPages = maxActivitySavedPages,
   bool create = false,
 }) {
+  final waited = Stopwatch()..start();
+  while (true) {
+    try {
+      return _withDatabaseOnce(
+        path,
+        missing: missing,
+        dropped: dropped,
+        work: work,
+        maxPages: maxPages,
+        create: create,
+      );
+    } on SqliteException catch (error) {
+      final busy = error.resultCode == SqlError.SQLITE_BUSY;
+      if (!busy || waited.elapsed >= _busyLimit) rethrow;
+      sleep(_busyPause);
+    }
+  }
+}
+
+T _withDatabaseOnce<T>(
+  String path, {
+  required T missing,
+  required T dropped,
+  required T Function(Database db) work,
+  required int maxPages,
+  required bool create,
+}) {
   if (!create && !File(path).existsSync()) return missing;
   Database? db;
   try {
     if (create) File(path).parent.createSync(recursive: true);
     db = sqlite3.open(path);
-    // Another store's write to this list (one closing as the next opens)
-    // is waited out rather than failing this operation.
-    db.execute('PRAGMA busy_timeout = 5000');
+    db.execute(
+      'PRAGMA busy_timeout = ${debugActivityBusyTimeout.inMilliseconds}',
+    );
     db.execute('PRAGMA max_page_count = $maxPages');
     return work(db);
   } on SqliteException catch (error) {
