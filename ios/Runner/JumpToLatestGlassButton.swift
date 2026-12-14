@@ -435,16 +435,27 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
       return
     }
     containerView.addSubview(button)
-    // A control as tall as its hit target fills its container, so it follows
-    // Flutter's layout when a kept-alive view is resized instead of keeping
-    // the height it was created with.
-    let fillsHeight = controlSize == hitTargetHeight
-    NSLayoutConstraint.activate([
-      button.centerYAnchor.constraint(equalTo: containerView.centerYAnchor),
-      fillsHeight
-        ? button.heightAnchor.constraint(equalTo: containerView.heightAnchor)
-        : button.heightAnchor.constraint(equalToConstant: controlSize),
-    ])
+    button.centerYAnchor.constraint(equalTo: containerView.centerYAnchor).isActive = true
+    // A width-filling chip, or a control as tall as its hit target, sizes to
+    // its container, so a kept-alive view follows Flutter's layout (such as a
+    // text size change) instead of keeping the height it was created with.
+    // It keeps its creation inset, which `hitTargetInsets` covers. Fixed-size
+    // icons keep their size.
+    if fillWidth || controlSize == hitTargetHeight {
+      let tracking = button.heightAnchor.constraint(
+        equalTo: containerView.heightAnchor,
+        constant: controlSize - hitTargetHeight
+      )
+      // Optional, so a container laid out shorter than the inset can't
+      // conflict with the non-negative height.
+      tracking.priority = UILayoutPriority(999)
+      NSLayoutConstraint.activate([
+        tracking,
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 0),
+      ])
+    } else {
+      button.heightAnchor.constraint(equalToConstant: controlSize).isActive = true
+    }
     if fillWidth {
       button.centerXAnchor.constraint(equalTo: containerView.centerXAnchor).isActive = true
       button.widthAnchor.constraint(equalTo: containerView.widthAnchor).isActive = true
