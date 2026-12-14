@@ -169,7 +169,8 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
   }
 
   /// Brings the list up to date now: a `since` read, or page one. Shares a
-  /// read already running. Does nothing while relay unreads are off.
+  /// read already running. Does nothing while relay unreads are off or the
+  /// app is in the background.
   Future<void> syncActivity() => _binding?.sync() ?? Future.value();
 }
 
@@ -253,6 +254,9 @@ class _ActivityBinding {
       return null;
     }
     final (:store, :close) = opened;
+    // Opened by a discovery that answered after the app left: it starts no
+    // request until the resume, as one opened before would.
+    if (_background) store.pause();
     _store = store;
     _close = close;
     store.addListener(() => onState(store.state));
@@ -266,10 +270,12 @@ class _ActivityBinding {
     if (!_background) unawaited(sync());
   }
 
+  /// One read, unless the app is in the background: checked again once
+  /// discovery answers, and the store checks before each request.
   Future<void> sync() async {
-    if (_closed || _absent) return;
+    if (_closed || _absent || _background) return;
     final store = _store ?? await _open();
-    if (_closed) return;
+    if (_closed || _background) return;
     await store?.sync();
   }
 
@@ -278,8 +284,9 @@ class _ActivityBinding {
     _discoveryFailures = 0;
   }
 
+  /// A discovery that failed after the app left waits for the resume.
   void _retryDiscovery() {
-    if (_closed) return;
+    if (_closed || _background) return;
     final seconds = math.min(300, 5 << math.min(_discoveryFailures, 6));
     _discoveryFailures++;
     _rediscover?.cancel();
@@ -329,6 +336,7 @@ class _ActivityBinding {
   void resuming() {
     _background = false;
     _resuming = true;
+    _store?.unpause();
   }
 
   /// The session was still connected after a resume: read now, unless a
@@ -339,14 +347,16 @@ class _ActivityBinding {
     unawaited(sync());
   }
 
-  /// In the background no trigger reads: a reconnect wait or discovery
-  /// retry still running is dropped, a connection made meanwhile reads
-  /// nothing, and the next resume reads instead.
+  /// In the background no trigger reads: a reconnect wait, discovery retry
+  /// or store retry still running is dropped, a read or discovery in flight
+  /// starts no further request, a connection made meanwhile reads nothing,
+  /// and the next resume reads instead.
   void backgrounded() {
     _background = true;
     _resuming = false;
     _jitter?.cancel();
     _rediscover?.cancel();
+    _store?.pause();
   }
 
   void dispose() {

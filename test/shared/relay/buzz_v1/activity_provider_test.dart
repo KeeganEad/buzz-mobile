@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -36,6 +37,9 @@ void main() {
   late bool failNextTransport;
   Object? advertised;
 
+  /// When set, discovery answers only once it completes.
+  Completer<void>? holdDiscovery;
+
   setUp(() {
     saved = {};
     relay = FakeBuzzV1Relay(pubkey: _keys.public)
@@ -47,6 +51,7 @@ void main() {
     transports = 0;
     failNextTransport = false;
     advertised = true;
+    holdDiscovery = null;
     addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
   });
 
@@ -63,6 +68,7 @@ void main() {
         buzzV1RandomProvider.overrideWithValue(_TopRandom()),
         buzzV1DiscoveryProvider.overrideWithValue((origin) async {
           discovered.add(origin);
+          if (holdDiscovery case final hold?) await hold.future;
           final answer = advertised;
           if (answer is bool) return answer;
           throw answer!;
@@ -488,6 +494,67 @@ void main() {
     });
   });
 
+  test('a discovery that answers after the app backgrounds starts no read '
+      'until the resume', () {
+    fakeAsync((async) {
+      holdDiscovery = Completer();
+      start();
+      async.flushMicrotasks();
+      expect(discovered, hasLength(1));
+      lifecycle.set(AppLifecycleState.paused);
+      holdDiscovery!.complete();
+      async.elapse(const Duration(minutes: 10));
+      expect(relay.requests, isEmpty);
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(queries(), ['limit=500']);
+    });
+  });
+
+  test('a discovery that fails after the app backgrounds is not retried '
+      'until the resume', () {
+    fakeAsync((async) {
+      holdDiscovery = Completer();
+      advertised = Nip11StatusException(
+        503,
+        Uri.parse('https://relay.example.org/'),
+      );
+      start();
+      async.flushMicrotasks();
+      lifecycle.set(AppLifecycleState.paused);
+      holdDiscovery!.complete();
+      async.flushMicrotasks();
+      // No retry waits to run.
+      expect(async.pendingTimers, isEmpty);
+      async.elapse(const Duration(minutes: 10));
+      expect(discovered, hasLength(1));
+
+      holdDiscovery = null;
+      advertised = true;
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+    });
+  });
+
+  test('the store\'s retry is dropped in the background; the resume reads '
+      'once', () {
+    fakeAsync((async) {
+      relay.queued.add(http.Response('', 503));
+      start();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(1));
+      lifecycle.set(AppLifecycleState.paused);
+      async.elapse(const Duration(minutes: 10));
+      expect(relay.requests, hasLength(1));
+
+      lifecycle.set(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(2));
+    });
+  });
+
   test('a NIP-11 document that isn\'t JSON waits for the next trigger', () {
     fakeAsync((async) {
       advertised = const FormatException('not JSON');
@@ -541,7 +608,7 @@ class _SharedStorage implements ActivityStorage {
   Future<SavedActivity?> load() async => _closed ? null : _saved[_key];
 
   @override
-  void save(SavedActivity saved) {
+  void save(SavedActivity saved, {ActivityChanges? changes}) {
     if (!_closed) _saved[_key] = saved;
   }
 

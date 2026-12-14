@@ -41,9 +41,9 @@ void main() {
     http: RelayHttpQueryClient(client: relay.client),
   );
 
-  ActivityStore open({math.Random? random}) {
+  ActivityStore open({math.Random? random, ActivityRead? read}) {
     final store = ActivityStore(
-      read: client().activity,
+      read: read ?? client().activity,
       storage: storage,
       random: random,
     );
@@ -648,6 +648,208 @@ void main() {
       expect(store.retryAt, isNotNull);
       async.elapse(const Duration(minutes: 1));
       expect(reads, greaterThan(1));
+    });
+  });
+
+  test('a pause drops a waiting retry and stops sync; after unpause the next '
+      'sync reads at once', () {
+    fakeAsync((async) {
+      relay
+        ..put(channelRow('general', at: 1))
+        ..queued.add(http.Response('', 503));
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      expect(store.retryAt, isNotNull);
+
+      store.pause();
+      expect(async.pendingTimers, isEmpty);
+      var notified = 0;
+      store.addListener(() => notified++);
+      async.elapse(const Duration(minutes: 10));
+      store.sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(1));
+      expect(notified, 0);
+
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(2));
+      expect(store.state.status, ActivityStatus.ready);
+    });
+  });
+
+  test('a fill in flight when the store pauses asks for no further page, '
+      'and resumes at its cursor after unpause', () {
+    fakeAsync((async) {
+      relay
+        ..pageSize = 1
+        ..put(channelRow('general', at: 3))
+        ..put(channelRow('random', at: 2))
+        ..put(channelRow('dm1', at: 1, kind: 'dm'));
+      final activity = client().activity;
+      late final ActivityStore store;
+      var pauseOnce = true;
+      store = open(
+        read: ({since, before}) {
+          final page = activity(since: since, before: before);
+          // The app leaves while page two is on its way.
+          if (before != null && pauseOnce) {
+            pauseOnce = false;
+            store.pause();
+          }
+          return page;
+        },
+      );
+      store.sync();
+      async.flushMicrotasks();
+      async.elapse(const Duration(minutes: 5));
+      expect(relay.requests.map((r) => r.url.query), [
+        'limit=500',
+        'limit=500&before=1',
+      ]);
+      // Pages already read wait for the resume: the list still loads.
+      expect(store.state.status, ActivityStatus.loading);
+      expect(store.retryAt, isNull);
+
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests.map((r) => r.url.query).skip(2), [
+        'limit=500&before=2',
+      ]);
+      expect(store.state.status, ActivityStatus.ready);
+      expect(store.state.rows, hasLength(3));
+    });
+  });
+
+  test('a read that fails after the store pauses arms no retry', () {
+    fakeAsync((async) {
+      relay.queued.add(http.Response('', 503));
+      final activity = client().activity;
+      late final ActivityStore store;
+      store = open(
+        read: ({since, before}) {
+          final page = activity(since: since, before: before);
+          store.pause();
+          return page;
+        },
+      );
+      store.sync();
+      async.flushMicrotasks();
+      expect(async.pendingTimers, isEmpty);
+      async.elapse(const Duration(minutes: 10));
+      expect(relay.requests, hasLength(1));
+
+      // Its wait has passed by the resume: the next sync reads.
+      store
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(2));
+    });
+  });
+
+  test('the relay\'s Retry-After still holds after a pause and resume', () {
+    fakeAsync((async) {
+      relay
+        ..put(channelRow('general', at: 1))
+        ..queued.add(
+          http.Response(
+            '{"error":{"code":"rate_limited","request_id":"r1"}}',
+            429,
+            headers: {'retry-after': '3600'},
+          ),
+        );
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      store
+        ..pause()
+        ..unpause()
+        ..sync();
+      async.flushMicrotasks();
+      expect(relay.requests, hasLength(1));
+
+      async.elapse(const Duration(minutes: 59));
+      expect(relay.requests, hasLength(1));
+      async.elapse(const Duration(minutes: 1));
+      expect(relay.requests, hasLength(2));
+      expect(store.state.status, ActivityStatus.ready);
+    });
+  });
+
+  test('a since read hands the storage only the rows it changed, and one '
+      'that changes nothing hands it none', () {
+    fakeAsync((async) {
+      relay
+        ..repeatVersions = 100
+        ..put(channelRow('general', at: 1))
+        ..put(channelRow('random', at: 1))
+        ..put(threadRow(hex('a'), 'random', at: 1))
+        ..put(channelRow('dm1', at: 1, kind: 'dm'));
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      // A fill replaces the whole list.
+      expect(storage.changes, [null]);
+
+      relay
+        ..put(channelRow('general', at: 2))
+        ..remove('channel', 'random')
+        ..remove('thread', hex('a'));
+      store.sync();
+      async.flushMicrotasks();
+      final changes = storage.changes.last!;
+      expect(changes.upserts.map((row) => row.key), ['channel:general']);
+      expect(
+        changes.removed,
+        unorderedEquals(['channel:random', 'thread:${hex('a')}']),
+      );
+      expect(
+        storage.saved!.rows.map((row) => row.key),
+        unorderedEquals(['channel:general', 'dm:dm1']),
+      );
+
+      // Nothing new, but the marker is due a save a day later.
+      async.elapse(const Duration(days: 1));
+      final settled = store.state;
+      store.sync();
+      async.flushMicrotasks();
+      expect(store.state, same(settled));
+      expect(storage.changes.last, same(ActivityChanges.none));
+    });
+  });
+
+  test('a since page whose only rows its own removals drop again changes '
+      'nothing', () {
+    fakeAsync((async) {
+      relay.put(channelRow('general', at: 1));
+      final store = open();
+      store.sync();
+      async.flushMicrotasks();
+      final settled = store.state;
+      final saves = storage.saves;
+      // A thread of a conversation the same page removes, never held.
+      relay.queued.add(
+        http.Response(
+          jsonEncode({
+            'rows': [threadRow(hex('a'), 'random', at: 1)],
+            'removed': [
+              {'kind': 'channel', 'id': 'random'},
+            ],
+            'marker': '9.0',
+          }),
+          200,
+        ),
+      );
+      store.sync();
+      async.flushMicrotasks();
+      expect(store.state, same(settled));
+      expect(storage.saves, saves);
     });
   });
 
