@@ -151,6 +151,8 @@ void main() {
     await app.settle();
 
     final dm = app.sent(41010).single;
+    // Never with history, which would join people to an existing DM.
+    expect(dm.tags.where((t) => t.first == 'history'), isEmpty);
     expect(
       dm.tags.where((t) => t.first == 'p').map((t) => t[1]),
       unorderedEquals([ada.public, grace.public]),

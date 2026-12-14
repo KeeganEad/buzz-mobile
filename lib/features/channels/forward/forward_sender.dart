@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -71,10 +69,6 @@ class AppForwardSender implements ForwardSender {
         event: event,
       );
     }
-    // A DM opened for this forward has no activity in the list yet.
-    if (target is ForwardPeopleTarget) {
-      unawaited(_ref.read(channelsProvider.notifier).refresh());
-    }
     return ForwardDelivery(channelId: channel.id, label: target.label);
   }
 
@@ -94,8 +88,9 @@ class AppForwardSender implements ForwardSender {
             .read(channelActionsProvider)
             .openDm(
               pubkeys: [for (final p in people) p.pubkey],
+              // Never with history: that joins named agents to a DM these
+              // people already share, which the forward doesn't disclose.
               waitForChannelList: false,
-              includeHistory: true,
             );
       case ForwardNewSoloTarget():
         throw StateError('A new Solo chat is created with its first message.');
