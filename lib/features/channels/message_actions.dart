@@ -104,6 +104,10 @@ Future<void> showMessageActions({
   // A new message can rebuild the long-pressed row away while the sheet is
   // up, so reactions go through the page rather than the row.
   final pageContainer = ProviderScope.containerOf(context, listen: false);
+  // Read now: the row's ref is gone once the row unmounts under the sheet.
+  final forwardable = !pageContainer
+      .read(pendingLocalMessagesProvider(channelId))
+      .containsKey(message.id);
   final pickerContext = Navigator.of(context).context;
   final stillCurrent = captureReactionCommunity(pageContainer);
   unawaited(HapticFeedback.mediumImpact());
@@ -197,9 +201,7 @@ Future<void> showMessageActions({
                           title: const Text('Forward'),
                           // Not yet accepted by the relay, so there is
                           // nothing to forward.
-                          enabled: !ref
-                              .read(pendingLocalMessagesProvider(channelId))
-                              .containsKey(message.id),
+                          enabled: forwardable,
                           onTap: () {
                             if (!_selectMessageAction(sheetContext)) return;
                             unawaited(
