@@ -1,11 +1,16 @@
 /// People ranking for main Search: the relay's page for a query, then the
-/// people already cached on this device, ordered by how well a name matches.
+/// people already cached on this device, ordered by how closely the viewer
+/// relates to them and how well a name matches.
 ///
 /// The match is the shared name rule ([foldedNameMatchTier]), as desktop
 /// search ranks people (buzz-app `src/features/search/people-rank.ts`). A
 /// shown name scores its tier, 0 to 3. A relay row that only a hidden profile
 /// name matches scores 5 plus that tier, after every shown name. Tier 4 is
 /// left for a name's words in any order.
+///
+/// An exact name leads. Every other match is ordered by relationship band
+/// ([PeopleBands]) first, then tier: the person the viewer DMs comes before
+/// a stranger with the same name.
 library;
 
 import 'dart:isolate';
@@ -17,6 +22,7 @@ import '../../shared/mentions/name_match.dart';
 import '../../shared/profile/user_profile.dart';
 import '../../shared/verified_profiles/verified_profile.dart';
 import '../channels/channel_management_provider.dart';
+import 'people_bands.dart';
 
 /// The score of a hidden name that equals the query.
 const _hiddenTier = 5;
@@ -24,6 +30,21 @@ const _hiddenTier = 5;
 /// The score of a relay row that no name matches. A relay on the NIP-50
 /// fallback matches other profile fields, so the row is kept, last.
 const _unmatchedTier = 9;
+
+/// Order keys are a band times this, plus a tier below it.
+const _bandStride = 10;
+
+/// Where a match at [tier] in [band] sorts; lower is earlier. An exact name
+/// leads whatever the band, and a row no name matches trails whatever the
+/// band. Between them the band decides before the tier, as desktop's
+/// `searchOrder` does.
+int _orderKey(int tier, int band) => switch (tier) {
+  0 => 0,
+  _unmatchedTier => _lastOrderKey,
+  _ => 1 + band * _bandStride + tier,
+};
+
+const _lastOrderKey = 1 + peopleBandNone * _bandStride + _unmatchedTier;
 
 /// A cached person whose shown name matches the query at [tier].
 typedef CachedPersonMatch = ({DirectoryUser user, int tier});
@@ -220,8 +241,9 @@ Future<List<CachedPersonMatch>> findCachedPeople(
 }
 
 /// The first [limit] people for [query]: this query's [relay] rows, then the
-/// [cached] matches the relay did not return, best tier first. Ties keep
-/// that order, so equal matches stay as the relay ranked them.
+/// [cached] matches the relay did not return. A person whose name equals the
+/// query leads; the rest are ordered by their band in [bands], then by tier.
+/// Ties keep the given order, so equal matches stay as the relay ranked them.
 ///
 /// A relay row keeps its own facts and is never dropped: one that no name
 /// matches goes last. [verified] names the relay rows' verified profiles.
@@ -231,23 +253,27 @@ List<DirectoryUser> rankSearchPeople(
   List<DirectoryUser> relay = const [],
   List<CachedPersonMatch> cached = const [],
   Map<String, VerifiedProfile> verified = const {},
+  PeopleBands bands = PeopleBands.none,
 }) {
   final needle = _needle(query);
   // Text that folds to nothing matches every name alike: keep relay order.
   if (needle.isEmpty) return relay.take(limit).toList();
-  // One list per tier, filled in candidate order: a stable order with no
-  // sort, however many cached people match.
-  final tiers = [
-    for (var tier = 0; tier <= _unmatchedTier; tier++) <DirectoryUser>[],
+  // One list per order key, filled in candidate order: a stable order with
+  // no sort, however many cached people match.
+  final ordered = [
+    for (var key = 0; key <= _lastOrderKey; key++) <DirectoryUser>[],
   ];
   final seen = <String>{};
+  void place(DirectoryUser user, String pubkey, int tier) =>
+      ordered[_orderKey(tier, bands.of(pubkey))].add(user);
   for (final user in relay) {
     final pubkey = user.pubkey.toLowerCase();
     if (!seen.add(pubkey)) continue;
-    tiers[_relayTier(user, verified[pubkey], needle)].add(user);
+    place(user, pubkey, _relayTier(user, verified[pubkey], needle));
   }
   for (final (:user, :tier) in cached) {
-    if (seen.add(user.pubkey.toLowerCase())) tiers[tier].add(user);
+    final pubkey = user.pubkey.toLowerCase();
+    if (seen.add(pubkey)) place(user, pubkey, tier);
   }
-  return [for (final tier in tiers) ...tier].take(limit).toList();
+  return [for (final rows in ordered) ...rows].take(limit).toList();
 }

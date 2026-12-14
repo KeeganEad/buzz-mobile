@@ -36,6 +36,17 @@ extension on ChannelsNotifier {
   }
 }
 
+/// Read access to the rosters the channel list loaded. In this part to keep
+/// `channels_provider.dart` under the file-size ceiling.
+extension ChannelRosterCache on ChannelsNotifier {
+  /// Every cached roster, by channel id: what [cachedMembersForChannel]
+  /// reads. Unmodifiable, and replaced by a new map whenever a roster is
+  /// cached, so a value derived from it stays valid while the map is the same
+  /// object.
+  Map<String, List<ChannelMember>> get cachedMemberRosters =>
+      _memberSnapshotsByChannelId;
+}
+
 /// Membership in private backing rooms, including rooms hidden from the list.
 final channelViewerIsMemberProvider = Provider.autoDispose.family<bool, String>(
   (ref, channelId) {

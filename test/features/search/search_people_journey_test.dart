@@ -1,9 +1,9 @@
 import 'dart:convert';
 
-import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
+import 'package:buzz/features/search/people_bands.dart';
 import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/features/search/search_provider.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
@@ -27,10 +27,14 @@ import '../../helpers/widget_helpers.dart';
 
 // Main Search lists the people the relay returns for the query together with
 // the people this device already knows, so a coworker the relay's page misses
-// is still found. The page, the search notifier, the channel actions and the
-// profile cache are real; only the relay session and stored state are faked.
+// is still found, and the people the viewer already talks to lead. The page,
+// the search notifier, the channel actions, the channel list and the profile
+// cache are real; only the relay session and stored state are faked.
 
+// The viewer's channels: a DM with Sam Rivera, and a channel they share with
+// one of the relay's Sams.
 const _dmId = 'dm-sam';
+const _teamId = 'team';
 
 // Cached on this device, and never on the relay's page.
 final _sam = 'a1' * 32;
@@ -47,6 +51,13 @@ final _archived = [
 // Found only by the relay.
 final _ace = 'c1' * 32;
 final _zed = 'c2' * 32;
+
+// The relay's full page for "sam", in the order it ranked them. One is named
+// exactly "Sam", and one shares a channel with the viewer.
+final _sams = [for (var i = 0; i < 24; i++) (0x40 + i).toRadixString(16) * 32];
+const _exactSam = 12;
+const _teammate = 20;
+const _newTeammate = 7;
 
 NostrEvent _profile(String pubkey, Map<String, String> content) => NostrEvent(
   id: '$pubkey-profile',
@@ -73,6 +84,7 @@ void main() {
     addTearDown(tester.view.reset);
     final viewer = nostr.Keys.generate();
     final session = _PeopleSession(viewer.public);
+    debugPeopleBandsBuilt = 0;
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
 
@@ -81,7 +93,6 @@ void main() {
         overrides: [
           relayConfigProvider.overrideWith(() => _Community(viewer.nsec)),
           relaySessionProvider.overrideWith(() => session),
-          channelsProvider.overrideWith(_NoChannels.new),
           profileProvider.overrideWith(() => _Viewer(viewer.public)),
           identityArchivesProvider.overrideWith((ref) async => {..._archived}),
           verifiedProfilesProvider.overrideWith(
@@ -176,6 +187,51 @@ void main() {
     expect(_row(_verifiedSam), findsOneWidget);
     expect(_row(_sriv), findsNothing);
 
+    // The relay returns a full page of Sams, and Sam Rivera is not on it.
+    // People the viewer already relates to lead: after the two people named
+    // exactly "Sam", the Sam they DM, then the Sam they share a channel
+    // with, whom the relay ranked twenty-first, then strangers as the relay
+    // ranked them.
+    session.answers['sam'] = [
+      for (final (i, key) in _sams.indexed)
+        _profile(key, {
+          'display_name': i == _exactSam ? 'Sam' : 'Sam Person $i',
+        }),
+    ];
+    await search('sam');
+    final shown = [
+      _sams[_exactSam],
+      _verifiedSam,
+      _sam,
+      _sams[_teammate],
+      ..._sams.take(4),
+    ];
+    for (final key in shown) {
+      expect(_row(key), findsOneWidget);
+    }
+    expect([for (final key in shown) top(key)], isSorted<num>());
+    expect(_row(_sams[4]), findsNothing);
+    // The relationships were read once, for the first search, and reused by
+    // every search since. The channel list was published again meanwhile
+    // (each search loads the open-channel directory), but with the same
+    // channels and rosters.
+    expect(debugPeopleBandsBuilt, 1);
+
+    // One of those strangers joins the shared channel, and the channel list
+    // reloads, as it does on resume. The next search lists both channel
+    // co-members first, as the relay ranked them, and reads the
+    // relationships again, since a roster changed.
+    session.join(_teamId, _sams[_newTeammate]);
+    await container.read(channelsProvider.notifier).refresh();
+    session.answers['sam p'] = session.answers['sam']!;
+    await search('sam p');
+    final related = [_sams[_newTeammate], _sams[_teammate], ..._sams.take(6)];
+    for (final key in related) {
+      expect(_row(key), findsOneWidget);
+    }
+    expect([for (final key in related) top(key)], isSorted<num>());
+    expect(debugPeopleBandsBuilt, 2);
+
     // The relay fails: the cached match still shows, with no error and no
     // endless spinner.
     session.failures['river'] = 503;
@@ -183,7 +239,14 @@ void main() {
     expect(_row(_sam), findsOneWidget);
     expect(find.text("No results for 'river'"), findsNothing);
     // One relay read per settled query, however it ended.
-    expect(session.searches, ['rivera', 'sriv', 'sam r', 'river']);
+    expect(session.searches, [
+      'rivera',
+      'sriv',
+      'sam r',
+      'sam',
+      'sam p',
+      'river',
+    ]);
 
     // Rows are a snapshot per query. Profiles that arrive afterwards publish
     // nothing from search and send nothing.
@@ -238,12 +301,58 @@ class _Community extends RelayConfigNotifier {
 }
 
 /// The relay: a people directory that finds nobody unless the test says so,
-/// and the DM the viewer opens with Sam.
+/// and the viewer's two channels.
 class _PeopleSession extends RecipientDirectorySession {
   _PeopleSession(this.viewer) : super(const {});
 
   final String viewer;
   final published = <NostrEvent>[];
+
+  /// Each channel's metadata (kind 39000) and roster (kind 39002).
+  late final _channels = {
+    _dmId: (
+      [
+        ['name', 'DM'],
+        ['t', 'dm'],
+        ['private'],
+        ['p', viewer],
+        ['p', _sam],
+      ],
+      [viewer, _sam],
+    ),
+    _teamId: (
+      [
+        ['name', 'team'],
+        ['t', 'stream'],
+        ['public'],
+      ],
+      [viewer, _sams[_teammate]],
+    ),
+  };
+
+  /// [pubkey] is now a member of [channelId].
+  void join(String channelId, String pubkey) =>
+      _channels[channelId]!.$2.add(pubkey);
+
+  List<NostrEvent> _channelEvents(int kind, Iterable<String> ids) => [
+    for (final id in ids)
+      if (_channels[id] case (final metadata, final members)?)
+        NostrEvent(
+          id: '$id-$kind',
+          pubkey: 'relay',
+          createdAt: 1700000000,
+          kind: kind,
+          tags: [
+            ['d', id],
+            if (kind == 39000)
+              ...metadata
+            else
+              for (final member in members) ['p', member, '', 'member'],
+          ],
+          content: '',
+          sig: '',
+        ),
+  ];
 
   /// Every read and write the app sent.
   var requests = 0;
@@ -264,6 +373,14 @@ class _PeopleSession extends RecipientDirectorySession {
     Duration timeout = const Duration(seconds: 8),
   }) {
     requests++;
+    // The channel list asks for every roster that names the viewer.
+    final rosters = filters.any(
+      (filter) =>
+          filter.kinds.contains(39002) &&
+          (filter.tags['#p']?.contains(viewer) ?? false) &&
+          filter.until == null,
+    );
+    if (rosters) return Future.value(_channelEvents(39002, _channels.keys));
     return super.queryRelay(filters, timeout: timeout);
   }
 
@@ -301,37 +418,13 @@ class _PeopleSession extends RecipientDirectorySession {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     requests++;
-    final dm = filter.tags['#d']?.contains(_dmId) ?? false;
+    final ids = filter.tags['#d'] ?? const <String>[];
     return [
-      if (dm && filter.kinds.contains(39000))
-        _dmEvent(39000, [
-          ['name', 'DM'],
-          ['t', 'dm'],
-          ['private'],
-          ['p', viewer],
-          ['p', _sam],
-        ]),
-      if (dm && filter.kinds.contains(39002))
-        _dmEvent(39002, [
-          ['p', viewer, '', 'member'],
-          ['p', _sam, '', 'member'],
-        ]),
+      for (final kind in const [39000, 39002])
+        if (filter.kinds.contains(kind)) ..._channelEvents(kind, ids),
     ];
   }
 }
-
-NostrEvent _dmEvent(int kind, List<List<String>> tags) => NostrEvent(
-  id: 'dm-$kind',
-  pubkey: 'relay',
-  createdAt: 1700000000,
-  kind: kind,
-  tags: [
-    ['d', _dmId],
-    ...tags,
-  ],
-  content: '',
-  sig: '',
-);
 
 /// The verified names this device holds, as a completed relay read left them.
 class _VerifiedNames extends VerifiedProfilesNotifier {
@@ -344,11 +437,6 @@ class _VerifiedNames extends VerifiedProfilesNotifier {
 
   @override
   void track(Iterable<String> pubkeys) {}
-}
-
-class _NoChannels extends ChannelsNotifier {
-  @override
-  Future<List<Channel>> build() async => [];
 }
 
 class _Viewer extends ProfileNotifier {

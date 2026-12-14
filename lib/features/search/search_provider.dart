@@ -11,6 +11,7 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
 import 'name_match.dart';
+import 'people_bands.dart';
 import 'people_rank.dart';
 
 @immutable
@@ -178,6 +179,13 @@ class SearchNotifier extends Notifier<SearchState> {
   // unloaded directory is not a failure to report.
   bool _directoryAttempted = false;
 
+  // The relationship bands the last people search ranked by, with the channel
+  // list that search read and the roster map the bands were built from. Both
+  // are replaced, never changed in place.
+  PeopleBands _bands = PeopleBands.none;
+  List<Channel>? _bandChannels;
+  Map<String, List<ChannelMember>>? _bandRosters;
+
   // Bumped by every new query, clear and rebuild. A lookup writes its result
   // only while its generation is current, so a late reply to an earlier query,
   // even one with the same text, cannot settle the current spinner.
@@ -193,6 +201,10 @@ class SearchNotifier extends Notifier<SearchState> {
     _usersPending = false;
     _directoryLoad = null;
     _directoryAttempted = false;
+    // Another community or identity relates to other people.
+    _bands = PeopleBands.none;
+    _bandChannels = null;
+    _bandRosters = null;
     // Channel rows are ranked once per query, so live channel events never
     // reorder rows under a finger: they only update the shown rows' content.
     // Rows are ranked again when the set of channels or their names change
@@ -415,6 +427,7 @@ class SearchNotifier extends Notifier<SearchState> {
       cached: cached,
       // The search has just named any verified people it found.
       verified: ref.read(verifiedProfilesProvider),
+      bands: _peopleBands(),
     );
     // Never republish unchanged rows.
     if (_samePeople(state.userResults, people)) people = state.userResults;
@@ -423,6 +436,34 @@ class SearchNotifier extends Notifier<SearchState> {
       return;
     }
     state = state.copyWith(userResults: people, isLoading: isLoading);
+  }
+
+  /// How closely the viewer relates to people, for ranking: built when a
+  /// people search ranks its rows, and reused while the roster map is the
+  /// same object and the channel list gives the same bands
+  /// ([sameBandChannels]); a live message replaces the list without changing
+  /// them. Neither is watched, so a channel or roster change costs nothing
+  /// until the next search. [peopleBands] bounds a rebuild at
+  /// [peopleBandsEntryLimit] entries.
+  PeopleBands _peopleBands() {
+    // A reload keeps the previous community's list in AsyncLoading; only
+    // installed data belongs to this search's community.
+    final channels =
+        ref.read(channelsProvider).asData?.value ?? const <Channel>[];
+    final rosters = ref.read(channelsProvider.notifier).cachedMemberRosters;
+    final before = _bandChannels;
+    _bandChannels = channels;
+    if (identical(rosters, _bandRosters) &&
+        before != null &&
+        sameBandChannels(before, channels)) {
+      return _bands;
+    }
+    _bandRosters = rosters;
+    return _bands = peopleBands(
+      channels: channels,
+      rosters: rosters,
+      viewer: ref.read(currentPubkeyProvider),
+    );
   }
 
   /// The cached people [query] matches: one linear pass over the profile

@@ -1,6 +1,8 @@
 import 'dart:isolate';
 
+import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/search/people_bands.dart';
 import 'package:buzz/features/search/people_rank.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
@@ -32,6 +34,41 @@ VerifiedProfile _verified(String display, {String? full, String? username}) =>
 
 CachedPersonMatch _cached(String id, String name, int tier) =>
     (user: DirectoryUser(pubkey: _key(id), displayName: name), tier: tier);
+
+const _viewer = 'viewer';
+
+/// A listed channel the viewer has joined, unless a row says otherwise.
+Channel _channel(
+  String id, {
+  String type = 'stream',
+  List<String> participants = const [],
+  bool joined = true,
+  bool archived = false,
+}) => Channel(
+  id: id,
+  name: id,
+  channelType: type,
+  visibility: type == 'dm' ? 'private' : 'open',
+  description: '',
+  createdBy: _key(_viewer),
+  createdAt: DateTime.utc(2026),
+  memberCount: 0,
+  participantPubkeys: [for (final id in participants) _key(id)],
+  isMember: joined,
+  archivedAt: archived ? DateTime.utc(2026) : null,
+);
+
+Channel _dm(String id, List<String> participants) =>
+    _channel(id, type: 'dm', participants: participants);
+
+List<ChannelMember> _roster(Iterable<String> ids) => [
+  for (final id in ids)
+    ChannelMember(
+      pubkey: _key(id),
+      role: 'member',
+      joinedAt: DateTime.utc(2026),
+    ),
+];
 
 void main() {
   // Each row: the query, the relay's page in relay order, the cached matches
@@ -173,6 +210,253 @@ void main() {
         [for (final user in people) user.pubkey],
         [for (final id in row.expected) _key(id)],
       );
+    });
+  }
+
+  // Each row: the viewer's listed channels and cached rosters, the relay's
+  // page for "sam" in relay order, the cached matches, and the ids expected.
+  final relationships =
+      <
+        ({
+          String name,
+          List<Channel> channels,
+          Map<String, List<ChannelMember>> rosters,
+          List<DirectoryUser> relay,
+          List<CachedPersonMatch> cached,
+          List<String> expected,
+        })
+      >[
+        (
+          name:
+              'the DM partner, then group DMs, then channel co-members, '
+              'then strangers in relay order; an exact name still leads',
+          channels: [
+            _channel('general'),
+            _dm('group', [_viewer, 'group-a', 'group-b']),
+            _dm('direct', [_viewer, 'partner']),
+          ],
+          rosters: {
+            'general': _roster([_viewer, 'member']),
+          },
+          relay: [
+            _relay('stranger-a', shown: 'Sam Abara'),
+            _relay('member', shown: 'Sam Member'),
+            _relay('group-b', shown: 'Sam Group'),
+            _relay('stranger-b', shown: 'Sam Baker'),
+            _relay('exact', shown: 'Sam'),
+          ],
+          cached: [
+            _cached('group-a', 'Sam Other', 1),
+            _cached('partner', 'Sam Rivera', 1),
+          ],
+          expected: [
+            'exact',
+            'partner',
+            'group-b',
+            'group-a',
+            'member',
+            'stranger-a',
+            'stranger-b',
+          ],
+        ),
+        (
+          name: 'the band decides before the tier, hidden names included',
+          channels: [
+            _dm('direct-a', [_viewer, 'partner-later']),
+            _dm('direct-b', [_viewer, 'partner-hidden']),
+            _dm('group', [_viewer, 'group', 'someone']),
+          ],
+          rosters: const {},
+          relay: [
+            _relay('stranger', shown: 'Sam Abara'),
+            _relay('group', shown: 'Sam Group'),
+            _relay('partner-hidden', shown: 'Ace', hidden: 'sam'),
+            _relay('partner-later', shown: 'Ana Samson'),
+          ],
+          cached: const [],
+          expected: ['partner-later', 'partner-hidden', 'group', 'stranger'],
+        ),
+        (
+          name: 'a relay row no name matches goes last, whatever its band',
+          channels: [
+            _dm('direct', [_viewer, 'partner']),
+          ],
+          rosters: const {},
+          relay: [
+            _relay('partner', shown: 'Zed'),
+            _relay('stranger-hidden', shown: 'Ace', hidden: 'samson'),
+            _relay('stranger', shown: 'Ana Samson'),
+          ],
+          cached: const [],
+          expected: ['stranger', 'stranger-hidden', 'partner'],
+        ),
+        (
+          name:
+              'the closest relationship counts; keys match in any case; a '
+              'DM with no named participants reads its roster',
+          channels: [
+            _channel('general'),
+            _dm('group', [_viewer, 'both', 'someone']),
+            _channel('direct', type: 'dm'),
+            _dm('direct-upper', [_viewer, 'upper']),
+          ],
+          rosters: {
+            'general': _roster([_viewer, 'both', 'partner', 'upper']),
+            'direct': _roster([_viewer, 'partner']),
+          },
+          relay: [
+            _relay('stranger', shown: 'Sam Abara'),
+            _relay('both', shown: 'Sam Both'),
+            DirectoryUser(
+              pubkey: _key('upper').toUpperCase(),
+              displayName: 'Sam Upper',
+            ),
+            _relay('partner', shown: 'Sam Partner'),
+          ],
+          cached: const [],
+          expected: ['upper', 'partner', 'both', 'stranger'],
+        ),
+        (
+          name:
+              'only rosters of joined, live, listed channels count, and '
+              'the viewer alone in a DM relates to nobody',
+          channels: [
+            _channel('open', joined: false),
+            _channel('archived', archived: true),
+            _channel('joined'),
+            _dm('notes', [_viewer]),
+          ],
+          rosters: {
+            'open': _roster(['open-member']),
+            'archived': _roster(['archived-member']),
+            'unlisted': _roster(['unlisted-member']),
+            'joined': _roster(['joined-member']),
+          },
+          relay: [
+            _relay('open-member', shown: 'Sam Open'),
+            _relay('archived-member', shown: 'Sam Archived'),
+            _relay('unlisted-member', shown: 'Sam Unlisted'),
+            _relay('joined-member', shown: 'Sam Joined'),
+          ],
+          cached: const [],
+          expected: [
+            'joined-member',
+            'open-member',
+            'archived-member',
+            'unlisted-member',
+          ],
+        ),
+        (
+          name:
+              'at most $peopleBandsEntryLimit entries are read: DMs first, '
+              'then rosters in list order',
+          channels: [
+            _channel('huge'),
+            _channel('after'),
+            _dm('direct', [_viewer, 'partner']),
+          ],
+          rosters: {
+            // The DM's two participants are read first, so the limit falls
+            // on this roster's last member.
+            'huge': _roster([
+              for (var i = 0; i < peopleBandsEntryLimit - 3; i++) 'filler-$i',
+              'within',
+              'past',
+            ]),
+            'after': _roster(['after-member']),
+          },
+          relay: [
+            _relay('after-member', shown: 'Sam After'),
+            _relay('past', shown: 'Sam Past'),
+            _relay('within', shown: 'Sam Within'),
+            _relay('partner', shown: 'Sam Partner'),
+          ],
+          cached: const [],
+          expected: ['partner', 'within', 'after-member', 'past'],
+        ),
+      ];
+
+  for (final row in relationships) {
+    test('rankSearchPeople by relationship: ${row.name}', () {
+      final people = rankSearchPeople(
+        'sam',
+        limit: 24,
+        relay: row.relay,
+        cached: row.cached,
+        bands: peopleBands(
+          channels: row.channels,
+          rosters: row.rosters,
+          viewer: _key(_viewer).toUpperCase(),
+        ),
+      );
+      expect(
+        [for (final user in people) user.pubkey.toLowerCase()],
+        [for (final id in row.expected) _key(id)],
+      );
+    });
+  }
+
+  // Each row: a change to the viewer's channel list, and whether the bands
+  // built before it still hold, so a search need not read the rosters again.
+  final listed = [
+    _channel('general'),
+    _dm('direct', [_viewer, 'partner']),
+  ];
+  final listChanges = <(String, List<Channel> Function(), bool)>[
+    ('the same list', () => listed, true),
+    (
+      'a live message, a rename and a new member count',
+      () => [
+        listed[0].copyWith(
+          name: 'renamed',
+          memberCount: 9,
+          lastMessageAt: DateTime.utc(2027),
+        ),
+        listed[1],
+      ],
+      true,
+    ),
+    (
+      'the same channels read again from the relay',
+      () => [
+        _channel('general'),
+        _dm('direct', [_viewer, 'partner']),
+      ],
+      true,
+    ),
+    (
+      'a new DM',
+      () => [
+        ...listed,
+        _dm('new', [_viewer, 'other']),
+      ],
+      false,
+    ),
+    ('a DM gone', () => [listed[0]], false),
+    (
+      'another person in a DM',
+      () => [
+        listed[0],
+        _dm('direct', [_viewer, 'partner', 'other']),
+      ],
+      false,
+    ),
+    (
+      'a channel left',
+      () => [listed[0].copyWith(isMember: false), listed[1]],
+      false,
+    ),
+    (
+      'a channel archived',
+      () => [listed[0].copyWith(archivedAt: DateTime.utc(2027)), listed[1]],
+      false,
+    ),
+    // The entry limit reads rosters in list order.
+    ('another order', () => [listed[1], listed[0]], false),
+  ];
+  for (final (name, change, same) in listChanges) {
+    test('sameBandChannels: $name', () {
+      expect(sameBandChannels(listed, change()), same);
     });
   }
 
