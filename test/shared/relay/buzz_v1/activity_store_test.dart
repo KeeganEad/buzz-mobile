@@ -368,6 +368,28 @@ void main() {
       expect(store.state.rows.keys, {'channel:general', 'channel:random'});
     },
   );
+
+  test('a since read that repeats unchanged rows is not a change', () async {
+    relay.repeatVersions = 100;
+    relay.put(channelRow('general', at: 1));
+    final store = open();
+    await store.sync();
+    final settled = store.state;
+    final saved = prefs.getString(key);
+    var notified = 0;
+    store.addListener(() => notified++);
+
+    await store.sync();
+    expect(relay.requests.last.url.query, startsWith('since='));
+    expect(notified, 0);
+    expect(store.state, same(settled));
+    expect(prefs.getString(key), saved);
+
+    relay.put(channelRow('general', at: 2));
+    await store.sync();
+    expect(notified, 1);
+    expect(store.state.rows['channel:general']!.at, 2);
+  });
   test('a marker that moved with nothing new is saved once a run, then '
       'daily', () {
     fakeAsync((async) {

@@ -26,6 +26,10 @@ class FakeBuzzV1Relay {
   /// Markers it no longer accepts: a `since` read with one answers `reset`.
   final expired = <String>{};
 
+  /// How many versions before a `since` marker rows are sent again, as a
+  /// real relay repeats rows changed in the 30 seconds before it.
+  int repeatVersions = 0;
+
   /// Responses sent instead of the next requests' answers, oldest first.
   final queued = <http.Response>[];
   final requests = <http.Request>[];
@@ -137,7 +141,7 @@ class FakeBuzzV1Relay {
       final from = int.parse(since.split('.').first);
       final changed = [
         for (final MapEntry(:key, :value) in _rows.entries)
-          if (_changedAt[key]! > from) value,
+          if (_changedAt[key]! > from - repeatVersions) value,
       ];
       final removed = [
         for (final gone in _removedAt.values)

@@ -58,6 +58,22 @@ class ActivityRow {
   /// The key rows are replaced by, `(kind, id)` as the contract says.
   String get key => activityRowKey(kind, id);
 
+  @override
+  bool operator ==(Object other) =>
+      other is ActivityRow &&
+      other.kind == kind &&
+      other.id == id &&
+      other.channelId == channelId &&
+      other.rootId == rootId &&
+      other.at == at &&
+      other.preview == preview &&
+      other.unread == unread &&
+      other.muted == muted;
+
+  @override
+  int get hashCode =>
+      Object.hash(kind, id, channelId, rootId, at, preview, unread, muted);
+
   /// Back in the relay's shape, so a saved list is parsed again exactly as
   /// a relay page is.
   Map<String, Object?> toWire() => {
@@ -86,6 +102,16 @@ class ActivityPreview {
 
   /// The author's time, for display only.
   final int createdAt;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ActivityPreview &&
+      other.id == id &&
+      other.pubkey == pubkey &&
+      other.createdAt == createdAt;
+
+  @override
+  int get hashCode => Object.hash(id, pubkey, createdAt);
 
   Map<String, Object?> toWire() => {
     'id': id,
