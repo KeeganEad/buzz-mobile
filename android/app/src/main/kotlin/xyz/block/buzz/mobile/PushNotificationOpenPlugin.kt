@@ -18,8 +18,9 @@ import io.flutter.plugin.common.MethodChannel
  * The same channel carries the age gate's purge and restore, as on iOS, and
  * Dart's report that the app is on screen with a community's relay connected
  * (`communitySeenInForeground`), which hands the generic notification over to
- * the app (see [WakeNotifier.seenInForeground]). Dart asks first whether
- * there is anything to hand over for that community
+ * the app (see [WakeNotifier.seenInForeground]), and which a wake still
+ * running hears of too (see [PushWake.seenInForeground]). Dart asks first
+ * whether there is anything to hand over for that community
  * (`genericNotificationPending`, see [WakeNotifier.handsOverIn]), and when
  * there is not it neither reads the relay nor reports.
  *
@@ -83,6 +84,10 @@ internal class PushNotificationOpenPlugin(
                         // reports again once the app is resumed.
                         !isForeground() -> result.success(false)
                         else -> {
+                            // A wake still running is told first: this can
+                            // remove the notification it posted, and its
+                            // result has yet to say what it could not read.
+                            PushWake.seenInForeground(communityId)
                             wakeNotifier.seenInForeground(communityId)
                             result.success(true)
                         }

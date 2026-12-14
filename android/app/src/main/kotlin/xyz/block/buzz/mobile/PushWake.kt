@@ -36,6 +36,9 @@ import java.util.concurrent.TimeUnit
  * A wake that posts only such messages and could not read every community
  * posts the generic notification again, to alert: its push may be for a
  * message it could not read (see [PendingGeneric.standsInForWake]).
+ * When the app is opened and takes the notification over while the wake is
+ * still running, the wake waits again on the communities it could not read
+ * and the app did not report (see [seenInForeground]).
  * A watchdog ends the work at [WATCHDOG_MS] whatever Dart does, inside the
  * time FCM gives a handler, and leaves the generic notification when no
  * result came.
@@ -62,6 +65,18 @@ internal object PushWake {
 
     // Main thread only.
     private var run: Run? = null
+
+    /**
+     * The app is on screen and connected to [communityId], and is taking the
+     * generic notification over there (see [WakeNotifier.seenInForeground]).
+     * That can remove the notification a wake posted before its result. A
+     * wake still running remembers the community, and at its result waits
+     * again on what it could not read and the app did not report (see
+     * [WakeNotifier.standIn]). Call it on the main thread.
+     */
+    fun seenInForeground(communityId: String) {
+        run?.seenInForeground(communityId)
+    }
 
     /**
      * Handles a wake and returns when it is handled, so the process stays
@@ -113,6 +128,9 @@ internal object PushWake {
         private var answered = false
         private var genericShown = false
         private var finished = false
+        // The communities the app reported it was on screen and connected
+        // to while this wake ran.
+        private val seenCommunityIds = mutableSetOf<String>()
         // Uptime the generic notification is scheduled for; Dart is told the
         // time left until this same instant.
         private var genericAt = 0L
@@ -126,6 +144,10 @@ internal object PushWake {
 
         private fun log(stage: String) =
             Log.i(TAG, "stage=$stage t=${SystemClock.elapsedRealtime() - startedAt}ms")
+
+        fun seenInForeground(communityId: String) {
+            seenCommunityIds += communityId
+        }
 
         fun join(latch: CountDownLatch) {
             waiting += latch
@@ -268,16 +290,15 @@ internal object PushWake {
         /**
          * [failed] are the communities the wake could not read, which the
          * generic notification then waits on, or null when the wake can't
-         * say which it missed.
+         * say which it missed. It does not wait on one the app reported
+         * while this wake ran, and is posted again when that report removed
+         * it (see [WakeNotifier.standIn]).
          */
         private fun showGeneric(failed: Set<String>? = null, silent: Boolean = false) {
-            if (genericShown) {
-                // Posted before the result said what the wake missed.
-                if (failed != null) notifier.genericWaitsOn(failed)
-                return
-            }
+            val postedThisWake = genericShown
+            // Set first, so a post that throws is not tried a second time.
             genericShown = true
-            notifier.postGeneric(silent = silent, failedCommunityIds = failed)
+            if (!notifier.standIn(failed, seenCommunityIds, postedThisWake, silent)) genericShown = false
         }
 
         /**

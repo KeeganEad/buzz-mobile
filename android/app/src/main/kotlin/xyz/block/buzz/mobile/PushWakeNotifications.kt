@@ -145,7 +145,9 @@ class GenericDismissedReceiver : BroadcastReceiver() {
  * What the generic one waits on is kept in [pending], since it has to
  * outlive the notification. Messages it alerted for are then posted without
  * a second alert (see [postConversations]), the open app takes over from it
- * one community at a time (see [seenInForeground]), and one the user
+ * one community at a time (see [seenInForeground]), a wake that was still
+ * running then waits again on what the app did not take over (see
+ * [standIn]), and one the user
  * dismissed keeps later wakes from notifying for the messages it stood for
  * (see [dismissedWakeArguments]).
  */
@@ -393,6 +395,46 @@ internal class WakeNotifier(
      */
     fun genericWaitsOn(failedCommunityIds: Set<String>) {
         if (pending.read() != null) pending.recordFailure(failedCommunityIds)
+    }
+
+    /**
+     * Leaves the generic notification standing in for a wake that could not
+     * read [failedCommunityIds], or null when the wake can't say which
+     * communities it missed. A wake that has not posted it
+     * ([postedThisWake]) posts it, alerting unless [silent]. One that has
+     * names what it waits on.
+     *
+     * [seenCommunityIds] are the communities the app reported it was on
+     * screen and connected to while the wake ran, which the app took over
+     * (see [seenInForeground]). The notification does not wait on those.
+     * When the app's report removed the one this wake posted, it is posted
+     * again, silently, to wait on the rest. When the app took over every
+     * community the wake could not read, the wake is treated as having
+     * read them all (see [PendingGeneric.standInAfter]).
+     *
+     * Returns whether the wake has the notification posted.
+     */
+    fun standIn(
+        failedCommunityIds: Set<String>?,
+        seenCommunityIds: Set<String>,
+        postedThisWake: Boolean,
+        silent: Boolean = false,
+    ): Boolean {
+        val decision = PendingGeneric.standInAfter(
+            failedCommunityIds,
+            seenCommunityIds,
+            postedThisWake,
+            showing = activeGeneric() != null,
+        )
+        when (decision.step) {
+            WakeStandIn.Step.POST -> postGeneric(silent = silent, failedCommunityIds = decision.unread)
+            // Posted before the result said what the wake missed.
+            WakeStandIn.Step.NAME -> decision.unread?.let { genericWaitsOn(it) }
+            // The first post alerted.
+            WakeStandIn.Step.POST_AGAIN -> postGeneric(silent = true, failedCommunityIds = decision.unread)
+            WakeStandIn.Step.SETTLE -> return cancelGeneric()
+        }
+        return true
     }
 
     /**
