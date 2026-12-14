@@ -882,6 +882,153 @@ void main() {
     expect(find.byType(UiKitView), findsOneWidget);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets(
+    'Android headers sharing a suppression notifier keep their own actions',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final suppressed = ValueNotifier(false);
+      addTearDown(suppressed.dispose);
+      final rebuildFirst = ValueNotifier(0);
+      addTearDown(rebuildFirst.dispose);
+      final navigator = GlobalKey<NavigatorState>();
+      Finder call(String name, {bool skipOffstage = true}) =>
+          find.byKey(ValueKey('call-$name'), skipOffstage: skipOffstage);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            navigatorKey: navigator,
+            home: _SharedSuppressionPage(
+              name: 'first',
+              suppressed: suppressed,
+              rebuild: rebuildFirst,
+              action: true,
+            ),
+          ),
+        ),
+      );
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => _SharedSuppressionPage(
+            name: 'second',
+            suppressed: suppressed,
+            action: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      rebuildFirst.value++;
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(call('second'), findsOneWidget);
+      expect(call('first', skipOffstage: false), findsOneWidget);
+
+      navigator.currentState!.pop();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(call('first'), findsOneWidget);
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'iOS headers sharing a suppression notifier keep their own stand-ins',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final suppressed = ValueNotifier(false);
+      addTearDown(suppressed.dispose);
+      final navigator = GlobalKey<NavigatorState>();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            navigatorKey: navigator,
+            home: _SharedSuppressionPage(
+              name: 'first',
+              suppressed: suppressed,
+              leading: true,
+            ),
+          ),
+        ),
+      );
+      navigator.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => _SharedSuppressionPage(
+            name: 'second',
+            suppressed: suppressed,
+            leading: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      suppressed.value = true;
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      for (final name in ['first', 'second']) {
+        expect(
+          find.byKey(ValueKey('leading-$name'), skipOffstage: false),
+          findsOneWidget,
+        );
+      }
+      await tester.pumpWidget(const SizedBox());
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+}
+
+/// A conversation-style page whose header, like every channel and thread
+/// header, shares one suppression notifier with other mounted pages.
+class _SharedSuppressionPage extends StatelessWidget {
+  const _SharedSuppressionPage({
+    required this.name,
+    required this.suppressed,
+    this.rebuild,
+    this.action = false,
+    this.leading = false,
+  });
+
+  final String name;
+  final ValueListenable<bool> suppressed;
+  final Listenable? rebuild;
+  final bool action;
+  final bool leading;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([rebuild]),
+    builder: (context, _) => FrostedScaffold(
+      appBar: FrostedAppBar(
+        title: Text(name),
+        nativeTitle: name,
+        alwaysFrosted: true,
+        nativeViewSuppressed: suppressed,
+        leading: leading
+            ? IconButton(
+                key: ValueKey('leading-$name'),
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () {},
+              )
+            : null,
+        actions: [
+          if (action)
+            IconButton(
+              key: ValueKey('call-$name'),
+              icon: const Icon(Icons.call),
+              onPressed: () {},
+            ),
+        ],
+      ),
+      body: Text('body $name'),
+    ),
+  );
 }
 
 Future<void> _nativeAction(

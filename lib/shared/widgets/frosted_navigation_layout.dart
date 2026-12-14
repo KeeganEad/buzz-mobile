@@ -1,7 +1,7 @@
 part of 'frosted_app_bar.dart';
 
 /// The key a header control keeps in the native bar and in its Flutter
-/// stand-in, one per [slot] of the bar whose suppression is [value].
+/// stand-in, one per [slot] of the mounted header [value].
 class _SlotKey extends GlobalObjectKey {
   const _SlotKey(this.slot, super.value);
 
