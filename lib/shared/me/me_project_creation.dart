@@ -51,7 +51,7 @@ class MeProjectCreation {
             previous.name != name ||
             previous.channelId != channelId)) {
       throw StateError(
-        'Review your unfinished project before starting another.',
+        'Review your unfinished workspace before starting another.',
       );
     }
     if (sync.prefs == null ||
@@ -62,7 +62,9 @@ class MeProjectCreation {
             jsonEncode({'id': id, 'name': name, 'channelId': ?channelId}),
           ),
         )) {
-      throw StateError('Couldn’t save this project on your phone. Try again.');
+      throw StateError(
+        'Couldn’t save this workspace on your phone. Try again.',
+      );
     }
     _checkScope(sync);
   }
@@ -74,7 +76,7 @@ class MeProjectCreation {
     if (current?.id != id ||
         current?.name != name ||
         current?.channelId != channelId) {
-      throw StateError('The unfinished project changed. Review it again.');
+      throw StateError('The unfinished workspace changed. Review it again.');
     }
     await clearMeJournal(
       sync.prefs!,

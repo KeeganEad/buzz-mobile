@@ -107,6 +107,7 @@ enum NativeTabler {
     "plus": 0xeb0b, // plus
     "building.2.crop.circle": 0xebf6, // building-community
     "house": 0xeac1, // home
+    "puzzlepiece": 0xeb10, // puzzle
     "message.circle": 0xeaed, // message-circle
     "person.circle": 0xef68, // user-circle
     "archive": 0xea0b,
@@ -117,7 +118,7 @@ enum NativeTabler {
     "workspace": 0xecd7, // cube-3d-sphere
     "folder.badge.plus": 0xeaab, // folder-plus
     "headphones": 0xeabd, // headphones
-    "line.3.horizontal.decrease": 0xeaa5, // filter
+    "line.3.horizontal.decrease": 0x1014b, // filter-2
     "square.and.pencil": 0xea98, // edit
     "pencil": 0xea98, // edit
     "doc.on.doc": 0xea7a, // copy

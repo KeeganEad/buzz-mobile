@@ -18,6 +18,7 @@ class _ConnectionSection extends ConsumerWidget {
 
     return AppListCard(
       verticalPadding: Grid.twelve,
+      dividerIndent: Grid.xs,
       children: [
         AppListRow(
           title: 'Export private key',

@@ -24,6 +24,13 @@ class ChannelMutesState {
   });
 }
 
+/// The channels the reader has muted: the one set the channel list, Activity
+/// and push all follow.
+Set<String> mutedChannelIdsOf(ChannelMutesState mutes) => {
+  for (final entry in mutes.store.channels.entries)
+    if (entry.value.muted) entry.key,
+};
+
 class ChannelMutesNotifier extends Notifier<ChannelMutesState> {
   ChannelMutesManager? _manager;
   bool _isInitialized = false;

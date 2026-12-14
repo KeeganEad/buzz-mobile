@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
@@ -27,6 +28,13 @@ class _ChannelThreadSummariesNotifier
     ref.onDispose(remove);
     return messagesNotifier.threadSummaries;
   }
+
+  /// The source rebuilds this map on every read, so identity says nothing.
+  @override
+  bool updateShouldNotify(
+    Map<String, ChannelWindowThreadSummary> previous,
+    Map<String, ChannelWindowThreadSummary> next,
+  ) => !mapEquals(previous, next);
 }
 
 /// Separate notifying path for thread summaries so summary-only updates

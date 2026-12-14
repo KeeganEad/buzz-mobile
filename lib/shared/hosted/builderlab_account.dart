@@ -179,6 +179,11 @@ class BuilderlabAccountClient {
   // Advances at each sign-out, so a request already in flight cannot adopt or
   // save a session afterwards.
   int _sessionEpoch = 0;
+  // Advances whenever a rejected session is cleared. Only a restore checks it:
+  // a request running outside the queue can clear the session while a restore
+  // is verifying it, and the restore must not adopt it back. Unlike
+  // [_sessionEpoch], it does not fence a sign-in already in flight.
+  int _rejections = 0;
 
   /// How long after sign-out [pushStopAssertion] can still issue.
   static const pushStopWindow = Duration(minutes: 10);
@@ -227,8 +232,8 @@ class BuilderlabAccountClient {
   Future<BuilderlabAccount?> _restore() => _serial(() async {
     // Read behind any sign-out still clearing, so this never adopts the
     // session it is deleting.
-    final (epoch, record) = await _storageQueue.run(
-      () async => (_sessionEpoch, await _readRecord()),
+    final (epoch, rejections, record) = await _storageQueue.run(
+      () async => (_sessionEpoch, _rejections, await _readRecord()),
     );
     if (record == null) {
       // Retries a removal that failed after an earlier sign-out.
@@ -239,6 +244,13 @@ class BuilderlabAccountClient {
       final verified = await _verify(record.credential);
       // Signed out while the check was pending.
       if (epoch != _sessionEpoch) return null;
+      if (rejections != _rejections) {
+        // The session was rejected while the check was pending. Waits for
+        // that clear and retries it if it failed, so a signed-out answer
+        // never leaves the rejected session behind.
+        await _clearSince(epoch, credential: record.credential);
+        return null;
+      }
       if (verified.subject != record.subject) {
         throw AccountFailure.invalidResponse;
       }
@@ -583,6 +595,7 @@ class BuilderlabAccountClient {
       _storageQueue.run(() async {
         if (epoch != _sessionEpoch) return;
         if (credential != null && _credential != credential) return;
+        _rejections++;
         if (readOnlySession) {
           _credential = null;
           _unshared = null;

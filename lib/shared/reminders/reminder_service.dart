@@ -39,16 +39,23 @@ class ReminderTarget {
   };
 }
 
-/// Build the NIP-ER reminder plaintext for a new pending reminder.
+/// Build the NIP-ER reminder plaintext for a pending reminder.
 ///
-/// Matches the JSON desktop writes in `reminderService.ts#createReminder`:
-/// `{"target": {...}, "note": <optional>, "status": "pending"}`. `note` is
+/// Matches the JSON desktop writes: `target`, an optional `note`,
+/// `"status": "pending"` and an optional `label`. `note` and `label` are
 /// omitted entirely when absent so both clients parse each other's payloads.
-String buildReminderPlaintext({required ReminderTarget target, String? note}) {
+/// [label] is a saved item's label id, carried over from the record being
+/// rewritten: mobile never sets or changes one.
+String buildReminderPlaintext({
+  required ReminderTarget target,
+  String? note,
+  String? label,
+}) {
   return jsonEncode({
     'target': target.toJson(),
     if (note != null && note.isNotEmpty) 'note': note,
     'status': 'pending',
+    'label': ?label,
   });
 }
 
@@ -109,13 +116,19 @@ class ReminderService {
   ///
   /// Pass [replacingDTag] to reschedule an existing reminder: kind 30300 is
   /// addressable, so reusing its `d` tag replaces it instead of adding one.
+  /// A rewrite must pass the existing record's [label] so it survives.
   Future<void> createReminder({
     required ReminderTarget target,
     required int notBefore,
     String? note,
+    String? label,
     String? replacingDTag,
   }) async {
-    final plaintext = buildReminderPlaintext(target: target, note: note);
+    final plaintext = buildReminderPlaintext(
+      target: target,
+      note: note,
+      label: label,
+    );
     final ciphertext = _crypto.encrypt(plaintext);
     await _signedEventRelay.submit(
       kind: EventKind.eventReminder,

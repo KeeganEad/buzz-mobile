@@ -37,6 +37,8 @@ dependencies:
   nostr: ^2.0.0
   buzz_secp256k1:
     path: packages/buzz_secp256k1
+  buzz_extension_api:
+    path: packages/buzz_extension_api
   pointycastle: ^4.0.0
   url_launcher: ^6.3.2
   gpt_markdown: 1.3.4
@@ -94,6 +96,10 @@ flutter:
     - ios/Runner/Assets.xcassets/tabler-home-filled.imageset/icon.svg
     - assets/images/inbox-meditation.webp
     - assets/images/inbox-meditation-still.webp
+    - assets/images/tabler-rewind-backward-10.svg
+    - assets/images/tabler-rewind-forward-10.svg
+    - assets/images/tabler-player-play-filled.svg
+    - assets/images/tabler-player-pause-filled.svg
     - assets/images/welcome-bee.svg
     - assets/images/buzz-icon.png
     - assets/images/shell-gradient.png

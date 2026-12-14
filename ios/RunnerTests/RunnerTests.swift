@@ -8,6 +8,25 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
+  func testCompactTitleStaysCenteredWhenItFitsAndSlidesClearOfTheAvatarWhenNot() {
+    // A 402-point phone: one 44-point avatar on the left, two buttons right.
+    let bounds: ClosedRange<CGFloat> = (16 + 52 + 8)...(402 - 16 - 96 - 8)
+    let center: CGFloat = 201
+
+    // Fits centered: exactly the frame it always had.
+    XCTAssertEqual(CompactTitlePlacement.x(width: 80, center: center, within: bounds), 161)
+
+    // Too wide to center past the buttons: slides left, ends at the buttons' gap.
+    let wide: CGFloat = 180
+    let x = CompactTitlePlacement.x(width: wide, center: center, within: bounds)
+    XCTAssertLessThan(x, center - wide / 2)
+    XCTAssertEqual(x + wide, bounds.upperBound)
+    XCTAssertGreaterThanOrEqual(x, bounds.lowerBound)
+
+    // Wider than all the free space: pinned at the avatar's gap.
+    XCTAssertEqual(CompactTitlePlacement.x(width: 400, center: center, within: bounds), bounds.lowerBound)
+  }
+
   func testAvatarVideoPlaysOnlyCdnClipsAndRegularFilesInTheCaches() throws {
     let manager = FileManager.default
     let base = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1359,32 +1378,24 @@ class RunnerTests: XCTestCase {
       bar.view().layoutIfNeeded()
       XCTAssertLessThan(title.textColor.cgColor.alpha, 0.6)
       messenger.scroll(to: boundary)
-      // The host app can hold the main thread past the whole fade, so check the
-      // animation itself rather than sampling its presentation mid-flight.
+      // The compact title crossfades with the scroll rather than on a timer,
+      // so a quick flick back up fades it out with the finger.
       let mask = try XCTUnwrap(centeredTitle.layer.mask)
       XCTAssertFalse(mask.bounds.isEmpty)
-      XCTAssertEqual(mask.opacity, 1)
-      let fade = try XCTUnwrap(mask.animation(forKey: "titleFade") as? CABasicAnimation,
-                               "Collapsing must fade the compact title in")
-      XCTAssertEqual(fade.keyPath, "opacity")
-      XCTAssertEqual((fade.fromValue as? NSNumber)?.floatValue, 0)
-      XCTAssertEqual((fade.toValue as? NSNumber)?.floatValue, 1)
-      // A band around the 0.18 s design value: a near-zero duration is a snap.
-      XCTAssertGreaterThanOrEqual(fade.duration, 0.1)
-      XCTAssertLessThanOrEqual(fade.duration, 0.5)
+      XCTAssertTrue(mask.animationKeys()?.isEmpty ?? true, "The compact title must follow the scroll, not a timer")
+      XCTAssertEqual(mask.opacity, 1, accuracy: 0.01)
       XCTAssertEqual(title.textColor.cgColor.alpha, 0, accuracy: 0.01)
       if leadingTitle {
         XCTAssertEqual(centeredTitle.convert(centeredTitle.bounds, to: bar.view()).minX, initialTitleX, accuracy: 0.5)
       }
-      messenger.scroll(to: boundary * 0.7)
-      XCTAssertNil(mask.animation(forKey: "titleFade"), "Reversing must cancel the fade")
+      messenger.scroll(to: boundary * 0.8)
+      XCTAssertGreaterThan(mask.opacity, 0.1)
+      XCTAssertLessThan(mask.opacity, 0.9, "Reversing must fade the compact title out with the scroll")
+      messenger.scroll(to: boundary * 0.5)
 
-      // Core Animation may still be rendering intermediate opacity when the
-      // nominal duration elapses, especially on a busy CI simulator.
       func assertCompactTitleOpacity(_ expected: Float, file: StaticString = #filePath, line: UInt = #line) async {
         await waitUntil("the compact title settles at opacity \(expected)", file: file, line: line) {
-          mask.animation(forKey: "titleFade") == nil &&
-            abs(visibleOpacity(of: centeredTitle) - expected) <= 0.01
+          abs(visibleOpacity(of: centeredTitle) - expected) <= 0.01
         }
         XCTAssertEqual(visibleOpacity(of: centeredTitle), expected, accuracy: 0.01, file: file, line: line)
       }

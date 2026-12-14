@@ -14,13 +14,17 @@ import 'reminder_time_presets.dart';
 /// events desktop reads.
 ///
 /// With [existing], the chosen time reschedules that pending reminder (same
-/// `d` tag, note kept) instead of adding a second one. [onSaved] runs after
-/// the relay accepts the reminder.
+/// `d` tag and note) instead of adding a second one. Its `currentLabel`, when
+/// given, runs after the time is chosen and returns the label to keep, so a
+/// label another client changed since the sheet opened isn't overwritten; if
+/// it throws, nothing is published. [onSaved] runs after the relay accepts
+/// the reminder.
 void showRemindMeLaterSheet({
   required BuildContext context,
   required WidgetRef ref,
   required ReminderTarget target,
-  ({String dTag, String? note})? existing,
+  ({String dTag, String? note, Future<String?> Function()? currentLabel})?
+  existing,
   VoidCallback? onSaved,
 }) {
   final service = ref.read(reminderServiceProvider);
@@ -35,10 +39,12 @@ void showRemindMeLaterSheet({
 
   Future<void> submit(int notBefore) async {
     try {
+      final label = await existing?.currentLabel?.call();
       await service.createReminder(
         target: target,
         notBefore: notBefore,
         note: existing?.note,
+        label: label,
         replacingDTag: existing?.dTag,
       );
       onSaved?.call();

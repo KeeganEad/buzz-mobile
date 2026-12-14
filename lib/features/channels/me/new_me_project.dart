@@ -15,10 +15,9 @@ import '../channel_sections/channel_sections_provider.dart';
 Future<String?> createMeProject(
   BuildContext context,
   WidgetRef ref, {
-  bool workspace = false,
   String? channelId,
 }) async {
-  final noun = workspace ? 'workspace' : 'project';
+  const noun = 'workspace';
   final sync = ref.read(meSyncProvider);
   // Desktop's unified record can arrive while a form is open. Ask at write
   // time, through a container that outlives this page.
@@ -30,9 +29,9 @@ Future<String?> createMeProject(
     final resume = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Unfinished project'),
+        title: const Text('Unfinished workspace'),
         content: Text(
-          'Resume “${reviewed.name}”, or discard its setup to start another project. Resuming also finishes the original chat placement, if any. Any project already sent or awaiting confirmation is kept.',
+          'Resume “${reviewed.name}”, or discard its setup to start another workspace. Resuming also finishes the original chat placement, if any. Any workspace already sent or awaiting confirmation is kept.',
         ),
         actions: [
           TextButton(
@@ -93,16 +92,16 @@ Future<String?> createMeProject(
       }
       if (saved) {
         throw StateError(
-          'Project setup saved on this phone. Open New project to resume or discard it. ${error.toString().replaceFirst('Bad state: ', '')}',
+          'Workspace setup saved on this phone. Open New workspace to resume or discard it. ${error.toString().replaceFirst('Bad state: ', '')}',
         );
       }
       if (!context.mounted || sync.disposed) rethrow;
       final retry = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Project was not saved'),
+          title: const Text('Workspace was not saved'),
           content: const Text(
-            'Couldn’t save your project on this phone. Try again to keep your entered name.',
+            'Couldn’t save your workspace on this phone. Try again to keep your entered name.',
           ),
           actions: [
             TextButton(
@@ -134,7 +133,7 @@ Future<String?> _name(
   BuildContext context,
   String title, {
   String initialValue = '',
-  String noun = 'project',
+  String noun = 'workspace',
 }) async {
   if (defaultTargetPlatform == TargetPlatform.iOS) {
     final theme = utilitySheetThemeData(Theme.of(context));
@@ -169,7 +168,7 @@ Future<String?> _name(
 class _NewMeProject extends HookConsumerWidget {
   final String initialValue;
   final String noun;
-  const _NewMeProject({this.initialValue = '', this.noun = 'project'});
+  const _NewMeProject({this.initialValue = '', this.noun = 'workspace'});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

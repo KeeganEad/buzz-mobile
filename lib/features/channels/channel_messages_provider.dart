@@ -930,8 +930,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     final remaining = current
         .where((event) => !missing.contains(event.id))
         .toList();
-    _lastKnownMessages = remaining;
-    state = AsyncData(remaining);
+    _publishThreadScanMessages(remaining);
     final aggregate = {
       ...{for (final event in replies) event.id: event},
       ...{for (final event in later) event.id: event},
@@ -958,6 +957,26 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     return true;
   }
 
+  /// A thread scan usually confirms what the timeline already shows, and a
+  /// new list would rebuild every reader of this channel for nothing.
+  void _publishThreadScanMessages(List<NostrEvent> events) {
+    final current = state;
+    if (current is AsyncData<List<NostrEvent>> && !current.isLoading) {
+      final shown = current.value;
+      var unchanged = shown.length == events.length;
+      for (var index = 0; unchanged && index < events.length; index += 1) {
+        // Equal by id: a relay answer carries new copies of signed events.
+        unchanged = shown[index] == events[index];
+      }
+      if (unchanged) {
+        _lastKnownMessages = shown;
+        return;
+      }
+    }
+    _lastKnownMessages = events;
+    state = AsyncData(events);
+  }
+
   /// Caches confirmed thread replies before their optimistic overlay is cleared.
   /// Thread queries must not invalidate themselves as live relay events do.
   void cacheConfirmedThreadReplies(Iterable<NostrEvent> replies) {
@@ -980,9 +999,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     } else {
       events ??= state.value ?? _lastKnownMessages ?? const <NostrEvent>[];
     }
-    events = _boundEventReplies(events);
-    _lastKnownMessages = events;
-    state = AsyncData(events);
+    _publishThreadScanMessages(_boundEventReplies(events));
     _confirmIndexedLocalReplies(replies.map((event) => event.id));
     _notifySummaryListeners();
   }

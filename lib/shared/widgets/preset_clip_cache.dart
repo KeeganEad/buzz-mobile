@@ -30,6 +30,12 @@ class PresetClipCache {
   /// download.
   static final _filling = <(MediaDiskCache, String), Future<void>>{};
 
+  /// Whether any download is queued, in flight or still saving. A [fill]
+  /// for a clip whose earlier fill is still saving joins it rather than
+  /// downloading again, even if the saved file was removed meanwhile.
+  @visibleForTesting
+  static bool get isFilling => _filling.isNotEmpty;
+
   /// The last queued download. Downloads run one at a time, so a screen of
   /// new avatars holds at most one clip in memory and leaves bandwidth for
   /// what the user is watching. One per cache: the provider makes one cache

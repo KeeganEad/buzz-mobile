@@ -145,6 +145,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "4.0.5"
+  buzz_extension_api:
+    dependency: "direct main"
+    description:
+      path: "packages/buzz_extension_api"
+      relative: true
+    source: path
+    version: "0.1.2"
   buzz_secp256k1:
     dependency: "direct main"
     description:

@@ -759,11 +759,17 @@ extension ObservedActivity on ChannelsNotifier {
   Iterable<NostrEvent> observedActivityEvents(
     Iterable<Channel> channels,
   ) sync* {
+    final rules = _admissionRules();
     for (final channel in channels) {
       if (!channel.isMember || channel.isArchived) continue;
-      for (final observed
-          in _observedUnreadEventsByChannel[channel.id]?.values ??
-              const <ObservedUnreadEvent>[]) {
+      final events = _observedUnreadEventsByChannel[channel.id];
+      if (events == null) continue;
+      for (final observed in _admittedObserved(
+        channel.id,
+        events,
+        rules,
+        isDm: channel.isDm,
+      ).values) {
         if (observed.activityEvent case final event?) yield event;
       }
     }

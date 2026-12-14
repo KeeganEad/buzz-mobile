@@ -40,6 +40,13 @@ const _navigationWidth = _nativeTabWidth - 40;
 
 /// Home, Activity, Messages and Agents tabs for the bottom bar or Duo rail.
 class MessagesNavigationBar extends StatelessWidget {
+  /// The narrowest a stretched bar gets while each of its four tabs keeps a
+  /// full touch target.
+  static const minStretchedWidth = kMinInteractiveDimension * 4 + Grid.half * 2;
+
+  /// The height of the vertical tabs on the iOS Duo rail.
+  static const railHeight = 226.0;
+
   const MessagesNavigationBar({
     super.key,
     required this.selectedTab,
@@ -121,7 +128,7 @@ class MessagesNavigationBar extends StatelessWidget {
     if (vertical && defaultTargetPlatform == TargetPlatform.iOS) {
       return SizedBox(
         width: 50,
-        height: 226,
+        height: railHeight,
         child: _IosHomeTabs(
           selected: selectedTab,
           onSelect: selectTab,

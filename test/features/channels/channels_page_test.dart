@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:buzz/features/home/catch_up_page.dart';
 import '../../helpers/widget_helpers.dart';
 
+import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/channel_sections/section_show_more.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
@@ -38,7 +39,6 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:buzz/shared/read_state/read_state_storage.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
-import 'package:buzz/shared/read_state/read_state_manager.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/widgets/app_route_observer.dart';
 import 'package:buzz/features/pairing/pairing_provider.dart';
@@ -67,6 +67,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/navigation_control_finders.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
@@ -106,6 +108,7 @@ import 'package:buzz/shared/widgets/swipe_read_action.dart';
 import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/frosted_scroll_under_scope.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/skeleton.dart';
 import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
@@ -701,7 +704,12 @@ void main() {
       final rowHeight = tester
           .getSize(find.byKey(const ValueKey('team-0')))
           .height;
-      await tester.ensureVisible(find.text('See all'));
+      // Mid-screen, clear of the header and its chips.
+      await Scrollable.ensureVisible(
+        tester.element(find.text('See all')),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('See all'));
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(first).dx, left);
@@ -933,13 +941,8 @@ void main() {
 
       // The large title is native; its header holds it.
       final title = find.byType(FrostedAppBar);
-      final search = find.text('Search...');
       final bar = find.byWidgetPredicate((w) => w is FilterChipBar);
-      List<Rect> header() => [
-        tester.getRect(title),
-        tester.getRect(search),
-        tester.getRect(bar),
-      ];
+      List<Rect> header() => [tester.getRect(title), tester.getRect(bar)];
 
       await pumpAccount([team]);
       final onAll = header();
@@ -958,19 +961,20 @@ void main() {
       expect(header(), onAll);
 
       // An account with no chats lays out the same. A scroll there
-      // collapses the title and carries search up under it, and both
+      // collapses the title and carries the chips up under it, and both
       // settle back where they started.
       await pumpAccount(const []);
       expect(find.text('still-team'), findsNothing);
       expect(header(), onAll);
-      final drag = await tester.startGesture(tester.getCenter(search));
+      final drag = await tester.startGesture(
+        tester.getRect(bar).bottomCenter + const Offset(0, 80),
+      );
       await drag.moveBy(const Offset(0, -40));
       await drag.moveBy(const Offset(0, -40));
       await tester.pump();
-      final [movedTitle, movedSearch, movedBar] = header();
+      final [movedTitle, movedBar] = header();
       expect(movedTitle.height, lessThan(onAll[0].height));
-      expect(movedSearch.top, lessThan(onAll[1].top));
-      expect(movedBar.top - movedSearch.top, onAll[2].top - onAll[1].top);
+      expect(movedBar.top, lessThan(onAll[1].top));
       await drag.up();
       await tester.pumpAndSettle();
       expect(header(), onAll);
@@ -980,7 +984,7 @@ void main() {
 
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets(
-      'the chips sit as far above the first heading as below search on ${platform.name}',
+      'the chips sit evenly between the title and the list on ${platform.name}',
       (tester) async {
         debugDefaultTargetPlatformOverride = platform;
         tester.view.devicePixelRatio = 1;
@@ -1032,26 +1036,43 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final search = tester.getRect(
-          find
-              .ancestor(
-                of: find.text('Search...'),
-                matching: find.byType(Material),
-              )
-              .first,
-        );
-        final bar = tester.getRect(
-          find.byWidgetPredicate((w) => w is FilterChipBar),
-        );
         final heading = tester.getRect(
           find.descendant(
             of: find.widgetWithText(SectionHeadingLabel, 'Team'),
             matching: find.text('Team'),
           ),
         );
-        // The label's line box carries Grid.half above its capitals, so
-        // its letters sit as far below the chips as the chips below search.
-        expect(heading.top + Grid.half - bar.bottom, bar.top - search.bottom);
+        final chip = tester.getRect(
+          find
+              .descendant(
+                of: find.byWidgetPredicate((w) => w is FilterChipBar),
+                matching: find.byType(
+                  platform == TargetPlatform.iOS
+                      ? IosGlassNavigationButton
+                      : FilterChip,
+                ),
+              )
+              .first,
+        );
+        // The chips are in the header, and the list follows them with no
+        // gap left from the search field it used to hold. The label's line
+        // box carries Grid.half above its capitals.
+        final belowChips = heading.top + Grid.half - chip.bottom;
+        // Android draws the title in Flutter: the chips sit as far below it
+        // as the list sits below them. iOS's native title and glass chips
+        // are checked by screenshot.
+        if (platform == TargetPlatform.android) {
+          final title = tester.getRect(find.text('Messages').first);
+          expect(belowChips, chip.top - title.bottom);
+        }
+        // On both, the list starts below the see-through header, which
+        // takes taps.
+        expect(
+          heading.top,
+          greaterThanOrEqualTo(
+            tester.getRect(find.byType(FrostedAppBar)).bottom,
+          ),
+        );
         debugDefaultTargetPlatformOverride = null;
       },
     );
@@ -1527,7 +1548,12 @@ void main() {
       tester.element(find.byType(HomePage)),
     );
     expect(container.read(channelSortProvider).store.groups, isEmpty);
-    await tester.ensureVisible(find.text('See all'));
+    // Mid-screen, clear of the header and its chips.
+    await Scrollable.ensureVisible(
+      tester.element(find.text('See all')),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('See all'));
     await tester.pumpAndSettle();
     double top(int i) => tester.getTopLeft(find.text('Team chat $i')).dy;
@@ -2666,7 +2692,9 @@ void main() {
           .getSize(
             find.descendant(
               of: find.byType(FrostedAppBar).last,
-              matching: find.byType(ClipRect),
+              matching: find.byKey(
+                const ValueKey('frosted-app-bar-background'),
+              ),
             ),
           )
           .height,
@@ -2844,7 +2872,7 @@ void main() {
     expect(appBar.frosted, isTrue);
   });
 
-  testWidgets('Home keeps header blur after returning from search', (
+  testWidgets('Home keeps its header fade after returning from search', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(320, 320);
@@ -2873,24 +2901,48 @@ void main() {
               .first,
         )
         .position;
+    final header = find.byType(FrostedAppBar).first;
+    // Messages is always frosted, so check the scrolled-under state itself.
+    bool scrolledUnder() => tester
+        .widget<FrostedScrollUnderScope>(
+          find
+              .ancestor(
+                of: header,
+                matching: find.byType(FrostedScrollUnderScope),
+              )
+              .first,
+        )
+        .isScrolledUnder;
+    final headerFade = find.byWidgetPredicate(
+      (w) => w is NavigationBackdrop && w.fade,
+    );
+    expect(scrolledUnder(), isFalse);
     // Keep the inline search field reachable with the header scrolled.
     position.jumpTo(24);
     await tester.pumpAndSettle();
-    final header = find.byType(FrostedAppBar).first;
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
-    );
+    // Content scrolled under the header fades out toward the top.
+    expect(scrolledUnder(), isTrue);
+    expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
     final offset = position.pixels;
-    await tester.tap(find.bySemanticsLabel('Open search').hitTestable());
+    await tester.tap(find.byTooltip('Search').hitTestable().first);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('search-close')));
     await tester.pumpAndSettle();
     expect(position.pixels, offset);
-    expect(
-      find.descendant(of: header, matching: find.byType(BackdropFilter)),
-      findsOneWidget,
-    );
+    expect(scrolledUnder(), isTrue);
+    expect(find.descendant(of: header, matching: headerFade), findsOneWidget);
+    // On a tablet the list fills the screen behind the header, and screen
+    // readers still reach the title and chips before the channels.
+    tester.view.physicalSize = const Size(1024, 600);
+    await tester.pumpAndSettle();
+    final order = [
+      for (final node in tester.semantics.simulatedAccessibilityTraversal())
+        node.label,
+    ];
+    final firstChannel = order.indexOf('general');
+    expect(firstChannel, isNot(-1));
+    expect(order.indexOf('Messages'), inInclusiveRange(0, firstChannel - 1));
+    expect(order.indexOf('Favorites'), inInclusiveRange(0, firstChannel - 1));
   });
 
   for (final routeKind in ['material', 'custom']) {
@@ -3253,15 +3305,7 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        tester
-            .widget<IosGlassNavigationButton>(
-              find.byWidgetPredicate(
-                (w) =>
-                    w is IosGlassNavigationButton &&
-                    w.semanticLabel == 'Messages options',
-              ),
-            )
-            .onPressed!();
+        pressNativeNavigationControl(tester, 'Messages options');
         await tester.pumpAndSettle();
         await tester.ensureVisible(find.text('Edit sections'));
         await tester.tap(find.text('Edit sections'));
@@ -3296,11 +3340,7 @@ void main() {
         expect(find.byType(ReorderableListView), findsOneWidget);
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
-        final options = find.byWidgetPredicate(
-          (w) =>
-              w is IosGlassNavigationButton &&
-              w.semanticLabel == 'Messages options',
-        );
+        final options = nativeNavigationControl('Messages options');
         expect(ModalRoute.of(tester.element(options))!.isCurrent, isTrue);
         expect(tester.takeException(), isNull);
       } finally {
@@ -6295,9 +6335,13 @@ void main() {
         mutes.setMute(muted: true, relayMuted: true);
         await tester.pump();
         expect(attentionDot, findsNothing);
+        // A screen reader hears what the quiet row shows, not its hidden dot.
+        final shownBold =
+            tester.widget<Text>(find.text('general')).style?.fontWeight ==
+            FontWeight.w600;
         expect(
           tester.getSemantics(find.byKey(const ValueKey('1'))).value,
-          'Needs your attention',
+          shownBold ? 'Unread' : '',
         );
 
         mutes.setMute(muted: false, relayMuted: true);

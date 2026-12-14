@@ -3,15 +3,9 @@ part of '../activity_page.dart';
 /// Reminders surface for the Reminders filter — due/pending NIP-ER
 /// reminders that deep-link to their target message.
 class _RemindersList extends HookConsumerWidget {
-  final ScrollController scrollController;
   final void Function(Reminder reminder) onOpen;
-  final Future<void> Function() onRefresh;
 
-  const _RemindersList({
-    required this.scrollController,
-    required this.onOpen,
-    required this.onRefresh,
-  });
+  const _RemindersList({required this.onOpen});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -24,27 +18,29 @@ class _RemindersList extends HookConsumerWidget {
     ];
 
     if (remindersAsync.isLoading && reminders.isEmpty) {
-      return const Center(
-        child: BuzzLoadingIndicator(
-          size: 44,
-          semanticLabel: 'Loading reminders',
+      return const _FillSurface(
+        child: Center(
+          child: BuzzLoadingIndicator(
+            size: 44,
+            semanticLabel: 'Loading reminders',
+          ),
         ),
       );
     }
     if (reminders.isEmpty) {
-      return const _EmptySurface(
-        icon: BuzzIcons.clock,
-        message: 'No reminders',
-        detail: 'Reminders you set will show up here.',
+      return const _FillSurface(
+        child: _EmptySurface(
+          icon: BuzzIcons.clock,
+          message: 'No reminders',
+          detail: 'Reminders you set will show up here.',
+        ),
       );
     }
 
     final now = clockNow.millisecondsSinceEpoch ~/ 1000;
-    return BeeRefreshIndicator(
-      onRefresh: onRefresh,
-      child: ListView.builder(
-        controller: scrollController,
-        padding: _activityScrollPadding(context),
+    return SliverPadding(
+      padding: _activityScrollPadding(context),
+      sliver: SliverList.builder(
         itemCount: reminders.length,
         itemBuilder: (context, index) {
           final reminder = reminders[index];
@@ -81,7 +77,6 @@ class _RemindersList extends HookConsumerWidget {
 /// text that reopens the target composer.
 class _DraftsList extends ConsumerWidget {
   final List<ComposeDraft> drafts;
-  final ScrollController scrollController;
   final Map<String, Channel> channelById;
   final String? myPubkey;
   final void Function(ComposeDraft draft) onOpen;
@@ -89,7 +84,6 @@ class _DraftsList extends ConsumerWidget {
 
   const _DraftsList({
     required this.drafts,
-    required this.scrollController,
     required this.channelById,
     required this.myPubkey,
     required this.onOpen,
@@ -100,48 +94,57 @@ class _DraftsList extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final names = ref.watch(identityNameSourcesProvider);
     if (drafts.isEmpty) {
-      return const _EmptySurface(
-        icon: BuzzIcons.edit,
-        message: 'No drafts',
-        detail: 'Unsent messages you start composing will show up here.',
+      return const _FillSurface(
+        child: _EmptySurface(
+          icon: BuzzIcons.edit,
+          message: 'No drafts',
+          detail: 'Unsent messages you start composing will show up here.',
+        ),
       );
     }
 
-    return ListView.builder(
-      controller: scrollController,
+    return SliverPadding(
       padding: _activityScrollPadding(context),
-      itemCount: drafts.length,
-      itemBuilder: (context, index) {
-        final draft = drafts[index];
-        final channel = channelById[draft.channelId];
-        final destination = channel == null
-            ? 'Unavailable conversation'
-            : channel.isDm
-            ? resolveDmChannelDisplayLabel(
-                channel,
-                currentPubkey: myPubkey,
-                names: names,
-              )
-            : '#${channel.name}';
-        return ListTile(
-          key: ValueKey('draft-row-${draft.key}'),
-          leading: Icon(
-            BuzzIcons.edit,
-            size: 20,
-            color: context.colors.onSurfaceVariant,
-          ),
-          title: Text(draft.text, maxLines: 2, overflow: TextOverflow.ellipsis),
-          subtitle: Text(
-            draft.threadHeadId != null ? 'Thread in $destination' : destination,
-          ),
-          trailing: IconButton(
-            icon: const Icon(BuzzIcons.trash2, size: 18),
-            tooltip: 'Delete draft',
-            onPressed: () => onDelete(draft),
-          ),
-          onTap: () => onOpen(draft),
-        );
-      },
+      sliver: SliverList.builder(
+        itemCount: drafts.length,
+        itemBuilder: (context, index) {
+          final draft = drafts[index];
+          final channel = channelById[draft.channelId];
+          final destination = channel == null
+              ? 'Unavailable conversation'
+              : channel.isDm
+              ? resolveDmChannelDisplayLabel(
+                  channel,
+                  currentPubkey: myPubkey,
+                  names: names,
+                )
+              : '#${channel.name}';
+          return ListTile(
+            key: ValueKey('draft-row-${draft.key}'),
+            leading: Icon(
+              BuzzIcons.edit,
+              size: 20,
+              color: context.colors.onSurfaceVariant,
+            ),
+            title: Text(
+              draft.text,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              draft.threadHeadId != null
+                  ? 'Thread in $destination'
+                  : destination,
+            ),
+            trailing: IconButton(
+              icon: const Icon(BuzzIcons.trash2, size: 18),
+              tooltip: 'Delete draft',
+              onPressed: () => onDelete(draft),
+            ),
+            onTap: () => onOpen(draft),
+          );
+        },
+      ),
     );
   }
 }

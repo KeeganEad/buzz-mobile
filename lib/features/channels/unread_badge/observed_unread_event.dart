@@ -45,13 +45,21 @@ class ObservedUnreadRevisions {
   int _floor = 0;
   final Map<String, int> _byChannel = {};
 
+  /// Values worked out from a channel's events, dropped whenever those
+  /// events change or are cleared, so nothing outlives its evidence.
+  final Map<String, Object> derived = {};
+
   /// Changes whenever [channelId]'s observed events may have changed.
   int of(String channelId) => _byChannel[channelId] ?? _floor;
 
-  void touch(String channelId) => _byChannel[channelId] = ++_next;
+  void touch(String channelId) {
+    _byChannel[channelId] = ++_next;
+    derived.remove(channelId);
+  }
 
   void touchAll() {
     _byChannel.clear();
+    derived.clear();
     _floor = ++_next;
   }
 }
@@ -60,11 +68,57 @@ class ObservedUnreadRevisions {
 /// channel's events last changed. Only a view carrying stamps may be
 /// memoized against; a plain map is always read in full.
 class ObservedUnreadSnapshot
-    extends UnmodifiableMapView<String, Map<String, ObservedUnreadEvent>> {
-  ObservedUnreadSnapshot(super.map, this.revisionOf);
+    extends MapBase<String, Map<String, ObservedUnreadEvent>> {
+  ObservedUnreadSnapshot(
+    this._events,
+    this.revisionOf, {
+    Map<String, ObservedUnreadEvent> Function(
+      String channelId,
+      Map<String, ObservedUnreadEvent> events,
+    )?
+    admit,
+  }) : _admit = admit;
+
+  final Map<String, Map<String, ObservedUnreadEvent>> _events;
+  final Map<String, ObservedUnreadEvent> Function(
+    String channelId,
+    Map<String, ObservedUnreadEvent> events,
+  )?
+  _admit;
+  final _admitted = <String, Map<String, ObservedUnreadEvent>>{};
 
   /// See [ObservedUnreadRevisions.of].
   final int Function(String channelId) revisionOf;
+
+  /// A channel's events, filtered only when read, so a memoized reader that
+  /// skips a channel costs nothing for it.
+  @override
+  Map<String, ObservedUnreadEvent>? operator [](Object? key) {
+    if (key is! String) return null;
+    final events = _events[key];
+    if (events == null) return null;
+    return _admitted[key] ??= UnmodifiableMapView(
+      _admit?.call(key, events) ?? events,
+    );
+  }
+
+  @override
+  Iterable<String> get keys => _events.keys;
+
+  @override
+  bool containsKey(Object? key) => _events.containsKey(key);
+
+  @override
+  void operator []=(String key, Map<String, ObservedUnreadEvent> value) =>
+      throw UnsupportedError('Observed unread events are read-only.');
+
+  @override
+  void clear() =>
+      throw UnsupportedError('Observed unread events are read-only.');
+
+  @override
+  Map<String, ObservedUnreadEvent>? remove(Object? key) =>
+      throw UnsupportedError('Observed unread events are read-only.');
 }
 
 ObservedUnreadEvent makeObservedUnreadEvent({
