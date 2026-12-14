@@ -646,6 +646,27 @@ void main() {
     });
   });
 
+  test('marks sent while the store is still opening share its first read', () {
+    fakeAsync((async) {
+      discoveryHold = Completer();
+      final container = start();
+      settled.set(true);
+      async.flushMicrotasks();
+
+      List<IntentOutcome>? outcomes;
+      container
+          .read(buzzV1ActivityProvider.notifier)
+          .sendReadState([ReadIntent.markThrough('general', hex('1'))])
+          .then((o) => outcomes = o);
+      async.flushMicrotasks();
+      discoveryHold!.complete();
+      async.flushMicrotasks();
+      // The read the start asked for, the mark, and the read it owes.
+      expect(queries(), ['limit=500', '', startsWith('since=')]);
+      expect(outcomes, [IntentOutcome.applied]);
+    });
+  });
+
   test('marks sent in the background are held, with no request, until the '
       'resume', () {
     fakeAsync((async) {

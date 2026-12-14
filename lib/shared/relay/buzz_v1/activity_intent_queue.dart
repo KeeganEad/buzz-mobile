@@ -28,7 +28,7 @@ const _maxResends = 3;
 /// An intent waits while an earlier one touching its scope has no known
 /// outcome, across requests and pauses, so a resend (same operands, after
 /// the store's backoff) never lands after a later mark for that scope. A
-/// refusal pauses the queue until [trigger] or [gateChanged]; a wait the
+/// refusal pauses the queue until [trigger]; a wait the
 /// relay asked for, of a read or a write, holds every request.
 class ActivityIntentQueue {
   ActivityIntentQueue({
@@ -93,20 +93,17 @@ class ActivityIntentQueue {
   }
 
   /// The gate may have opened: sends what it now lets out, leaving a
-  /// refusal's pause in place until [trigger] or [gateChanged].
+  /// refusal's pause in place until [trigger]. A gate that closes and opens
+  /// again in the background is no reason to try a refused write again.
   void gateOpened() => unawaited(_pump());
 
-  /// The gate may have opened, or the relay may take writes again.
-  void gateChanged() {
-    _paused = false;
-    unawaited(_pump());
-  }
-
-  /// A start, resume, reconnect or join: sends again now, cutting short a
-  /// backoff that is only ours, but never a wait the relay asked for.
+  /// A start, resume, reconnect or join: the relay may take writes again.
+  /// Sends now, cutting short a backoff that is only ours, but never a wait
+  /// the relay asked for.
   void trigger() {
     if (!_sleepAsked) _wake();
-    gateChanged();
+    _paused = false;
+    unawaited(_pump());
   }
 
   /// Forgets every intent not yet answered: they complete as unknown and
@@ -210,6 +207,9 @@ class ActivityIntentQueue {
       final clears = failure != null && isTransientActivityFailure(failure);
       if (!clears && ++resends > _maxResends) {
         job.finished.addAll(left);
+        // The next intent to go out starts its own counts.
+        resends = 0;
+        failures = 0;
         continue;
       }
       await _sleep(
@@ -295,7 +295,9 @@ class _Job {
   /// and a thread intent with its conversation's and its own thread's. Only
   /// reads commute: a read position moves forward only, and reading a
   /// message twice reads it once, so a resent read can't undo a later read;
-  /// it can undo an unread, a carryover or a mute.
+  /// it can undo an unread, a carryover or a mute. The relay closes
+  /// carryover for the whole account at the first applied mark, so an
+  /// unsettled carry holds every later intent that isn't one.
   List<int> sendable() {
     final scopes = _HeldScopes();
     final next = <int>[];
@@ -319,6 +321,7 @@ class _Job {
 /// The scopes earlier unsettled intents touch, each as touched by any
 /// intent and by one that isn't a read.
 class _HeldScopes {
+  bool _carry = false;
   final _channels = (any: <String>{}, other: <String>{});
   final _wholeChannels = (any: <String>{}, other: <String>{});
   final _threads = (any: <(String, String)>{}, other: <(String, String)>{});
@@ -330,6 +333,8 @@ class _HeldScopes {
   /// Whether an earlier intent [intent] doesn't commute with shares its
   /// scope.
   bool holds(ReadIntent intent) {
+    final carry = intent.type == ReadIntentType.carryUnread;
+    if (_carry && !carry) return true;
     final read = _read(intent);
     final channel = intent.channelId;
     final channels = read ? _channels.other : _channels.any;
@@ -341,6 +346,7 @@ class _HeldScopes {
   }
 
   void add(ReadIntent intent) {
+    _carry |= intent.type == ReadIntentType.carryUnread;
     final other = !_read(intent);
     final channel = intent.channelId;
     _channels.any.add(channel);

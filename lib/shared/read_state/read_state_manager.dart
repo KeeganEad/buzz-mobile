@@ -296,6 +296,10 @@ class ReadStateManager {
   // Whether the newest snapshot read succeeded. A publish that skips its own
   // snapshot clears [syncError] only on this evidence.
   bool _lastSnapshotSucceeded = false;
+  // Whether every one of the account's own read-state and unread records in
+  // the newest successful snapshot decrypted and decoded. One that didn't
+  // holds state this device never loaded.
+  bool _snapshotComplete = true;
   // The error a failed snapshot read set: a later successful read clears
   // only this one, not a publish or capacity error.
   Object? _snapshotError;
@@ -645,8 +649,11 @@ class ReadStateManager {
       final decrypt = await _crypto.prefetch(events);
       if (_disposed || !_servesThisCommunity) return false;
       final newest = _settleSnapshot(read, succeeded: true);
-      _mergeEvents(events, decrypt: decrypt);
-      if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+      final complete = _mergeEvents(events, decrypt: decrypt);
+      if (newest) {
+        _snapshotComplete = complete;
+        _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+      }
       _followsLoaded = true;
       _applySeedBaseline();
       _retryRefusedReadingClears();
@@ -691,11 +698,15 @@ class ReadStateManager {
     return true;
   }
 
-  void _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
-    if (!_servesThisCommunity) return;
+  /// Merges [events]. Returns whether each of the account's own read-state
+  /// and unread records among them decrypted and decoded.
+  bool _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
+    if (!_servesThisCommunity) return true;
     decrypt ??= _crypto.decrypt;
+    var complete = true;
     for (final event in events) {
-      if (event.pubkey.toLowerCase() == pubkey.toLowerCase()) {
+      final mine = event.pubkey.toLowerCase() == pubkey.toLowerCase();
+      if (mine) {
         if (threadFollowsSlotOf(event) case final slot?) {
           _mergeFollowEvent(event, slot, decrypt);
           continue;
@@ -707,7 +718,10 @@ class ReadStateManager {
         decrypt: decrypt,
         blobMemo: _crypto.memoBlob,
       );
-      if (decoded == null) continue;
+      if (decoded == null) {
+        complete &= !mine || !_isRecord(event);
+        continue;
+      }
       if (_isPlausibleCreatedAt(event.createdAt)) {
         _maxFetchedCreatedAt = max(_maxFetchedCreatedAt, event.createdAt);
       }
@@ -757,6 +771,7 @@ class ReadStateManager {
         }
       }
     }
+    return complete;
   }
 
   /// Whether the live subscription is open on the session's current build.
@@ -955,12 +970,18 @@ class ReadStateManager {
         if (!_servesThisCommunity ||
             !_ownsJournal ||
             (_disposed && !allowDisposed)) {
+          // Not merged here, but it still can't settle on an older
+          // snapshot's verdict.
+          if (newest) _snapshotComplete = _ownRecordsDecode(events, decrypt);
           return;
         }
         checkConnection?.call();
         snapshot = events;
-        _mergeEvents(events, decrypt: decrypt);
-        if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+        final complete = _mergeEvents(events, decrypt: decrypt);
+        if (newest) {
+          _snapshotComplete = complete;
+          _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+        }
         _followsLoaded = recovered = true;
         _applySeedBaseline();
         _retryRefusedReadingClears();

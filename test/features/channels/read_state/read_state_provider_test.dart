@@ -468,6 +468,50 @@ void main() {
     expect(state().nipRsSettled, isTrue);
   });
 
+  test('a snapshot with an own record that does not decrypt leaves NIP-RS '
+      'unsettled until one that does', () async {
+    final notifier = await pumpNotifier();
+    notifier.markContextRead(channelId, now);
+    await notifier.flush();
+    await flushMicrotasks();
+    final published = session.retained.values.firstWhere(
+      (event) => event.tags.any(
+        (tag) => tag.first == 'd' && tag[1].startsWith('read-state:'),
+      ),
+    );
+    NostrEvent garbled(String slot, {String? pubkey}) => NostrEvent(
+      id: 'f' * 64,
+      pubkey: pubkey ?? published.pubkey,
+      createdAt: published.createdAt,
+      kind: published.kind,
+      tags: [
+        for (final tag in published.tags)
+          tag.first == 'd' ? ['d', 'read-state:$slot'] : tag,
+      ],
+      content: 'not a ciphertext',
+      sig: published.sig,
+    );
+    Future<void> reread() async {
+      session.setStatus(SessionStatus.disconnected);
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+    }
+
+    // Another account's record says nothing about this one's state.
+    session.retained['read-state:theirs'] = garbled('theirs', pubkey: 'b' * 64);
+    await reread();
+    expect(state().nipRsSettled, isTrue);
+
+    // Another device of this account wrote state this one can't read.
+    session.retained['read-state:peer'] = garbled('peer');
+    await reread();
+    expect(state().nipRsSettled, isFalse);
+
+    session.retained.remove('read-state:peer');
+    await reread();
+    expect(state().nipRsSettled, isTrue);
+  });
+
   test('a legacy channel catch-up ends only a force it covers', () async {
     final notifier = await pumpNotifier();
     notifier.markContextRead(activityContextKey(channelId), now - 10);

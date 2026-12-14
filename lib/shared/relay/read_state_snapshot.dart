@@ -39,21 +39,26 @@ final _uuid = RegExp(
 );
 
 const _notDiscovered = 'Atomic read-state snapshot not discovered';
+const _unsupported = 'Atomic read-state snapshot descriptor unsupported';
 
 /// The relay's stable error for a stored event it cannot read back.
 const readStateSnapshotUnreadableError = 'read_state_snapshot_unreadable';
 
 /// The relay doesn't offer NIP-RS snapshots: its NIP-11 document has no
-/// version-1 read-state descriptor. Unlike an unreadable snapshot (413, 503
-/// `read_state_snapshot_unreadable`), there is no state on the relay to load.
+/// read-state descriptor. Unlike an unreadable snapshot (413, 503
+/// `read_state_snapshot_unreadable`) or a descriptor this client can't use
+/// (another version, malformed), there is no state on the relay to load.
 bool isReadStateNotOfferedError(Object error) =>
     error is FormatException && error.message == _notDiscovered;
 
 /// Whether a snapshot read failed in a way every retry repeats: the relay
-/// offers no snapshot, the state exceeds its limits, or the relay cannot
-/// read a stored event back. Anything else may be temporary.
+/// offers no snapshot or one this client can't use, the state exceeds its
+/// limits, or the relay cannot read a stored event back. Anything else may
+/// be temporary.
 bool isPermanentReadStateSnapshotError(Object error) {
-  if (error is FormatException) return error.message == _notDiscovered;
+  if (error is FormatException) {
+    return error.message == _notDiscovered || error.message == _unsupported;
+  }
   if (error is! RelayException) return false;
   if (error.statusCode == 413) return true;
   try {
@@ -67,12 +72,15 @@ bool isPermanentReadStateSnapshotError(Object error) {
 }
 
 /// Requires explicit version-1 host-bound NIP-11 discovery, never a fallback.
+/// A NIP-11 document without a descriptor offers no snapshot; one with a
+/// descriptor this client can't use offers one it can't read.
 String readStateSnapshotCommunity(Object? descriptor) {
+  if (descriptor == null) throw const FormatException(_notDiscovered);
   if (descriptor is! Map<String, dynamic> ||
       descriptor['version'] != 1 ||
       descriptor['community_id'] is! String ||
       !_uuid.hasMatch(descriptor['community_id'] as String)) {
-    throw const FormatException(_notDiscovered);
+    throw const FormatException(_unsupported);
   }
   return descriptor['community_id'] as String;
 }

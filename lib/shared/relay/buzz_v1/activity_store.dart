@@ -174,6 +174,12 @@ class _Paused implements Exception {
   const _Paused();
 }
 
+/// Thrown in place of a read request asked for inside a wait the relay
+/// asked for (429, `Retry-After`).
+class _Held implements Exception {
+  const _Held();
+}
+
 /// One community's `/buzz/v1` activity list for one person, following
 /// block/buzz `docs/buzz-v1-activity.md` "What a client does": page one
 /// fills the list, a `since` read keeps it current, and the list and marker
@@ -213,7 +219,7 @@ class ActivityStore extends ChangeNotifier {
       relayWait: _relayWait,
     );
     for (final gate in _gates) {
-      gate.addListener(_queue.gateChanged);
+      gate.addListener(_queue.gateOpened);
     }
   }
 
@@ -245,6 +251,18 @@ class ActivityStore extends ChangeNotifier {
   /// of a read or a write: its quota is per person, so reads and writes
   /// both wait it out, and no trigger cuts it short.
   DateTime? _askedUntil;
+
+  /// The end of a bare 429's backoff on a read: no trigger cuts it short,
+  /// though writes don't wait for it.
+  DateTime? _readAskedUntil;
+
+  /// Reads started, each `since` read, fill or rerun counted: a read owed
+  /// at some point is done by any read that starts after it.
+  int _readsStarted = 0;
+
+  /// Reads once the relay's wait is over. Its own timer: a read that
+  /// succeeds cancels a retry, never this.
+  Timer? _waitTimer;
 
   /// List reads applied, and how many had been when the latest write went
   /// out: a write's echo is older than a list read applied after it left.
@@ -395,8 +413,11 @@ class ActivityStore extends ChangeNotifier {
   /// A hosted request still waiting for its sign-in headers when the store
   /// paused is dropped unsent ([HostedRequestExpired]), and counts as paused
   /// too.
+  /// A read inside a wait the relay asked for isn't sent either: it waits,
+  /// and a fill keeps its place.
   Future<ActivityPage> _request({String? since, String? before}) async {
     if (_paused) throw const _Paused();
+    if (_readWait() > Duration.zero) throw const _Held();
     try {
       return await _read(since: since, before: before);
     } on HostedRequestExpired {
@@ -482,8 +503,14 @@ class ActivityStore extends ChangeNotifier {
       return;
     }
     _failures++;
-    _retryAt = clock.now().add(activityRetryDelay(_failures, _random, error));
+    final retryAt = clock.now().add(
+      activityRetryDelay(_failures, _random, error),
+    );
+    _retryAt = retryAt;
     _relayAsked(error);
+    // A bare 429 names no wait, but holds reads for its backoff all the
+    // same, as it holds writes.
+    if (activityRetryAsked(error)) _readAskedUntil = retryAt;
     _armRetry();
   }
 
@@ -493,10 +520,30 @@ class ActivityStore extends ChangeNotifier {
   void _armRetry() {
     final retryAt = _retryAt;
     if (_paused || retryAt == null) return;
-    _retryTimer = Timer(retryAt.difference(clock.now()), () {
+    _retryTimer?.cancel();
+    _retryTimer = _readLater(retryAt.difference(clock.now()), () {
       _retryAt = null;
-      unawaited(_sync(trigger: false));
     });
+  }
+
+  /// Reads once [wait] passes, unless a read has started meanwhile: that
+  /// read is the one owed.
+  Timer _readLater(Duration wait, [VoidCallback? due]) {
+    final armed = _readsStarted;
+    return Timer(wait, () {
+      due?.call();
+      if (_readsStarted == armed) unawaited(_sync(trigger: false));
+    });
+  }
+
+  /// A read is owed once the relay's wait is over.
+  void _readAfterWait() {
+    if (_paused) {
+      _readAfterPause = true;
+      return;
+    }
+    if (_waitTimer?.isActive ?? false) return;
+    _waitTimer = _readLater(_readWait());
   }
 
   /// Holds reads and writes for the `Retry-After` in [error], if any. A
@@ -509,10 +556,19 @@ class ActivityStore extends ChangeNotifier {
     if (asked == null || until.isAfter(asked)) _askedUntil = until;
   }
 
-  Duration _relayWait() {
-    final asked = _askedUntil;
-    if (asked == null) return Duration.zero;
-    final left = asked.difference(clock.now());
+  Duration _relayWait() => _left(_askedUntil);
+
+  /// How long reads wait: the relay's wait, or a bare 429's backoff on a
+  /// read.
+  Duration _readWait() {
+    final relay = _relayWait();
+    final read = _left(_readAskedUntil);
+    return relay > read ? relay : read;
+  }
+
+  static Duration _left(DateTime? until) {
+    if (until == null) return Duration.zero;
+    final left = until.difference(clock.now());
     return left.isNegative ? Duration.zero : left;
   }
 
@@ -524,6 +580,7 @@ class ActivityStore extends ChangeNotifier {
   /// One read, applied unless [clear] or [dispose] came first. Returns
   /// whether [state] changed.
   Future<bool> _readAndApply() async {
+    _readsStarted++;
     final epoch = _epoch;
     bool dropped() => _closed || epoch != _epoch;
     final before = _status;
@@ -541,14 +598,22 @@ class ActivityStore extends ChangeNotifier {
       // or backed-off queue alone.
       if (!_answered) {
         _answered = true;
-        _queue.gateChanged();
+        _queue.gateOpened();
       }
       return changed || before != _status;
     } on Object catch (error) {
       if (dropped()) return false;
       if (error is _Paused) {
-        // The state stays as it was: a fill not finished still loads.
+        // The state stays as it was: a fill not finished still loads. The
+        // read it was, or one owed after it, runs on unpause.
         _again = false;
+        _readAfterPause = true;
+        return false;
+      }
+      if (error is _Held) {
+        // Likewise, once the relay's wait is over.
+        _again = false;
+        _readAfterWait();
         return false;
       }
       debugPrint('buzz_v1 activity read failed: $error');
@@ -573,6 +638,9 @@ class ActivityStore extends ChangeNotifier {
       }
       if (await _readAndApply()) _emit();
     } while (_again && !_closed && !_paused);
+    // A read owed meanwhile (a mark applied while this one was out) runs
+    // on unpause.
+    if (_again && _paused) _readAfterPause = true;
   }
 
   /// Reads `since` (or page one with no marker), as a start, resume,
@@ -591,21 +659,25 @@ class ActivityStore extends ChangeNotifier {
     final backingOff =
         !trigger && retryAt != null && clock.now().isBefore(retryAt);
     if (_paused && !trigger) _readAfterPause = true;
-    if (_closed || _paused || backingOff) return Future.value();
-    final asked = _relayWait();
-    if (asked > Duration.zero) {
+    if (_closed || _paused) return Future.value();
+    if (backingOff) {
+      // The retry is the read owed.
+      if (!(_retryTimer?.isActive ?? false)) _armRetry();
+      return Future.value();
+    }
+    if (_readWait() > Duration.zero) {
       // A write's wait holds reads too: read once it is over.
-      if (!(_retryTimer?.isActive ?? false)) {
-        _retryTimer = Timer(asked, () => unawaited(_sync(trigger: false)));
-      }
+      _readAfterWait();
       return Future.value();
     }
     if (_reading case final reading?) {
       _again = true;
       return reading;
     }
-    // This read replaces any retry still waiting.
+    // This read replaces any retry still waiting, so a read owed after a
+    // write while it is out isn't taken for a backoff.
     _retryTimer?.cancel();
+    _retryAt = null;
     // Held before the read starts, so a listener that syncs on the first
     // notification shares this read (and its one follow-up) instead of
     // running a second alongside it.
@@ -627,6 +699,8 @@ class ActivityStore extends ChangeNotifier {
   void pause() {
     _paused = true;
     _retryTimer?.cancel();
+    if (_waitTimer?.isActive ?? false) _readAfterPause = true;
+    _waitTimer?.cancel();
   }
 
   /// Back in the foreground: held marks may go out again, and the next
@@ -663,6 +737,7 @@ class ActivityStore extends ChangeNotifier {
     _failures = 0;
     _retryAt = null;
     _retryTimer?.cancel();
+    _waitTimer?.cancel();
     _emit();
   }
 
@@ -671,8 +746,9 @@ class ActivityStore extends ChangeNotifier {
     if (_closed) return;
     _closed = true;
     _retryTimer?.cancel();
+    _waitTimer?.cancel();
     for (final gate in _gates) {
-      gate.removeListener(_queue.gateChanged);
+      gate.removeListener(_queue.gateOpened);
     }
     _queue.close();
     _storage.close();

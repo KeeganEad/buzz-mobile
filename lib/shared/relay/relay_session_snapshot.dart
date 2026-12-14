@@ -73,9 +73,10 @@ extension on RelaySessionNotifier {
         maxInflatedBytes: 64 * 1024,
       ),
     );
+    // A document that isn't an object can't say the relay offers nothing.
     final descriptor = info is Map<String, dynamic>
         ? info['read_state_snapshot']
-        : null;
+        : const <String, dynamic>{};
     final community = readStateSnapshotCommunity(descriptor);
     final url = origin.resolve('/query');
     final body = utf8.encode(

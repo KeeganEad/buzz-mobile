@@ -33,7 +33,8 @@ class ReadStateState {
   /// only be unknown. First-landing baselines wait for it.
   final bool loadPending;
 
-  /// Whether the newest NIP-RS snapshot read succeeded.
+  /// Whether the newest NIP-RS snapshot read succeeded and every one of the
+  /// account's own records in it decrypted and decoded.
   final bool snapshotRead;
 
   /// Whether the relay doesn't offer NIP-RS at all.
@@ -95,9 +96,10 @@ class ReadStateState {
 
   /// Whether NIP-RS has settled: its newest snapshot loaded and decrypted,
   /// or the relay doesn't offer NIP-RS. A failed or timed-out read, a load
-  /// still pending, and a snapshot the relay can't serve (413, 503
-  /// `read_state_snapshot_unreadable`) are not settled: the relay holds
-  /// state this device never loaded. A publish or capacity failure, which
+  /// still pending, a snapshot the relay can't serve (413, 503
+  /// `read_state_snapshot_unreadable`), one with an own record that doesn't
+  /// decrypt or decode, and a descriptor this client can't use are not
+  /// settled: the relay holds state this device never loaded. A publish or capacity failure, which
   /// [syncError] carries too, says nothing about the snapshot.
   bool get nipRsSettled =>
       isReady && (nipRsAbsent || (snapshotRead && !loadPending));

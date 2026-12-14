@@ -203,11 +203,16 @@ void main() {
           return http.Response(jsonEncode(entry.value), 200);
         }),
       );
-      await expectLater(
-        h.session.fetchReadStateSnapshot(),
-        throwsFormatException,
+      final error = await h.session.fetchReadStateSnapshot().then<Object?>(
+        (_) => null,
+        onError: (Object error) => error,
       );
+      expect(error, isFormatException);
       expect(calls, 1);
+      expect(isPermanentReadStateSnapshotError(error!), isTrue);
+      // Only a document without a descriptor says the relay offers none: a
+      // descriptor this client can't use may stand for state it holds.
+      expect(isReadStateNotOfferedError(error), entry.key == 'absent');
     });
   }
 
