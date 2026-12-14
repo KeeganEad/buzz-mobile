@@ -1177,7 +1177,7 @@ void main() {
         store.send([mark(1)]).then((o) => outcomes = o);
         async.flushMicrotasks();
         store.pause();
-        headers!.complete();
+        headers.complete();
         headers = null;
         async.flushMicrotasks();
         expect(posts(), isEmpty);
