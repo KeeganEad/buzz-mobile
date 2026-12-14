@@ -372,8 +372,8 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   /// only), or a `msg:` force on this device in that channel (any thread of
   /// it for a channel; that thread for a thread). `msg:` forces are
   /// session-local (cleared when the notifier builds), so after a restart only
-  /// the synced channel mark and Inbox marks protect a row: an accepted
-  /// window, as the relay heal's spec notes.
+  /// the synced channel mark and Inbox marks protect a row. The heal accepts
+  /// that window.
   bool hasHandMarkedUnread(String channelId, {String? threadRootId}) {
     if (threadRootId == null &&
         (_manager?.activeChannelOverrides.contains(channelId) ?? false)) {

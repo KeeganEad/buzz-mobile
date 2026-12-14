@@ -419,11 +419,6 @@ class ReadStateManager {
 
   Map<String, int> get effectiveContexts => Map.unmodifiable(_effectiveState);
 
-  /// The read positions this installation wrote itself (its own slots and
-  /// local writes), never a peer's merged in. Seeded baselines and `msg:`
-  /// reads that were not published are not among them.
-  Map<String, int> get ownContexts => Map.unmodifiable(_localContexts);
-
   int? getEffectiveTimestamp(String contextId) => _effectiveState[contextId];
 
   Future<void> initialize() async {

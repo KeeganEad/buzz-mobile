@@ -282,6 +282,10 @@ void main() {
       debugSimulateProcessRestart();
       final next = start(_Source({'general': 1005}));
       expect(next.store.carriedBefore, isTrue);
+      // Settling again on a start that already carried changes nothing:
+      // another store built in this start still heals.
+      next.store.settleCarryover();
+      expect(start(_Source({'general': 1005})).store.carriedBefore, isTrue);
       trigger(async, next);
       wait(async, healJitter);
       expect(sent(), [markThrough('general')]);
@@ -328,6 +332,29 @@ void main() {
       wait(async, healJitter);
       wait(async, const Duration(seconds: 1));
       expect(sent(), [markThrough('general'), markThrough('general')]);
+      expect(run.store.healed, isTrue);
+    });
+  });
+
+  test('access changing while a heal mark is held leaves the heal unsaved, '
+      'and the next list answer heals at once from the fresh rows', () async {
+    await carriedEarlier();
+    relay.put(channelRow('general', at: 1000, unread: true));
+    fakeAsync((async) {
+      final run = start(_Source({'general': 1005}));
+      trigger(async, run);
+      relay.queued.add(answer(['unknown']));
+      wait(async, healJitter ~/ 2);
+      expect(posts(), [1]);
+
+      // The resend is owed when access changes: the held mark completes as
+      // unknown, and the heal neither saves nor backs off.
+      run.store.clear();
+      async.flushMicrotasks();
+      expect(run.store.healed, isFalse);
+      trigger(async, run);
+      wait(async, const Duration(milliseconds: 100));
+      expect(posts(), [1, 1]);
       expect(run.store.healed, isTrue);
     });
   });

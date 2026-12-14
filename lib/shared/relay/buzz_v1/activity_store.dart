@@ -343,6 +343,7 @@ class ActivityStore extends ChangeNotifier {
   /// The carryover's outcome is known for every mark it sent: saves
   /// [carried], which [carriedBefore] reads from the next start on.
   void settleCarryover() {
+    if (_closed || _carried) return;
     _carriedThisProcess.add(_storage.scope);
     _setFlag(carried: true);
   }
@@ -570,7 +571,10 @@ class ActivityStore extends ChangeNotifier {
   /// the carryover and the heal ran is kept, saved too: they are already on
   /// the relay, and running them again would carry or heal stale unread.
   /// Only removing the community or account, which drops the saved record
-  /// (see [removeOrphanActivityLists]), runs them again.
+  /// (see [removeOrphanActivityLists]), runs them again once it is back.
+  /// That second carryover changes nothing on the relay, but the NIP-RS
+  /// journal is not dropped with the record, so the second heal can mark
+  /// through a row marked unread on the relay since its old reads.
   void clear() {
     _epoch++;
     _answered = false;

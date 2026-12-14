@@ -5,6 +5,11 @@ const _viewportReadByteLimit = 32 * 1024;
 
 /// The local journal: this installation's durable read-state copy.
 extension ReadStateJournal on ReadStateManager {
+  /// The read positions this installation wrote itself (its own slots and
+  /// local writes), never a peer's merged in. Seeded baselines and `msg:`
+  /// reads that were not published are not among them.
+  Map<String, int> get ownContexts => Map.unmodifiable(_localContexts);
+
   /// Baseline the first channel-list landing once per identity/community.
   /// The journal persists even an empty scope: later channels remain unread
   /// after process death, rather than becoming a new "first" snapshot.
