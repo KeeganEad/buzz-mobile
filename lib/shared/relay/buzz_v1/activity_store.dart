@@ -418,13 +418,16 @@ class ActivityStore extends ChangeNotifier {
        _random = random ?? math.Random() {
     loaded = _load();
     _queue = ActivityIntentQueue(
-      write: write,
+      write: (intents) {
+        _listsAtSend = _listsApplied;
+        return write(intents);
+      },
       isOpen: () => _answered && _gates.every((gate) => gate.value),
       onRows: _applyEchoed,
       onApplied: () => unawaited(_sync(trigger: false)),
       onRefused: () => _onRefused?.call(),
-      retryDelay: (failures, error) =>
-          activityRetryDelay(failures, _random, error),
+      retryDelay: _writeRetryDelay,
+      relayWait: _relayWait,
     );
     for (final gate in _gates) {
       gate.addListener(_queue.gateChanged);
@@ -455,8 +458,15 @@ class ActivityStore extends ChangeNotifier {
   int _failures = 0;
   DateTime? _retryAt;
 
-  /// The wait [_retryAt] ends came from the relay (429 or `Retry-After`).
-  bool _retryAsked = false;
+  /// The end of the latest wait the relay asked for (429 or `Retry-After`),
+  /// of a read or a write: its quota is per person, so reads and writes
+  /// both wait it out, and no trigger cuts it short.
+  DateTime? _askedUntil;
+
+  /// List reads applied, and how many had been when the latest write went
+  /// out: a write's echo is older than a list read applied after it left.
+  int _listsApplied = 0;
+  int _listsAtSend = 0;
   Timer? _retryTimer;
   Future<void>? _reading;
   bool _again = false;
@@ -498,8 +508,13 @@ class ActivityStore extends ChangeNotifier {
       _queue.send(intents);
 
   /// The relay's current rows for applied targets, as a write echoed them.
+  ///
+  /// Skipped when a list read was applied after the write went out, as that
+  /// read may hold a newer change to the row; the read that follows an
+  /// applied write brings the row instead. Not saved: the saved marker
+  /// predates the write, so the next `since` read returns the row anyway.
   void _applyEchoed(List<ActivityRow> rows) {
-    if (_closed) return;
+    if (_closed || _listsApplied != _listsAtSend) return;
     var changed = false;
     for (final row in rows) {
       if (_list.rows[row.key] == row) continue;
@@ -507,7 +522,6 @@ class ActivityStore extends ChangeNotifier {
       changed = true;
     }
     if (!changed) return;
-    _persist();
     _emit();
   }
 
@@ -647,11 +661,34 @@ class ActivityStore extends ChangeNotifier {
     _failures++;
     final wait = activityRetryDelay(_failures, _random, error);
     _retryAt = clock.now().add(wait);
-    _retryAsked = activityRetryAsked(error);
+    _relayAsked(error);
+    // A retry is a read only: it neither wakes nor unpauses the marks.
     _retryTimer = Timer(wait, () {
       _retryAt = null;
-      unawaited(sync());
+      unawaited(_sync(trigger: false));
     });
+  }
+
+  /// Holds reads and writes for the `Retry-After` in [error], if any. A
+  /// backoff of our own, or a 429 without one, holds only its own side.
+  void _relayAsked(Object? error) {
+    final wait = activityRetryAfter(error);
+    if (wait <= Duration.zero) return;
+    final until = clock.now().add(wait);
+    final asked = _askedUntil;
+    if (asked == null || until.isAfter(asked)) _askedUntil = until;
+  }
+
+  Duration _relayWait() {
+    final asked = _askedUntil;
+    if (asked == null) return Duration.zero;
+    final left = asked.difference(clock.now());
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  Duration _writeRetryDelay(int failures, Object? error) {
+    _relayAsked(error);
+    return activityRetryDelay(failures, _random, error);
   }
 
   /// One read, applied unless [clear] or [dispose] came first. Returns
@@ -668,9 +705,14 @@ class ActivityStore extends ChangeNotifier {
       _retryAt = null;
       _retryTimer?.cancel();
       _status = ActivityStatus.ready;
+      _listsApplied++;
       if (changed || _markerDue) _persist();
-      _answered = true;
-      _queue.gateChanged();
+      // Only the first answer can open the gate; later reads leave a paused
+      // or backed-off queue alone.
+      if (!_answered) {
+        _answered = true;
+        _queue.gateChanged();
+      }
       return changed || before != _status;
     } on Object catch (error) {
       if (dropped()) return false;
@@ -711,15 +753,23 @@ class ActivityStore extends ChangeNotifier {
   /// [trigger] false (a read after a write) waits out any backoff.
   Future<void> _sync({required bool trigger}) {
     final retryAt = _retryAt;
-    final waiting =
-        retryAt != null &&
-        clock.now().isBefore(retryAt) &&
-        (!trigger || _retryAsked);
-    if (_closed || waiting) return Future.value();
+    final backingOff =
+        !trigger && retryAt != null && clock.now().isBefore(retryAt);
+    if (_closed || backingOff) return Future.value();
+    final asked = _relayWait();
+    if (asked > Duration.zero) {
+      // A write's wait holds reads too: read once it is over.
+      if (!(_retryTimer?.isActive ?? false)) {
+        _retryTimer = Timer(asked, () => unawaited(_sync(trigger: false)));
+      }
+      return Future.value();
+    }
     if (_reading case final reading?) {
       _again = true;
       return reading;
     }
+    // This read replaces any retry still waiting.
+    _retryTimer?.cancel();
     // Held before the read starts, so a listener that syncs on the first
     // notification shares this read (and its one follow-up) instead of
     // running a second alongside it.

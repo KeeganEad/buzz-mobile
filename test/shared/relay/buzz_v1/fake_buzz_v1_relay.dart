@@ -34,6 +34,10 @@ class FakeBuzzV1Relay {
   /// Responses sent instead of the next requests' answers, oldest first.
   final queued = <http.Response>[];
 
+  /// Responses sent instead of the next writes' answers, oldest first, so
+  /// a list read between them gets the relay's own answer.
+  final queuedWrites = <http.Response>[];
+
   /// Errors thrown instead of the next requests' answers, as a dropped
   /// connection does, oldest first and before [queued].
   final thrown = <Object>[];
@@ -82,6 +86,9 @@ class FakeBuzzV1Relay {
       });
     }
     if (queued.isNotEmpty) return queued.removeAt(0);
+    if (request.method == 'POST' && queuedWrites.isNotEmpty) {
+      return queuedWrites.removeAt(0);
+    }
     if (_failAt.remove(requests.length - 1) case final response?) {
       return response;
     }

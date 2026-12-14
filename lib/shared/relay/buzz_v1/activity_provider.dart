@@ -307,9 +307,13 @@ class _ActivityBinding {
   }
 
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) async {
+    final opening = _store == null;
     final store = _closed || _absent ? null : _store ?? await _open();
-    return store?.send(intents) ??
-        [for (final _ in intents) IntentOutcome.unknown];
+    if (store == null) return [for (final _ in intents) IntentOutcome.unknown];
+    // Marks wait for a list read: a store opened here reads now rather
+    // than at the next trigger.
+    if (opening) unawaited(store.sync());
+    return store.send(intents);
   }
 
   void _refused() {

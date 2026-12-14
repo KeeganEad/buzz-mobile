@@ -591,6 +591,45 @@ void main() {
     });
   });
 
+  test('a relay whose NIP-11 document is gone when a refusal asks again '
+      'goes dark', () {
+    fakeAsync((async) {
+      final container = start();
+      async.flushMicrotasks();
+      expect(container.read(buzzV1ActivityProvider), isNotNull);
+
+      advertised = Nip11StatusException(
+        404,
+        Uri.parse('https://relay.example.org/'),
+      );
+      relay.queued.add(http.Response('', 403));
+      container.read(buzzV1ActivityProvider.notifier).syncActivity();
+      async.flushMicrotasks();
+      expect(discovered, hasLength(2));
+      expect(container.read(buzzV1ActivityProvider), isNull);
+    });
+  });
+
+  test('marks that open the store start its first list read', () {
+    fakeAsync((async) {
+      // Started in the background, so nothing has opened the store.
+      lifecycle.initial = AppLifecycleState.paused;
+      final container = start();
+      settled.set(true);
+      async.flushMicrotasks();
+      expect(discovered, isEmpty);
+
+      List<IntentOutcome>? outcomes;
+      container
+          .read(buzzV1ActivityProvider.notifier)
+          .sendReadState([ReadIntent.markThrough('general', hex('1'))])
+          .then((o) => outcomes = o);
+      async.flushMicrotasks();
+      expect(queries().first, 'limit=500');
+      expect(outcomes, [IntentOutcome.applied]);
+    });
+  });
+
   test('an app started in the background reads nothing until it comes to '
       'the foreground', () {
     fakeAsync((async) {

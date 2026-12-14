@@ -27,6 +27,16 @@ bool activityRetryAsked(Object error) =>
     error is BuzzV1Exception &&
     (error.status == 429 || (error.retryAfter ?? Duration.zero).inSeconds > 0);
 
+/// The `Retry-After` in [error], clamped to an hour, or zero without one.
+Duration activityRetryAfter(Object? error) => error is BuzzV1Exception
+    ? Duration(
+        milliseconds: math.min(
+          error.retryAfter?.inMilliseconds ?? 0,
+          _retryAfterMax.inMilliseconds,
+        ),
+      )
+    : Duration.zero;
+
 /// Exponential backoff with jitter after [failures] in a row (at least one),
 /// or the relay's `Retry-After` in [error] when that is longer.
 Duration activityRetryDelay(int failures, math.Random random, Object? error) {
@@ -36,11 +46,6 @@ Duration activityRetryDelay(int failures, math.Random random, Object? error) {
     _backoffBase.inMilliseconds * (1 << exponent),
   );
   final jittered = (backoff * (0.5 + random.nextDouble() / 2)).round();
-  final asked = error is BuzzV1Exception
-      ? math.min(
-          error.retryAfter?.inMilliseconds ?? 0,
-          _retryAfterMax.inMilliseconds,
-        )
-      : 0;
+  final asked = activityRetryAfter(error).inMilliseconds;
   return Duration(milliseconds: math.max(asked, jittered));
 }

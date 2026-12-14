@@ -757,10 +757,11 @@ void main() {
         ]);
         expect(notified, 1);
 
-        // An unknown mark whose target a later one settled stays unknown:
-        // sending it again would undo that one. Another target is resent.
+        // A later mark that doesn't commute with an unknown one in its
+        // scope waits until that one is known; one in another scope goes
+        // with it. The resent unread lands before the read, never after.
         List<IntentOutcome>? crossed;
-        relay.queued.add(answer(['unknown', 'unknown', 'applied']));
+        relay.queued.add(answer(['unknown', 'applied']));
         store
             .send([
               ReadIntent.markUnread('general', messageId: hex('7')),
@@ -769,19 +770,15 @@ void main() {
             ])
             .then((o) => crossed = o);
         async.elapse(const Duration(minutes: 1));
-        expect(crossed, [
-          IntentOutcome.unknown,
-          IntentOutcome.applied,
-          IntentOutcome.applied,
-        ]);
+        expect(crossed, everyElement(IntentOutcome.applied));
         expect(posts().skip(5), [
-          [hex('7'), hex('8'), hex('9')],
-          [hex('8')],
+          [hex('7'), hex('8')],
+          [hex('7')],
+          [hex('9')],
         ]);
 
-        // Only a later intent of a kind that would be undone counts: a mark
-        // leaves an unknown mute to resend, and a single read leaves an
-        // unknown mark. A later mute still settles an earlier one.
+        // A conversation-wide intent shares a scope with its threads; two
+        // threads share none, and reads in one scope go together.
         List<String> sentSince(int from) => [
           for (final request in relay.requests.skip(from))
             if (request.method == 'POST')
@@ -793,30 +790,28 @@ void main() {
               ].join(', '),
         ];
         final before = relay.requests.length;
-        final kinds = <List<IntentOutcome>>[];
-        for (final job in [
-          [ReadIntent.setState('general', muted: true), mark(10)],
-          [mark(11), ReadIntent.markRead('general', hex('12'))],
-          [
-            ReadIntent.setState('general', muted: true),
-            ReadIntent.setState('general', muted: false),
-          ],
-        ]) {
-          relay.queued.add(answer(['unknown', 'applied']));
-          store.send(job).then(kinds.add);
-          async.elapse(const Duration(minutes: 1));
-        }
+        List<IntentOutcome>? scoped;
+        relay.queued.add(answer(['unknown', 'applied', 'applied', 'applied']));
+        store
+            .send([
+              ReadIntent.setState('general', muted: true),
+              ReadIntent.markRead('general', hex('10'), rootId: hex('a')),
+              ReadIntent.markUnread(
+                'random',
+                rootId: hex('b'),
+                messageId: hex('11'),
+              ),
+              ReadIntent.markThrough('random', hex('12'), rootId: hex('c')),
+              ReadIntent.markThrough('random', hex('13'), rootId: hex('c')),
+            ])
+            .then((o) => scoped = o);
+        async.elapse(const Duration(minutes: 1));
+        expect(scoped, everyElement(IntentOutcome.applied));
         expect(sentSince(before), [
-          'set_state muted, mark_through ${hex('10')}',
+          'set_state muted, mark_unread ${hex('11')}, '
+              'mark_through ${hex('12')}, mark_through ${hex('13')}',
           'set_state muted',
-          'mark_through ${hex('11')}, mark_read ${hex('12')}',
-          'mark_through ${hex('11')}',
-          'set_state muted, set_state default',
-        ]);
-        expect(kinds, [
-          [IntentOutcome.applied, IntentOutcome.applied],
-          [IntentOutcome.applied, IntentOutcome.applied],
-          [IntentOutcome.unknown, IntentOutcome.applied],
+          'mark_read ${hex('10')}',
         ]);
       });
     });
@@ -997,6 +992,289 @@ void main() {
         [hex('2')],
       ]);
       expect(store.marksPending, isFalse);
+    });
+
+    test('a mark held behind an unknown one in its scope stays held across '
+        'a gate pause', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final gate = ValueNotifier(true);
+        final store = open(gates: [gate], random: _TopRandom());
+        store.sync();
+        async.flushMicrotasks();
+
+        List<IntentOutcome>? outcomes;
+        relay.queued.add(answer(['unknown', 'applied']));
+        store
+            .send([
+              ReadIntent.markUnread('general', messageId: hex('1')),
+              ReadIntent.markRead('general', hex('2')),
+              ReadIntent.markThrough('random', hex('3')),
+            ])
+            .then((o) => outcomes = o);
+        async.flushMicrotasks();
+        gate.value = false;
+        async.elapse(const Duration(minutes: 1));
+        gate.value = true;
+        async.elapse(const Duration(minutes: 1));
+        expect(outcomes, everyElement(IntentOutcome.applied));
+        expect(posts(), [
+          [hex('1'), hex('3')],
+          [hex('1')],
+          [hex('2')],
+        ]);
+        gate.dispose();
+      });
+    });
+
+    test('a response that settles any mark starts the resends again, so a '
+        'batch the relay commits a prefix of keeps going', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final store = open(random: _TopRandom());
+        store.sync();
+        async.flushMicrotasks();
+
+        for (var left = 5; left > 0; left--) {
+          relay.queuedWrites.add(
+            answer(['applied', for (var i = 1; i < left; i++) 'unknown']),
+          );
+        }
+        List<IntentOutcome>? outcomes;
+        store
+            .send([
+              for (var i = 0; i < 5; i++)
+                ReadIntent.markThrough('c$i', hex('$i')),
+            ])
+            .then((o) => outcomes = o);
+        async.elapse(const Duration(minutes: 5));
+        expect(outcomes, everyElement(IntentOutcome.applied));
+        expect([for (final post in posts()) post.length], [5, 4, 3, 2, 1]);
+      });
+    });
+
+    test('a later mark backing off never holds back the read owed for one '
+        'applied', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final store = open(random: _TopRandom());
+        store.sync();
+        async.flushMicrotasks();
+        int gets() => relay.requests.where((r) => r.method == 'GET').length;
+        final before = gets();
+
+        relay.queuedWrites.addAll([
+          answer(['applied']),
+          for (var i = 0; i < 5; i++) http.Response('', 503),
+        ]);
+        store.send([mark(1)]);
+        store.send([ReadIntent.markThrough('random', hex('2'))]);
+        async.elapse(const Duration(seconds: 1));
+        expect(store.marksPending, isTrue);
+        expect(gets(), before + 1);
+      });
+    });
+
+    test('an echo older than a list read applied while its write was out is '
+        'not applied', () async {
+      relay.put(channelRow('general', at: 1, unread: true));
+      final posting = Completer<void>();
+      final store = ActivityStore(
+        read: client().activity,
+        write: (intents) async {
+          await posting.future;
+          return client().readState(intents);
+        },
+        storage: storage,
+      );
+      addTearDown(store.dispose);
+      await store.sync();
+
+      final sent = store.send([mark(1)]);
+      await pumpEventQueue();
+      // Another device marks it unread again while the write is out.
+      relay.put(channelRow('general', at: 2, unread: true));
+      await store.sync();
+      expect(store.state.rows['channel:general']!.at, 2);
+
+      relay.queued.add(
+        answer(['applied'], rows: [channelRow('general', at: 1)]),
+      );
+      posting.complete();
+      expect(await sent, [IntentOutcome.applied]);
+      await pumpEventQueue();
+      expect(store.state.rows['channel:general']!.at, 2);
+      expect(store.state.rows['channel:general']!.unread, isTrue);
+    });
+
+    test(
+      'an echo is held, not saved; the saved marker predates the write',
+      () async {
+        relay.put(channelRow('general', at: 1, unread: true));
+        final store = open();
+        await store.sync();
+        final saves = storage.saves;
+
+        relay.queued.add(
+          answer(['applied'], rows: [channelRow('general', at: 1)]),
+        );
+        expect(await store.send([mark(1)]), [IntentOutcome.applied]);
+        await pumpEventQueue();
+        expect(store.state.rows['channel:general']!.unread, isFalse);
+        expect(storage.saves, saves);
+      },
+    );
+
+    test(
+      'marks applied over several requests are followed by one list read',
+      () async {
+        relay.put(channelRow('general', at: 1));
+        final store = open();
+        await store.sync();
+        final reads = relay.requests.where((r) => r.method == 'GET').length;
+
+        await store.send([
+          for (var i = 0; i < 250; i++) ReadIntent.markThrough('c$i', hex('a')),
+        ]);
+        await pumpEventQueue();
+        expect(posts(), hasLength(3));
+        expect(
+          relay.requests.where((r) => r.method == 'GET'),
+          hasLength(reads + 1),
+        );
+      },
+    );
+
+    test('a read retry neither wakes nor unpauses a refused write', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        var readFails = false;
+        final store = ActivityStore(
+          read: ({since, before}) async {
+            if (readFails) throw const SocketException('offline');
+            return client().activity(since: since, before: before);
+          },
+          write: client().readState,
+          storage: storage,
+          random: _TopRandom(),
+        );
+        addTearDown(store.dispose);
+        store.sync();
+        async.flushMicrotasks();
+
+        relay.queued.add(http.Response('', 403));
+        store.send([mark(1)]);
+        async.flushMicrotasks();
+        expect(posts(), hasLength(1));
+
+        // A trigger sends again and is refused again; its read fails.
+        readFails = true;
+        relay.queued.add(http.Response('', 403));
+        store.sync();
+        async.flushMicrotasks();
+        expect(posts(), hasLength(2));
+        expect(store.retryAt, isNotNull);
+
+        // The read's own retries, failing or not, leave the marks paused.
+        async.elapse(const Duration(seconds: 1));
+        readFails = false;
+        async.elapse(const Duration(minutes: 10));
+        expect(posts(), hasLength(2));
+        expect(store.marksPending, isTrue);
+      });
+    });
+
+    test('a wait the relay asked of a read holds writes, and one asked of a '
+        'write holds reads', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final store = open(random: _TopRandom());
+        store.sync();
+        async.flushMicrotasks();
+        int gets() => relay.requests.where((r) => r.method == 'GET').length;
+
+        relay.queued.add(
+          http.Response('', 429, headers: {'retry-after': '30'}),
+        );
+        store.sync();
+        async.flushMicrotasks();
+        store.send([mark(1)]);
+        async.elapse(const Duration(seconds: 29));
+        expect(posts(), isEmpty);
+        async.elapse(const Duration(seconds: 2));
+        expect(posts(), hasLength(1));
+
+        async.elapse(const Duration(minutes: 1));
+        relay.queued.add(
+          http.Response('', 429, headers: {'retry-after': '30'}),
+        );
+        store.send([mark(2)]);
+        async.flushMicrotasks();
+        final before = gets();
+        store.sync();
+        async.elapse(const Duration(seconds: 29));
+        expect(gets(), before);
+        async.elapse(const Duration(seconds: 2));
+        expect(gets(), greaterThan(before));
+      });
+    });
+
+    test('only a Retry-After holds the other side: a write backing off on '
+        'its own leaves a trigger free to read', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final store = open(random: _TopRandom());
+        store.sync();
+        async.flushMicrotasks();
+        int gets() => relay.requests.where((r) => r.method == 'GET').length;
+
+        relay.queuedWrites.addAll([
+          for (var i = 0; i < 3; i++) http.Response('', 503),
+          http.Response('', 429),
+        ]);
+        store.send([mark(1)]);
+        async.elapse(const Duration(seconds: 8));
+        expect(posts(), hasLength(4));
+        final before = gets();
+        store.sync();
+        async.flushMicrotasks();
+        expect(gets(), before + 1);
+      });
+    });
+
+    test('a read a trigger starts during a backoff replaces the retry', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final store = open(random: _TopRandom());
+        relay.queued.add(http.Response('', 503));
+        store.sync();
+        async.flushMicrotasks();
+        expect(store.retryAt, isNotNull);
+        int gets() => relay.requests.where((r) => r.method == 'GET').length;
+        final before = gets();
+
+        relay.hold = Completer<void>();
+        store.sync();
+        async.elapse(const Duration(seconds: 5));
+        relay.hold!.complete();
+        relay.hold = null;
+        async.elapse(const Duration(minutes: 1));
+        expect(gets(), before + 1);
+      });
+    });
+
+    test('a job paused by a gate that opens again at once goes on', () async {
+      relay.put(channelRow('general', at: 1));
+      final gate = _BlinkingGate();
+      final store = open(gates: [gate]);
+      await store.sync();
+
+      // Closed for just the job's own check, as when the gate flips back
+      // before the queue looks again.
+      gate.closedOnRead = gate.reads + 2;
+      final sent = store.send([mark(1)]);
+      await pumpEventQueue();
+      expect(await sent, [IntentOutcome.applied]);
     });
 
     test('a response landing after clear applies no rows', () async {
@@ -1246,6 +1524,15 @@ void main() {
 class _FailingStorage extends MemoryActivityStorage {
   @override
   Future<SavedActivity?> load() async => throw StateError('disk');
+}
+
+/// Open, except for the one read numbered [closedOnRead].
+class _BlinkingGate extends ChangeNotifier implements ValueListenable<bool> {
+  int reads = 0;
+  int? closedOnRead;
+
+  @override
+  bool get value => ++reads != closedOnRead;
 }
 
 /// Jitter at its top, so each wait is the whole backoff.
