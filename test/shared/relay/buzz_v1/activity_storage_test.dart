@@ -500,6 +500,24 @@ void main() {
     expect((await loading)!.rows.single.id, 'a');
   });
 
+  test(
+    'a lock sqlite\'s own busy wait gives up on is waited out too',
+    () async {
+      final storage = open()
+        ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
+      await storage.idle;
+      // As where sqlite's busy wait doesn't cover a statement: it fails busy
+      // at once.
+      debugActivityBusyTimeout = Duration.zero;
+      addTearDown(() => debugActivityBusyTimeout = const Duration(seconds: 5));
+      // Another connection, on its own thread, holds the lock for 200 ms.
+      final locked = ReceivePort();
+      await Isolate.spawn(_holdLock, (file().path, locked.sendPort));
+      await locked.first;
+      expect((await open().load())!.rows.single.id, 'a');
+    },
+  );
+
   test('a write that fails is logged and the next load reads none', () async {
     // A directory where the database goes: sqlite can't open it.
     await Directory(file().path).create(recursive: true);
@@ -545,4 +563,16 @@ void main() {
       const {},
     );
   });
+}
+
+/// Holds the database's write lock for 200 ms, telling [args]' port once
+/// it has it.
+void _holdLock((String, SendPort) args) {
+  final (path, ready) = args;
+  final db = sqlite3.open(path)..execute('BEGIN EXCLUSIVE');
+  ready.send(null);
+  sleep(const Duration(milliseconds: 200));
+  db
+    ..execute('COMMIT')
+    ..close();
 }
