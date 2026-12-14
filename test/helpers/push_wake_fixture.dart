@@ -67,7 +67,9 @@ class PushWakeFixture {
       DirectoryShownMessageStore(directory, now: () => at ?? pushWakeClock);
 
   /// A wake at [at], [pushWakeClock] by default, after the user [dismissed]
-  /// a generic notification, when they did.
+  /// a generic notification, when they did, and after the open app took one
+  /// over in the communities of [seenThrough], at those times. [withheld]
+  /// gives both as a wake's caller does, in place of them.
   Future<PushWakeResult> wake({
     DateTime? at,
     ShownMessageStore? store,
@@ -75,6 +77,8 @@ class PushWakeFixture {
     Future<List<Community>> Function()? loadCommunities,
     Future<String?> Function(Community community)? relayMetadataKey,
     PushWakeDismissal? dismissed,
+    Map<String, DateTime> seenThrough = const {},
+    PushWakeWithheld? withheld,
   }) => resolvePushWake(
     store: store ?? openStore(at: at),
     loadCommunities:
@@ -90,7 +94,11 @@ class PushWakeFixture {
     httpClient: client,
     timeouts: timeouts,
     now: () => at ?? pushWakeClock,
-    dismissed: dismissed,
+    withheld:
+        withheld ??
+        (dismissed == null && seenThrough.isEmpty
+            ? null
+            : PushWakeWithheld(dismissed: dismissed, seenThrough: seenThrough)),
   );
 
   /// The open app, on screen and connected to [relay], recording its unshown

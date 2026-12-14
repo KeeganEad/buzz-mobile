@@ -59,6 +59,37 @@ PushWakeDismissal? wakeDismissal(Object? arguments) {
   );
 }
 
+/// When the app last took the handler's generic notification over in each
+/// community, as the handler sends it in `seenThroughMillis`, by community
+/// id: the time of the app's report that it was on screen and connected
+/// there. Empty when the handler sends none, and for a value that is not
+/// that shape, so a wake never withholds a notification on a guess.
+Map<String, DateTime> wakeSeenThrough(Object? arguments) {
+  final seen = arguments is Map ? arguments['seenThroughMillis'] : null;
+  if (seen is! Map ||
+      seen.entries.any(
+        (entry) => entry.key is! String || entry.value is! int,
+      )) {
+    return const {};
+  }
+  return {
+    for (final entry in seen.entries)
+      entry.key as String: DateTime.fromMillisecondsSinceEpoch(
+        entry.value as int,
+        isUtc: true,
+      ),
+  };
+}
+
+/// What the handler tells a wake not to notify for: [wakeDismissal] and
+/// [wakeSeenThrough]. Null when it names neither.
+PushWakeWithheld? wakeWithheld(Object? arguments) {
+  final dismissed = wakeDismissal(arguments);
+  final seenThrough = wakeSeenThrough(arguments);
+  if (dismissed == null && seenThrough.isEmpty) return null;
+  return PushWakeWithheld(dismissed: dismissed, seenThrough: seenThrough);
+}
+
 /// What a wake sends the native handler.
 ///
 /// The handler may ask for another wake while one runs. [PushWakeRunner] folds
@@ -124,16 +155,16 @@ class PushWakeChannelHandler {
   Future<PushWakeResult>? _latest;
 
   /// Runs a wake, or joins the one in progress, within [remaining] when the
-  /// handler sends it. A new run notifies for nothing [dismissed] covers.
+  /// handler sends it. A new run notifies for nothing [withheld] covers.
   Future<Map<String, Object?>> wake({
     Duration? remaining,
     Duration? untilGeneric,
-    PushWakeDismissal? dismissed,
+    PushWakeWithheld? withheld,
   }) {
     final run = _runner.wake(
       remaining: remaining,
       untilGeneric: untilGeneric,
-      dismissed: dismissed,
+      withheld: withheld,
     );
     // The runner hands every caller of one run the same future.
     if (identical(run, _latest)) return run.then((_) => joinedWake);
@@ -157,13 +188,13 @@ Future<void> runAndroidPushWake() async {
   final relayHeaders = _headlessRelayHeaders();
   final handler = PushWakeChannelHandler(
     PushWakeRunner(
-      (timeouts, dismissed) => resolvePushWake(
+      (timeouts, withheld) => resolvePushWake(
         store: store,
         relayHeaders: relayHeaders,
         relayMetadataKey: _enrolledRelayMetadataKey(),
         avatars: _savedAvatars(),
         timeouts: timeouts,
-        dismissed: dismissed,
+        withheld: withheld,
       ),
     ),
   );
@@ -172,7 +203,7 @@ Future<void> runAndroidPushWake() async {
       wakeMethod => handler.wake(
         remaining: wakeRemaining(call.arguments),
         untilGeneric: wakeUntilGeneric(call.arguments),
-        dismissed: wakeDismissal(call.arguments),
+        withheld: wakeWithheld(call.arguments),
       ),
       _ => throw MissingPluginException('Unknown ${call.method}'),
     },

@@ -15,7 +15,10 @@ import kotlin.test.assertTrue
  * dismiss leaves no dismissal saved, a record saved before the covered
  * communities were is read as covering what it waits on, the open app is
  * told what it has to take over, and no change waits for the file to be
- * written.
+ * written. Beside the record, the time the app took the notification over
+ * in a community is saved only when it had something to take over there,
+ * outlives the record, is told to every later wake, is bounded, and goes
+ * with the age restriction's purge.
  */
 class PendingGenericStoreTest {
     private val saved = InMemoryPreferences()
@@ -44,11 +47,11 @@ class PendingGenericStoreTest {
         assertFalse(store.handsOverIn("c", showing = true))
 
         // A wake reads one of them, and the app is then open in the other:
-        // nothing is left saved.
+        // no record is left saved.
         assertEquals(setOf("b"), store.recordWake(setOf("b"))?.failedCommunityIds)
-        assertNull(store.recordSeenInForeground("b"))
+        assertNull(store.recordSeenInForeground("b", showing = false))
         assertNull(savedRecord())
-        assertEquals(emptyMap(), saved.all)
+        assertEquals(emptySet(), savedRecordKeys())
 
         // The user dismisses a notification that waits on one community.
         // The next wake can't read that one or another, and posts a
@@ -72,7 +75,7 @@ class PendingGenericStoreTest {
         val second = PendingGeneric(1_500, setOf("b"))
         assertEquals(second, store.recordWake(setOf("b")))
         assertEquals(second, savedRecord())
-        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY), saved.all.keys)
+        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY), savedRecordKeys())
         assertEquals(emptyMap(), savedRecord()?.wakeArguments())
         store.clear()
         clock = 1_000
@@ -98,7 +101,7 @@ class PendingGenericStoreTest {
         clock = 2_000
         store.recordFailure(emptySet(), newNotification = true)
         assertEquals(PendingGeneric(2_000, emptySet()), savedRecord())
-        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY), saved.all.keys)
+        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY), savedRecordKeys())
         assertTrue(store.handsOverIn("a", showing = false))
 
         // The user dismisses that one, which could not say what it waited
@@ -128,7 +131,7 @@ class PendingGenericStoreTest {
         assertEquals(postedSince, store.recordFailure(null, newNotification = true))
         assertEquals(postedSince, savedRecord())
         assertTrue(store.handsOverIn("a", showing = false))
-        assertEquals(dismissed, store.recordSeenInForeground("a"))
+        assertEquals(dismissed, store.recordSeenInForeground("a", showing = false))
         assertEquals(dismissed, savedRecord())
         assertFalse(store.handsOverIn("a", showing = false))
 
@@ -137,7 +140,7 @@ class PendingGenericStoreTest {
         assertNull(store.recordWake(emptySet()))
         store.markDismissed(2_000)
         assertNull(savedRecord())
-        assertEquals(emptyMap(), saved.all)
+        assertEquals(emptySet(), savedRecordKeys())
 
         // Every change above was read back as soon as it was made, and none
         // of them held its caller until the file was written. The caller is
@@ -146,10 +149,124 @@ class PendingGenericStoreTest {
         assertEquals(0, saved.writesWaitedFor)
     }
 
+    @Test
+    fun theTimeTheAppTookOverInACommunityIsSavedForLaterWakes() {
+        /** What a wake started by a new process, at [at], tells Dart of those times. */
+        fun toldToAWake(at: Long = clock): Map<String, Any> = PendingGenericStore(saved) { at }.seenWakeArguments()
+        fun seenThrough(vararg times: Pair<String, Long>): Map<String, Any> =
+            mapOf("seenThroughMillis" to times.toMap())
+
+        // Nothing is waiting: an ordinary connection saves nothing, and a
+        // wake is told nothing.
+        assertNull(store.recordSeenInForeground("a", showing = false))
+        assertEquals(emptyMap(), saved.all)
+        assertEquals(emptyMap(), toldToAWake())
+
+        // A notification waits on two communities. The app is open in a
+        // third, which it does not wait on: still nothing.
+        store.recordFailure(setOf("a", "b"), newNotification = true)
+        clock = 1_200
+        assertEquals(PendingGeneric(1_000, setOf("a", "b")), store.recordSeenInForeground("c", showing = true))
+        assertEquals(emptyMap(), toldToAWake())
+
+        // The app is open in the first. The time is saved, and the record
+        // stops waiting on it. A second visit there has nothing to take
+        // over, and leaves the time as it was.
+        clock = 1_500
+        assertEquals(PendingGeneric(1_000, setOf("b")), store.recordSeenInForeground("a", showing = true))
+        assertEquals(seenThrough("a" to 1_500L), toldToAWake())
+        clock = 1_700
+        store.recordSeenInForeground("a", showing = true)
+        assertEquals(seenThrough("a" to 1_500L), toldToAWake())
+
+        // The app is open in the second after a tap removed the
+        // notification. The record is gone, and both times stay for the
+        // wakes to come, whatever they read.
+        clock = 2_000
+        assertNull(store.recordSeenInForeground("b", showing = false))
+        assertNull(savedRecord())
+        assertEquals(emptySet(), savedRecordKeys())
+        assertEquals(seenThrough("a" to 1_500L, "b" to 2_000L), toldToAWake())
+        assertNull(store.recordWake(emptySet()))
+        store.clear()
+        assertEquals(seenThrough("a" to 1_500L, "b" to 2_000L), toldToAWake())
+
+        // A notification kept for a lost message has no record. The app
+        // takes it over while it is showing, in a community whose id holds
+        // the separator the saved entries use, and not once it is gone.
+        clock = 2_500
+        assertNull(store.recordSeenInForeground("relay:one", showing = true))
+        clock = 2_600
+        assertNull(store.recordSeenInForeground("d", showing = false))
+        assertEquals(seenThrough("a" to 1_500L, "b" to 2_000L, "relay:one" to 2_500L), toldToAWake())
+
+        // A later notification taken over in the first community replaces
+        // its time.
+        clock = 3_000
+        store.recordFailure(setOf("a"), newNotification = true)
+        clock = 3_100
+        assertNull(store.recordSeenInForeground("a", showing = true))
+        assertEquals(seenThrough("a" to 3_100L, "b" to 2_000L, "relay:one" to 2_500L), toldToAWake())
+
+        // A time later than the wake's clock, saved before the clock was
+        // set back, is not told to that wake. The next visit that takes
+        // over there replaces it with the new clock's time.
+        assertEquals(seenThrough("b" to 2_000L, "relay:one" to 2_500L), toldToAWake(at = 3_099))
+        assertEquals(emptyMap(), toldToAWake(at = 1_999))
+        clock = 2_200
+        store.recordFailure(setOf("a"), newNotification = true)
+        assertNull(store.recordSeenInForeground("a", showing = true))
+        assertEquals(seenThrough("a" to 2_200L, "b" to 2_000L, "relay:one" to 2_500L), toldToAWake(at = 2_500))
+
+        // An entry that is not as the store saves it is left out, and the
+        // rest are read.
+        val damaged = InMemoryPreferences()
+        damaged.edit()
+            .putStringSet(SEEN_THROUGH_KEY, mutableSetOf("1500:a", "soon:b", "1600:", "1700", ":c", "1800:d:e"))
+            .commit()
+        assertEquals(
+            SeenThrough(mapOf("a" to 1_500L, "d:e" to 1_800L)),
+            PendingGenericStore(damaged).readSeenThrough(),
+        )
+
+        // Only the newest 64 communities are kept, and the one just taken
+        // over is among them even on a clock set back.
+        clock = 10_000
+        for (index in 1..SeenThrough.MAX_COMMUNITIES) {
+            clock += 1
+            store.recordFailure(setOf("many-$index"), newNotification = true)
+            store.recordSeenInForeground("many-$index", showing = true)
+        }
+        val newest = (1..SeenThrough.MAX_COMMUNITIES).associate { "many-$it" to 10_000L + it }
+        assertEquals(SeenThrough(newest), store.readSeenThrough())
+        clock = 5_000
+        store.recordFailure(setOf("late"), newNotification = true)
+        store.recordSeenInForeground("late", showing = true)
+        assertEquals(SeenThrough(newest - "many-1" + ("late" to 5_000L)), store.readSeenThrough())
+        assertEquals(SeenThrough.MAX_COMMUNITIES, store.readSeenThrough().millisByCommunity.size)
+
+        // The age restriction's purge leaves nothing: neither a record nor
+        // a time.
+        store.recordFailure(setOf("a"), newNotification = true)
+        store.purge()
+        assertEquals(emptyMap(), saved.all)
+        assertEquals(emptyMap(), toldToAWake(at = Long.MAX_VALUE))
+        store.purge()
+
+        // None of these changes held its caller until the file was written.
+        assertEquals(0, saved.writesWaitedFor)
+    }
+
+    /** The keys of the saved record, apart from what is saved beside it. */
+    private fun savedRecordKeys(): Set<String> = saved.all.keys.filter { it.startsWith("pending_generic.") }.toSet()
+
     private companion object {
         // The keys a record with no dismissal is saved under.
         const val FIRST_POSTED_AT_KEY = "pending_generic.first_posted_at"
         const val FAILED_KEY = "pending_generic.failed_community_ids"
+
+        // The key the times the app took over are saved under.
+        const val SEEN_THROUGH_KEY = "seen_through.millis_by_community"
     }
 }
 

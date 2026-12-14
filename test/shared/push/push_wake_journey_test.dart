@@ -1120,6 +1120,103 @@ void main() {
     expect((await fixture.wake()).notifications, isEmpty);
   });
 
+  test('messages the open app was showing when it took the generic '
+      'notification over are recorded as shown and never notify', () async {
+    final relay = fixture.addCommunity();
+    final other = fixture.addCommunity();
+    final dm = relay.dmChannel();
+    final friend = relay.person('Friend');
+    final otherDm = other.dmChannel();
+    final otherFriend = other.person('Friend');
+
+    // The wake for a message can't read its relay, so its caller posts the
+    // generic notification, waiting on that community. The user opens the
+    // app, which connects to that community and reports it. The caller
+    // keeps the time of the report.
+    final posted = pushWakeClock.subtract(const Duration(minutes: 4));
+    final seen = posted.add(const Duration(minutes: 1));
+    relay.message(dm, friend, 'before the generic notification', at: posted);
+    relay.unreachable = true;
+    final failed = await fixture.wake(at: posted);
+    expect(failed.notifications, isEmpty);
+    expect(failed.failedCommunityIds, [relay.communityId]);
+    relay.message(dm, friend, 'as the app reported', at: seen);
+
+    // A later wake reads the relay. It notifies for a message sent after
+    // the report, and for one as old in a community the app did not take
+    // over in, but for neither of the two the app was showing.
+    relay.unreachable = false;
+    final after = relay.message(
+      dm,
+      friend,
+      'after the app reported',
+      at: seen.add(const Duration(seconds: 1)),
+    );
+    final elsewhere = other.message(
+      otherDm,
+      otherFriend,
+      'in a community the app was not open in',
+      at: posted,
+    );
+    final seenThrough = {relay.communityId: seen};
+    final next = await fixture.wake(seenThrough: seenThrough);
+    expect(next.notifications.map((n) => n.eventId).toSet(), {
+      after.id,
+      elsewhere.id,
+    });
+    expect(next.incomplete, isFalse);
+    expect(next.unreported, isFalse);
+
+    // The two are recorded as shown: a wake that is told nothing does not
+    // bring them back.
+    expect((await fixture.wake()).notifications, isEmpty);
+
+    // The time stays with the caller, and withholds nothing sent since.
+    final later = relay.message(
+      dm,
+      friend,
+      'long after the app reported',
+      at: pushWakeClock.subtract(const Duration(minutes: 1)),
+    );
+    final still = await fixture.wake(seenThrough: seenThrough);
+    expect(still.notifications.map((n) => n.eventId), [later.id]);
+
+    // Beside a dismissal that covers the other community, each withholds
+    // its own: the dismissal a message of the other community up to its
+    // time, and the report a message of this one up to its own, which is
+    // later. Neither covers the other's community.
+    final dismissedThrough = pushWakeClock.subtract(
+      const Duration(seconds: 50),
+    );
+    final seenAgain = pushWakeClock.subtract(const Duration(seconds: 30));
+    relay.message(dm, friend, 'shown in the app', at: seenAgain);
+    other.message(otherDm, otherFriend, 'dismissed', at: dismissedThrough);
+    final between = other.message(
+      otherDm,
+      otherFriend,
+      'after the dismissal, in a community the app was not open in',
+      at: seenAgain,
+    );
+    final sinceBoth = relay.message(
+      dm,
+      friend,
+      'after both',
+      at: seenAgain.add(const Duration(seconds: 1)),
+    );
+    final both = await fixture.wake(
+      dismissed: PushWakeDismissal(
+        through: dismissedThrough,
+        communityIds: {other.communityId},
+      ),
+      seenThrough: {relay.communityId: seenAgain},
+    );
+    expect(both.notifications.map((n) => n.eventId).toSet(), {
+      between.id,
+      sinceBoth.id,
+    });
+    expect((await fixture.wake()).notifications, isEmpty);
+  });
+
   test('every community notifies, each from its own relay', () async {
     final relays = [fixture.addCommunity(), fixture.addCommunity()];
     final events = <String>[];
@@ -1638,6 +1735,24 @@ void main() {
           .timeout(const Duration(seconds: 3));
       expect(swipedStall.failedCommunityIds, [swiped.communityId]);
       expect(swipedStall.unreported, isFalse);
+
+      // Nor would one for a message the app was showing when it took the
+      // generic notification over.
+      final opened = fixture.addCommunity();
+      opened.message(opened.dmChannel(), opened.person('Friend'), 'seen');
+      final openedStall = await fixture
+          .wake(
+            store: StalledShownMessageStore(
+              fixture.openStore(),
+              opened.communityId,
+              succeed: 0,
+            ),
+            timeouts: tight,
+            seenThrough: {opened.communityId: pushWakeClock},
+          )
+          .timeout(const Duration(seconds: 3));
+      expect(openedStall.failedCommunityIds, [opened.communityId]);
+      expect(openedStall.unreported, isFalse);
 
       // Once the budget is spent, nothing more is sent to a relay.
       final gate = Completer<void>();

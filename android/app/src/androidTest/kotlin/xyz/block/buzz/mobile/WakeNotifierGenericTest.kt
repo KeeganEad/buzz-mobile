@@ -34,6 +34,8 @@ import kotlin.test.fail
  * it was dismissed and no other, in every community when it could not say
  * which and however old it is, while the app takes over only from a
  * card posted since that dismissal, once, even when a tap has removed it.
+ * Each time the app takes a card over in a community, later wakes are told
+ * when, long after the card and its record are gone.
  */
 @RunWith(AndroidJUnit4::class)
 class WakeNotifierGenericTest {
@@ -50,12 +52,12 @@ class WakeNotifierGenericTest {
         }
         notifier.createChannels()
         manager.cancelAll()
-        pending.clear()
+        pending.purge()
     }
 
     @After fun tearDown() {
         manager.cancelAll()
-        pending.clear()
+        pending.purge()
     }
 
     @Test fun lostGenericJourney() {
@@ -124,6 +126,8 @@ class WakeNotifierGenericTest {
         clock = 4_000
         notifier.postGeneric(failedCommunityIds = setOf(FIRST, SECOND))
         awaitGeneric(Generic.SHOWING)
+        // The app took nothing over so far, so a wake is told of no visit.
+        assertEquals(emptyMap(), notifier.seenWakeArguments())
         // The app asks first whether it has anything to take over there.
         assertTrue(notifier.handsOverIn(FIRST))
         assertFalse(notifier.handsOverIn(THIRD))
@@ -133,9 +137,20 @@ class WakeNotifierGenericTest {
         drain()
         assertEquals(Generic.SHOWING, generic())
         assertEquals(PendingGeneric(4_000, setOf(SECOND)), pending.read())
+        // A wake is told when the app took the card over in the first, and
+        // nothing of the community the card did not wait on.
+        assertEquals(seenThrough(FIRST to 4_000L), notifier.seenWakeArguments())
+        clock = 4_200
         assertFalse(notifier.seenInForeground(SECOND))
         awaitGeneric(Generic.NONE)
         assertNull(pending.read())
+        // Both times outlive the card and its record, for the wakes that
+        // read those communities later, and a new store reads them.
+        assertEquals(seenThrough(FIRST to 4_000L, SECOND to 4_200L), notifier.seenWakeArguments())
+        assertEquals(
+            seenThrough(FIRST to 4_000L, SECOND to 4_200L),
+            PendingGenericStore(context) { clock }.seenWakeArguments(),
+        )
 
         // A card that can't say what it waits on goes once the app has been
         // open and connected to any community.
@@ -512,6 +527,10 @@ class WakeNotifierGenericTest {
         manager.cancel("generic", 2)
         awaitGeneric(Generic.NONE)
     }
+
+    /** What a wake tells Dart once the app took a card over in communities, by the time it did. */
+    private fun seenThrough(vararg times: Pair<String, Long>): Map<String, Any> =
+        mapOf("seenThroughMillis" to times.toMap())
 
     /** What a wake tells Dart once the user dismissed a card first posted at [millis]. */
     private fun dismissedThrough(millis: Long, vararg communities: String): Map<String, Any> =

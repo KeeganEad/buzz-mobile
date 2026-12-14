@@ -149,7 +149,9 @@ class GenericDismissedReceiver : BroadcastReceiver() {
  * running then waits again on what the app did not take over (see
  * [standIn]), and one the user
  * dismissed keeps later wakes from notifying for the messages it stood for
- * (see [dismissedWakeArguments]).
+ * (see [dismissedWakeArguments]). The communities the app took it over in
+ * keep later wakes from notifying for what the app was showing (see
+ * [seenWakeArguments]).
  */
 internal class WakeNotifier(
     private val context: Context,
@@ -389,6 +391,15 @@ internal class WakeNotifier(
     fun dismissedWakeArguments(): Map<String, Any> = pending.read()?.wakeArguments().orEmpty()
 
     /**
+     * What a wake tells Dart about the communities the app took the generic
+     * notification over in (see [seenInForeground]): Dart records as shown,
+     * and returns none of, their messages created by the time of the app's
+     * report, since the app was showing them (see
+     * [SeenThrough.wakeArguments]). Empty when the app took over in none.
+     */
+    fun seenWakeArguments(): Map<String, Any> = pending.seenWakeArguments()
+
+    /**
      * Names the communities the generic notification waits on, for a wake
      * that posted it before it knew which it could not read. Does nothing
      * when the notification was never posted.
@@ -488,9 +499,14 @@ internal class WakeNotifier(
      * holds for the others. The record then says that the notification
      * posted since that dismissal has been handed over (see
      * [PendingGeneric.afterSeenInForeground]).
+     *
+     * When the app had something to take over there ([handsOverIn]), the
+     * time of this call is saved for the community first, and every later
+     * wake is told it ([seenWakeArguments]), so no wake notifies for a
+     * message the app was showing. Otherwise nothing is saved.
      */
     fun seenInForeground(communityId: String): Boolean {
-        val record = pending.recordSeenInForeground(communityId)
+        val record = pending.recordSeenInForeground(communityId, showing = activeGeneric() != null)
         if (record != null && !record.dismissedEverywhere) return true
         manager.cancel(GENERIC_TAG, GENERIC_ID)
         return false
