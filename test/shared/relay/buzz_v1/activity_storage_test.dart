@@ -7,6 +7,7 @@ import 'dart:isolate';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -219,7 +220,7 @@ void main() {
   });
 
   test('a write the file refuses as full keeps the list it last committed, '
-      'and saving stops until a clear', () async {
+      'and saving waits until a clear', () async {
     final storage = open(maxPages: 8)
       ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
     await settle(storage);
@@ -257,6 +258,46 @@ void main() {
       ..clear()
       ..save(SavedActivity(rows: [_row('b', at: 9)], marker: '4.0'));
     expect((await storage.load())!.marker, '4.0');
+  });
+
+  test('after a refusal, the first save past the cooldown tries again, as a '
+      'whole save', () async {
+    var now = DateTime.utc(2026, 12, 14);
+    await withClock(Clock(() => now), () async {
+      final storage = open(maxPages: 8)
+        ..save(SavedActivity(rows: [_row('a', at: 1)], marker: '1.0'));
+      await settle(storage);
+      final big = [for (var i = 0; i < 500; i++) _row('c$i', at: i + 2)];
+      storage.save(
+        SavedActivity(rows: [_row('a', at: 1), ...big], marker: '2.0'),
+        changes: ActivityChanges(upserts: big),
+      );
+      await storage.idle;
+      expect((await open().load())!.marker, '1.0');
+
+      // Inside the cooldown: skipped, as every change would be.
+      now = now.add(const Duration(minutes: 9));
+      final b = _row('b', at: 600);
+      storage.save(
+        SavedActivity(rows: [_row('a', at: 1), b], marker: '3.0'),
+        changes: ActivityChanges(upserts: [b]),
+      );
+      await storage.idle;
+      expect((await open().load())!.marker, '1.0');
+
+      // Past it, the disk has room again: the next save writes the whole
+      // list, the change it skipped included.
+      now = now.add(const Duration(minutes: 2));
+      final d = _row('d', at: 601);
+      storage.save(
+        SavedActivity(rows: [_row('a', at: 1), b, d], marker: '4.0'),
+        changes: ActivityChanges(upserts: [d]),
+      );
+      await storage.idle;
+      final saved = (await open().load())!;
+      expect(saved.marker, '4.0');
+      expect(saved.rows.map((row) => row.id).toSet(), {'a', 'b', 'd'});
+    });
   });
 
   test(
@@ -550,70 +591,81 @@ void main() {
     expect(savedRows(), 2);
   });
 
-  test('a list grown far past the bound stays inside the page bound and in '
-      'step, so later saves still write only their changes', () async {
-    ActivityRow wide(int i) => parseActivityRow({
-      ...threadRow(
-        i.toRadixString(16).padLeft(64, '0'),
-        'channel-${i % 500}',
-        at: i,
-        unread: i.isEven,
-      ),
-      'preview': {
-        'id': (i + 1).toRadixString(16).padLeft(64, '0'),
-        'pubkey': 'a' * 64,
-        'created_at': i,
-      },
-    })!;
-    int pages() {
-      final db = sqlite3.open(file().path);
-      try {
-        return db.select('PRAGMA page_count').single.values.single! as int;
-      } finally {
-        db.close();
+  // Channel ids as short as most relays send, and as long as a row may
+  // carry (128 characters).
+  for (final (name, channel) in <(String, String Function(int))>[
+    ('short', (i) => 'channel-${i % 500}'),
+    (
+      '128-character',
+      (i) => '${'c' * 124}${(i % 500).toString().padLeft(4, '0')}',
+    ),
+  ]) {
+    test('a list grown far past the bound stays inside the page bound and in '
+        'step, so later saves still write only their changes ($name channel '
+        'ids)', () async {
+      ActivityRow wide(int i) => parseActivityRow({
+        ...threadRow(
+          i.toRadixString(16).padLeft(64, '0'),
+          channel(i),
+          at: i,
+          unread: i.isEven,
+        ),
+        'preview': {
+          'id': (i + 1).toRadixString(16).padLeft(64, '0'),
+          'pubkey': 'a' * 64,
+          'created_at': i,
+        },
+      })!;
+      int pages() {
+        final db = sqlite3.open(file().path);
+        try {
+          return db.select('PRAGMA page_count').single.values.single! as int;
+        } finally {
+          db.close();
+        }
       }
-    }
 
-    final storage = open()
-      ..save(
-        SavedActivity(
-          rows: [for (var i = 1; i <= maxActivitySavedRows; i++) wide(i)],
-          marker: '1.0',
-        ),
-      );
-    await settle(storage);
-    // 7,000 more rows in one run, as changes: a whole write would read the
-    // rows and throw.
-    for (var run = 0; run < 7; run++) {
+      final storage = open()
+        ..save(
+          SavedActivity(
+            rows: [for (var i = 1; i <= maxActivitySavedRows; i++) wide(i)],
+            marker: '1.0',
+          ),
+        );
+      await settle(storage);
+      // 7,000 more rows in one run, as changes: a whole write would read the
+      // rows and throw.
+      for (var run = 0; run < 7; run++) {
+        storage.save(
+          SavedActivity.keyed(_UnreadableRows(), marker: '2.$run'),
+          changes: ActivityChanges(
+            upserts: [
+              for (var i = 1; i <= 1000; i++)
+                wide(maxActivitySavedRows + run * 1000 + i),
+            ],
+          ),
+        );
+      }
+      await storage.idle;
+      final grown = (await open().load())!;
+      expect(grown.marker, '2.6');
+      expect(grown.rows, hasLength(maxActivitySavedRows));
+      expect(grown.rows.every((row) => row.at > 7000), isTrue);
+      expect(pages(), lessThanOrEqualTo(maxActivitySavedPages));
+
+      // A whole save of all 17,000, as a fill of a list held that long.
       storage.save(
-        SavedActivity.keyed(_UnreadableRows(), marker: '2.$run'),
-        changes: ActivityChanges(
-          upserts: [
-            for (var i = 1; i <= 1000; i++)
-              wide(maxActivitySavedRows + run * 1000 + i),
-          ],
+        SavedActivity(
+          rows: [for (var i = 1; i <= 17000; i++) wide(i)],
+          marker: '3.0',
         ),
       );
-    }
-    await storage.idle;
-    final grown = (await open().load())!;
-    expect(grown.marker, '2.6');
-    expect(grown.rows, hasLength(maxActivitySavedRows));
-    expect(grown.rows.every((row) => row.at > 7000), isTrue);
-    expect(pages(), lessThanOrEqualTo(maxActivitySavedPages));
-
-    // A whole save of all 17,000, as a fill of a list held that long.
-    storage.save(
-      SavedActivity(
-        rows: [for (var i = 1; i <= 17000; i++) wide(i)],
-        marker: '3.0',
-      ),
-    );
-    final filled = (await storage.load())!;
-    expect(filled.marker, '3.0');
-    expect(filled.rows, hasLength(maxActivitySavedRows));
-    expect(pages(), lessThanOrEqualTo(maxActivitySavedPages));
-  });
+      final filled = (await storage.load())!;
+      expect(filled.marker, '3.0');
+      expect(filled.rows, hasLength(maxActivitySavedRows));
+      expect(pages(), lessThanOrEqualTo(maxActivitySavedPages));
+    });
+  }
 
   test('a load builds its rows a slice at a time, letting the event loop '
       'run between slices', () async {
@@ -739,13 +791,15 @@ void main() {
         debugActivityBusyLimit = const Duration(seconds: 5);
       });
       final locked = ReceivePort();
+      addTearDown(locked.close);
+      final told = StreamIterator(locked);
       await Isolate.spawn(_holdLock, (file().path, locked.sendPort, 3000));
-      await locked.first;
+      await told.moveNext();
       final waited = Stopwatch()..start();
       expect(await open().load(), isNull);
       expect(waited.elapsed, lessThan(const Duration(seconds: 2)));
       // The lock's holder lets go before the directory is removed.
-      await Future<void>.delayed(const Duration(seconds: 3));
+      await told.moveNext();
     },
   );
 
@@ -796,14 +850,15 @@ void main() {
   });
 }
 
-/// Holds the database's write lock for 200 ms, telling [args]' port once
-/// it has it.
+/// Holds the database's write lock for the given milliseconds, telling
+/// [args]' port once it has it and again once it has let go.
 void _holdLock((String, SendPort, int) args) {
-  final (path, ready, milliseconds) = args;
+  final (path, port, milliseconds) = args;
   final db = sqlite3.open(path)..execute('BEGIN EXCLUSIVE');
-  ready.send(null);
+  port.send(null);
   sleep(Duration(milliseconds: milliseconds));
   db
     ..execute('COMMIT')
     ..close();
+  port.send(null);
 }

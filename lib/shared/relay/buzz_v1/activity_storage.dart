@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -76,12 +77,16 @@ abstract interface class ActivityStorage {
 /// the next fill reads them.
 const maxActivitySavedRows = activityFillPages * activityPageLimit;
 
-/// The most a saved list's database may take, in 4 KiB pages (8 MiB). A
+/// The most a saved list's database may take, in 4 KiB pages (12 MiB). A
 /// write keeps at most a quarter past [maxActivitySavedRows], plus one
-/// slice of inserts, which takes well under this; a write sqlite still
+/// slice of inserts: about 1,940 pages with 64-character ids, and 2,150
+/// with the 128-character channel ids a row may carry. A write sqlite still
 /// refuses (rows far larger than the relay sends, or a full disk) leaves
 /// the list the database last committed.
-const maxActivitySavedPages = 2048;
+const maxActivitySavedPages = 3072;
+
+/// How long saves wait after sqlite refused a write as full.
+const _refusedCooldown = Duration(minutes: 10);
 
 /// The database layout. A database of any other version reads as no saved
 /// list and is replaced by the next whole save.
@@ -213,11 +218,21 @@ class SqliteActivityStorage implements ActivityStorage {
 
   /// Set when sqlite refused a write as full: the database keeps the list
   /// and marker it last committed, which still read as one consistent list,
-  /// and saves stop until a [clear]. A whole rewrite would be refused too:
-  /// the database holds only what the list holds, so it's no smaller. A
-  /// storage is made per connection, so the next one tries again, as after
-  /// a disk that was briefly full.
-  bool _refused = false;
+  /// and saves are skipped until [_refusedCooldown] has passed, or a [clear].
+  /// The storage lasts as long as the store, across reconnects and resumes,
+  /// so the first save after the cooldown tries again, as after a disk that
+  /// was briefly full: a whole save, since the refused write left the
+  /// database out of step, and bounded by the sliced insert. A disk that is
+  /// still full refuses it once per cooldown.
+  DateTime? _refusedUntil;
+
+  bool get _refused {
+    final until = _refusedUntil;
+    if (until == null) return false;
+    if (clock.now().isBefore(until)) return true;
+    _refusedUntil = null;
+    return false;
+  }
 
   /// Completes once every operation asked so far has run.
   @visibleForTesting
@@ -277,6 +292,8 @@ class SqliteActivityStorage implements ActivityStorage {
     try {
       for (final (index, slice) in raw.slices.indexed) {
         if (index > 0) await Future<void>.delayed(Duration.zero);
+        // Closed meanwhile: the rows would go nowhere.
+        if (_closed) return null;
         for (final value in _decodeSlice(slice)) {
           final row = _rowFrom(value);
           rows[row.key] = row;
@@ -346,7 +363,7 @@ class SqliteActivityStorage implements ActivityStorage {
     _upserts.clear();
     _removed.clear();
     _inSync = false;
-    _refused = false;
+    _refusedUntil = null;
     unawaited(
       // Runs even once closed: forgetting the list must outlast the store.
       _then(() => _onFile(null, _discard)).catchError((Object _) {}),
@@ -383,9 +400,11 @@ class SqliteActivityStorage implements ActivityStorage {
           // removed. A store opened since for the same list waits for this.
           if (_closed && created) await _discard(path);
         }
-        if (written == _Written.refused && generation == _generation) {
-          debugPrint('buzz_v1 activity storage is full; saving stops');
-          _refused = true;
+        // A write that a clear overtook leaves the storage as the clear did.
+        if (generation != _generation) return;
+        if (written == _Written.refused) {
+          debugPrint('buzz_v1 activity storage is full; saving waits');
+          _refusedUntil = clock.now().add(_refusedCooldown);
         }
         _inSync = written == _Written.done;
         if (_inSync) _trimDue = false;
