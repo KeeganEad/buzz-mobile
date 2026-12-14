@@ -24,19 +24,37 @@ bool _reducesMotion(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
     View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
 
-/// The message to highlight for a moment once a page lands on [messageId]:
-/// after the page's route has finished arriving and the target is [ready].
+/// A row's tint while no landing highlights it. Shared and stopped, so idle
+/// rows hold no ticker or listener.
+@visibleForTesting
+const landingHighlightIdle = AlwaysStoppedAnimation<Decoration>(
+  BoxDecoration(color: Colors.transparent),
+);
+
+/// The message to highlight for a moment once a page lands on [messageId]
+/// (after the page's route has finished arriving and the target is [ready]),
+/// and the tint for the row showing it.
 ///
-/// Returns [messageId] while the tint is up and null otherwise, so the row
-/// showing it can wrap its content in [LandingHighlight].
-String? useLandingHighlight(
+/// [LandingHighlightState.messageId] is set while the tint is up, including
+/// its fade. Put [LandingHighlightState.tint] in a [LandingHighlightScope]
+/// above the rows, and wrap each row's content in [LandingHighlight]. The
+/// page holds the only animation, created the first time it lands, so a page
+/// opened with no target animates nothing.
+LandingHighlightState useLandingHighlight(
   BuildContext context,
   String? messageId, {
   required bool ready,
 }) {
   final routeAnimation = ModalRoute.of(context)?.animation;
   final reducedMotion = _reducesMotion(context);
-  final highlighted = useState<String?>(null);
+  final vsync = useSingleTickerProvider();
+  final tinted = useState<String?>(null);
+  final animation = useRef<_LandingAnimation?>(null);
+  useEffect(
+    () =>
+        () => animation.value?.dispose(),
+    const [],
+  );
   useEffect(() {
     if (messageId == null || !ready) return null;
     var disposed = false;
@@ -45,12 +63,31 @@ String? useLandingHighlight(
     void reveal() {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (disposed) return;
-        highlighted.value = messageId;
+        final controller = (animation.value ??= _LandingAnimation(
+          vsync,
+        )).controller;
+        // Reduce Motion paints the tint whole the frame it starts and ends.
+        if (reducedMotion) {
+          controller.value = 1;
+        } else {
+          unawaited(controller.forward(from: 0));
+        }
+        tinted.value = messageId;
         dismissTimer = Timer(
           landingHighlightHold +
               (reducedMotion ? Duration.zero : landingHighlightFadeIn),
           () {
-            if (!disposed) highlighted.value = null;
+            if (disposed) return;
+            if (reducedMotion) {
+              controller.value = 0;
+              tinted.value = null;
+              return;
+            }
+            unawaited(
+              controller.reverse().then((_) {
+                if (!disposed) tinted.value = null;
+              }),
+            );
           },
         );
       });
@@ -74,13 +111,83 @@ String? useLandingHighlight(
       dismissTimer?.cancel();
     };
   }, [messageId, ready, reducedMotion, routeAnimation]);
-  // A retarget cancels the pending dismissal, so mask a stale id at once.
-  return ready && highlighted.value == messageId ? messageId : null;
+  final created = animation.value;
+  final color = context.colors.primary;
+  final tint = useMemoized<Animation<Decoration>>(
+    () => created == null
+        ? landingHighlightIdle
+        : DecorationTween(
+            begin: BoxDecoration(
+              color: color.withValues(alpha: 0),
+              borderRadius: BorderRadius.circular(Radii.md),
+            ),
+            end: BoxDecoration(
+              color: color.withValues(alpha: landingHighlightOpacity),
+              borderRadius: BorderRadius.circular(Radii.md),
+            ),
+          ).animate(created.curve),
+    [created, color],
+  );
+  return (
+    // A retarget leaves the old id until the next tint, so mask it at once.
+    messageId: ready && tinted.value == messageId ? messageId : null,
+    tint: tint,
+  );
 }
 
-/// Tints [child] while [highlighted], fading in quickly and out slowly, so a
-/// reader who just landed on a message can find it.
-class LandingHighlight extends HookWidget {
+/// What [useLandingHighlight] returns.
+typedef LandingHighlightState = ({
+  String? messageId,
+  Animation<Decoration> tint,
+});
+
+/// The page's landing animation: quick to appear, then an even fade the eye
+/// can follow out.
+class _LandingAnimation {
+  _LandingAnimation(TickerProvider vsync)
+    : controller = AnimationController(
+        vsync: vsync,
+        duration: landingHighlightFadeIn,
+        reverseDuration: landingHighlightFadeOut,
+      ) {
+    curve = CurvedAnimation(
+      parent: controller,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.linear,
+    );
+  }
+
+  final AnimationController controller;
+  late final CurvedAnimation curve;
+
+  void dispose() {
+    curve.dispose();
+    controller.dispose();
+  }
+}
+
+/// Gives the [LandingHighlight]s below it the page's landing tint.
+class LandingHighlightScope extends InheritedWidget {
+  const LandingHighlightScope({
+    super.key,
+    required this.tint,
+    required super.child,
+  });
+
+  final Animation<Decoration> tint;
+
+  // Rows read the tint only when their highlight flag changes, which
+  // rebuilds them anyway, so nothing depends on this widget.
+  @override
+  bool updateShouldNotify(LandingHighlightScope oldWidget) => false;
+}
+
+/// Tints [child] with the nearest [LandingHighlightScope]'s tint while
+/// [highlighted], so a reader who just landed on a message can find it.
+///
+/// Its subtree is the same either way, so the tint starting or ending never
+/// remounts [child].
+class LandingHighlight extends StatelessWidget {
   const LandingHighlight({
     super.key,
     required this.highlighted,
@@ -91,48 +198,15 @@ class LandingHighlight extends HookWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final reducedMotion = _reducesMotion(context);
-    final controller = useAnimationController(
-      duration: landingHighlightFadeIn,
-      reverseDuration: landingHighlightFadeOut,
-    );
-    // Quick to appear; the fade runs evenly so the eye can follow it out.
-    final tint = useMemoized(
-      () => CurvedAnimation(
-        parent: controller,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.linear,
-      ),
-      [controller],
-    );
-    useEffect(() => tint.dispose, [tint]);
-    final progress = useAnimation(tint);
-    useEffect(() {
-      if (reducedMotion) {
-        controller.value = highlighted ? 1 : 0;
-      } else if (highlighted) {
-        unawaited(controller.forward());
-      } else {
-        unawaited(controller.reverse());
-      }
-      return null;
-    }, [controller, highlighted, reducedMotion]);
-    // The controller snaps only after this build, so Reduce Motion paints
-    // straight from [highlighted] instead of the previous progress.
-    final strength = reducedMotion ? (highlighted ? 1.0 : 0.0) : progress;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: strength == 0
-            ? Colors.transparent
-            : context.colors.primary.withValues(
-                alpha: landingHighlightOpacity * strength,
-              ),
-        borderRadius: BorderRadius.circular(Radii.md),
-      ),
-      child: child,
-    );
-  }
+  Widget build(BuildContext context) => DecoratedBoxTransition(
+    decoration: highlighted
+        ? context
+                  .getInheritedWidgetOfExactType<LandingHighlightScope>()
+                  ?.tint ??
+              landingHighlightIdle
+        : landingHighlightIdle,
+    child: child,
+  );
 }
 
 /// Space kept between the header and the top of a landed-on message too tall

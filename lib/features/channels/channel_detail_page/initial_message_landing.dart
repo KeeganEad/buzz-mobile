@@ -33,10 +33,10 @@ _useInitialMessageRefs(Object? messageTarget) {
 /// follows in the next frame, with the timeline hidden until then so the
 /// reader never sees the row move; keep the timeline under a [_Concealed]
 /// either way, so hiding never remounts it. A placement that can no longer
-/// finish, because the target moved or went away first, stops hiding it. Pages and live posts move the
-/// target's [index], so it is re-placed at the same spot until [anchor] is
-/// released. [onPlaced] runs with each placement.
-({String? highlightedMessageId, bool concealed}) _useInitialMessageLanding(
+/// finish, because the target moved or went away first, stops hiding it.
+/// Pages and live posts move the target's [index], so it is re-placed at the
+/// same spot until [anchor] is released. [onPlaced] runs with each placement.
+_Landing _useInitialMessageLanding(
   BuildContext context, {
   required Object? target,
   required String? messageId,
@@ -167,30 +167,39 @@ _useInitialMessageRefs(Object? messageTarget) {
       !didJump.value &&
       landedAt.value == null &&
       !laidOut(index);
+  final highlight = useLandingHighlight(
+    context,
+    messageId,
+    ready: landed.value == target,
+  );
   return (
-    highlightedMessageId: useLandingHighlight(
-      context,
-      messageId,
-      ready: landed.value == target,
-    ),
+    highlightedMessageId: highlight.messageId,
+    tint: highlight.tint,
     concealed: messageId != null && (unplaced || measuring.value != null),
   );
 }
 
-/// Hides the timeline while the landing places its initial message, from
-/// touch and screen readers too.
-class _Concealed extends StatelessWidget {
-  const _Concealed({required this.concealed, required this.child});
+/// The message to tint and its tint, and whether to hide the timeline.
+typedef _Landing = ({
+  String? highlightedMessageId,
+  Animation<Decoration> tint,
+  bool concealed,
+});
 
-  final bool concealed;
+/// Gives the timeline its landing tint, and hides it, out of reach of touch
+/// too, while the landing places its initial message.
+class _Concealed extends StatelessWidget {
+  const _Concealed({required this.landing, required this.child});
+
+  final _Landing landing;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => ExcludeSemantics(
-    excluding: concealed,
+  Widget build(BuildContext context) => LandingHighlightScope(
+    tint: landing.tint,
     child: IgnorePointer(
-      ignoring: concealed,
-      child: Opacity(opacity: concealed ? 0 : 1, child: child),
+      ignoring: landing.concealed,
+      child: Opacity(opacity: landing.concealed ? 0 : 1, child: child),
     ),
   );
 }

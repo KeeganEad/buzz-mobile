@@ -173,7 +173,7 @@ class _ThreadDetailView extends HookConsumerWidget {
     );
     final relayRepliesAvailable = relayReplyState.value != null;
     final initialTargetReadyForHighlight = useState(false);
-    final highlightedMessageId = useLandingHighlight(
+    final landingHighlight = useLandingHighlight(
       context,
       initialMessageId,
       ready: initialTargetReadyForHighlight.value,
@@ -1119,7 +1119,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                       channelNames: channelNamesMap,
                       channelId: channelId,
                       currentPubkey: currentPubkey,
-                      highlightedMessageId: highlightedMessageId,
+                      landingHighlight: landingHighlight,
                       allMessages: allMsgs,
                       isMember: isMember,
                       isArchived: isArchived,

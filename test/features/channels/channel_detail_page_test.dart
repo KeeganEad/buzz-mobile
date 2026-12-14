@@ -33,6 +33,7 @@ import 'package:buzz/features/channels/bestie_welcome_storage.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/landing_highlight.dart';
+import 'package:buzz/features/channels/open_channel_routes.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
@@ -10814,6 +10815,166 @@ void main() {
       });
     }
 
+    testWidgets('links to either end of the history land without moving', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 40; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: i.isEven ? 'alice' : 'bob',
+                content: 'Message $i',
+                createdAt: 1000 + i * 60,
+              ),
+          ],
+          initialMessageId: 'msg0',
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+        ),
+      );
+      final list = find.ancestor(
+        of: find.byKey(const ValueKey('channel-message-list')),
+        matching: find.byType(Opacity),
+      );
+      Future<List<double>> shownTops(Finder target) async {
+        final tops = <double>[];
+        for (var frame = 0; frame < 60; frame++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          if (target.evaluate().isEmpty) continue;
+          if (tester.widget<Opacity>(list.first).opacity == 0) continue;
+          tops.add(tester.getRect(target).top);
+        }
+        await tester.pumpAndSettle();
+        return tops;
+      }
+
+      final oldest = find.byKey(const ValueKey('channel-message-group-msg0'));
+      final oldestTops = await shownTops(oldest);
+      expect(oldestTops, isNotEmpty);
+      expect(
+        oldestTops,
+        everyElement(
+          moreOrLessEquals(tester.getRect(oldest).top, epsilon: 0.5),
+        ),
+      );
+
+      // Retarget the open page to the newest message, far out of view.
+      final newest = find.byKey(const ValueKey('channel-message-group-msg39'));
+      expect(newest, findsNothing);
+      final page = tester.element(find.byType(ChannelDetailPage));
+      ProviderScope.containerOf(page, listen: false)
+          .read(openChannelRoutesProvider)
+          .latest(_channelId)!
+          .messageTarget
+          .value = ChannelMessageTarget(
+        'msg39',
+        null,
+      );
+      final newestTops = await shownTops(newest);
+      expect(newestTops, isNotEmpty);
+      expect(
+        newestTops,
+        everyElement(
+          moreOrLessEquals(tester.getRect(newest).top, epsilon: 0.5),
+        ),
+      );
+    });
+
+    testWidgets('a channel opened with no link holds no landing animation', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 10; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: i.isEven ? 'alice' : 'bob',
+                content: 'Message $i',
+                createdAt: 1000 + i * 60,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scope = tester.widget<LandingHighlightScope>(
+        find.byType(LandingHighlightScope),
+      );
+      expect(scope.tint, same(landingHighlightIdle));
+      final rows = tester.widgetList<DecoratedBoxTransition>(
+        find.descendant(
+          of: find.byType(LandingHighlight),
+          matching: find.byType(DecoratedBoxTransition),
+        ),
+      );
+      expect(rows, isNotEmpty);
+      expect(
+        rows.map((row) => row.decoration),
+        everyElement(same(landingHighlightIdle)),
+      );
+    });
+
+    testWidgets('the landing tint comes and goes without rebuilding the row', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 40; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: i.isEven ? 'alice' : 'bob',
+                content: 'Message $i',
+                createdAt: 1000 + i * 60,
+              ),
+          ],
+          initialMessageId: 'msg20',
+        ),
+      );
+      final target = find.byKey(const ValueKey('channel-message-group-msg20'));
+      final text = find.descendant(
+        of: target,
+        matching: find.text('Message 20'),
+      );
+      // The row's tint layer, under the bubble, from before the tint starts.
+      final tintLayer = find.descendant(
+        of: target,
+        matching: find.byType(DecoratedBoxTransition),
+      );
+      Element? before;
+      Element? layer;
+      for (var frame = 0; frame < 60 && before == null; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (text.evaluate().isEmpty) continue;
+        before = tester.element(text);
+        expect(_landingDecoration(tester, target).color, Colors.transparent);
+        layer = tester.element(tintLayer.first);
+      }
+      expect(before, isNotNull);
+      var peak = 0.0;
+      for (var frame = 0; frame < 120 && peak < 0.239; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        peak = _landingDecoration(tester, target).color?.a ?? 0;
+      }
+      expect(tester.element(tintLayer.first), same(layer));
+      expect(tester.element(text), same(before));
+      expect(peak, closeTo(landingHighlightOpacity, 0.001));
+      await tester.pump(landingHighlightHold);
+      await tester.pumpAndSettle();
+
+      expect(tester.element(tintLayer.first), same(layer));
+      expect(tester.element(text), same(before));
+      expect(_landingDecoration(tester, target).color, Colors.transparent);
+    });
+
     testWidgets('deleting a linked message before it lands shows the rest', (
       tester,
     ) async {
@@ -21472,7 +21633,7 @@ void main() {
       final target = find.byKey(const ValueKey('thread-message-reply-30'));
       expect(target, findsOneWidget);
       final landedDecoration = _landingDecoration(tester, target);
-      expect(landedDecoration.color, Colors.transparent);
+      expect(landedDecoration.color?.a ?? 0, 0);
 
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pump(const Duration(milliseconds: 100));
@@ -21579,7 +21740,7 @@ void main() {
         findsOneWidget,
       );
       final landedDecoration = _landingDecoration(tester, targetFinder);
-      expect(landedDecoration.color, Colors.transparent);
+      expect(landedDecoration.color?.a ?? 0, 0);
 
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pump(const Duration(milliseconds: 100));

@@ -28,7 +28,7 @@ class _ThreadMessageList extends HookWidget {
   final Map<String, String> channelNames;
   final String channelId;
   final String? currentPubkey;
-  final String? highlightedMessageId;
+  final LandingHighlightState landingHighlight;
   final List<TimelineMessage> allMessages;
   final bool isMember;
   final bool isArchived;
@@ -64,7 +64,7 @@ class _ThreadMessageList extends HookWidget {
     required this.channelNames,
     required this.channelId,
     required this.currentPubkey,
-    required this.highlightedMessageId,
+    required this.landingHighlight,
     required this.allMessages,
     required this.isMember,
     required this.isArchived,
@@ -72,6 +72,8 @@ class _ThreadMessageList extends HookWidget {
     required this.restoreComposerFocus,
     required this.childrenByParent,
   });
+
+  String? get highlightedMessageId => landingHighlight.messageId;
 
   String get _replySummary {
     if (showingSavedReplies) {
@@ -556,7 +558,7 @@ class _ThreadMessageList extends HookWidget {
     );
     return NotificationListener<ScrollNotification>(
       onNotification: dateScrollActivity.onNotification,
-      child: content,
+      child: LandingHighlightScope(tint: landingHighlight.tint, child: content),
     );
   }
 }

@@ -178,13 +178,13 @@ class _MessageList extends HookConsumerWidget {
 
     Widget withTimelineInset(
       Widget Function(double bottom) builder, {
-      bool? concealed,
+      _Landing? landing,
     }) => HookBuilder(
       builder: (_) {
         useListenable(composerDockHeight);
         final child = builder(timelineBottomInset());
-        if (concealed == null) return child;
-        return _Concealed(concealed: concealed, child: child);
+        if (landing == null) return child;
+        return _Concealed(landing: landing, child: child);
       },
     );
     // A landscape keyboard can hide the header, leaving only the status bar.
@@ -787,7 +787,7 @@ class _MessageList extends HookConsumerWidget {
     final listItemCount =
         displayEntries.length +
         (isLoadingOlder.value || showLoadEarlier.value ? 1 : 0);
-    final (:highlightedMessageId, :concealed) = _useInitialMessageLanding(
+    final landing = _useInitialMessageLanding(
       context,
       target: (messageTarget, initialMessageId, initialThreadRootId),
       messageId: initialMessageId,
@@ -1047,7 +1047,7 @@ class _MessageList extends HookConsumerWidget {
                     message.id,
                   );
                   final highlighted = entryGroup.any(
-                    (e) => e.message.id == highlightedMessageId,
+                    (e) => e.message.id == landing.highlightedMessageId,
                   );
                   final inputs = _rowInputs(entryGroup, [
                     chronIdx == 0,
@@ -1161,7 +1161,7 @@ class _MessageList extends HookConsumerWidget {
                   return rowCache.keep(message, inputs, row);
                 },
               ),
-              concealed: concealed,
+              landing: landing,
             ),
           ),
         ),
