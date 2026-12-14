@@ -321,7 +321,6 @@ class _SearchField extends StatelessWidget {
                     key: const Key('forward-search'),
                     controller: controller,
                     focusNode: focus,
-                    autofocus: true,
                     autocorrect: false,
                     enableSuggestions: false,
                     onChanged: onChanged,

@@ -168,29 +168,21 @@ class ForwardSheet extends HookConsumerWidget {
       canPop: !sending.value,
       child: BuzzTitledSheetLayout(
         title: chosen == null ? 'Forward to' : 'Forward',
-        leading: chosen != null
-            ? (ios
-                  ? IosGlassNavigationButton(
-                      icon: IosGlassNavigationIcon.back,
-                      semanticLabel: 'Back',
-                      onPressed: back,
-                    )
-                  : IconButton(
-                      tooltip: 'Back',
-                      onPressed: back,
-                      icon: const Icon(BuzzIcons.chevronLeft),
-                    ))
-            : (ios
-                  ? IosGlassNavigationButton(
-                      icon: IosGlassNavigationIcon.close,
-                      semanticLabel: 'Close',
-                      onPressed: close,
-                    )
-                  : IconButton(
-                      tooltip: 'Close',
-                      onPressed: close,
-                      icon: const Icon(BuzzIcons.x),
-                    )),
+        // The header supplies Close on the trailing side; the note step adds
+        // Back, so the picker never shows two close buttons.
+        leading: chosen == null
+            ? null
+            : ios
+            ? IosGlassNavigationButton(
+                icon: IosGlassNavigationIcon.back,
+                semanticLabel: 'Back',
+                onPressed: back,
+              )
+            : IconButton(
+                tooltip: 'Back',
+                onPressed: back,
+                icon: const Icon(BuzzIcons.chevronLeft),
+              ),
         trailing: chosen == null && picked.value.isNotEmpty
             ? (ios
                   ? IosGlassNavigationAction(
