@@ -245,8 +245,9 @@ class SearchNotifier extends Notifier<SearchState> {
     _bandRosters = null;
     // And its people must not be listed here.
     _peoplePage = const [];
-    // Channel rows are ranked once per query, so live channel events never
-    // reorder rows under a finger: they only update the shown rows' content.
+    // Channel rows are ranked for a query, at its keystroke and when its
+    // debounce ends, so live channel events never reorder rows under a
+    // finger: they only update the shown rows' content.
     // Rows are ranked again when the set of channels or their names change
     // (the first load, a directory install, a rename); the directory status
     // for this community also drives the spinner.
@@ -307,9 +308,14 @@ class SearchNotifier extends Notifier<SearchState> {
     // so People does not empty between keystrokes. Still loading, so "No
     // results" waits for the relay as before. Text that asks for nobody
     // lists nobody.
+    //
+    // Channels list above People, so their rows are ranked here too, not
+    // when the debounce ends: the kept people would otherwise sit at the top
+    // of the list and drop under a finger as the channels came back.
     state = SearchState(
       query: trimmed,
       isLoading: true,
+      channelResults: _rankedChannels(trimmed),
       userResults: people == null
           ? const []
           : _unchangedPeople(
@@ -693,20 +699,46 @@ class SearchNotifier extends Notifier<SearchState> {
     }
   }
 
-  /// Publishes the channel rows and spinner for the current query.
+  /// The channel rows [query] lists ([rankSearchChannels]): one pass over
+  /// the channel list and a sort of the channels it matches.
+  List<Channel> _rankedChannels(String query) => rankSearchChannels(
+    // A reload keeps the previous community's list in AsyncLoading; only
+    // installed data belongs to this search's community.
+    ref.read(channelsProvider).asData?.value ?? const <Channel>[],
+    query,
+  );
+
+  /// Publishes the channel rows and spinner for the current query, unless
+  /// they are as published: the keystroke has usually ranked the same rows.
   void _refreshChannels() {
     if (state.query.isEmpty) return;
+    final ranked = _rankedChannels(state.query);
+    final channels = _sameRows(state.channelResults, ranked)
+        ? state.channelResults
+        : ranked;
+    // The notice clears when another caller loads the directory.
+    final failed = _directoryFailed;
+    final isLoading = _isLoading;
+    if (identical(channels, state.channelResults) &&
+        failed == state.channelSearchFailed &&
+        isLoading == state.isLoading) {
+      return;
+    }
     state = state.copyWith(
-      // A reload keeps the previous community's list in AsyncLoading; only
-      // installed data belongs to this search's community.
-      channelResults: rankSearchChannels(
-        ref.read(channelsProvider).asData?.value ?? const <Channel>[],
-        state.query,
-      ),
-      // The notice clears when another caller loads the directory.
-      channelSearchFailed: _directoryFailed,
-      isLoading: _isLoading,
+      channelResults: channels,
+      channelSearchFailed: failed,
+      isLoading: isLoading,
     );
+  }
+
+  /// Whether [a] and [b] hold the same channel objects in the same order. A
+  /// channel whose content changed is another object.
+  static bool _sameRows(List<Channel> a, List<Channel> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
   }
 
   void clear() {

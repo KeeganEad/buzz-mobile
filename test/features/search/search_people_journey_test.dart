@@ -39,10 +39,11 @@ import '../../helpers/widget_helpers.dart';
 // channel list and the profile cache are real; only the relay session and
 // stored state are faked.
 
-// The viewer's channels: a DM with Sam Rivera, and a channel they share with
-// one of the relay's Sams.
+// The viewer's channels: a DM with Sam Rivera, a channel they share with
+// one of the relay's Sams, and one named as Desmond's name starts.
 const _dmId = 'dm-sam';
 const _teamId = 'team';
+const _designId = 'design';
 
 // Cached on this device, and never on the relay's page.
 final _sam = 'a1' * 32;
@@ -61,6 +62,7 @@ final _ace = 'c1' * 32;
 final _zed = 'c2' * 32;
 // No name the viewer types finds Pat: only their public key does.
 final _pat = 'c3' * 32;
+final _desmond = 'c4' * 32;
 
 String _npub(String pubkey) =>
     nostr.Nip19.encode(prefix: nostr.Nip19Prefix.npub, data: pubkey);
@@ -475,6 +477,34 @@ void main() {
     expectListed(const [], gone: [_sam, _verifiedSam]);
     expect(find.text("No results for 'riv sam'"), findsOneWidget);
 
+    // Channels list above People, so the channel rows are in place from the
+    // keystroke too. Desmond's row, kept while "des" loads, sits under the
+    // design channel all along: it does not start at the top of the list and
+    // drop when the debounce ends, where a tap would land on another row.
+    session.answers['de'] = [
+      _profile(_desmond, {'display_name': 'Desmond Okoro'}),
+    ];
+    session.answers['des'] = session.answers['de']!;
+    await search('de');
+    final design = find.byKey(const ValueKey('search-channel-row-$_designId'));
+    final settled = top(_desmond);
+    expect(tester.getTopLeft(design).dy, lessThan(settled));
+    final desHeld = session.holds['des'] = Completer<void>();
+    await type('des');
+    expect(session.searches.last, 'de');
+    expect(top(_desmond), settled);
+    expect(tester.getTopLeft(design).dy, lessThan(settled));
+    // The debounce ends and the read is in flight: nothing has moved, and
+    // the channel rows the keystroke ranked are not published again.
+    final ranked = container.read(searchProvider).channelResults;
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches.last, 'des');
+    expect(top(_desmond), settled);
+    expect(container.read(searchProvider).channelResults, same(ranked));
+    desHeld.complete();
+    await settle();
+    expect(top(_desmond), settled);
+
     // Typing on aborts the read still in flight: nobody wants the relay's
     // answer to "sa" any more, so it stops downloading. An aborted read is
     // not sent again, and the new text is read once. No read before this one
@@ -657,6 +687,14 @@ class _PeopleSession extends RecipientDirectorySession {
         ['public'],
       ],
       [viewer, _sams[_teammate]],
+    ),
+    _designId: (
+      [
+        ['name', 'design'],
+        ['t', 'stream'],
+        ['public'],
+      ],
+      [viewer],
     ),
   };
 
