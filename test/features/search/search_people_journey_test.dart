@@ -563,17 +563,22 @@ void main() {
     final settled = top(_desmond);
     expect(tester.getTopLeft(design).dy, lessThan(settled));
     final desHeld = session.holds['des'] = Completer<void>();
+    final rankings = debugSearchChannelsRanked;
     await type('des');
     expect(session.searches.last, 'de');
     expect(top(_desmond), settled);
     expect(tester.getTopLeft(design).dy, lessThan(settled));
+    // The keystroke ranked the channels, once.
+    expect(debugSearchChannelsRanked, rankings + 1);
     // The debounce ends and the read is in flight: nothing has moved, and
-    // the channel rows the keystroke ranked are not published again.
+    // the channel rows the keystroke ranked are not published again. Nor
+    // are the channels ranked again: the list is the one the keystroke read.
     final ranked = container.read(searchProvider).channelResults;
     await tester.pump(const Duration(milliseconds: 300));
     expect(session.searches.last, 'des');
     expect(top(_desmond), settled);
     expect(container.read(searchProvider).channelResults, same(ranked));
+    expect(debugSearchChannelsRanked, rankings + 1);
     desHeld.complete();
     await settle();
     expect(top(_desmond), settled);

@@ -4,6 +4,8 @@
 /// query finds the same channels, in the same order, as desktop search.
 library;
 
+import 'package:flutter/foundation.dart';
+
 /// How well a name matches typed text, best first. Ranks are whole numbers,
 /// so callers can order them and add fractional tie-breaks.
 abstract final class MatchRank {
@@ -30,17 +32,47 @@ bool _isWordChar(String? char) => char != null && _wordChar.hasMatch(char);
 List<String> _codePoints(String value) =>
     value.runes.map(String.fromCharCode).toList();
 
+/// Typed text as [matchNeedleRank] reads it. Built once per query, so each
+/// name costs its own length to match, however long the text is.
+class MatchNeedle {
+  /// [text] must already be lowercased.
+  MatchNeedle(this.text) : letters = _codePoints(text.replaceAll(_spaces, ''));
+
+  /// A needle whose [letters] the caller supplies, so a test can count the
+  /// reads of them.
+  @visibleForTesting
+  const MatchNeedle.of(this.text, this.letters);
+
+  /// The typed text, lowercased.
+  final String text;
+
+  /// The code points of [text] without its whitespace: spaces in typed text
+  /// only separate words; they need not match.
+  final List<String> letters;
+}
+
 /// Returns how well [label] matches [needle] as a [MatchRank], or null for no
 /// match. [needle] must already be lowercased.
-int? matchRank(String label, String needle) {
+int? matchRank(String label, String needle) =>
+    matchNeedleRank(label, MatchNeedle(needle));
+
+/// [matchRank] for a needle prepared once and matched against many names.
+int? matchNeedleRank(String label, MatchNeedle needle) {
   final text = label.toLowerCase();
-  if (text == needle) return MatchRank.exact;
+  final letters = needle.letters;
+  // A name holds no more code points than UTF-16 units, so it cannot hold
+  // more letters than that in order, nor the longer text they came from as
+  // itself or a part of itself. Decided before the name is split, and
+  // without reading the letters: a long paste costs each name nothing.
+  if (letters.length > text.length) return null;
+  final typed = needle.text;
+  if (text == typed) return MatchRank.exact;
 
   var substring = false;
   for (
-    var at = text.indexOf(needle);
+    var at = text.indexOf(typed);
     at >= 0;
-    at = text.indexOf(needle, at + 1)
+    at = text.indexOf(typed, at + 1)
   ) {
     if (at == 0) return MatchRank.prefix;
     if (!_isWordChar(text[at - 1])) return MatchRank.wordStart;
@@ -48,8 +80,6 @@ int? matchRank(String label, String needle) {
   }
   if (substring) return MatchRank.substring;
 
-  // Spaces in typed text only separate words; they need not match.
-  final letters = _codePoints(needle.replaceAll(_spaces, ''));
   if (letters.isEmpty) return null;
   final chars = _codePoints(text);
 

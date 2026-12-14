@@ -145,17 +145,35 @@ const searchPeopleShown = 8;
 /// rank first, an archived channel half a step behind a live one, then joined
 /// channels in list order before open ones by name. A bare "#" lists joined
 /// channels only, since desktop does not search open channels for it.
-List<Channel> rankSearchChannels(Iterable<Channel> channels, String query) {
-  final needle = _channelNeedle(query);
+///
+/// The query is prepared once ([MatchNeedle]), so the pass costs the query's
+/// length once and then each channel its name's length: a long paste is no
+/// dearer per channel than a short query.
+List<Channel> rankSearchChannels(Iterable<Channel> channels, String query) =>
+    rankChannelsByNeedle(channels, MatchNeedle(_channelNeedle(query)));
+
+/// How many times channels have been ranked for a search, so a test can pin
+/// that a settled query reuses the rows its keystroke ranked.
+@visibleForTesting
+int debugSearchChannelsRanked = 0;
+
+/// [rankSearchChannels] for a query already prepared as [needle].
+@visibleForTesting
+List<Channel> rankChannelsByNeedle(
+  Iterable<Channel> channels,
+  MatchNeedle needle,
+) {
+  debugSearchChannelsRanked++;
+  final bare = needle.text.isEmpty;
   final ranked = <({Channel channel, double rank, int order})>[];
   for (final channel in channels) {
     if (channel.isDm) continue;
     // An archived channel stays findable only by its members.
-    final visible = channel.isArchived || needle.isEmpty
+    final visible = channel.isArchived || bare
         ? channel.isMember
         : channel.visibility == 'open' || channel.isMember;
     if (!visible) continue;
-    final rank = matchRank(channel.name, needle);
+    final rank = matchNeedleRank(channel.name, needle);
     if (rank == null) continue;
     ranked.add((
       channel: channel,
@@ -206,6 +224,13 @@ class SearchNotifier extends Notifier<SearchState> {
   List<Channel>? _bandChannels;
   Map<String, List<ChannelMember>>? _bandRosters;
 
+  // The channel rows last ranked, with the query and the channel list they
+  // were ranked for. The list and its channels are replaced, never changed
+  // in place, so the same list and query rank to the same rows.
+  String? _rankedQuery;
+  List<Channel>? _rankedList;
+  List<Channel> _rankedRows = const [];
+
   // The relay's page for the last people search it answered. While the next
   // read runs, and after one fails, the people on it whom the typed text
   // still matches stay listed.
@@ -246,6 +271,7 @@ class SearchNotifier extends Notifier<SearchState> {
     _bandRosters = null;
     // And its people must not be listed here.
     _peoplePage = const [];
+    _forgetRankedChannels();
     // Channel rows are ranked for a query, at its keystroke and when its
     // debounce ends, so live channel events never reorder rows under a
     // finger: they only update the shown rows' content.
@@ -707,13 +733,28 @@ class SearchNotifier extends Notifier<SearchState> {
   }
 
   /// The channel rows [query] lists ([rankSearchChannels]): one pass over
-  /// the channel list and a sort of the channels it matches.
-  List<Channel> _rankedChannels(String query) => rankSearchChannels(
+  /// the channel list and a sort of the channels it matches. The rows last
+  /// ranked are returned as they are while the query and the channel list
+  /// are the same, so the debounce does not rank again what the keystroke
+  /// ranked.
+  List<Channel> _rankedChannels(String query) {
     // A reload keeps the previous community's list in AsyncLoading; only
     // installed data belongs to this search's community.
-    ref.read(channelsProvider).asData?.value ?? const <Channel>[],
-    query,
-  );
+    final channels =
+        ref.read(channelsProvider).asData?.value ?? const <Channel>[];
+    if (identical(channels, _rankedList) && query == _rankedQuery) {
+      return _rankedRows;
+    }
+    _rankedQuery = query;
+    _rankedList = channels;
+    return _rankedRows = rankSearchChannels(channels, query);
+  }
+
+  void _forgetRankedChannels() {
+    _rankedQuery = null;
+    _rankedList = null;
+    _rankedRows = const [];
+  }
 
   /// Publishes the channel rows and spinner for the current query, unless
   /// they are as published: the keystroke has usually ranked the same rows.
@@ -756,6 +797,7 @@ class SearchNotifier extends Notifier<SearchState> {
     _messagesPending = false;
     _usersPending = false;
     _peoplePage = const [];
+    _forgetRankedChannels();
     state = const SearchState.initial();
   }
 }
