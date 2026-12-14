@@ -132,7 +132,7 @@ void _unreadReadinessCases() {
       final memberships = session.membershipRequestCount;
       session.setStatus(SessionStatus.connected);
       expect(
-        await notifier.readListForBackgroundWork(
+        await notifier.settleListForBackgroundWork(
           connectionsBefore,
           stopped: () => false,
         ),
@@ -163,7 +163,7 @@ void _unreadReadinessCases() {
     session.pauseNextUnreadCatchUpQuery();
     final catchingUp = session.nextUnreadCatchUpQueryStarted;
     expect(
-      await notifier.readListForBackgroundWork(
+      await notifier.settleListForBackgroundWork(
         notifier.connections,
         stopped: () => false,
       ),
@@ -181,7 +181,7 @@ void _unreadReadinessCases() {
     // A read that fails reports it, so the refresh is not called complete.
     session.membershipFailures = 1;
     expect(
-      await notifier.readListForBackgroundWork(
+      await notifier.settleListForBackgroundWork(
         notifier.connections,
         stopped: () => false,
       ),

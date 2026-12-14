@@ -143,10 +143,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   // The connection the background list read in flight started on, if any.
   int? _backgroundRefreshConnection;
   bool _backgroundRefreshQueued = false;
-  // Counts the session's connections. The newest list read notes the one it
-  // started on, so background work can wait for its own connection's read.
+  // Counts the session's connections, which background reads key on.
   int _connections = 0;
-  final _listReads = _ListReads();
+  // Completes when a background list read ends, then is replaced.
+  var _backgroundReadEnded = Completer<void>();
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -243,6 +243,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _pendingHuddleReceiptMetadata = null;
     _backgroundRefreshConnection = null;
     _backgroundRefreshQueued = false;
+    _endBackgroundRead();
     _refreshCoordinator.retireInFlight();
     final relayBaseUrl = ref.watch(relayConfigProvider).baseUrl;
     final pubkey = ref.watch(myPubkeyProvider)?.toLowerCase();
@@ -986,7 +987,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
 
   /// Reads the list again, keeping existing state on transient failure.
   Future<void> _readListInBackground() async {
-    final done = _startListRead();
     try {
       final sessionState = ref.read(relaySessionProvider);
       final channels = await _fetch(
@@ -995,7 +995,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         fetchDirectory: false,
       );
       state = AsyncData(channels);
-      done(true);
     } on StaleChannelRefresh {
       return;
     } catch (error) {
@@ -1003,8 +1002,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // The list may have changed since the last good read, so count this one
       // as unread to have it retried.
       _channelListChanges++;
-    } finally {
-      done(false);
     }
   }
 
@@ -1031,15 +1028,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
       throw StateError('Connect to the community before refreshing channels.');
     }
-    return _trackListRead(() async {
-      final channels = await _fetch(
-        subscribeLive: true,
-        fetchLastMessage: fetchLastMessage,
-        fetchDirectory: fetchDirectory,
-      );
-      state = AsyncData(channels);
-      return channels;
-    });
+    final channels = await _fetch(
+      subscribeLive: true,
+      fetchLastMessage: fetchLastMessage,
+      fetchDirectory: fetchDirectory,
+    );
+    state = AsyncData(channels);
+    return channels;
   }
 
   /// Best-effort refresh of memberships and, optionally, the open directory.

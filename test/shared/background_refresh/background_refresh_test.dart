@@ -81,8 +81,8 @@ void main() {
   });
 
   test('a refresh native hands over ends as the app finishes it, at the '
-      'deadline or when iOS expires the task, and always lets go of the '
-      'session', () {
+      'deadline, when iOS expires the task or when the app opens, and always '
+      'lets go of the session', () {
     fakeAsync((async) {
       final app = _App();
       final nativeCalls = <String>[];
@@ -138,6 +138,22 @@ void main() {
       expired.finishRefresh();
       async.elapse(backgroundRefreshSoftDeadline);
       expect(expired.releases, 1);
+
+      // The app opens: Dart stops at once and reports failure, and lets go
+      // of the session after the open's own handlers have run, not inside
+      // them.
+      final opening = _App();
+      final openingRefresh = opening.refresh();
+      detachBackgroundRefresh();
+      unawaited(_attach(openingRefresh, nativeCalls));
+      async.flushMicrotasks();
+      native.call('run', {'elapsedMs': 0}, 'opened');
+      async.flushMicrotasks();
+      openingRefresh.appOpened();
+      expect(opening.releases, 0);
+      async.flushMicrotasks();
+      expect(native.answers['opened'], isFalse);
+      expect(opening.releases, 1);
     });
   });
 

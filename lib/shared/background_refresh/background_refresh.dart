@@ -29,6 +29,9 @@ enum BackgroundRefreshOutcome {
   /// iOS ended the task first.
   expired,
 
+  /// The app opened first, and its own refresh on open took over.
+  opened,
+
   /// No one is signed in, the session may not connect (an age-restricted
   /// device), or no channel list was ever loaded or saved, so there is
   /// nothing to refresh.
@@ -114,11 +117,15 @@ class BackgroundRefresh {
 
   /// iOS is ending the task: stops the refresh now. Does nothing when none
   /// is running.
-  void expire() {
+  void expire() => _stopRunning(BackgroundRefreshOutcome.expired);
+
+  /// The app opened: stops the refresh now, and the app's own refresh on
+  /// open takes over. Does nothing when none is running.
+  void appOpened() => _stopRunning(BackgroundRefreshOutcome.opened);
+
+  void _stopRunning(BackgroundRefreshOutcome outcome) {
     final stop = _stop;
-    if (stop != null && !stop.isCompleted) {
-      stop.complete(BackgroundRefreshOutcome.expired);
-    }
+    if (stop != null && !stop.isCompleted) stop.complete(outcome);
   }
 
   /// Runs the stages in turn. Each await may outlast the run, which by then

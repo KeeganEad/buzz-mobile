@@ -928,6 +928,21 @@ void main() {
                   f['until'] != null,
             )
             .length;
+        bool isMembershipRead(Map<String, dynamic> f) =>
+            f.containsKey('#p') &&
+            f['kinds'].contains(39002) &&
+            f['until'] == null;
+        // Requests for the latest messages of [id], among others.
+        int latestQueries(String id) => relay.queries
+            .expand((filters) => filters)
+            .where(
+              (f) =>
+                  (f['#h'] as List?)?.contains(id) == true &&
+                  f['limit'] == 20 &&
+                  f['since'] == null &&
+                  f['until'] == null,
+            )
+            .length;
         List<String> names() => [
           for (final channel in channels.read().requireValue) channel.name,
         ];
@@ -981,22 +996,38 @@ void main() {
         expect(membershipReads(), 3);
 
         // Back within the grace period, the socket is still open. The refresh
-        // reads anyway: what that connection settled may be out of date.
+        // reads anyway: what that connection settled may be out of date. It
+        // reads as a reconnect does, so the latest messages of channels
+        // already listed are not read again.
         leave();
         async.elapse(const Duration(seconds: 1));
         addChannel(_third, 'third');
+        final generalLatestBefore = latestQueries(_channel);
         runRefresh();
         expect(status(), SessionStatus.connected);
         expect(outcome, BackgroundRefreshOutcome.completed);
         expect(membershipReads(), 4);
         expect(names(), unorderedEquals(['general', 'added', 'third']));
+        expect(latestQueries(_channel), generalLatestBefore);
+        async.elapse(const Duration(seconds: 6));
+        open();
+        settle();
+
+        // A refresh over that socket whose read fails ends then: nothing
+        // retries a read in the background.
+        leave();
+        async.elapse(const Duration(seconds: 1));
+        relay.failQuery(isMembershipRead);
+        runRefresh();
+        expect(status(), SessionStatus.connected);
+        expect(outcome, BackgroundRefreshOutcome.incomplete);
         async.elapse(const Duration(seconds: 6));
         open();
         settle();
         final readsAfterOpen = membershipReads();
 
-        // Opening Buzz while the refresh is handshaking keeps its socket, and
-        // the list is read once after AUTH.
+        // Opening Buzz while the refresh is handshaking ends the run, keeps
+        // its socket, and the list is read once after AUTH.
         leave();
         async.elapse(const Duration(minutes: 3));
         now = now.add(const Duration(minutes: 3));
@@ -1006,21 +1037,35 @@ void main() {
         final sockets = relay.sockets.length;
         open();
         settle();
+        expect(outcome, BackgroundRefreshOutcome.opened);
         expect(relay.sockets, hasLength(sockets));
         expect(membershipReads(), readsAfterOpen);
         auth.complete();
         connectWait();
         expect(status(), SessionStatus.connected);
-        expect(outcome, BackgroundRefreshOutcome.completed);
         expect(membershipReads(), readsAfterOpen + 1);
         expect(
           names(),
           unorderedEquals(['general', 'added', 'third', 'fourth']),
         );
 
+        // A refresh after a disconnect waits for the read the new connection
+        // starts, and ends once that read is in.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final reconnectRead = relay.holdQuery(match: isMembershipRead);
+        runRefresh();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(outcome, isNull);
+        reconnectRead.complete();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+
         // The socket drops while the refresh's read waits on its membership
         // query. The next connection reads at once rather than queue behind
-        // that read, and the refresh follows the new read.
+        // that read.
         leave();
         async.elapse(const Duration(minutes: 3));
         now = now.add(const Duration(minutes: 3));
@@ -1042,8 +1087,6 @@ void main() {
         expect(membershipReads(), readsBeforeDrop + 1);
         firstAnswer.complete();
         settle();
-        connectWait();
-        expect(outcome, BackgroundRefreshOutcome.completed);
 
         // iOS can end a refresh with its read still out and suspend the app
         // before the grace disconnect. Opening Buzz later replaces that
@@ -1156,11 +1199,6 @@ void main() {
           reason: 'The retired read sent a fallback after its batch failed',
         );
 
-        bool membershipRead(Map<String, dynamic> f) =>
-            f.containsKey('#p') &&
-            f['kinds'].contains(39002) &&
-            f['until'] == null;
-
         // Opening Buzz while the refresh's reconnect read waits on its
         // membership query starts the open's own read, which retires the
         // refresh's. The retired read leaves its retry to the open's read, so
@@ -1172,7 +1210,7 @@ void main() {
         var grantReadHeld = false;
         final grantRead = relay.holdQuery(
           match: (f) {
-            if (grantReadHeld || !membershipRead(f)) return false;
+            if (grantReadHeld || !isMembershipRead(f)) return false;
             return grantReadHeld = true;
           },
         );
@@ -1194,6 +1232,7 @@ void main() {
         );
         open();
         settle();
+        expect(outcome, BackgroundRefreshOutcome.opened);
         expect(openBatchHeld, isTrue);
         expect(membershipReads(), readsBeforeSlowOpen + 1);
         grantRead.complete();
@@ -1207,42 +1246,6 @@ void main() {
           reason: 'A third read retired the open\'s',
         );
         expect(names(), contains('sixth'));
-        connectWait();
-        expect(outcome, isNotNull);
-
-        // Quick Send reopens the socket in the background and, opening the
-        // DM, starts a full read of the list. A refresh on that socket
-        // follows that read rather than start a second one.
-        leave();
-        async.elapse(const Duration(minutes: 3));
-        now = now.add(const Duration(minutes: 3));
-        final session = container.read(relaySessionProvider.notifier);
-        session.onAppResumed();
-        connectWait();
-        expect(status(), SessionStatus.connected);
-        final readsBeforeQuickSend = membershipReads();
-        var quickSendReadHeld = false;
-        final quickSendRead = relay.holdQuery(
-          match: (f) {
-            if (quickSendReadHeld || !membershipRead(f)) return false;
-            return quickSendReadHeld = true;
-          },
-        );
-        unawaited(container.read(channelsProvider.notifier).refresh());
-        settle();
-        expect(quickSendReadHeld, isTrue);
-        session.onAppPaused();
-        runRefresh();
-        settle();
-        expect(membershipReads(), readsBeforeQuickSend + 1);
-        quickSendRead.complete();
-        connectWait();
-        expect(outcome, BackgroundRefreshOutcome.completed);
-        expect(
-          membershipReads(),
-          readsBeforeQuickSend + 1,
-          reason: 'The refresh started a second full read',
-        );
 
         // An age-restricted device never connects, so there is nothing to
         // refresh, and the run ends at once rather than at its deadline.

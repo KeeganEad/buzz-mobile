@@ -41,7 +41,7 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
   // The session's connections before this run's connect, so its refresh can
   // tell whether that connect made a new one.
   var connectionsBefore = 0;
-  return BackgroundRefresh(
+  final run = BackgroundRefresh(
     holdSession: (maxHold) =>
         ref.read(relaySessionProvider.notifier).holdForBackgroundWork(maxHold),
     prepare: () async {
@@ -90,6 +90,11 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       return await sent && refreshed;
     },
   );
+  // Opening the app ends a run: the refresh the app does on open takes over.
+  ref.listen(appForegroundProvider, (_, foreground) {
+    if (foreground) run.appOpened();
+  });
+  return run;
 });
 
 /// Whether a channel list is loaded or saved for the current identity and
@@ -104,9 +109,9 @@ bool _hasList(Ref ref) {
   return storage?.read(pubkey, ref.read(relayConfigProvider).baseUrl) != null;
 }
 
-/// Waits for this connection's list read and its unread catch-up, and returns
-/// whether both succeeded. The cached list and the last connection's settled
-/// unread history are already there.
+/// Waits for the background list reads and their unread catch-up, and
+/// returns whether both succeeded. The cached list and the last connection's
+/// settled unread history are already there.
 Future<bool> _refreshList(
   Ref ref,
   int connectionsBefore,
@@ -115,7 +120,7 @@ Future<bool> _refreshList(
   await ref.read(channelsProvider.future);
   if (stopped()) return false;
   final channels = ref.read(channelsProvider.notifier);
-  final listed = await channels.readListForBackgroundWork(
+  final listed = await channels.settleListForBackgroundWork(
     connectionsBefore,
     stopped: stopped,
   );
