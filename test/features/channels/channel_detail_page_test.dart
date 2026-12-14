@@ -7095,6 +7095,55 @@ void main() {
       expect(find.text('Leave conversation'), findsOneWidget);
     });
 
+    testWidgets('details name the membership authority and open it', (
+      tester,
+    ) async {
+      final authority = 'b' * 64;
+      final managed = Channel.fromJson({
+        ..._testChannel.toJson(),
+        'membership_authority': authority,
+      });
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: managed,
+          channelsNotifier: _FakeChannelsNotifier([managed]),
+          userCacheNotifier: _FakeUserCacheNotifier({
+            authority: UserProfile(pubkey: authority, displayName: 'Directory'),
+          }),
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      final row = find.byKey(
+        const ValueKey('channel-details-membership-authority-row'),
+      );
+      await _scrollDetailsTo(tester, row);
+      expect(
+        find.descendant(
+          of: row,
+          matching: find.text('Members managed by Directory'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<UserProfileSheet>(find.byType(UserProfileSheet)).pubkey,
+        authority,
+      );
+    });
+
     testWidgets('Leave lives on the detail page instead of Manage', (
       tester,
     ) async {

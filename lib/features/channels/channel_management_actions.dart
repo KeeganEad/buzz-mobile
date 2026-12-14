@@ -183,6 +183,7 @@ class ChannelActions {
       archivedAt: details.archivedAt,
       ttlSeconds: details.ttlSeconds,
       ttlDeadline: details.ttlDeadline,
+      membershipAuthority: details.membershipAuthority,
     );
   }
 

@@ -247,6 +247,14 @@ class ChannelDetailsPage extends HookConsumerWidget {
       resolvedChannel.id,
       previewMembers.map((member) => member.pubkey),
     );
+    // NIP-MA: the key the relay says signs this channel's member list.
+    final authority = regularChannel
+        ? resolvedChannel.membershipAuthority
+        : null;
+    if (authority != null) requestLinkedProfiles(ref, {authority});
+    final authorityLabel = authority == null
+        ? null
+        : watchChannelIdentityLabel(ref, resolvedChannel.id, authority);
     final participants = resolvedChannel.participantPubkeys
         .map((pubkey) => pubkey.toLowerCase())
         .toSet();
@@ -551,6 +559,16 @@ class ChannelDetailsPage extends HookConsumerWidget {
       iconColumnWidth: aligned ? Grid.md : null,
       verticalPadding: _channelDetailsSectionPadding,
       children: [
+        if (authority != null)
+          AppListRow(
+            key: const ValueKey('channel-details-membership-authority-row'),
+            icon: BuzzIcons.shieldCheck,
+            title: 'Members managed by $authorityLabel',
+            subtitle:
+                'Joining, leaving and member changes are requests it '
+                'decides.',
+            onTap: () => onMemberTap(context, authority),
+          ),
         if (canAddMembers)
           AppListRowRaw(
             key: const ValueKey('channel-details-add-members-row'),

@@ -519,6 +519,51 @@ void main() {
     expect(details.ttlSeconds, isNull);
   });
 
+  // NIP-MA: the 39000 names the key that signs the member list. Only a
+  // 64-character lowercase hex key counts; it survives the detail merge and
+  // the saved channel list.
+  for (final (value, expected) in <(String?, String?)>[
+    ('a' * 64, 'a' * 64),
+    (null, null),
+    ('A' * 64, null),
+    ('a' * 63, null),
+    ('npub1${'a' * 58}', null),
+  ]) {
+    test('membership_authority $value reads as $expected', () {
+      final details = channelDetailsFromEvent(
+        NostrEvent(
+          id: 'meta-1',
+          pubkey: 'relay',
+          createdAt: 1700000000,
+          kind: 39000,
+          tags: [
+            const ['d', 'c8c629ae-d35c-44fa-bc39-f6c1816756cc'],
+            const ['name', 'managed'],
+            const ['t', 'stream'],
+            const ['public'],
+            if (value != null) ['membership_authority', value],
+          ],
+          content: '',
+          sig: 'sig',
+        ),
+      );
+      expect(details.membershipAuthority, expected);
+      final merged = Channel(
+        id: details.id,
+        name: '',
+        channelType: 'stream',
+        visibility: 'open',
+        description: '',
+        createdBy: 'creator',
+        createdAt: DateTime(2026),
+        memberCount: 0,
+      ).mergeDetails(details);
+      expect(merged.membershipAuthority, expected);
+      expect(Channel.fromJson(merged.toJson()).membershipAuthority, expected);
+      expect(ChannelDetails.fromChannel(merged).membershipAuthority, expected);
+    });
+  }
+
   test('propagates ttl_deadline tag', () {
     final details = channelDetailsFromEvent(
       NostrEvent(

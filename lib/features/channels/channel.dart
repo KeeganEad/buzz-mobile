@@ -38,6 +38,9 @@ class Channel {
   /// [ChannelData.joinsAsGuest]).
   final bool joinsAsGuest;
 
+  /// See [ChannelData.membershipAuthority].
+  final String? membershipAuthority;
+
   /// Metadata watched by the detail page. Stream activity belongs to the
   /// sidebar. Keep this record in sync with the fields above.
   Record get detailPageMetadata => (
@@ -61,6 +64,7 @@ class Channel {
     ttlDeadline,
     isUnlisted,
     joinsAsGuest,
+    membershipAuthority,
   );
 
   const Channel({
@@ -84,6 +88,7 @@ class Channel {
     this.ttlDeadline,
     this.isUnlisted = false,
     this.joinsAsGuest = false,
+    this.membershipAuthority,
   });
 
   factory Channel.fromJson(Map<String, dynamic> json) => Channel(
@@ -116,6 +121,7 @@ class Channel {
         : null,
     isUnlisted: json['unlisted'] as bool? ?? false,
     joinsAsGuest: json['joins_as_guest'] as bool? ?? false,
+    membershipAuthority: json['membership_authority'] as String?,
   );
 
   /// Inverse of [Channel.fromJson].
@@ -140,6 +146,7 @@ class Channel {
     'ttl_deadline': ttlDeadline?.toIso8601String(),
     'unlisted': isUnlisted,
     'joins_as_guest': joinsAsGuest,
+    'membership_authority': membershipAuthority,
   };
 
   bool get isEphemeral => ttlSeconds != null || ttlDeadline != null;
@@ -227,6 +234,7 @@ class Channel {
     ttlDeadline: details.ttlDeadline,
     isUnlisted: isUnlisted,
     joinsAsGuest: joinsAsGuest,
+    membershipAuthority: details.membershipAuthority,
   );
 
   Channel copyWith({
@@ -262,6 +270,7 @@ class Channel {
     ttlDeadline: ttlDeadline,
     isUnlisted: isUnlisted,
     joinsAsGuest: joinsAsGuest ?? this.joinsAsGuest,
+    membershipAuthority: membershipAuthority,
   );
 }
 
@@ -284,6 +293,9 @@ class ChannelDetails {
   final int? ttlSeconds;
   final DateTime? ttlDeadline;
 
+  /// See [ChannelData.membershipAuthority].
+  final String? membershipAuthority;
+
   const ChannelDetails({
     required this.id,
     required this.name,
@@ -299,6 +311,7 @@ class ChannelDetails {
     this.archivedAt,
     this.ttlSeconds,
     this.ttlDeadline,
+    this.membershipAuthority,
   });
 
   factory ChannelDetails.fromJson(Map<String, dynamic> json) => ChannelDetails(
@@ -320,6 +333,7 @@ class ChannelDetails {
     ttlDeadline: json['ttl_deadline'] != null
         ? DateTime.parse(json['ttl_deadline'] as String)
         : null,
+    membershipAuthority: json['membership_authority'] as String?,
   );
 
   factory ChannelDetails.fromChannel(Channel channel) => ChannelDetails(
@@ -337,5 +351,6 @@ class ChannelDetails {
     archivedAt: channel.archivedAt,
     ttlSeconds: channel.ttlSeconds,
     ttlDeadline: channel.ttlDeadline,
+    membershipAuthority: channel.membershipAuthority,
   );
 }
