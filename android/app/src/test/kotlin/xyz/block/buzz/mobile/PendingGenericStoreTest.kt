@@ -13,8 +13,10 @@ import kotlin.test.assertTrue
  * is the same however much later it is read and covers only the
  * communities its notification waited on, a notification the user did not
  * dismiss leaves no dismissal saved, a record saved before the covered
- * communities were is read as covering what it waits on, the open app is
- * told what it has to take over, and no change waits for the file to be
+ * communities were is read as covering what it waits on, the time it
+ * first alerted is saved only for a post that alerted, and one saved before
+ * that time was is read as having alerted at its first post, the open app
+ * is told what it has to take over, and no change waits for the file to be
  * written. Beside the record, the time the app took the notification over
  * in a community is saved only when it had something to take over there,
  * outlives the record, is told to every later wake, is bounded, and goes
@@ -75,13 +77,15 @@ class PendingGenericStoreTest {
         val second = PendingGeneric(1_500, setOf("b"))
         assertEquals(second, store.recordWake(setOf("b")))
         assertEquals(second, savedRecord())
-        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY), savedRecordKeys())
+        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY, ALERTED_AT_KEY), savedRecordKeys())
         assertEquals(emptyMap(), savedRecord()?.wakeArguments())
         store.clear()
         clock = 1_000
 
         // A record saved before the communities a dismissal covers were
-        // saved is read as covering the ones it waits on.
+        // saved is read as covering the ones it waits on. It was saved
+        // before the time it alerted was, too, and is read as having
+        // alerted at its first post.
         val earlier = InMemoryPreferences()
         earlier.edit()
             .putLong(FIRST_POSTED_AT_KEY, 1_500)
@@ -89,9 +93,41 @@ class PendingGenericStoreTest {
             .putLong("pending_generic.dismissed_through", 1_000)
             .commit()
         assertEquals(
-            PendingGeneric(1_500, setOf("a", "b"), 1_000, setOf("a", "b")),
+            PendingGeneric(1_500, setOf("a", "b"), 1_000, setOf("a", "b"), alertedAtMillis = 1_500),
             PendingGenericStore(earlier).read(),
         )
+
+        // None of the notifications above was posted with an alert, and a
+        // second store read each as having alerted for nothing. Nor is
+        // this one, posted silently. A later wake posts it again with an
+        // alert, which is when it first alerted, as a second store reads.
+        // Neither a later alert nor a wake that only names what it waits
+        // on moves that time.
+        val silent = PendingGeneric(1_000, setOf("a"))
+        assertEquals(silent, store.recordFailure(setOf("a"), newNotification = true))
+        assertEquals(silent, savedRecord())
+        assertFalse(savedRecord()!!.alertedFor(listOf(900)))
+        clock = 1_200
+        val alerted = silent.copy(alertedAtMillis = 1_200)
+        assertEquals(alerted, store.recordFailure(setOf("a"), alerts = true))
+        assertEquals(alerted, savedRecord())
+        assertTrue(savedRecord()!!.alertedFor(listOf(900, 1_200)))
+        clock = 1_400
+        assertEquals(alerted, store.recordFailure(setOf("a"), alerts = true))
+        val named = alerted.copy(failedCommunityIds = setOf("a", "b"))
+        assertEquals(named, store.recordFailure(setOf("a", "b")))
+        assertEquals(named, savedRecord())
+
+        // The user opens the app from it, and the next one is new. It
+        // alerts when it is posted, so it alerted at its first post time.
+        // No time is left saved once the record is forgotten.
+        clock = 1_600
+        val next = PendingGeneric(1_600, setOf("b"), alertedAtMillis = 1_600)
+        assertEquals(next, store.recordFailure(setOf("b"), newNotification = true, alerts = true))
+        assertEquals(next, savedRecord())
+        store.clear()
+        assertEquals(emptySet(), savedRecordKeys())
+        clock = 1_000
 
         // A dismissed notification, and then one posted by a wake that read
         // every community, so what was dismissed too: the dismissal does
@@ -101,7 +137,7 @@ class PendingGenericStoreTest {
         clock = 2_000
         store.recordFailure(emptySet(), newNotification = true)
         assertEquals(PendingGeneric(2_000, emptySet()), savedRecord())
-        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY), savedRecordKeys())
+        assertEquals(setOf(FIRST_POSTED_AT_KEY, FAILED_KEY, ALERTED_AT_KEY), savedRecordKeys())
         assertTrue(store.handsOverIn("a", showing = false))
 
         // The user dismisses that one, which could not say what it waited
@@ -264,6 +300,7 @@ class PendingGenericStoreTest {
         // The keys a record with no dismissal is saved under.
         const val FIRST_POSTED_AT_KEY = "pending_generic.first_posted_at"
         const val FAILED_KEY = "pending_generic.failed_community_ids"
+        const val ALERTED_AT_KEY = "pending_generic.alerted_at"
 
         // The key the times the app took over are saved under.
         const val SEEN_THROUGH_KEY = "seen_through.millis_by_community"

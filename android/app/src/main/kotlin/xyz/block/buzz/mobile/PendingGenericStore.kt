@@ -21,6 +21,10 @@ import android.content.SharedPreferences
  * The two times also say whether a notification has been posted since the
  * one the user dismissed: [firstPostedAtMillis] is then the later (see
  * [handsOverIn]).
+ *
+ * Posting the notification is not the same as alerting with it. Only
+ * [alertedAtMillis] says that it alerted, and so which messages a later
+ * wake may post without a second alert (see [alertedFor]).
  */
 internal data class PendingGeneric(
     /** Wall-clock time of the first post. A re-post of one still showing keeps it. */
@@ -44,6 +48,15 @@ internal data class PendingGeneric(
      * with nothing left to cover is dropped (see [waitingOn]).
      */
     val dismissedCommunityIds: Set<String> = emptySet(),
+    /**
+     * When this notification first alerted: the time of its first post
+     * that did, or null when none has. A post does not alert when the wake
+     * makes it silently, beside notifications that alerted, or when the
+     * user has turned the "Other" channel off or down. A post that did not
+     * alert told the user nothing, so it alerted for no message (see
+     * [alertedFor]).
+     */
+    val alertedAtMillis: Long? = null,
 ) {
     /**
      * Whether the user dismissed a notification that could not say which
@@ -115,17 +128,23 @@ internal data class PendingGeneric(
      * A notification posted since the dismissal has now been handed over,
      * so the first post time goes back to the dismissed notification's,
      * which is how the record says that nothing has been posted since. The
-     * app then has nothing more to take over (see [handsOverIn]). Messages
-     * the newer notification alerted for in other communities alert again
-     * when a wake reads them ([alertedFor]), as they do once any generic
-     * notification has been handed over.
+     * app then has nothing more to take over (see [handsOverIn]). The time
+     * it alerted goes back as far, so messages the newer notification
+     * alerted for in other communities alert again when a wake reads them
+     * ([alertedFor]), as they do once any generic notification has been
+     * handed over.
      *
      * A dismissal that names its communities stops covering [communityId]
      * with the record (see [waitingOn]).
      */
     fun afterSeenInForeground(communityId: String): PendingGeneric? {
         val dismissedThrough = dismissedThroughMillis
-        if (dismissedThrough != null && dismissedEverywhere) return copy(firstPostedAtMillis = dismissedThrough)
+        if (dismissedThrough != null && dismissedEverywhere) {
+            return copy(
+                firstPostedAtMillis = dismissedThrough,
+                alertedAtMillis = alertedAtMillis?.let { minOf(it, dismissedThrough) },
+            )
+        }
         val waiting = failedCommunityIds - communityId
         return if (waiting.isEmpty()) null else waitingOn(waiting)
     }
@@ -133,13 +152,26 @@ internal data class PendingGeneric(
     /**
      * Whether the notification already alerted for the messages a post adds
      * to a conversation, created at [createdAtMillis]: every one was created
-     * at or before its first post, so the wake that posted it, or an earlier
-     * one, is what failed to read them. False when the post adds none.
+     * at or before the time it first alerted ([alertedAtMillis]), so the
+     * wake that posted it then, or an earlier one, is what failed to read
+     * them. False when the post adds none, and when the notification has
+     * not alerted: those messages then alert when they are posted.
      *
      * The times are the senders', compared with this phone's clock.
      */
-    fun alertedFor(createdAtMillis: List<Long>): Boolean =
-        createdAtMillis.isNotEmpty() && createdAtMillis.all { it <= firstPostedAtMillis }
+    fun alertedFor(createdAtMillis: List<Long>): Boolean {
+        val alertedAt = alertedAtMillis ?: return false
+        return createdAtMillis.isNotEmpty() && createdAtMillis.all { it <= alertedAt }
+    }
+
+    /**
+     * This record once a wake has posted its notification at [nowMillis],
+     * with an alert when [alerts]. The first time it alerted is kept: a
+     * later alert is for a wake that could not read a community, and the
+     * messages created in between alert when they are posted.
+     */
+    private fun posted(alerts: Boolean, nowMillis: Long): PendingGeneric =
+        if (alerts && alertedAtMillis == null) copy(alertedAtMillis = nowMillis) else this
 
     /**
      * The record once the user has dismissed the generic notification first
@@ -296,11 +328,24 @@ internal data class PendingGeneric(
          * fails only now, and goes once none it covers still fails (see
          * [waitingOn]). That includes a wake that read every community and
          * keeps the notification for a lost message.
+         *
+         * [alerts] is whether the wake posted the notification now, with
+         * an alert. The first such time is recorded as when it alerted. A
+         * wake that only names what its notification waits on posts
+         * nothing, and neither it nor a silent post changes that time.
          */
-        fun afterFailure(current: PendingGeneric?, failed: Set<String>?, nowMillis: Long): PendingGeneric = when {
-            current == null -> PendingGeneric(nowMillis, failed.orEmpty())
-            failed == null -> current
-            else -> current.waitingOn(failed)
+        fun afterFailure(
+            current: PendingGeneric?,
+            failed: Set<String>?,
+            nowMillis: Long,
+            alerts: Boolean = false,
+        ): PendingGeneric {
+            val record = when {
+                current == null -> PendingGeneric(nowMillis, failed.orEmpty())
+                failed == null -> current
+                else -> current.waitingOn(failed)
+            }
+            return record.posted(alerts, nowMillis)
         }
 
         /**
@@ -321,8 +366,17 @@ internal data class PendingGeneric(
          * which is how the record says it was posted since (see
          * [handsOverIn]). On a clock set back since the dismissal it is
          * given the next millisecond after it.
+         *
+         * [alerts] is whether this post alerted. It then alerted at its
+         * first post time, and otherwise has not alerted: whether an
+         * earlier notification did is not kept from [previous].
          */
-        fun afterNewPost(previous: PendingGeneric?, failed: Set<String>?, nowMillis: Long): PendingGeneric {
+        fun afterNewPost(
+            previous: PendingGeneric?,
+            failed: Set<String>?,
+            nowMillis: Long,
+            alerts: Boolean = false,
+        ): PendingGeneric {
             val dismissed = previous
                 ?.let { if (failed == null) it else it.waitingOn(failed) }
                 ?.takeIf { it.dismissedThroughMillis != null }
@@ -333,6 +387,7 @@ internal data class PendingGeneric(
                 failedCommunityIds = failed ?: dismissed?.failedCommunityIds.orEmpty(),
                 dismissedThroughMillis = dismissedThrough,
                 dismissedCommunityIds = dismissed?.dismissedCommunityIds.orEmpty(),
+                alertedAtMillis = postedAt.takeIf { alerts },
             )
         }
     }
@@ -415,8 +470,8 @@ internal data class SeenThrough(val millisByCommunity: Map<String, Long> = empty
 
 /**
  * The record of the generic notification: when it was first posted, which
- * communities it waits on, what the user dismissed and which of those
- * communities that covers.
+ * communities it waits on, what the user dismissed, which of those
+ * communities that covers, and when it first alerted.
  *
  * The record is saved, since it has to outlive both the notification and the
  * process that posted it. A dismissed notification leaves its record behind
@@ -457,8 +512,9 @@ internal class PendingGenericStore(
             // Copies: a set the preferences return must not be modified.
             val failed = preferences.getStringSet(FAILED_KEY, null).orEmpty().toSet()
             val dismissed = preferences.contains(DISMISSED_THROUGH_KEY)
+            val firstPostedAt = preferences.getLong(FIRST_POSTED_AT_KEY, 0)
             PendingGeneric(
-                firstPostedAtMillis = preferences.getLong(FIRST_POSTED_AT_KEY, 0),
+                firstPostedAtMillis = firstPostedAt,
                 failedCommunityIds = failed,
                 dismissedThroughMillis = if (dismissed) preferences.getLong(DISMISSED_THROUGH_KEY, 0) else null,
                 // A dismissal saved before the communities it covers were
@@ -467,6 +523,13 @@ internal class PendingGenericStore(
                     preferences.getStringSet(DISMISSED_COMMUNITIES_KEY, null)?.toSet() ?: failed
                 } else {
                     emptySet()
+                },
+                // A record saved before the time it alerted was saved was
+                // taken to have alerted at its first post.
+                alertedAtMillis = if (preferences.contains(ALERTED_AT_KEY)) {
+                    preferences.getLong(ALERTED_AT_KEY, NEVER_ALERTED).takeIf { it != NEVER_ALERTED }
+                } else {
+                    firstPostedAt
                 },
             )
         }
@@ -490,14 +553,23 @@ internal class PendingGenericStore(
      * [newNotification] is a post made while no generic notification was
      * showing. It starts a record at the current time too, which keeps only
      * what the user dismissed (see [PendingGeneric.afterNewPost]).
+     *
+     * [alerts] is whether the wake is posting the notification with an
+     * alert. The first time it does is recorded as when the notification
+     * alerted. Leave it false for a silent post, a post in a channel that
+     * does not alert, and a wake that posts nothing.
      */
-    fun recordFailure(failedCommunityIds: Set<String>?, newNotification: Boolean = false): PendingGeneric =
+    fun recordFailure(
+        failedCommunityIds: Set<String>?,
+        newNotification: Boolean = false,
+        alerts: Boolean = false,
+    ): PendingGeneric =
         synchronized(lock) {
             val current = read()
             val next = if (newNotification) {
-                PendingGeneric.afterNewPost(current, failedCommunityIds, now())
+                PendingGeneric.afterNewPost(current, failedCommunityIds, now(), alerts)
             } else {
-                PendingGeneric.afterFailure(current, failedCommunityIds, now())
+                PendingGeneric.afterFailure(current, failedCommunityIds, now(), alerts)
             }
             if (next != current) write(next)
             next
@@ -586,7 +658,8 @@ internal class PendingGenericStore(
                     .remove(FIRST_POSTED_AT_KEY)
                     .remove(FAILED_KEY)
                     .remove(DISMISSED_THROUGH_KEY)
-                    .remove(DISMISSED_COMMUNITIES_KEY),
+                    .remove(DISMISSED_COMMUNITIES_KEY)
+                    .remove(ALERTED_AT_KEY),
             )
         }
     }
@@ -609,6 +682,9 @@ internal class PendingGenericStore(
         val editor = preferences.edit()
             .putLong(FIRST_POSTED_AT_KEY, record.firstPostedAtMillis)
             .putStringSet(FAILED_KEY, record.failedCommunityIds)
+            // Always saved, so that a record with no time is read as one
+            // that has not alerted, and not as one saved before this was.
+            .putLong(ALERTED_AT_KEY, record.alertedAtMillis ?: NEVER_ALERTED)
         val dismissedThrough = record.dismissedThroughMillis
         if (dismissedThrough == null) {
             editor.remove(DISMISSED_THROUGH_KEY).remove(DISMISSED_COMMUNITIES_KEY)
@@ -646,6 +722,11 @@ internal class PendingGenericStore(
         private const val FAILED_KEY = "pending_generic.failed_community_ids"
         private const val DISMISSED_THROUGH_KEY = "pending_generic.dismissed_through"
         private const val DISMISSED_COMMUNITIES_KEY = "pending_generic.dismissed_community_ids"
+        private const val ALERTED_AT_KEY = "pending_generic.alerted_at"
+
+        // Saved under [ALERTED_AT_KEY] for a notification that has not
+        // alerted. No message was created by then.
+        private const val NEVER_ALERTED = Long.MIN_VALUE
         private const val SEEN_THROUGH_KEY = "seen_through.millis_by_community"
         private const val SEEN_THROUGH_SEPARATOR = ':'
 

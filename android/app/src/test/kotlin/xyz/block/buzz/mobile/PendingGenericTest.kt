@@ -6,7 +6,8 @@ import kotlin.test.assertEquals
 /**
  * What the generic notification waits on after each kind of wake and once
  * the app has been open and connected to a community, which messages it has
- * already alerted for, when it alerts for a wake that would otherwise be
+ * already alerted for, which is none unless a post of it alerted, when it
+ * alerts for a wake that would otherwise be
  * silent, what a wake does with it once the app has taken it over while
  * the wake ran, what a wake is told once the user dismisses it, which
  * communities that dismissal goes on covering, and what the open app takes
@@ -582,20 +583,126 @@ class PendingGenericTest {
         assertEquals(true, PendingGeneric.handsOverIn(again, "b", showing = true))
     }
 
-    private class Post(val why: String, val createdAtMillis: List<Long>, val expected: Boolean)
+    private class Post(
+        val why: String,
+        val record: PendingGeneric,
+        val createdAtMillis: List<Long>,
+        val expected: Boolean,
+    )
 
     @Test
-    fun theNotificationAlertedForMessagesCreatedByItsFirstPost() {
+    fun theNotificationAlertedForMessagesCreatedByTheFirstPostThatAlerted() {
+        // One whose first post alerted, and one that was posted without an
+        // alert and posted again, with one, at 3 seconds.
+        val alerted = waiting.copy(alertedAtMillis = 1_000)
+        val alertedLater = waiting.copy(alertedAtMillis = 3_000)
         val rows = listOf(
-            Post("every message was created before it was posted", listOf(400, 999), true),
-            Post("a message was created as it was posted", listOf(1_000), true),
-            Post("one of the messages was created since", listOf(999, 1_001), false),
-            Post("every message was created since", listOf(1_001, 2_000), false),
-            Post("the post adds no message", emptyList(), false),
+            Post("every message was created before it was posted", alerted, listOf(400, 999), true),
+            Post("a message was created as it was posted", alerted, listOf(1_000), true),
+            Post("one of the messages was created since", alerted, listOf(999, 1_001), false),
+            Post("every message was created since", alerted, listOf(1_001, 2_000), false),
+            Post("the post adds no message", alerted, emptyList(), false),
+            Post(
+                "it never alerted, posted silently or in a channel turned off: a message from before alerts",
+                waiting,
+                listOf(400, 999),
+                false,
+            ),
+            Post("and so does one created as it was posted", waiting, listOf(1_000), false),
+            Post(
+                "it first alerted on a re-post: every message created by then",
+                alertedLater,
+                listOf(999, 1_001, 3_000),
+                true,
+            ),
+            Post("and not one created since", alertedLater, listOf(999, 3_001), false),
         )
         for (row in rows) {
-            assertEquals(row.expected, waiting.alertedFor(row.createdAtMillis), row.why)
+            assertEquals(row.expected, row.record.alertedFor(row.createdAtMillis), row.why)
         }
+    }
+
+    private class Alert(val why: String, val record: PendingGeneric?, val expectedAlertedAt: Long?)
+
+    @Test
+    fun theNotificationAlertedOnlyAtTheFirstPostThatDid() {
+        val alerted = waiting.copy(alertedAtMillis = 1_000)
+        // One posted, with an alert, since a dismissal that covers every
+        // community, and the same posted without one.
+        val alertedSince = postedSince.copy(alertedAtMillis = 3_000)
+        val a = setOf("a")
+        val rows = listOf(
+            // A notification posted while none is showing.
+            Alert("a new one that alerts", PendingGeneric.afterNewPost(null, a, NOW, alerts = true), NOW),
+            Alert("a new one posted silently, or in a channel turned off", PendingGeneric.afterNewPost(null, a, NOW), null),
+            Alert(
+                "a new one after one that alerted and was dismissed: that alert was not this one's",
+                PendingGeneric.afterNewPost(alerted.afterDismissal(1_000), null, NOW),
+                null,
+            ),
+            Alert(
+                "a new one that alerts on a clock set back since a dismissal: at its first post time",
+                PendingGeneric.afterNewPost(dismissedEverywhere, null, 500, alerts = true),
+                1_001,
+            ),
+
+            // A post while one is showing, and a wake that posts nothing.
+            Alert(
+                "one kept for a lost message, with no record, posted again with an alert",
+                PendingGeneric.afterFailure(null, a, NOW, alerts = true),
+                NOW,
+            ),
+            Alert("and without one", PendingGeneric.afterFailure(null, a, NOW), null),
+            Alert("a silent re-post of one that never alerted", PendingGeneric.afterFailure(waiting, a, NOW), null),
+            Alert(
+                "a re-post that alerts, of one that never did",
+                PendingGeneric.afterFailure(waiting, a, NOW, alerts = true),
+                NOW,
+            ),
+            Alert(
+                "the same by a wake that can't say what it missed",
+                PendingGeneric.afterFailure(waiting, null, NOW, alerts = true),
+                NOW,
+            ),
+            Alert(
+                "a re-post that alerts, of one that already had: the first time is kept",
+                PendingGeneric.afterFailure(alerted, a, NOW, alerts = true),
+                1_000,
+            ),
+            Alert("a silent re-post of one that alerted", PendingGeneric.afterFailure(alerted, a, NOW), 1_000),
+            Alert("a wake that names what it waits on", PendingGeneric.afterFailure(alerted, null, NOW), 1_000),
+
+            // What does not post it leaves the time as it is.
+            Alert("a wake that reads one of its communities", alerted.afterWake(setOf("b")), 1_000),
+            Alert("the app open in one of them", alerted.afterSeenInForeground("a"), 1_000),
+            Alert("the user dismissing it", alerted.afterDismissal(1_000), 1_000),
+            Alert("the same for one that never alerted", waiting.afterDismissal(1_000), null),
+
+            // The app's report under a dismissal that covers every
+            // community takes the record back to the dismissed
+            // notification, and the time it alerted with it.
+            Alert("a notification posted since, which alerted, is handed over", alertedSince.afterSeenInForeground("a"), 1_000),
+            Alert("one posted since that did not alert", postedSince.afterSeenInForeground("a"), null),
+            Alert(
+                "nothing was posted since: the dismissed one's alert stays",
+                dismissedEverywhere.copy(alertedAtMillis = 1_000).afterSeenInForeground("a"),
+                1_000,
+            ),
+        )
+        for (row in rows) {
+            assertEquals(row.expectedAlertedAt, row.record?.alertedAtMillis, row.why)
+        }
+
+        // Nothing else of the record changes with the alert.
+        assertEquals(
+            PendingGeneric(NOW, setOf("b", "c"), 1_000, setOf("b"), alertedAtMillis = NOW),
+            PendingGeneric.afterNewPost(dismissed, setOf("b", "c"), NOW, alerts = true),
+        )
+        assertEquals(
+            PendingGeneric(1_000, setOf("b", "c"), alertedAtMillis = NOW),
+            PendingGeneric.afterFailure(waiting, setOf("b", "c"), NOW, alerts = true),
+        )
+        assertEquals(dismissedEverywhere.copy(alertedAtMillis = 1_000), alertedSince.afterSeenInForeground("a"))
     }
 
     private companion object {

@@ -140,10 +140,19 @@ class GenericDismissedReceiver : BroadcastReceiver() {
 }
 
 /**
+ * What a step of a wake left of the generic notification: whether the wake
+ * has it [posted], and whether a post that step made [alerted]. One made
+ * silently, or in a channel that does not alert, did not.
+ */
+internal data class GenericPost(val posted: Boolean, val alerted: Boolean)
+
+/**
  * Posts what a push wake found: one `MessagingStyle` notification per
  * conversation, and the generic one for a wake that found nothing in time.
  * What the generic one waits on is kept in [pending], since it has to
- * outlive the notification. Messages it alerted for are then posted without
+ * outlive the notification, and so is when it alerted, which a post made
+ * silently or in a channel the user turned off does not do (see
+ * [postGeneric]). Messages it alerted for are then posted without
  * a second alert (see [postConversations]), the open app takes over from it
  * one community at a time (see [seenInForeground]), a wake that was still
  * running then waits again on what the app did not take over (see
@@ -216,14 +225,15 @@ internal class WakeNotifier(
     /**
      * Posts each conversation's messages, added to what its notification
      * already shows, with the senders' [avatars] (PNGs by sender key). [silent]
-     * keeps them from alerting, for a result that replaces the generic
-     * notification, which already did.
+     * keeps them from alerting, for a result that replaces a generic
+     * notification its wake posted with an alert.
      *
      * A conversation is also kept from alerting when a generic notification
      * is on record and every message this post adds to it was created by the
-     * time that one was first posted (see [PendingGeneric.alertedFor]): an
+     * time that one first alerted (see [PendingGeneric.alertedFor]): an
      * earlier wake could not read them and alerted with it instead. One that
-     * adds a message created since alerts, unless [silent].
+     * adds a message created since alerts, unless [silent], and so does
+     * every one when the generic notification has not alerted.
      *
      * Returns whether any conversation was posted to alert.
      */
@@ -350,13 +360,20 @@ internal class WakeNotifier(
      *
      * Its delete intent tells [GenericDismissedReceiver] when the user
      * dismisses it.
+     *
+     * Returns whether the post alerted, which is also what the record is
+     * told (see [PendingGeneric.alertedAtMillis]). It does not when it is
+     * [silent], when the user has turned the "Other" channel off or down
+     * (see [otherChannelAlerts]), or when nothing was posted.
      */
     fun postGeneric(
         silent: Boolean = false,
         lost: Boolean = false,
         failedCommunityIds: Set<String>? = null,
-    ) {
+    ): Boolean {
         val showing = activeGeneric()
+        val alerts = !silent && otherChannelAlerts()
+        var alerted = false
         val tap = PendingIntent.getActivity(
             context,
             GENERIC_ID,
@@ -376,10 +393,23 @@ internal class WakeNotifier(
         AgeRestriction.unlessRestricted {
             // Recorded first: the delete intent names the record's first
             // post time.
-            val record = pending.recordFailure(failedCommunityIds, newNotification = showing == null)
+            val record = pending.recordFailure(failedCommunityIds, newNotification = showing == null, alerts = alerts)
             builder.setDeleteIntent(GenericDismissedReceiver.deleteIntent(context, record.firstPostedAtMillis))
             manager.notify(GENERIC_TAG, GENERIC_ID, builder.build())
+            alerted = alerts
         }
+        return alerted
+    }
+
+    /**
+     * Whether a post in the "Other" channel alerts: the channel still has
+     * the importance it was created with, or more. The user can turn the
+     * channel off, where a post shows nothing, or down to silent, where it
+     * shows without a sound. A missing channel shows nothing either.
+     */
+    private fun otherChannelAlerts(): Boolean {
+        val importance = manager.getNotificationChannelCompat(OTHER_CHANNEL)?.importance ?: return false
+        return importance >= NotificationManagerCompat.IMPORTANCE_DEFAULT
     }
 
     /**
@@ -423,29 +453,34 @@ internal class WakeNotifier(
      * community the wake could not read, the wake is treated as having
      * read them all (see [PendingGeneric.standInAfter]).
      *
-     * Returns whether the wake has the notification posted.
+     * Returns whether the wake has the notification posted, and whether
+     * this call posted it with an alert.
      */
     fun standIn(
         failedCommunityIds: Set<String>?,
         seenCommunityIds: Set<String>,
         postedThisWake: Boolean,
         silent: Boolean = false,
-    ): Boolean {
+    ): GenericPost {
         val decision = PendingGeneric.standInAfter(
             failedCommunityIds,
             seenCommunityIds,
             postedThisWake,
             showing = activeGeneric() != null,
         )
-        when (decision.step) {
+        val alerted = when (decision.step) {
             WakeStandIn.Step.POST -> postGeneric(silent = silent, failedCommunityIds = decision.unread)
             // Posted before the result said what the wake missed.
-            WakeStandIn.Step.NAME -> decision.unread?.let { genericWaitsOn(it) }
-            // The first post alerted.
+            WakeStandIn.Step.NAME -> {
+                decision.unread?.let { genericWaitsOn(it) }
+                false
+            }
+            // Silent: the wake's first post was its alert. This one is a
+            // new notification, and is not recorded as having alerted.
             WakeStandIn.Step.POST_AGAIN -> postGeneric(silent = true, failedCommunityIds = decision.unread)
-            WakeStandIn.Step.SETTLE -> return cancelGeneric()
+            WakeStandIn.Step.SETTLE -> return GenericPost(posted = cancelGeneric(), alerted = false)
         }
-        return true
+        return GenericPost(posted = true, alerted = alerted)
     }
 
     /**
@@ -515,17 +550,18 @@ internal class WakeNotifier(
     /**
      * Posts the generic notification marked lost, so later wakes leave it. A
      * card this wake already showed ([shownThisWake]), and the user has since
-     * cleared, stays cleared. Returns whether it is showing.
+     * cleared, stays cleared. Returns whether it is showing, and whether
+     * this call posted it with an alert.
      * [failedCommunityIds] is as for [postGeneric].
      */
     fun keepGeneric(
         shownThisWake: Boolean,
         silent: Boolean,
         failedCommunityIds: Set<String>? = null,
-    ): Boolean {
-        if (shownThisWake && activeGeneric() == null) return false
-        postGeneric(silent, lost = true, failedCommunityIds = failedCommunityIds)
-        return true
+    ): GenericPost {
+        if (shownThisWake && activeGeneric() == null) return GenericPost(posted = false, alerted = false)
+        val alerted = postGeneric(silent, lost = true, failedCommunityIds = failedCommunityIds)
+        return GenericPost(posted = true, alerted = alerted)
     }
 
     private fun isLost(generic: StatusBarNotification?): Boolean =
