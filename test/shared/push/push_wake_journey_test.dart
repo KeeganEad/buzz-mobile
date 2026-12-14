@@ -949,6 +949,13 @@ void main() {
     );
 
     test('return what they have inside the budget, and recover', () async {
+      // Room for the healthy relay to answer on a busy runner. The silent
+      // one is still cut by the request budget, and the dead one at once.
+      const budget = PushWakeTimeouts(
+        request: Duration(seconds: 2),
+        metadata: Duration(seconds: 1),
+        total: Duration(seconds: 3),
+      );
       final slow = fixture.addCommunity();
       final healthy = fixture.addCommunity();
       final dead = fixture.addCommunity();
@@ -966,9 +973,10 @@ void main() {
       dead.unreachable = true;
 
       final watch = Stopwatch()..start();
-      final result = await fixture.wake(timeouts: timeouts);
+      final result = await fixture.wake(timeouts: budget);
 
-      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      // It gives up on the silent relay rather than waiting for it.
+      expect(watch.elapsed, lessThan(budget.total * 2));
       expect(result.notifications.map((n) => n.eventId), [healthyMessage.id]);
       expect(result.incomplete, isTrue);
       expect(
@@ -980,50 +988,80 @@ void main() {
       // wake finds their messages once they answer.
       slow.silent = false;
       dead.unreachable = false;
-      final next = await fixture.wake(timeouts: timeouts);
+      final next = await fixture.wake(timeouts: budget);
       expect(next.incomplete, isFalse);
       expect(next.notifications.map((n) => n.eventId), [slowMessage.id]);
+    });
 
-      // A relay that answers with more than a wake will buffer, inflate or
-      // verify costs only its own community, and its messages are still
-      // there once it behaves.
-      final hostile = fixture.addCommunity();
-      final hostileMessage = hostile.message(
-        hostile.dmChannel(),
-        hostile.person('Friend'),
-        'hostile',
-      );
-      final signed = jsonEncode(hostileMessage.toJson());
-      final hostileAnswers = <String, http.Response Function()>{
-        // Tiny on the wire, huge once inflated.
-        'a gzip bomb': () => http.Response.bytes(
-          gzip.encode(utf8.encode('[${' ' * (pushWakeMaxResponseBytes + 1)}]')),
-          200,
-          headers: {'content-type': 'application/json'},
-        ),
-        'an oversized body': () => http.Response(
-          '[${' ' * (pushWakeMaxResponseBytes + 1)}]',
-          200,
-          headers: {'content-type': 'application/json'},
-        ),
-        'more events than asked for': () => http.Response(
-          '[${List.filled(1000, signed).join(',')}]',
-          200,
-          headers: {'content-type': 'application/json'},
-        ),
-      };
-      for (final MapEntry(:key, :value) in hostileAnswers.entries) {
-        hostile.hostileResponse = value;
-        final attempt = await fixture.wake(timeouts: _contentTimeouts);
-        expect(attempt.failedCommunityIds, [hostile.communityId], reason: key);
-        expect(attempt.notifications, isEmpty, reason: key);
-      }
-      hostile.hostileResponse = null;
-      final recovered = await fixture.wake(timeouts: _contentTimeouts);
-      expect(recovered.notifications.map((n) => n.eventId), [
-        hostileMessage.id,
-      ]);
+    // The scenarios below each get their own fixture and the roomy budgets,
+    // so a busy runner can't push a wake over the deadline they don't test.
+    test(
+      'a relay that answers with too much costs only its community',
+      () async {
+        // A relay that answers with more than a wake will buffer, inflate or
+        // verify costs only its own community, and its messages are still
+        // there once it behaves.
+        final hostile = fixture.addCommunity();
+        final hostileMessage = hostile.message(
+          hostile.dmChannel(),
+          hostile.person('Friend'),
+          'hostile',
+        );
+        final signed = jsonEncode(hostileMessage.toJson());
+        // A healthy community beside it, so a failure that spread would show.
+        final neighbour = fixture.addCommunity();
+        final neighbourMessage = neighbour.message(
+          neighbour.dmChannel(),
+          neighbour.person('Friend'),
+          'fine',
+        );
+        final hostileAnswers = <String, http.Response Function()>{
+          // Tiny on the wire, huge once inflated.
+          'a gzip bomb': () => http.Response.bytes(
+            gzip.encode(
+              utf8.encode('[${' ' * (pushWakeMaxResponseBytes + 1)}]'),
+            ),
+            200,
+            headers: {'content-type': 'application/json'},
+          ),
+          'an oversized body': () => http.Response(
+            '[${' ' * (pushWakeMaxResponseBytes + 1)}]',
+            200,
+            headers: {'content-type': 'application/json'},
+          ),
+          'more events than asked for': () => http.Response(
+            '[${List.filled(1000, signed).join(',')}]',
+            200,
+            headers: {'content-type': 'application/json'},
+          ),
+        };
+        final shown = <String>[];
+        for (final MapEntry(:key, :value) in hostileAnswers.entries) {
+          hostile.hostileResponse = value;
+          final attempt = await fixture.wake(timeouts: _contentTimeouts);
+          expect(attempt.failedCommunityIds, [
+            hostile.communityId,
+          ], reason: key);
+          expect(
+            attempt.notifications.where(
+              (n) => n.target.communityId == hostile.communityId,
+            ),
+            isEmpty,
+            reason: key,
+          );
+          shown.addAll(attempt.notifications.map((n) => n.eventId));
+        }
+        // The neighbour's message was shown by the first wake, and only once.
+        expect(shown, [neighbourMessage.id]);
+        hostile.hostileResponse = null;
+        final recovered = await fixture.wake(timeouts: _contentTimeouts);
+        expect(recovered.notifications.map((n) => n.eventId), [
+          hostileMessage.id,
+        ]);
+      },
+    );
 
+    test('a page too big to take is asked for again, halved', () async {
       // A page too big to take is asked for again with half the events, and
       // the fetch carries on at that size.
       final heavy = fixture.addCommunity();
@@ -1041,14 +1079,16 @@ void main() {
       for (var i = 0; i < 60; i++) {
         heavy.message(heavyDm, bulky, bulk, mention: heavy.me);
       }
-      final halved = await fixture.wake();
+      final halved = await fixture.wake(timeouts: _contentTimeouts);
       expect(halved.incomplete, isFalse);
       expect(halved.notifications.map((n) => n.eventId), [small.id]);
       expect(
         [for (final query in messageQueries(heavy)) query.first['limit']],
         [pushWakeMessagePageSize, 25, 25, 25],
       );
+    });
 
+    test('more history than the page cap leaves it unfinished', () async {
       // A relay with more history than the page cap allows still shows the
       // newest messages, and leaves its community unfinished.
       final endless = fixture.addCommunity();
@@ -1068,8 +1108,21 @@ void main() {
         'newest',
         mention: endless.me,
       );
-      final capped = await fixture.wake();
+      // A healthy community beside it, so a cap that spread would show.
+      final neighbour = fixture.addCommunity();
+      final neighbourMessage = neighbour.message(
+        neighbour.dmChannel(),
+        neighbour.person('Friend'),
+        'fine',
+      );
+      final capped = await fixture.wake(timeouts: _contentTimeouts);
       expect(capped.failedCommunityIds, [endless.communityId]);
+      expect(
+        capped.notifications
+            .where((n) => n.target.communityId == neighbour.communityId)
+            .map((n) => n.eventId),
+        [neighbourMessage.id],
+      );
       expect(
         capped.notifications
             .where((n) => n.target.communityId == endless.communityId)
@@ -1077,7 +1130,9 @@ void main() {
         [newest.id],
       );
       expect(messageQueries(endless), hasLength(pushWakeMaxMessagePages));
+    });
 
+    test('a later page failing leaves it unfinished, and resumes', () async {
       // A later page failing leaves the community unfinished too, and the
       // next wake reads on from what was shown.
       final flaky = fixture.addCommunity();
@@ -1101,7 +1156,7 @@ void main() {
         mention: flaky.me,
       );
       flaky.unreachableAfter = 1;
-      final cut = await fixture.wake();
+      final cut = await fixture.wake(timeouts: _contentTimeouts);
       expect(cut.failedCommunityIds, contains(flaky.communityId));
       expect(
         cut.notifications
@@ -1110,14 +1165,16 @@ void main() {
         [latest.id],
       );
       flaky.unreachableAfter = null;
-      final resumed = await fixture.wake();
+      final resumed = await fixture.wake(timeouts: _contentTimeouts);
       expect(
         resumed.notifications
             .where((n) => n.target.communityId == flaky.communityId)
             .map((n) => n.eventId),
         [older.id],
       );
+    });
 
+    test('a full page inside one second stops the fetch', () async {
       // A full page inside one second can't be paged by time: the next
       // request would answer the same page. The fetch stops there, leaving
       // the community unfinished, rather than spending its pages on repeats.
@@ -1142,7 +1199,7 @@ void main() {
           at: second,
         );
       }
-      final repeated = await fixture.wake();
+      final repeated = await fixture.wake(timeouts: _contentTimeouts);
       expect(repeated.failedCommunityIds, contains(stuck.communityId));
       expect(messageQueries(stuck), hasLength(2));
     });

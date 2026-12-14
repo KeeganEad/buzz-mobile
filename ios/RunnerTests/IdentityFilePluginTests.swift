@@ -16,10 +16,9 @@ final class IdentityFilePluginTests: XCTestCase {
 
   @MainActor
   private func picker(in parent: UIViewController) async throws -> UIDocumentPickerViewController {
-    let presented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+    await waitUntil("the document picker is presented") {
       parent.presentedViewController is UIDocumentPickerViewController
-    }, object: nil)
-    await fulfillment(of: [presented], timeout: 5)
+    }
     return try XCTUnwrap(parent.presentedViewController as? UIDocumentPickerViewController)
   }
 
@@ -134,7 +133,7 @@ final class IdentityFilePluginTests: XCTestCase {
     for (index, entry) in cases.enumerated() {
       let url = directory.appendingPathComponent("fixture-\(index).nsec")
       try entry.0.write(to: url)
-      let completed = expectation(description: "file result \(index)")
+      var completed = false
       messenger.invokeImport { value in
         if let expected = entry.1 { XCTAssertEqual(value as? String, expected) }
         else {
@@ -143,13 +142,14 @@ final class IdentityFilePluginTests: XCTestCase {
           XCTAssertNil(error?.message)
           XCTAssertNil(error?.details)
         }
-        completed.fulfill()
+        XCTAssertFalse(completed, "file result \(index) replied more than once")
+        completed = true
       }
       let picker = try await picker(in: parent)
       await settle(picker)
       // A synthetic delegate URL, not a claim that Files/iCloud selected it.
       plugin.documentPicker(picker, didPickDocumentsAt: [url])
-      await fulfillment(of: [completed], timeout: 5)
+      await waitUntil("file result \(index)") { completed }
       XCTAssertEqual(try Data(contentsOf: url), entry.0, "Original document must remain untouched")
       await dismiss(parent)
     }

@@ -126,8 +126,7 @@ void main() {
       of: find.byType(CustomScrollView),
       matching: find.text(text),
     );
-    // A quick filter chip can share a section's name; the heading is last.
-    double top(String text) => tester.getTopLeft(inList(text).last).dy;
+    double top(String text) => tester.getTopLeft(inList(text)).dy;
 
     for (final label in ['Old', 'Solo']) {
       final header = find
@@ -270,9 +269,9 @@ void main() {
     semantics.dispose();
 
     // Filter to the Old project, which desktop's records below drop.
-    await tester.ensureVisible(find.text('Project'));
+    await tester.ensureVisible(find.text('Workspace'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Project'));
+    await tester.tap(find.text('Workspace'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Old').last);
     await tester.pumpAndSettle();
@@ -308,7 +307,7 @@ void main() {
     expect(inList('Focus'), findsNothing);
     // With its project gone, the chip falls back to All.
     expect(inList('Team'), findsOneWidget);
-    expect(find.text('Project'), findsOneWidget);
+    expect(find.text('Workspace'), findsOneWidget);
     // and stays there when the project comes back.
     for (final (offset, record) in [
       (
@@ -370,7 +369,8 @@ void main() {
       find.byKey(const ValueKey('channel-icon-general')),
     );
     // The section heading and its quick filter chip.
-    expect(inList('Favorites'), findsNWidgets(2));
+    expect(inList('Favorites'), findsOneWidget);
+    expect(find.text('Favorites'), findsNWidgets(2));
     expect(inList('solo-star'), findsOneWidget);
     expect(find.byTooltip('solo-star'), findsNothing);
     expect(
@@ -412,9 +412,9 @@ void main() {
     // A project chip lists its section expanded, whatever its collapsed
     // state, and only that section.
     // On a narrow phone the chip row scrolls to reveal the menu chip.
-    await tester.ensureVisible(find.text('Project'));
+    await tester.ensureVisible(find.text('Workspace'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Project'));
+    await tester.tap(find.text('Workspace'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Launch').last);
     await tester.pumpAndSettle();

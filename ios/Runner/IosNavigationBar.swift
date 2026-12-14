@@ -34,6 +34,15 @@ final class IosNavigationBarFactory: NSObject, FlutterPlatformViewFactory {
 /// reconnects or catches up. Its duration is unknown, so it sweeps in and then
 /// pulses until the refresh ends, then fades. The navigation view owns it so
 /// it survives title rebuilds.
+/// Places the compact title between Flutter's header controls the way the
+/// Flutter header does: centered while it fits, otherwise slid toward the
+/// free side, never past either edge.
+enum CompactTitlePlacement {
+  static func x(width: CGFloat, center: CGFloat, within bounds: ClosedRange<CGFloat>) -> CGFloat {
+    min(max(center - width / 2, bounds.lowerBound), max(bounds.lowerBound, bounds.upperBound - width))
+  }
+}
+
 final class NavigationRefreshBar: UIView {
   private static let pulseKey = "refresh-pulse"
   private let fill = UIView()
@@ -177,7 +186,11 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
   private var titleInsetLeft: CGFloat = 0
   private var titleInsetRight: CGFloat = 0
   private var leadingTitleRowTop: CGFloat?
+  private var leadingTitleRowLift: CGFloat = 0
+  /// The part of [leadingTitleRowLift] Flutter applies at the current offset.
+  private var leadingTitleShift: CGFloat = 0
   private var compactTitleClearance: CGFloat?
+  private var compactTitleLeadingClearance: CGFloat?
   private var leadingTitleTopPadding: CGFloat = 24
   private var alignCollapsedTitleToLeading = false
   private var alwaysFrosted = false
@@ -380,18 +393,29 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
         let rightEdge = container.bounds.width - titleInsetRight - 20 - trailingWidth
         availableWidth = max(0, min(center - leftEdge, rightEdge - center) * 2 - 16)
       }
+      // The compact title between Flutter's controls stays centered while it
+      // fits there, and otherwise slides toward the narrower leading group,
+      // matching the Flutter header, so large text isn't cut short.
+      var titleBounds: ClosedRange<CGFloat>?
       if let clearance = compactTitleClearance, title === compactTitleContainer, !alignCollapsedTitleToLeading {
-        availableWidth = min(availableWidth, max(0, titleWidth - 2 * clearance - 16))
+        let leadingClearance = min(compactTitleLeadingClearance ?? clearance, clearance)
+        availableWidth = min(availableWidth, max(0, titleWidth - leadingClearance - clearance - 16))
+        titleBounds = (titleInsetLeft + leadingClearance + 8)...max(
+          titleInsetLeft + leadingClearance + 8,
+          titleInsetLeft + titleWidth - clearance - 8)
       }
       // A hand-framed stack view's sizeThatFits returns its current bounds,
       // so a zero-width first pass would stick. Measure the label instead.
       let measured: UIView = title === compactTitleContainer ? compactTitle : title
       var size = measured.sizeThatFits(CGSize(width: availableWidth, height: 44))
       size.width = min(size.width, availableWidth)
+      let centeredX = titleBounds.map {
+        CompactTitlePlacement.x(width: size.width, center: center, within: $0)
+      } ?? center - size.width / 2
       title.frame = CGRect(x: alignCollapsedTitleToLeading
                            ? navigation.navigationBar.layoutMargins.left
-                           : center - size.width / 2,
-                           y: leadingTitleRowTop.map { $0 + (44 - size.height) / 2 }
+                           : centeredX,
+                           y: leadingTitleRowTop.map { $0 + (44 - size.height) / 2 - leadingTitleShift }
                              ?? (alignCollapsedTitleToLeading
                                ? flutterSafeTop + leadingTitleTopPadding + (44 - size.height) / 2
                                : (container.bounds.height - size.height) / 2),
@@ -542,7 +566,10 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     paneTitle?.removeFromSuperview()
     paneTitle = nil
     leadingTitleRowTop = args["leadingTitleRowTop"] as? CGFloat
+    leadingTitleRowLift = CGFloat((args["leadingTitleRowLift"] as? NSNumber)?.doubleValue ?? 0)
+    leadingTitleShift = 0
     compactTitleClearance = args["compactTitleClearance"] as? CGFloat
+    compactTitleLeadingClearance = args["compactTitleLeadingClearance"] as? CGFloat
     leadingTitleTopPadding = (args["leadingTitleTopPadding"] as? NSNumber)?.doubleValue ?? 24
     alignCollapsedTitleToLeading = args["alignCollapsedTitleToLeading"] as? Bool == true
     headerLeading?.removeFromSuperview()
@@ -876,7 +903,6 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     let compactHeight = (metrics?["compactHeight"] as? CGFloat) ?? navigation.navigationBar.frame.height
     let collapseRange = max(1, expandedBarHeight - compactHeight)
     let collapsed = offset >= collapseRange
-    let wasCollapsed = titleIsCollapsed
     titleIsCollapsed = collapsed
     UIView.performWithoutAnimation {
       if navigation.navigationBar.prefersLargeTitles {
@@ -916,19 +942,22 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       compactTitleMask.frame = compactTitle.bounds
-      compactTitleMask.opacity = collapsed ? 1 : 0
-      CATransaction.commit()
-      if wasCollapsed != collapsed {
-        compactTitleMask.removeAllAnimations()
-        if collapsed && wasCollapsed != nil && !UIAccessibility.isReduceMotionEnabled {
-          let fade = CABasicAnimation(keyPath: "opacity")
-          fade.fromValue = 0
-          fade.toValue = 1
-          fade.duration = 0.18
-          fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-          compactTitleMask.add(fade, forKey: "titleFade")
+      // Crossfade with the large title, both driven by the finger, so a fast
+      // flick back up never pops the small title away while the large one
+      // is still fading in. The small title owns the last 40% of the range.
+      compactTitleMask.removeAllAnimations()
+      // Flutter shifts this whole view with the expanded title. Cancel that
+      // shift on the cover's compact title so it fades in where it rests.
+      if leadingTitleRowTop != nil, paneTitle === compactTitleContainer {
+        let shift = leadingTitleRowLift * max(0, collapseRange - offset) / collapseRange
+        if abs(shift - leadingTitleShift) > 0.01 {
+          compactTitleContainer.frame.origin.y -= shift - leadingTitleShift
+          leadingTitleShift = shift
         }
       }
+      let compactProgress = min(1, max(0, (offset - collapseRange * 0.6) / (collapseRange * 0.4)))
+      compactTitleMask.opacity = Float(collapsed ? 1 : compactProgress)
+      CATransaction.commit()
     }
   }
 
@@ -952,24 +981,12 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
         return item
       }
     }
-    let surface = UIVisualEffectView()
-    if #available(iOS 26.0, *) {
-      let glass = UIGlassEffect(style: .regular)
-      glass.isInteractive = true
-      surface.effect = glass
-      surface.cornerConfiguration = .capsule()
-    } else {
-      surface.backgroundColor = controlBackground
-    }
     // Use compact controls while retaining the 44-point minimum hit target.
     let controlSize: CGFloat = standaloneControl ? 48 : 44
-    surface.layer.cornerRadius = controlSize / 2
-    surface.layer.cornerCurve = .circular
-    surface.clipsToBounds = true
-    let stack = UIStackView()
-    stack.axis = .horizontal
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    surface.contentView.addSubview(stack)
+    let (surface, stack) = NavigationControlCapsule.make(
+      controlSize: controlSize,
+      fallbackBackground: controlBackground
+    )
     for data in actions {
       let item = makeItem(data)
       let button: UIButton
@@ -1014,12 +1031,6 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       }
       stack.addArrangedSubview(slot)
     }
-    NSLayoutConstraint.activate([
-      stack.leadingAnchor.constraint(equalTo: surface.contentView.leadingAnchor),
-      stack.trailingAnchor.constraint(equalTo: surface.contentView.trailingAnchor),
-      stack.topAnchor.constraint(equalTo: surface.contentView.topAnchor),
-      stack.bottomAnchor.constraint(equalTo: surface.contentView.bottomAnchor)
-    ])
     let item = UIBarButtonItem(customView: surface)
     #if canImport(UIKit, _version: 9127.0.85)
     if #available(iOS 27.1, *), actions.allSatisfy({ $0["keepInHeaderOnDuo"] as? Bool == true }) {

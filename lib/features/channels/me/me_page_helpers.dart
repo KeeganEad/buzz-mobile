@@ -8,7 +8,7 @@ class _MeRetry extends StatelessWidget {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('Couldn’t load your chats and projects.'),
+        const Text('Couldn’t load your chats and workspaces.'),
         TextButton(onPressed: onRetry, child: const Text('Try again')),
       ],
     ),
@@ -76,11 +76,21 @@ class SoloChatTile extends ConsumerWidget {
     final unread = ref.watch(
       meUnreadChannelIdsProvider.select((ids) => ids.contains(channel.id)),
     );
+    final muted = ref.watch(
+      channelMutesProvider.select(
+        (m) => m.store.channels[channel.id]?.muted == true,
+      ),
+    );
+    final markedUnread = ref.watch(
+      forcedUnreadChannelIdsProvider.select((ids) => ids.contains(channel.id)),
+    );
     final state = messagesRowUnread(
       channel,
       unread: unread,
       rowUnread: unread,
       attention: false,
+      muted: muted,
+      markedUnread: markedUnread,
       confirmedMuted: false,
       target: target,
       solo: true,
@@ -292,17 +302,21 @@ class _MeSectionEmpty extends StatelessWidget {
   final String label;
 
   @override
+  // Line up with the section heading and match the other sections' empty
+  // labels.
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(
-      horizontal: Grid.xxs * 2,
-      vertical: Grid.half,
+    padding: EdgeInsets.only(
+      left: MessagesSectionOptions.leadingInset(context),
+      right: Grid.gutter,
+      top: Grid.half,
+      bottom: Grid.half,
     ),
     child: Align(
       alignment: Alignment.centerLeft,
       child: Text(
         label,
         style: contentListBodyTextStyle.copyWith(
-          color: context.colors.onSurfaceVariant,
+          color: context.colors.onSurfaceVariant.withValues(alpha: 0.65),
         ),
       ),
     ),

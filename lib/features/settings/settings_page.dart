@@ -1,3 +1,5 @@
+import '../../shared/extensions/extension_registry.dart';
+import '../../shared/extensions/extension_visibility.dart';
 import '../../shared/settings/follow_up_behavior.dart';
 import '../../shared/widgets/buzz_setting_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
@@ -46,6 +48,7 @@ part 'settings_page/connection_section.dart';
 part 'settings_page/notifications_section.dart';
 part 'settings_page/builderlab_account_section.dart';
 part 'settings_page/diagnostics_section.dart';
+part 'settings_page/extensions_section.dart';
 
 Widget _emptyProfileEditPage(BuildContext context) => const SizedBox.shrink();
 
@@ -113,6 +116,7 @@ class SettingsPage extends HookConsumerWidget {
       ('Follow-up behavior', const _FollowUpSetting()),
       if (_notificationsVisible(ref))
         ('Notifications', const _NotificationsSection()),
+      if (_extensionsVisible(ref)) ('Extensions', const _ExtensionsSection()),
       (
         'Connection',
         _ConnectionSection(
@@ -259,6 +263,8 @@ class SettingsPage extends HookConsumerWidget {
                     ),
                     const _FollowUpSetting(),
                     const _NotificationsSection(),
+                    if (_extensionsVisible(ref))
+                      const _ExtensionsSection(label: 'Extensions'),
                     _ConnectionSection(
                       identityRecoveryPageBuilder: identityRecoveryPageBuilder,
                     ),

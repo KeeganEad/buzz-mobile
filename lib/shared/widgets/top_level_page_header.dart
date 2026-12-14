@@ -9,55 +9,88 @@ import 'frosted_app_bar.dart';
 import 'frosted_scaffold.dart';
 
 /// Space between a top-level header's controls row and the content below.
-const double _headerBottomPadding = Grid.xxs + 2 * Grid.quarter;
-
-/// Where a top-level page's content starts below [TopLevelPageScaffold]'s
-/// header, so a page's first row (Activity's filters) lines up with the
-/// Messages filter chips, which tuck their list up under the large title.
-double topLevelPageContentTop(BuildContext context) =>
+double get topLevelPageBottomPadding =>
     defaultTargetPlatform == TargetPlatform.iOS
-    ? frostedAppBarHeight(
-        context,
-        bottomHeight: _headerBottomPadding,
-        nativeLargeTitle: true,
-        alignWithStatusRegion: true,
-      )
-    : MediaQuery.paddingOf(context).top +
-          kToolbarHeight +
-          _androidTitleHeight(context);
+    ? Grid.xxs + 2 * Grid.quarter
+    : Grid.xxs;
 
-double _androidTitleHeight(BuildContext context) {
-  final style = _titleStyle(context);
-  return MediaQuery.textScalerOf(context).scale(style?.fontSize ?? 32) *
-          (style?.height ?? 1.25) +
-      Grid.xs;
+/// The compact title every top-level tab shows in its header. iOS shows it
+/// once the native large title has shrunk; Android shows it from the start.
+TextStyle? topLevelPageTitleStyle(BuildContext context) =>
+    context.textTheme.titleMedium?.copyWith(
+      fontSize: 17,
+      fontWeight: FontWeight.w600,
+      color: navigationPrimaryForeground(context),
+    );
+
+/// Height of the filter chip row a top-level header carries under its title.
+double topLevelFilterRowHeight(BuildContext context) =>
+    math.max(48.0, MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16) +
+    Grid.xxs;
+
+/// The room a top-level header reserves under its title row: its chips, when
+/// it has [filters], and the gap before the content.
+double topLevelPageBottomHeight(BuildContext context, {bool filters = false}) =>
+    (filters ? topLevelFilterRowHeight(context) : 0) +
+    topLevelPageBottomPadding;
+
+/// Where a top-level page's content starts below its header at rest, so the
+/// first row of Activity, Messages and Agents lines up. On iOS that clears
+/// the large title; Android has none. A header with [filters] also clears
+/// its chips.
+double topLevelPageContentTop(BuildContext context, {bool filters = false}) {
+  final bottomHeight = topLevelPageBottomHeight(context, filters: filters);
+  return defaultTargetPlatform == TargetPlatform.iOS
+      ? frostedAppBarHeight(
+          context,
+          bottomHeight: bottomHeight,
+          nativeLargeTitle: true,
+          alignWithStatusRegion: true,
+        )
+      : frostedAppBarHeight(
+          context,
+          bottomHeight: bottomHeight,
+          titleStyle: topLevelPageTitleStyle(context),
+          alignWithStatusRegion: true,
+        );
 }
 
-TextStyle? _titleStyle(BuildContext context) => context.textTheme.headlineLarge
-    ?.copyWith(fontWeight: FontWeight.w700, color: context.colors.onSurface);
+/// A top-level header's bottom area: its [filters] chips, if any, above the
+/// gap before the content. The chips are part of the header, so they stay
+/// under the title as the page scrolls, on the header's own surface.
+Widget topLevelPageHeaderBottom(BuildContext context, {Widget? filters}) {
+  if (filters == null) return const SizedBox.expand();
+  return Align(
+    alignment: Alignment.topCenter,
+    child: SizedBox(
+      width: double.infinity,
+      height: topLevelFilterRowHeight(context),
+      child: filters,
+    ),
+  );
+}
 
-/// The page frame every top-level tab shares, so Home, Activity, Messages and
-/// Agents line up: the community menu, global actions and a large title.
+/// The page frame every top-level tab shares, so Activity, Messages and
+/// Agents line up: the community menu, global actions and one compact title.
 ///
-/// iOS uses the native large-title bar Messages uses. Android draws the same
-/// controls row with the title below it. [body] lays out its own top space
-/// from [topLevelPageContentTop], like a [FrostedScaffold] body.
+/// iOS uses the native large-title bar Messages uses: the title shrinks as
+/// the list scrolls. Android draws one small toolbar row, with the title
+/// beside the community menu. [body] lays out its own top space from
+/// [topLevelPageContentTop], like a [FrostedScaffold] body.
 class TopLevelPageScaffold extends StatelessWidget {
   const TopLevelPageScaffold({
     required this.title,
     required this.body,
     this.leading,
     this.actions = const [],
-    this.pinLargeTitle = false,
+    this.filters,
     super.key,
   });
 
-  /// Keeps iOS's large title expanded however far [body] scrolls. For a body
-  /// whose own first row, such as Activity's filters, stays put under the
-  /// header: a collapsing title would leave a gap above it. A body that
-  /// scrolls from under the header, like Agents, leaves this off and
-  /// collapses the title with its content.
-  final bool pinLargeTitle;
+  /// Filter chips the header carries under its title. They stay there as
+  /// the page scrolls; [body] then starts below them, from
+  /// [topLevelPageContentTop] with `filters: true`.
+  final Widget? filters;
 
   final String title;
   final Widget? leading;
@@ -66,16 +99,9 @@ class TopLevelPageScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final titleStyle = topLevelPageTitleStyle(context);
     if (defaultTargetPlatform == TargetPlatform.iOS) {
-      final compactTitleStyle = context.textTheme.titleMedium?.copyWith(
-        fontSize: 17,
-        fontWeight: FontWeight.w600,
-        color: navigationPrimaryForeground(context),
-      );
       return FrostedScaffold(
-        navigationScrollOffset: pinLargeTitle
-            ? const AlwaysStoppedAnimation(0.0)
-            : null,
         backgroundColor: context.colors.surface,
         appBar: FrostedAppBar(
           nativeTitle: title,
@@ -89,72 +115,60 @@ class TopLevelPageScaffold extends StatelessWidget {
           centerTitle: true,
           leading: leading,
           actions: actions,
-          title: Text(title, style: compactTitleStyle),
-          titleStyle: compactTitleStyle,
-          bottomHeight: _headerBottomPadding,
-          bottom: const SizedBox.expand(),
+          title: Text(title, style: titleStyle),
+          titleStyle: titleStyle,
+          bottomHeight: topLevelPageBottomHeight(
+            context,
+            filters: filters != null,
+          ),
+          bottom: topLevelPageHeaderBottom(context, filters: filters),
+          seeThrough: true,
         ),
         body: body,
       );
     }
-    final top = MediaQuery.paddingOf(context).top;
-    // Keep the header and body clear of a landscape cutout and a Duo rail.
+    // Keep the header and body clear of a landscape cutout. A Duo rail is
+    // applied by the scaffold itself.
     final safe = MediaQuery.paddingOf(context);
     final rail = duoContentInsetsOf(context);
-    final sideInsets = EdgeInsets.only(
-      left: math.max(safe.left, rail.left),
-      right: math.max(safe.right, rail.right),
+    final cutout = EdgeInsets.only(
+      left: math.max(0.0, safe.left - rail.left),
+      right: math.max(0.0, safe.right - rail.right),
     );
-    return Material(
+    return ColoredBox(
       color: context.colors.surface,
       child: Padding(
-        padding: sideInsets,
+        padding: cutout,
         // The insets are applied here, so the body doesn't apply them again.
         child: MediaQuery.removePadding(
           context: context,
           removeLeft: true,
           removeRight: true,
-          child: Stack(
-            children: [
-              Positioned.fill(child: body),
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: topLevelPageContentTop(context),
-                child: ColoredBox(
-                  color: context.colors.surface,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      Grid.gutter,
-                      top,
-                      Grid.gutter,
-                      0,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          height: kToolbarHeight,
-                          child: Row(
-                            children: [?leading, const Spacer(), ...actions],
-                          ),
-                        ),
-                        Semantics(
-                          header: true,
-                          child: Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: _titleStyle(context),
-                          ),
-                        ),
-                      ],
-                    ),
+          child: FrostedScaffold(
+            backgroundColor: context.colors.surface,
+            appBar: FrostedAppBar(
+              automaticallyImplyLeading: false,
+              horizontalInset: Grid.gutter,
+              leading: leading,
+              actions: actions,
+              title: Semantics(
+                header: true,
+                child: Padding(
+                  padding: EdgeInsetsDirectional.only(
+                    start: leading == null ? 0 : Grid.xxs,
                   ),
+                  child: Text(title),
                 ),
               ),
-            ],
+              titleStyle: titleStyle,
+              bottomHeight: topLevelPageBottomHeight(
+                context,
+                filters: filters != null,
+              ),
+              bottom: topLevelPageHeaderBottom(context, filters: filters),
+              seeThrough: true,
+            ),
+            body: body,
           ),
         ),
       ),

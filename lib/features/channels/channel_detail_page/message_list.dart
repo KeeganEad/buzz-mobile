@@ -91,6 +91,7 @@ class _MessageList extends HookConsumerWidget {
       () => groupMembershipTimelineEntries(entries),
       [entries],
     );
+    final typingRow = _useTypingRow(this, displayEntries, displayedTyping);
     final slotIndexById = useMemoized(
       () => <String, int>{
         for (var i = 0; i < displayEntries.length; i++)
@@ -103,6 +104,24 @@ class _MessageList extends HookConsumerWidget {
     final itemPositionsListener = useMemoized(ItemPositionsListener.create);
     final stickyDayTimestamp = useValueNotifier<int?>(null);
     final timelineViewportHeight = useRef(MediaQuery.sizeOf(context).height);
+    // Scroll listeners run on every frame the list moves. They read the
+    // header height and the sticky day's label from here instead of deriving
+    // them again each time: this build already depends on what decides both.
+    final headerHeight = useRef(0.0)
+      ..value = _conversationHeaderHeight(
+        context,
+        titleContentHeight: appBarTitleContentHeight,
+      );
+    final stickyHeaderHeight = useRef(0.0)
+      ..value = StickyDateHeader.heightOf(context);
+    final stickyDayLabel = useRef<String Function(int)>(formatDayHeading)
+      ..value = useMemoized(() {
+        int? day;
+        var label = '';
+        return (int timestamp) => timestamp == day
+            ? label
+            : label = formatDayHeading(day = timestamp);
+      }, [useToday()]);
     final isLoadingOlder = useState(false);
     final navigatingOldest = useRef(false);
     final olderFetchPaused = useRef(false);
@@ -344,12 +363,7 @@ class _MessageList extends HookConsumerWidget {
         return;
       }
 
-      final stickyTop =
-          _conversationHeaderHeight(
-            context,
-            titleContentHeight: appBarTitleContentHeight,
-          ) +
-          Grid.twelve;
+      final stickyTop = headerHeight.value + Grid.twelve;
       double physicalTop(ItemPosition position) =>
           viewportHeight * (1 - position.itemTrailingEdge);
       double physicalBottom(ItemPosition position) =>
@@ -406,16 +420,15 @@ class _MessageList extends HookConsumerWidget {
         nextHeaderTop = top;
       }
 
-      final stickyHeaderHeight = StickyDateHeader.heightOf(context);
       final rawTranslateY = nextHeaderTop == null
           ? 0.0
-          : min(0.0, nextHeaderTop - stickyTop - stickyHeaderHeight - 5);
+          : min(0.0, nextHeaderTop - stickyTop - stickyHeaderHeight.value - 5);
       final translateY = rawTranslateY
-          .clamp(-(stickyHeaderHeight + 5), 0.0)
+          .clamp(-(stickyHeaderHeight.value + 5), 0.0)
           .toDouble();
       setStickyDateHeader(
         StickyDateHeaderState(
-          label: formatDayHeading(activeDayTimestamp),
+          label: stickyDayLabel.value(activeDayTimestamp),
           translateY: (translateY * 2).round() / 2,
         ),
         activeDayTimestamp: activeDayTimestamp,
@@ -504,12 +517,7 @@ class _MessageList extends HookConsumerWidget {
       final viewportHeight = viewportDimension ?? timelineViewportHeight.value;
       final visiblePageHeight = max(
         0.0,
-        viewportHeight -
-            _conversationHeaderHeight(
-              context,
-              titleContentHeight: appBarTitleContentHeight,
-            ) -
-            timelineBottomInset(),
+        viewportHeight - headerHeight.value - timelineBottomInset(),
       );
       final hidesJumpToLatest = shouldHideChannelJumpToLatest(
         isAtLatest: latestIsAtBoundary(),
@@ -1037,6 +1045,7 @@ class _MessageList extends HookConsumerWidget {
                   // dates the previous group (see the day index above).
                   final (:showDayDivider, :showAuthor, :showAvatar, :endsDay) =
                       _rowDisplayFlags(displayEntries, chronIdx);
+                  final joinsTyping = index == 0 && typingRow.joined;
                   final animate = isRecentLocalMessageSendAnimation(
                     localSendAnimations,
                     message.id,
@@ -1050,7 +1059,7 @@ class _MessageList extends HookConsumerWidget {
                     index == 0,
                     showDayDivider,
                     showAuthor,
-                    showAvatar,
+                    showAvatar && !joinsTyping,
                     endsDay,
                     animate,
                     isHandoff,
@@ -1114,9 +1123,9 @@ class _MessageList extends HookConsumerWidget {
                               message: message,
                               startsDay: showDayDivider,
                               endsDay: endsDay,
-                              showAuthor: showAuthor || isHandoff,
+                              showAuthor: showAuthor,
                               typingHandoff: isHandoff,
-                              showAvatar: showAvatar,
+                              showAvatar: showAvatar && !joinsTyping,
                               hasReplies: entry.summary != null,
                               replyFooter:
                                   entry.summary == null &&
@@ -1147,17 +1156,7 @@ class _MessageList extends HookConsumerWidget {
                               restoreComposerFocus: restoreComposerFocus,
                             ),
                           ],
-                          if (index == 0 &&
-                              (displayedTyping.isNotEmpty ||
-                                  TypingMotionPreview.enabled))
-                            if (TypingMotionPreview.enabled)
-                              TypingMotionPreview(channelId: channelId)
-                            else
-                              InlineAgentTyping(
-                                channelId: channelId,
-                                entries: displayedTyping,
-                                knownAgents: workingAgents,
-                              ),
+                          if (index == 0) ?typingRow.row,
                         ],
                       ),
                     ),

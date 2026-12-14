@@ -215,6 +215,10 @@ class _ThreadMessageList extends HookWidget {
               .where((message) => !savedOnlyIds.contains(message.id))
               .toList();
     final readLiveMessages = useLatestMessagesReader(liveMessages);
+    final typingJoins = useTypingJoinsMessageGroup(
+      replies.lastOrNull,
+      inlineTyping,
+    );
     final rowCache = useMessageRowCache([
       channelNames,
       channelId,
@@ -375,10 +379,13 @@ class _ThreadMessageList extends HookWidget {
                             !isSameDay(reply.createdAt, nextReply.createdAt);
                         final showsTyping =
                             nextReply == null && inlineTyping.isNotEmpty;
+                        // A joined typing row is the group's last row, so it
+                        // takes the group's avatar from this reply.
+                        final joinsTyping = showsTyping && typingJoins;
                         final inputs = [
                           showDayDivider,
                           showAuthor,
-                          showAvatar,
+                          showAvatar && !joinsTyping,
                           endsDay,
                           reply.id == highlightedMessageId,
                           saved,
@@ -441,7 +448,7 @@ class _ThreadMessageList extends HookWidget {
                                       channelId: channelId,
                                       currentPubkey: currentPubkey,
                                       showAuthor: showAuthor,
-                                      showAvatar: showAvatar,
+                                      showAvatar: showAvatar && !joinsTyping,
                                       isHighlighted:
                                           reply.id == highlightedMessageId,
                                       readAllMessages: saved
@@ -468,6 +475,18 @@ class _ThreadMessageList extends HookWidget {
                                         channelId: channelId,
                                         entries: inlineTyping,
                                         knownAgents: knownAgents,
+                                        joined: joinsTyping,
+                                        // As this reply's avatar opens it.
+                                        onAvatarTap: (context) =>
+                                            showUserProfileSheet(
+                                              context,
+                                              reply.pubkey,
+                                              names:
+                                                  channelIdentityNamesProvider(
+                                                    channelId,
+                                                  ),
+                                            ),
+                                        viewerPubkey: currentPubkey,
                                       ),
                                   ],
                                 ),

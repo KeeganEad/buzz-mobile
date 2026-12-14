@@ -594,6 +594,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                             child: DuoToolbarScope(
                               showsAdjacentConversation:
                                   wide && detailActive && selected != null,
+                              besideConversation: wide && !expandList,
                               strip: strip,
                               contentInsets: EdgeInsets.only(
                                 left: leftInset,

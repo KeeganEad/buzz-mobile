@@ -27,6 +27,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../shared/profile/user_cache_provider.dart';
+import '../../../shared/read_state/read_state_provider.dart';
 import '../../../shared/widgets/concentric_sheet_surface.dart';
 import '../../../shared/widgets/bee_refresh_indicator.dart';
 import 'me_section.dart';
@@ -400,7 +401,7 @@ class MePage extends HookConsumerWidget {
         automaticallyImplyLeading: false,
         nativeActions: [
           IosNavigationAction(
-            label: 'New project',
+            label: 'New workspace',
             icon: BuzzIcons.workspace,
             onPressed: newProject,
           ),
@@ -426,7 +427,7 @@ class MePage extends HookConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      tooltip: 'New project',
+                      tooltip: 'New workspace',
                       icon: const Icon(BuzzIcons.workspace, size: 20),
                       onPressed: newProject,
                     ),
@@ -495,12 +496,15 @@ class _SoloFilterSection extends HookConsumerWidget {
     final targets = display.messages
         ? ref.watch(messagesActivityTargetsProvider)
         : const <String, MessagesActivityTarget>{};
-    final mutes = display.messages
-        ? ref.watch(channelMutesProvider).store.channels
-        : null;
+    final muted = display.messages
+        ? mutedChannelIdsOf(ref.watch(channelMutesProvider))
+        : const <String>{};
     final pins = display.messages
         ? ref.watch(channelPinsProvider).store.channels
         : null;
+    final forced = display.messages
+        ? ref.watch(forcedUnreadChannelIdsProvider)
+        : const <String>{};
     // A chat that looks unread, as its row shows it, stays listed however old
     // its last message and past the preview limit.
     bool looksUnread(Channel chat) =>
@@ -510,17 +514,16 @@ class _SoloFilterSection extends HookConsumerWidget {
           unread: unread.contains(chat.id),
           rowUnread: unread.contains(chat.id),
           attention: false,
+          muted: muted.contains(chat.id),
+          markedUnread: forced.contains(chat.id),
           confirmedMuted: false,
           target: targets[chat.id],
           solo: true,
         ).looksUnread;
     // A pinned chat leaves the list for Pins, which shows no unread, so it
-    // stays here while it looks unread. Pins leaves out muted chats; a muted
-    // chat stays only for a mention or reply for you, as an unread row.
+    // stays here while it looks unread. A muted chat is listed like any other.
     final sectionChats = chats.where((c) {
       if (!display.messages) return true;
-      final muted = mutes?[c.id]?.muted == true;
-      if (muted) return targets.containsKey(c.id);
       return pins?[c.id]?.enabled != true || looksUnread(c);
     }).toList();
     final orderedChats =

@@ -5,6 +5,17 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'ios_navigation_bar.dart';
 
+/// The rail height each of a pane's leading slots takes above its toolbar
+/// actions.
+const duoToolbarSlotExtent = 60.0;
+const _duoToolbarActionExtent = 44.0;
+const _duoToolbarActionGap = 16.0;
+
+/// The height [count] toolbar actions take down the rail.
+double duoToolbarActionsExtent(int count) => count <= 0
+    ? 0
+    : count * _duoToolbarActionExtent + (count - 1) * _duoToolbarActionGap;
+
 /// Rail top clearance on Duo's inner display until UIKit reports its regions.
 /// The package estimate describes the cover display's taller status cluster.
 const double duoInnerDisplayEstimatedRailClearance = 110;
@@ -54,6 +65,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
     required this.strip,
     required this.active,
     this.showsAdjacentConversation = false,
+    this.besideConversation = false,
     this.contentInsets = EdgeInsets.zero,
     this.leadingSlots = 0,
     required super.child,
@@ -63,6 +75,10 @@ class DuoToolbarScope extends InheritedModel<Object> {
   final FoldStrip? strip;
   final bool active;
   final bool showsAdjacentConversation;
+
+  /// Whether this is the list pane laid out beside the conversation pane,
+  /// whether or not a conversation is selected.
+  final bool besideConversation;
   final EdgeInsets contentInsets;
 
   /// Space above detail actions for the workspace's persistent rail controls.
@@ -70,6 +86,7 @@ class DuoToolbarScope extends InheritedModel<Object> {
 
   static const Object _stripAspect = #strip;
   static const Object _adjacentAspect = #adjacent;
+  static const Object _besideAspect = #beside;
 
   static DuoToolbarScope? maybeOf(BuildContext context) =>
       InheritedModel.inheritFrom<DuoToolbarScope>(context);
@@ -93,9 +110,19 @@ class DuoToolbarScope extends InheritedModel<Object> {
       )?.showsAdjacentConversation ??
       false;
 
+  /// Whether the enclosing pane is the list beside the conversation pane,
+  /// depending on nothing else.
+  static bool besideConversationOf(BuildContext context) =>
+      InheritedModel.inheritFrom<DuoToolbarScope>(
+        context,
+        aspect: _besideAspect,
+      )?.besideConversation ??
+      false;
+
   @override
   bool updateShouldNotify(DuoToolbarScope oldWidget) =>
       showsAdjacentConversation != oldWidget.showsAdjacentConversation ||
+      besideConversation != oldWidget.besideConversation ||
       strip != oldWidget.strip ||
       active != oldWidget.active ||
       contentInsets != oldWidget.contentInsets ||
@@ -109,6 +136,8 @@ class DuoToolbarScope extends InheritedModel<Object> {
       (dependencies.contains(_stripAspect) && strip != oldWidget.strip) ||
       (dependencies.contains(_adjacentAspect) &&
           showsAdjacentConversation != oldWidget.showsAdjacentConversation) ||
+      (dependencies.contains(_besideAspect) &&
+          besideConversation != oldWidget.besideConversation) ||
       (dependencies.contains(#contentInsets) &&
           contentInsets != oldWidget.contentInsets);
 }
@@ -162,7 +191,8 @@ class DuoToolbarPortal extends HookConsumerWidget {
           IosNavigationMetrics.of(context),
         );
         final actionOffset =
-            (DuoToolbarScope.maybeOf(context)?.leadingSlots ?? 0) * 60.0;
+            (DuoToolbarScope.maybeOf(context)?.leadingSlots ?? 0) *
+            duoToolbarSlotExtent;
         final topClearance = anchor.dy - strip.rect.top + actionOffset;
         return Positioned(
           left: anchor.dx - strip.width / 2,
@@ -190,10 +220,11 @@ class DuoToolbarPortal extends HookConsumerWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       for (final (index, action) in actions.indexed) ...[
-                        if (index > 0) const SizedBox(height: 16),
+                        if (index > 0)
+                          const SizedBox(height: _duoToolbarActionGap),
                         SizedBox(
                           key: ValueKey('duo-toolbar-${action.label}'),
-                          height: 44,
+                          height: _duoToolbarActionExtent,
                           child: IosNavigationBar(
                             title: '',
                             standaloneControl: true,

@@ -1,0 +1,19 @@
+name: buzz_extension_api
+description: >-
+  Compile-time extension API for Buzz mobile. A distributor's build lists its
+  extensions in the app's extension registry; the app hosts their
+  destinations and gives them a narrow facade over the active identity and
+  relay.
+publish_to: 'none'
+version: 0.1.2
+
+environment:
+  sdk: ^3.11.4
+  flutter: ">=3.47.9"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_lints: ^6.0.0

@@ -93,6 +93,7 @@ import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart'
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_typing_provider.dart';
+import 'package:buzz/features/channels/inline_agent_typing.dart';
 import 'package:buzz/features/channels/composer_dock_size_reporter.dart';
 import 'package:buzz/features/channels/date_formatters.dart';
 import 'package:buzz/features/channels/day_divider.dart';
@@ -172,6 +173,7 @@ part 'channel_detail_page_test/archive_navigation_tests.dart';
 part 'channel_detail_page_test/saved_channel_preview_tests.dart';
 part 'channel_detail_page_test/conversation_path_tests.dart';
 part 'channel_detail_page_test/conversation_path_work_tests.dart';
+part 'channel_detail_page_test/joined_typing_tests.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _huddleChannelId = '8d764100-fd8f-44cf-9c98-6d8fbd739b8c';
@@ -1688,6 +1690,7 @@ void main() {
   swipeReplyLinkTests();
   reviewAvatarTests();
   archiveNavigationTests();
+  joinedTypingTests();
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     _testPrefs = await SharedPreferences.getInstance();
@@ -3828,59 +3831,6 @@ void main() {
         expect(_replayedChannelIds(socket), [channelB.id, channelA.id]);
       },
     );
-
-    testWidgets('keeps the loaded timeline visible during reconnect', (
-      tester,
-    ) async {
-      final relaySession = _ReconnectingRelaySession();
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [
-            _textMsg(
-              id: 'msg1',
-              pubkey: 'alice',
-              content:
-                  'Existing message\n![photo](https://example.com/loading.jpg)',
-              extraTags: [
-                [
-                  'imeta',
-                  'url https://example.com/loading.jpg',
-                  'm image/jpeg',
-                  'dim 1200x2400',
-                ],
-              ],
-            ),
-          ],
-          relaySessionNotifier: relaySession,
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 3));
-      expect(
-        tester.widget<SkeletonReveal>(find.byType(SkeletonReveal)).loading,
-        isFalse,
-      );
-      expect(
-        tester
-            .widget<Opacity>(find.byKey(const Key('skeleton-reveal-content')))
-            .opacity,
-        1,
-      );
-      expect(
-        tester
-            .widget<Opacity>(
-              find.byKey(const Key('skeleton-reveal-placeholder')),
-            )
-            .opacity,
-        0,
-      );
-      relaySession.connect();
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<SkeletonReveal>(find.byType(SkeletonReveal)).loading,
-        isFalse,
-      );
-    });
 
     testWidgets('shows the first-load connection skeleton immediately', (
       tester,

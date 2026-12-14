@@ -74,18 +74,12 @@ class _LiveSubscription {
   });
 
   /// The REQ filter for a replay, resumed from what this subscription saw.
-  NostrFilter get replayFilter {
-    if (!resumeSince) return filter;
-    final since = relayResumeSince(
-      originalSince: filter.since,
-      until: filter.until,
-      lastSeenCreatedAt: lastSeenCreatedAt,
-      liveUntil: liveUntil,
-    );
-    return since == null || since == filter.since
-        ? filter
-        : filter.copyWithSince(since);
-  }
+  NostrFilter get replayFilter => resumeSince
+      ? filter.resumedFrom(
+          lastSeenCreatedAt: lastSeenCreatedAt,
+          liveUntil: liveUntil,
+        )
+      : filter;
 }
 
 class _ClosedRetry {

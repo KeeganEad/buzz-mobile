@@ -38,4 +38,53 @@ void main() {
     // The body gets the inset once, so its own safe area doesn't repeat it.
     expect(find.text('0.0'), findsOneWidget);
   });
+
+  testWidgets('filters stay under the header as the page scrolls', (
+    tester,
+  ) async {
+    var taps = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Builder(
+          builder: (context) => TopLevelPageScaffold(
+            title: 'Activity',
+            filters: TextButton(
+              key: const Key('chips'),
+              onPressed: () => taps++,
+              child: const Text('Chips'),
+            ),
+            body: CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: topLevelPageContentTop(context, filters: true),
+                  ),
+                ),
+                SliverList.builder(
+                  itemCount: 60,
+                  itemBuilder: (_, i) =>
+                      SizedBox(height: 56, child: Text('Row $i')),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final chips = find.byKey(const Key('chips'));
+    final restingTop = tester.getTopLeft(chips).dy;
+    expect(
+      tester.getTopLeft(find.text('Row 0')).dy,
+      greaterThan(tester.getBottomLeft(chips).dy),
+      reason: 'the list starts below the chips',
+    );
+
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -800));
+    await tester.pumpAndSettle();
+    expect(find.text('Row 0'), findsNothing);
+    expect(tester.getTopLeft(chips).dy, restingTop);
+    await tester.tap(chips.hitTestable());
+    expect(taps, 1);
+  });
 }

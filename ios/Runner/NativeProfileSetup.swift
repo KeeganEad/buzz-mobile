@@ -176,6 +176,7 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
     configureEditorEngine(engine)
     let messenger = engine.binaryMessenger
     engine.registrar(forPlugin: "BuzzNavigationGlassButton")?.register(NavigationGlassButtonFactory(messenger: messenger), withId: "buzz/navigation_glass")
+    engine.registrar(forPlugin: "BuzzNavigationGlassGroup")?.register(NavigationGlassGroupFactory(messenger: messenger), withId: "buzz/navigation_glass_group")
     let editor = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
     avatarController = editor
     engine.registrar(forPlugin: "BuzzToastLayer")?.register(ToastLayerFactory(), withId: "buzz/toast_layer")

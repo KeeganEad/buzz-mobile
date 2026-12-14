@@ -419,7 +419,17 @@ class _InboxRow extends HookConsumerWidget {
       ),
       existing: existing == null
           ? null
-          : (dTag: existing.id, note: existing.note),
+          : (
+              dTag: existing.id,
+              note: existing.note,
+              // Only a labeled record re-reads its head: an unlabeled one
+              // reschedules exactly as before labels existed.
+              currentLabel: existing.label == null
+                  ? null
+                  : () => ref
+                        .read(remindersProvider.notifier)
+                        .currentLabel(existing.id),
+            ),
       onSaved: () => unawaited(ref.read(remindersProvider.notifier).refresh()),
     );
   }

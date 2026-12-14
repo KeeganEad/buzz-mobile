@@ -23,6 +23,17 @@ abstract final class BuzzMotion {
     stiffness: 520,
     dampingRatio: 0.6,
   );
+
+  /// A large-title header finishing its collapse or expansion after the
+  /// finger lifts halfway through, as UIKit does: quick, with no overshoot.
+  static const Duration headerSettle = Duration(milliseconds: 260);
+
+  /// The curve paired with [headerSettle].
+  static final Curve headerSettleCurve = SpringCurve(
+    duration: headerSettle,
+    stiffness: 480,
+    dampingRatio: 1,
+  );
 }
 
 /// A critically or near-critically damped spring sampled as a [Curve], for

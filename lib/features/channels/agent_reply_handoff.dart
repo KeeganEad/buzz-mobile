@@ -30,10 +30,10 @@ class _ReplyHandoffs {
   ) {
     final now = DateTime.now().millisecondsSinceEpoch;
     pending.removeWhere((_, entry) => entry.expiresAtMs <= now);
-    completed.removeWhere((_, at) => at + 8000 <= now);
+    completed.removeWhere((_, at) => at + typingLifetimeMs <= now);
     for (final entry in typing) {
       final scope = (entry.pubkey.toLowerCase(), entry.threadHeadId);
-      if ((completed[scope] ?? -1) < entry.expiresAtMs - 8000) {
+      if ((completed[scope] ?? -1) < entry.typedAtMs) {
         pending[scope] = entry;
       }
     }
@@ -48,7 +48,7 @@ class _ReplyHandoffs {
         );
         final activity = pending[scope];
         if (activity != null &&
-            message.createdAt * 1000 >= activity.expiresAtMs - 8000) {
+            message.createdAt * 1000 >= activity.typedAtMs) {
           handoffs[message.id] = now + 1000;
           completed[scope] = message.createdAt * 1000;
           pending.remove(scope);
@@ -62,7 +62,7 @@ class _ReplyHandoffs {
         for (final entry in typing)
           if ((completed[(entry.pubkey.toLowerCase(), entry.threadHeadId)] ??
                   -1) <
-              entry.expiresAtMs - 8000)
+              entry.typedAtMs)
             entry,
       ],
     );

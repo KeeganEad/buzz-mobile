@@ -12,7 +12,6 @@ class _ChannelsBody extends StatelessWidget {
   final GlobalKey? optionsKey;
   final Widget? soloSliver;
   final VoidCallback? onInbox;
-  final VoidCallback? onSearch;
   final List<Channel>? channels;
   final AsyncValue<List<Channel>> channelsAsync;
   final bool showError;
@@ -20,6 +19,10 @@ class _ChannelsBody extends StatelessWidget {
   final ValueChanged<bool> onReadyChanged;
   final String? currentPubkey;
   final double topSectionHeight;
+
+  /// Hides rows once they scroll under the header, for a header that keeps
+  /// its big title and so has nothing to show over them.
+  final bool clipUnderHeader;
   final bool duoPins;
   final bool usesPinnedGradient;
   final ScrollController scrollController;
@@ -28,11 +31,16 @@ class _ChannelsBody extends StatelessWidget {
   final ChannelUnreadsPageBuilder unreadsPageBuilder;
   final ConversationStepperSlot? stepper;
 
+  /// Messages' quick filter, shown by the chips in the page header.
+  final ValueNotifier<_QuickFilter> quick;
+  final ValueNotifier<String?> quickProject;
+
   const _ChannelsBody({
     this.soloSliver,
     this.optionsKey,
+    required this.quick,
+    required this.quickProject,
     required this.onInbox,
-    required this.onSearch,
     required this.channels,
     required this.channelsAsync,
     required this.showError,
@@ -40,6 +48,7 @@ class _ChannelsBody extends StatelessWidget {
     required this.onReadyChanged,
     required this.currentPubkey,
     required this.topSectionHeight,
+    this.clipUnderHeader = false,
     required this.duoPins,
     required this.usesPinnedGradient,
     required this.scrollController,
@@ -108,31 +117,37 @@ class _ChannelsBody extends StatelessWidget {
         : BeeRefreshIndicator(
             edgeOffset: barHeight,
             onRefresh: onRefresh,
-            child: CustomScrollView(
-              controller: scrollController,
-              // Transparent list gaps must remain hit-testable so a new drag
-              // can interrupt ballistic scrolling. The app bar is painted
-              // later and retains its community and profile controls.
-              hitTestBehavior: HitTestBehavior.translucent,
-              slivers: [
-                _SliverChannelsList(
-                  duoPins: duoPins,
-                  optionsKey: optionsKey,
-                  headerHeight: barHeight,
-                  inbox: onInbox == null ? null : inbox,
-                  onSearch: onSearch,
-                  usesPinnedGradient: usesPinnedGradient,
-                  channels: loadedChannels,
-                  currentPubkey: currentPubkey,
-                  onSelectChannel: onSelectChannel,
-                  unreadsPageBuilder: unreadsPageBuilder,
-                  soloSliver: soloSliver,
-                  stepper: stepper,
-                ),
-                SliverToBoxAdapter(
-                  child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
-                ),
-              ],
+            child: _ClipUnderHeader(
+              height: clipUnderHeader ? barHeight : null,
+              child: CustomScrollView(
+                controller: scrollController,
+                // Transparent list gaps must remain hit-testable so a new drag
+                // can interrupt ballistic scrolling. The app bar is painted
+                // later and retains its community and profile controls.
+                hitTestBehavior: HitTestBehavior.translucent,
+                slivers: [
+                  _SliverChannelsList(
+                    duoPins: duoPins,
+                    optionsKey: optionsKey,
+                    quick: quick,
+                    quickProject: quickProject,
+                    headerHeight: barHeight,
+                    inbox: onInbox == null ? null : inbox,
+                    usesPinnedGradient: usesPinnedGradient,
+                    channels: loadedChannels,
+                    currentPubkey: currentPubkey,
+                    onSelectChannel: onSelectChannel,
+                    unreadsPageBuilder: unreadsPageBuilder,
+                    soloSliver: soloSliver,
+                    stepper: stepper,
+                  ),
+                  SliverToBoxAdapter(
+                    child: SizedBox(
+                      height: MediaQuery.paddingOf(context).bottom,
+                    ),
+                  ),
+                ],
+              ),
             ),
           );
 
@@ -175,19 +190,19 @@ class _SliverChannelsList extends HookConsumerWidget {
   final GlobalKey? optionsKey;
   final Widget? soloSliver;
   final ConversationStepperSlot? stepper;
+  final ValueNotifier<_QuickFilter> quick;
+  final ValueNotifier<String?> quickProject;
 
   final bool duoPins;
   final bool usesPinnedGradient;
   final double headerHeight;
   final Widget? inbox;
-  final VoidCallback? onSearch;
 
   const _SliverChannelsList({
     required this.duoPins,
     required this.usesPinnedGradient,
     required this.headerHeight,
     this.inbox,
-    this.onSearch,
     required this.channels,
     required this.currentPubkey,
     required this.onSelectChannel,
@@ -195,6 +210,8 @@ class _SliverChannelsList extends HookConsumerWidget {
     this.soloSliver,
     this.optionsKey,
     this.stepper,
+    required this.quick,
+    required this.quickProject,
   });
 
   @override
@@ -206,10 +223,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       meGroupsProvider.select((g) => g.value?.channels ?? const <String>[]),
     );
     final mutesState = ref.watch(channelMutesProvider);
-    final mutedChannelIds = {
-      for (final entry in mutesState.store.channels.entries)
-        if (entry.value.muted) entry.key,
-    };
+    final mutedChannelIds = mutedChannelIdsOf(mutesState);
     final starsState = ref.watch(channelStarsProvider);
     final starredChannelIds = {
       for (final entry in starsState.store.channels.entries)
@@ -233,18 +247,29 @@ class _SliverChannelsList extends HookConsumerWidget {
         ? const MessagesDisplay(messages: false)
         : ref.watch(messagesDisplayProvider);
     // A quick filter narrows the list in place; rows stay in their sections.
-    final quick = useState(_QuickFilter.all);
-    final project = useState<String?>(null);
+    useValueListenable(quick);
+    final project = quickProject;
+    useValueListenable(project);
     // A project chip whose project is gone resets to All, so it doesn't
     // return on its own if the project comes back.
     final projectGone =
         quick.value == _QuickFilter.project &&
         !layout.sectionKeys.contains(project.value);
     useEffect(() {
-      if (projectGone) {
+      if (!projectGone) return null;
+      // The chips live in the header, so reset after this build.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        // The page may have closed, or the project come back, by then.
+        if (!context.mounted || quick.value != _QuickFilter.project) return;
+        if (ref
+            .read(sidebarLayoutProvider)
+            .sectionKeys
+            .contains(project.value)) {
+          return;
+        }
         quick.value = _QuickFilter.all;
         project.value = null;
-      }
+      });
       return null;
     }, [projectGone]);
     final quickFilter = !display.messages || projectGone
@@ -254,13 +279,10 @@ class _SliverChannelsList extends HookConsumerWidget {
     final pinned = soloSliver == null
         ? null
         : ref.watch(channelPinsProvider).store.channels;
-    final pins = [...soloChannels, ...visibleChannels]
-        .where(
-          (c) =>
-              pinned?[c.id]?.enabled == true &&
-              (!display.messages || !mutedChannelIds.contains(c.id)),
-        )
-        .toList();
+    final pins = [
+      ...soloChannels,
+      ...visibleChannels,
+    ].where((c) => pinned?[c.id]?.enabled == true).toList();
     final pinnedIds = {for (final channel in pins) channel.id};
     // Place each row once, as desktop's sidebar does: Starred, then its
     // workspace, then its home section. Mobile doesn't show forums.
@@ -417,6 +439,7 @@ class _SliverChannelsList extends HookConsumerWidget {
         ? ref.watch(messagesActivityTargetsProvider)
         : const <String, MessagesActivityTarget>{};
     final confirmedMutedIds = mutesState.confirmedMutedChannelIds;
+    final markedUnreadIds = ref.watch(forcedUnreadChannelIdsProvider);
     // Each row carries its own unread state, so the bold label, the dot, the
     // tap target and the Unreads chip all read the same value.
     MessagesRowUnread unreadOf(Channel channel) {
@@ -427,6 +450,8 @@ class _SliverChannelsList extends HookConsumerWidget {
         unread: solo ? soloUnread : unreadChannelIds.contains(channel.id),
         rowUnread: solo ? soloUnread : rowUnreadChannelIds.contains(channel.id),
         attention: attentionChannelIds.contains(channel.id),
+        muted: mutedChannelIds.contains(channel.id),
+        markedUnread: markedUnreadIds.contains(channel.id),
         confirmedMuted:
             mutedChannelIds.contains(channel.id) &&
             confirmedMutedIds.contains(channel.id),
@@ -477,16 +502,20 @@ class _SliverChannelsList extends HookConsumerWidget {
 
     bool visible(String group, Channel channel) {
       final unread = unreadOf(channel);
+      // Favorites and Project already narrow the list to one section, so they
+      // list every row in it, old ones too, a muted one included.
+      if (quickFilter == _QuickFilter.favorites ||
+          quickFilter == _QuickFilter.project) {
+        return true;
+      }
       // Pins only show under All, so their rows only leave their own sections
       // there, and only while they look read: Pins shows no unread, so an
-      // unread pin keeps its row, cue and reply target. A muted chat is hidden
-      // unless something names you in it.
+      // unread pin keeps its row, cue and reply target. A muted chat is listed
+      // like any other; it only stays quiet.
       if (display.messages &&
-          ((!filtered &&
-                  pinnedIds.contains(channel.id) &&
-                  !unread.looksUnread) ||
-              (mutedChannelIds.contains(channel.id) &&
-                  unread.target == null))) {
+          !filtered &&
+          pinnedIds.contains(channel.id) &&
+          !unread.looksUnread) {
         return false;
       }
       // Unreads lists exactly the rows that look unread.
@@ -709,9 +738,8 @@ class _SliverChannelsList extends HookConsumerWidget {
           : sortChannelsForList(buckets[key] ?? const <Channel>[], mode);
     }
 
-    // Under a chip a section stays expanded whatever its collapsed state and
-    // keeps its View settings and See all; Next Unread reads the rows the
-    // View shows.
+    // Under a chip a section stays expanded whatever its collapsed state;
+    // Next Unread reads the rows the chip lists.
     final chipRows = <String, List<Channel>>{};
     List<Channel> chipRowsFor(String key) => chipRows[key] ??= orderedRows(
       key,
@@ -755,7 +783,8 @@ class _SliverChannelsList extends HookConsumerWidget {
           expanded: expandedFor(key),
           onToggle: toggleFor(key),
           // Unreads feeds in only the rows it lists, so the read rows it
-          // leaves out don't make a See all.
+          // leaves out don't make a See all. Under Favorites or a Project,
+          // only hidden muted chats make one.
           channels: quickFilter == _QuickFilter.unreads
               ? chipRowsFor(key)
               : channels,
@@ -837,7 +866,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       // Unreads keeps each row in its own section and lists the rows that
       // look unread.
       _QuickFilter.unreads => chipRowsFor(key).isNotEmpty,
-      // A bucket with only hidden rows still shows, with See all.
+      // A bucket with only hidden muted rows still shows, with See all.
       _QuickFilter.favorites =>
         key == 'starred' && buckets[key]?.isNotEmpty == true,
       _QuickFilter.project =>
@@ -863,27 +892,6 @@ class _SliverChannelsList extends HookConsumerWidget {
       }
       if (sectionFor(key) case final section?) sections.add(section);
     }
-    // One bar instance across list updates, so they don't rebuild the chips.
-    final projects = {
-      for (final MapEntry(:key, :value) in labels.entries)
-        if (key.startsWith('group:')) key: value,
-    };
-    final chipBar = useMemoized(
-      () => _QuickFilterBar(
-        selected: quickFilter,
-        projects: projects,
-        project: project.value,
-        onSelected: (filter, projectKey) {
-          quick.value = filter;
-          if (projectKey != null) project.value = projectKey;
-        },
-      ),
-      [
-        quickFilter,
-        project.value,
-        ...projects.entries.expand((e) => [e.key, e.value]),
-      ],
-    );
     // Option+Arrow steps through the rows each section shows, in order, as
     // desktop's sidebar does, Solo's included.
     List<Channel> shownRows(String key) {
@@ -946,12 +954,6 @@ class _SliverChannelsList extends HookConsumerWidget {
       [stepper],
     );
     final empty = sectionKeyOf.isEmpty && layout.sections.isEmpty;
-    // On iOS, Messages leads with search and the chips; they sit at the
-    // bottom of the expanded native title whatever the list below holds.
-    final headingInset =
-        optionsKey != null && defaultTargetPlatform == TargetPlatform.iOS
-        ? 25.0 - Grid.xxs
-        : 0.0;
     final paneInsets = duoPins ? duoContentInsetsOf(context) : EdgeInsets.zero;
     Widget inset(Widget sliver) => paneInsets == EdgeInsets.zero
         ? sliver
@@ -1017,17 +1019,10 @@ class _SliverChannelsList extends HookConsumerWidget {
     content = SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
-          child: SizedBox(
-            height: (headerHeight - headingInset).clamp(0.0, headerHeight),
-          ),
+          // The list starts at the header's bottom, never under it: the
+          // see-through header takes taps.
+          child: SizedBox(height: headerHeight),
         ),
-        if (onSearch case final search?)
-          inset(
-            SliverToBoxAdapter(child: _MessagesSearchButton(onPressed: search)),
-          ),
-        // Chips sit below search so Search stays reachable wherever the
-        // list shows, including a folded Duo.
-        if (display.messages) inset(SliverToBoxAdapter(child: chipBar)),
         inset(const SliverToBoxAdapter(child: _ReadStateSyncNotice())),
         if (inbox != null)
           SliverPadding(
@@ -1062,65 +1057,6 @@ class _SliverChannelsList extends HookConsumerWidget {
       defaultOrder: keys,
       storageKey: orderKey,
       child: content,
-    );
-  }
-}
-
-class _MessagesSearchButton extends StatelessWidget {
-  const _MessagesSearchButton({required this.onPressed});
-
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final foreground = context.colors.onSurfaceVariant;
-    final surface = defaultTargetPlatform != TargetPlatform.iOS
-        ? navigationSearchSurface(context)
-        : context.colors.brightness == Brightness.light
-        ? lightColorScheme.surfaceContainerLow
-        : darkColorScheme.surfaceContainerHigh;
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: Grid.gutter,
-        vertical: Grid.xxs,
-      ),
-      child: Semantics(
-        button: true,
-        child: Material(
-          color: surface,
-          shape: const StadiumBorder(),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onPressed,
-            child: Container(
-              constraints: const BoxConstraints(
-                minHeight: buzzNavigationActionSize,
-              ),
-              padding: const EdgeInsets.only(right: Grid.gutter),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: buzzNavigationActionSize,
-                    child: Icon(BuzzIcons.search, size: 22, color: foreground),
-                  ),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: Grid.xxs),
-                      child: Text(
-                        'Search...',
-                        semanticsLabel: 'Open search',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: searchInputTextStyle.copyWith(color: foreground),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -1184,4 +1120,31 @@ class _ReadStateSyncNotice extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Clips [child] below a header [height] tall, or only to its bounds when
+/// null. The clip is always there, so turning it on or off (entering or
+/// leaving the split layout) keeps the list and its scroll position.
+class _ClipUnderHeader extends StatelessWidget {
+  const _ClipUnderHeader({required this.height, required this.child});
+
+  final double? height;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      ClipRect(clipper: _BelowClipper(height ?? 0), child: child);
+}
+
+class _BelowClipper extends CustomClipper<Rect> {
+  const _BelowClipper(this.top);
+
+  final double top;
+
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTRB(0, top, size.width, max(top, size.height));
+
+  @override
+  bool shouldReclip(_BelowClipper oldClipper) => oldClipper.top != top;
 }
