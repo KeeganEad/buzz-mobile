@@ -1379,6 +1379,25 @@ void main() {
         connectWait();
         expect(outcome, BackgroundRefreshOutcome.incomplete);
 
+        // Buzz is left while its socket is down, so no presence goes out
+        // then, and a refresh 20 minutes later publishes none either.
+        open();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        final offlineLeaveAuth = relay.holdAuth();
+        relay.drop();
+        settle();
+        expect(status(), isNot(SessionStatus.connected));
+        final presenceBeforeOfflineLeave = presence().length;
+        leave();
+        async.elapse(const Duration(minutes: 20));
+        now = now.add(const Duration(minutes: 20));
+        offlineLeaveAuth.complete();
+        runRefresh();
+        connectWait();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(presence(), hasLength(presenceBeforeOfflineLeave));
+
         // An age-restricted device never connects, so there is nothing to
         // refresh, and the run ends at once rather than at its deadline.
         (container.read(ageSignalProvider.notifier) as _AgeSignal).restrict();

@@ -281,8 +281,8 @@ class PresenceNotifier extends AsyncNotifier<String> {
   Timer? _heartbeatTimer;
   String? _preferencePubkey;
   String? _manualPresence;
-  // Set in the foreground, so the status for the background goes out once
-  // after leaving it, not on each connect in the background.
+  // Set in the foreground, so leaving it publishes the status for the
+  // background once, when connected then, and no later connect does.
   bool _backgroundStatusOwed = false;
 
   @override
@@ -316,10 +316,7 @@ class PresenceNotifier extends AsyncNotifier<String> {
       final status = manualPresence ?? 'away';
       // A connect in the background, such as for a background refresh,
       // publishes nothing.
-      if (!_backgroundStatusOwed ||
-          ref.read(relaySessionProvider).status != SessionStatus.connected) {
-        return Future.value(status);
-      }
+      if (!_backgroundStatusOwed) return Future.value(status);
       _backgroundStatusOwed = false;
       return _setPresence(status);
     }
