@@ -37,7 +37,7 @@ TextOutboxDraft _draft(
     ['mention', _reference],
   ],
   personal: false,
-  implicitSoloAgent: null,
+  implicitSoloAgents: const [],
 );
 
 /// Signs [draft] as delivery would have, [age] ago.
@@ -596,6 +596,41 @@ void main() {
       expect(await store.list(_scope), isEmpty);
     });
   }
+
+  test('Solo agents the viewer did not type survive a restart, and a row '
+      'saved with one agent still reads', () async {
+    final draft = _draft('to the stack');
+    await store.enqueue(_scope, 'stack', (
+      channelId: draft.channelId,
+      parentId: draft.parentId,
+      rootId: draft.rootId,
+      text: draft.text,
+      content: draft.content,
+      recipients: const ['a', 'b'],
+      tags: draft.tags,
+      personal: true,
+      implicitSoloAgents: const ['a', 'b'],
+    ));
+    await store.enqueue(_scope, 'typed', _draft('typed only'));
+    reopen();
+    final byId = {
+      for (final message in await store.list(_scope)) message.id: message,
+    };
+    expect(byId['stack']!.draft.implicitSoloAgents, ['a', 'b']);
+    expect(byId['typed']!.draft.implicitSoloAgents, isEmpty);
+
+    // Earlier releases stored the single header agent in the same column.
+    final database = sqlite3.open(p.join(directory.path, 'outbox.sqlite'));
+    database.execute("UPDATE outbox SET solo_agent = 'legacy' WHERE id = ?", [
+      'stack',
+    ]);
+    database.close();
+    reopen();
+    final legacy = (await store.list(
+      _scope,
+    )).firstWhere((message) => message.id == 'stack');
+    expect(legacy.draft.implicitSoloAgents, ['legacy']);
+  });
 
   test('a newer schema retains the database and its original text', () async {
     await store.enqueue(_scope, 'first', _draft('keep this'));

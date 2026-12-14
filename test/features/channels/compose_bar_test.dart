@@ -89,6 +89,7 @@ part 'compose_bar_test/share_delivery_tests.dart';
 part 'compose_bar_test/mention_chip_tests.dart';
 part 'compose_bar_test/mention_search_tests.dart';
 part 'compose_bar_test/large_roster_tests.dart';
+part 'compose_bar_test/audience_picker_tests.dart';
 
 /// A complete 1x1 PNG, for tests that need a frame to decode.
 final _decodablePngBytes = base64Decode(
@@ -274,6 +275,7 @@ Widget _buildComposeBar({
   List<TimelineMessage>? prefillScopeMessages,
   List<Override> overrides = const [],
   Widget Function(Widget page)? wrapPage,
+  ValueListenable<ComposerAudience?>? audience,
 }) {
   final page = Scaffold(
     body: SafeArea(
@@ -281,7 +283,8 @@ Widget _buildComposeBar({
         alignment: Alignment.bottomCenter,
         child: Builder(
           builder: (context) {
-            final composeBar = ComposeBar(
+            Widget bar(ComposerAudience? solo) => ComposeBar(
+              audience: solo,
               queuedEditText: queuedEditText,
               removeEmptyEdit: removeEmptyEdit,
               aboveComposer: aboveComposer,
@@ -298,6 +301,12 @@ Widget _buildComposeBar({
               onSend: onSend,
               onQueueText: onQueueText,
             );
+            final composeBar = audience == null
+                ? bar(null)
+                : ValueListenableBuilder(
+                    valueListenable: audience,
+                    builder: (context, value, _) => bar(value),
+                  );
             if (viewPadding == null) return composeBar;
             return MediaQuery(
               data: MediaQuery.of(context).copyWith(viewPadding: viewPadding),
@@ -814,6 +823,7 @@ void main() {
   voiceNotePreviewTests();
   _mixedGalleryTests();
   soloDraftTests();
+  audiencePickerTests();
   exactMentionTests();
   durableMentionTests();
   agentPrefillTests();

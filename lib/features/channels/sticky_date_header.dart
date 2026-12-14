@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:ui';
 
+import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -9,6 +10,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../../shared/theme/theme.dart';
+import '../../shared/widgets/buzz_navigation_metrics.dart';
+import '../../shared/widgets/duo_toolbar.dart';
+import '../../shared/widgets/frosted_app_bar.dart';
+import '../../shared/widgets/ios_navigation_metrics.dart';
 import 'message_action_backdrop_state.dart';
 
 /// The active date and vertical push-off applied to a sticky date header.
@@ -47,6 +52,35 @@ class StickyDateHeader extends StatelessWidget {
 
   static const _iosViewType = 'buzz/sticky_date_glass';
   static const _minimumIosGlassHeight = 28.0;
+
+  /// The gap between the header's visible controls and the docked date.
+  /// Kept tight so the date reads as attached to the bar, not as a row in
+  /// the feed.
+  static const _dockGap = Grid.half;
+
+  /// Where every timeline docks its date: just under the header's visible
+  /// controls. The native compact bar can reserve more height than the
+  /// 44-point controls at its top; that slack is taken off, except when a
+  /// taller title sets the height or the controls sit elsewhere.
+  static double dockTop(
+    BuildContext context, {
+    required double headerHeight,
+    double titleContentHeight = 0,
+  }) {
+    final controlsInBar =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        !hasIosPortraitHeader(context) &&
+        DuoToolbarScope.maybeStripOf(context) == null &&
+        FoldGeometry.of(context).strip == null;
+    final reserved = max(
+      IosNavigationMetrics.of(context).compactHeight,
+      titleContentHeight,
+    );
+    final slack = controlsInBar
+        ? max(0.0, reserved - max(buzzNavigationActionSize, titleContentHeight))
+        : 0.0;
+    return headerHeight - slack + _dockGap;
+  }
 
   /// Height used by the surface and the next-day push-off calculation.
   static double heightOf(BuildContext context) {

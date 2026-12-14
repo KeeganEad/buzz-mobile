@@ -969,3 +969,23 @@ void _queuePastedImage(
     _PendingAttachmentKind.image,
   );
 }
+
+Future<void> _pasteClipboardImage(
+  BuildContext context,
+  WidgetRef ref,
+  void Function(XFile, _PendingAttachmentKind) queueAttachment,
+  ValueNotifier<String?> uploadError,
+) async {
+  try {
+    final image = await ref
+        .read(mediaUploadServiceProvider)
+        .readClipboardImage();
+    if (image != null && context.mounted) {
+      queueAttachment(image, _PendingAttachmentKind.image);
+    } else if (context.mounted) {
+      uploadError.value = 'Unable to read pasted image';
+    }
+  } catch (error) {
+    if (context.mounted) uploadError.value = _formatUploadError(error);
+  }
+}

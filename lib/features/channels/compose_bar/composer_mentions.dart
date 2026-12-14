@@ -209,7 +209,14 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
 /// [_qualifiedMentionContent] reads to see a chip that would draw as someone
 /// else. A name known only as a chip recipient's current name notifies
 /// nobody by being typed, and no shorter name inside it does either.
-({List<MentionCandidate> recipients, Map<int, int> nameEnds})
+///
+/// `placed` is every mention that notifies, chip or typed name, with where
+/// it starts in [text], for rules that read where a tag sits.
+({
+  List<MentionCandidate> recipients,
+  Map<int, int> nameEnds,
+  List<({int start, String pubkey})> placed,
+})
 _resolveComposerMentions(
   String text,
   List<_ComposerMention> mentions, {
@@ -279,7 +286,14 @@ _resolveComposerMentions(
   for (final (_, candidate) in found) {
     winners[candidate.pubkey.toLowerCase()] ??= candidate;
   }
-  return (recipients: winners.values.toList(), nameEnds: nameEnds);
+  return (
+    recipients: winners.values.toList(),
+    nameEnds: nameEnds,
+    placed: [
+      for (final (start, candidate) in found)
+        (start: start, pubkey: candidate.pubkey.toLowerCase()),
+    ],
+  );
 }
 
 /// The content sent for [text]. A bound mention is written `@Name (<key>)`

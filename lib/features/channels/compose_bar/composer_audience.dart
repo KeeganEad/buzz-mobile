@@ -1,0 +1,313 @@
+part of '../compose_bar.dart';
+
+/// An agent the composer can address in a chat alone with agents (Solo).
+class ComposerAudienceAgent {
+  const ComposerAudienceAgent({
+    required this.pubkey,
+    required this.label,
+    this.avatarUrl,
+  });
+  final String pubkey;
+  final String label;
+  final String? avatarUrl;
+}
+
+/// Who a Solo draft goes to, held apart from its text: the chat's agents and
+/// the ones the toolbar addresses. Typed tags still count (see
+/// [soloAudience]); the composer shows and sends exactly that audience.
+class ComposerAudience {
+  const ComposerAudience({
+    required this.agents,
+    required this.toolbar,
+    required this.onToolbarChanged,
+  });
+
+  /// The agents the picker offers, in display order.
+  final List<ComposerAudienceAgent> agents;
+
+  /// The toolbar's agents, in order.
+  final List<String> toolbar;
+  final ValueChanged<List<String>> onToolbarChanged;
+}
+
+/// Solo's recipient rule, matching desktop: a draft that opens with a tag is
+/// for the agents it tags; a tag further in joins the toolbar's agents.
+///
+/// [typed] are the notifying tags in the draft with where each starts.
+({bool opensWithTag, List<String> recipients}) soloAudience(
+  String text,
+  List<({int start, String pubkey})> typed,
+  List<String> toolbar,
+) {
+  final first = typed.fold<({int start, String pubkey})?>(
+    null,
+    (earliest, tag) =>
+        earliest == null || tag.start < earliest.start ? tag : earliest,
+  );
+  final opensWithTag =
+      first != null &&
+      first.start <= text.length &&
+      text.substring(0, first.start).trim().isEmpty;
+  return (
+    opensWithTag: opensWithTag,
+    recipients: <String>{
+      if (!opensWithTag) ...toolbar,
+      for (final tag in typed) tag.pubkey,
+    }.toList(),
+  );
+}
+
+/// Every tag in the draft, people and other agents included: as on desktop,
+/// any tag that opens the draft decides who it goes to.
+List<({int start, String pubkey})> _typedTags(
+  _MarkdownEditingController controller,
+) => [for (final m in controller.bindings) (start: m.start, pubkey: m.pubkey)];
+
+/// Toggles [pubkey] in what the draft addresses, the way the stack shows it.
+///
+/// While the draft's opening tags decide, a toggle edits those tags. Otherwise
+/// it edits the toolbar, and removing an agent also removes its typed tag.
+/// The stack always keeps an agent to address: the last one can't go.
+void _toggleAudienceAgent({
+  required _MarkdownEditingController controller,
+  required ComposerAudience audience,
+  required String pubkey,
+}) {
+  final agentKeys = {for (final a in audience.agents) a.pubkey};
+  final typed = _typedTags(controller);
+  final now = soloAudience(controller.text, typed, audience.toolbar);
+  final shownAgents = now.recipients.where(agentKeys.contains).toList();
+  final selected = shownAgents.contains(pubkey);
+  if (selected && shownAgents.length == 1) return;
+  final agent = audience.agents.where((a) => a.pubkey == pubkey).firstOrNull;
+  if (!selected) {
+    if (agent == null) return;
+    if (now.opensWithTag) {
+      // Joins the opening tags, so the tags keep deciding.
+      _insertAudienceTag(controller, agent);
+    } else {
+      audience.onToolbarChanged([...audience.toolbar, pubkey]);
+    }
+    return;
+  }
+  final shown = shownAgents.where((key) => key != pubkey).toList();
+  if (typed.any((tag) => tag.pubkey == pubkey)) {
+    _removeAudienceTags(controller, pubkey);
+  }
+  // Whatever the text says now, the draft goes to what the stack showed, less
+  // this agent: once no tag opens the text, the toolbar holds the rest.
+  final after = soloAudience(controller.text, _typedTags(controller), const []);
+  if (!after.opensWithTag || audience.toolbar.contains(pubkey)) {
+    final typedLeft = after.recipients.toSet();
+    audience.onToolbarChanged(
+      after.opensWithTag
+          ? audience.toolbar.where((key) => key != pubkey).toList()
+          : shown.where((key) => !typedLeft.contains(key)).toList(),
+    );
+  }
+}
+
+void _insertAudienceTag(
+  _MarkdownEditingController controller,
+  ComposerAudienceAgent agent,
+) {
+  final insert = '@${agent.label} ';
+  final text = insert + controller.text;
+  final selection = controller.selection;
+  controller.replaceDraft(
+    TextEditingValue(
+      text: text,
+      selection: selection.isValid
+          ? TextSelection(
+              baseOffset: selection.baseOffset + insert.length,
+              extentOffset: selection.extentOffset + insert.length,
+            )
+          : TextSelection.collapsed(offset: text.length),
+    ),
+    mentions: [
+      _ComposerMention(
+        start: 0,
+        end: 1 + agent.label.length,
+        candidate: MentionCandidate(
+          pubkey: agent.pubkey,
+          displayName: agent.label,
+          avatarUrl: agent.avatarUrl,
+          isAgent: true,
+          isMember: true,
+        ),
+      ),
+      for (final m in controller.bindings)
+        _ComposerMention(
+          start: m.start + insert.length,
+          end: m.end + insert.length,
+          candidate: m.candidate,
+          legacy: m.legacy,
+        ),
+    ],
+    sameDraft: true,
+  );
+}
+
+void _removeAudienceTags(_MarkdownEditingController controller, String pubkey) {
+  var text = controller.text;
+  var caret = controller.selection.isValid
+      ? controller.selection.extentOffset
+      : text.length;
+  final kept = <_ComposerMention>[];
+  var shift = 0;
+  for (final m in [
+    ...controller.bindings,
+  ]..sort((a, b) => a.start.compareTo(b.start))) {
+    final start = m.start - shift;
+    final end = m.end - shift;
+    if (m.pubkey != pubkey) {
+      kept.add(
+        _ComposerMention(
+          start: start,
+          end: end,
+          candidate: m.candidate,
+          legacy: m.legacy,
+        ),
+      );
+      continue;
+    }
+    // The tag and one space after it.
+    final cut = end < text.length && text[end] == ' ' ? end + 1 : end;
+    text = text.replaceRange(start, cut, '');
+    final removed = cut - start;
+    if (caret >= cut) {
+      caret -= removed;
+    } else if (caret > start) {
+      caret = start;
+    }
+    shift += removed;
+  }
+  controller.replaceDraft(
+    TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: caret.clamp(0, text.length)),
+    ),
+    mentions: kept,
+    sameDraft: true,
+  );
+}
+
+/// The agents the stack shows for the draft as it stands.
+List<String> _audienceSelected(
+  _MarkdownEditingController controller,
+  ComposerAudience audience,
+) {
+  final agents = {for (final a in audience.agents) a.pubkey};
+  return soloAudience(
+    controller.text,
+    _typedTags(controller),
+    audience.toolbar,
+  ).recipients.where(agents.contains).toList();
+}
+
+/// The send's recipients: [outgoing] are the tags that still notify after the
+/// mention checks; [typed] are the tags captured with the draft.
+List<String> _audienceRecipients(
+  String draft,
+  List<({int start, String pubkey})> typed,
+  List<String> outgoing,
+  List<String> toolbar,
+) {
+  final notifying = outgoing.toSet();
+  final route = soloAudience(draft, [
+    for (final tag in typed)
+      if (notifying.contains(tag.pubkey)) tag,
+  ], toolbar);
+  return <String>{
+    ...route.recipients,
+    // People and other tags the rule doesn't route still hear the message.
+    ...outgoing,
+  }.toList();
+}
+
+(ValueNotifier<bool>, ObjectRef<ComposerAudience?>) _useAudienceState(
+  ComposerAudience? audience,
+) => (useState(false), useRef(audience)..value = audience);
+
+/// The picker in the chooser's slot, and the stack in the emoji button's
+/// place with the width its slot takes. A tap on the stack takes the slot
+/// from whatever tag, channel or emoji query holds it; the next change to the
+/// query hands the slot back.
+(Widget?, ({Widget stack, double width})?) _useAudienceControls({
+  required ValueNotifier<bool> open,
+  required bool enabled,
+  required (String?, String?) query,
+  required ComposerAudience? audience,
+  required ObjectRef<ComposerAudience?> latest,
+  required _MarkdownEditingController controller,
+}) {
+  final queryActive = query.$1 != null || query.$2 != null;
+  // The query the picker was opened over, which it keeps covering.
+  final coveredQuery = useRef<(String?, String?)?>(null);
+  useEffect(() {
+    if (queryActive && open.value && query != coveredQuery.value) {
+      open.value = false;
+    }
+    return null;
+  }, [query]);
+  if (audience == null) return (null, null);
+  final selected = _audienceSelected(controller, audience);
+  final picker = !open.value || (queryActive && query != coveredQuery.value)
+      ? null
+      : KeyedSubtree(
+          key: const ValueKey('audience-picker'),
+          child: TextFieldTapRegion(
+            child: _AudiencePicker(
+              agents: audience.agents,
+              selected: selected,
+              onToggle: (pubkey) => _toggleAudienceAgent(
+                controller: controller,
+                audience: latest.value!,
+                pubkey: pubkey,
+              ),
+            ),
+          ),
+        );
+  return (
+    picker,
+    (
+      stack: _AudienceStack(
+        agents: audience.agents,
+        selected: selected,
+        enabled: enabled,
+        onTap: () {
+          coveredQuery.value = query;
+          open.value = !open.value;
+        },
+      ),
+      width: _AudienceStack.widthFor(selected.length),
+    ),
+  );
+}
+
+/// Captures the draft now; applied once the mention checks have settled which
+/// tags still notify, it addresses [outgoing] to the audience. `placed` is
+/// every tag the send resolved, chips and typed names, with where it starts.
+/// False when nobody would hear the message but the chat has agents to pick,
+/// so the picker opens instead. Null outside Solo.
+bool Function(
+  _OutgoingMentions outgoing,
+  List<({int start, String pubkey})> placed,
+)?
+_audienceRoute(
+  _MarkdownEditingController controller,
+  ObjectRef<ComposerAudience?> latest,
+) {
+  final audience = latest.value;
+  if (audience == null) return null;
+  final draft = controller.text;
+  return (outgoing, placed) {
+    outgoing.pubkeys = _audienceRecipients(
+      draft,
+      placed,
+      outgoing.pubkeys,
+      latest.value?.toolbar ?? audience.toolbar,
+    );
+    return outgoing.pubkeys.isNotEmpty || audience.agents.isEmpty;
+  };
+}

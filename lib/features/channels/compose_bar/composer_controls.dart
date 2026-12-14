@@ -18,6 +18,7 @@ class _ComposerControls extends StatelessWidget {
     required this.hasAttachments,
     required this.textStyle,
     required this.onEmoji,
+    this.audienceSlot,
     required this.enabled,
     required this.onAttachments,
     required this.attachmentSurface,
@@ -34,6 +35,10 @@ class _ComposerControls extends StatelessWidget {
   final double expansion;
   final TextStyle textStyle;
   final VoidCallback onEmoji;
+
+  /// Solo's agent stack, in the emoji button's place; emoji stays on the
+  /// keyboard.
+  final ({Widget stack, double width})? audienceSlot;
   final Animation<double> dictationTurns;
   final bool reducedMotion;
   final bool enabled;
@@ -51,7 +56,13 @@ class _ComposerControls extends StatelessWidget {
         // The smile outline sits 6 pt inside its button. Send fills its circle.
         const leadingStep = buttonWidth + Grid.xxs;
         const trailingStep = leadingStep + 6;
-        const leading = leadingStep + buttonWidth + 2;
+        final audienceLeft = audienceSlot == null
+            ? leadingStep
+            : buttonWidth + _AudienceStack.leadingGap;
+        final leading = switch (audienceSlot) {
+          null => leadingStep + buttonWidth + 2,
+          final slot => audienceLeft + slot.width + _AudienceStack.trailingGap,
+        };
         // Android has no device transcription backend yet, so no Dictate.
         final showDictate = defaultTargetPlatform == TargetPlatform.iOS;
         final trailingButtons = (showDictate ? 1 : 0) + (showSend ? 1 : 0);
@@ -148,19 +159,21 @@ class _ComposerControls extends StatelessWidget {
                   ),
                 ),
                 Positioned(
-                  left: leadingStep,
+                  left: audienceLeft,
                   bottom: 0,
-                  width: buttonWidth,
+                  width: audienceSlot?.width ?? buttonWidth,
                   child: Center(
-                    child: SizedBox.square(
-                      dimension: buttonWidth,
-                      child: IconButton(
-                        tooltip: 'Emoji',
-                        style: _composerIconStyle,
-                        icon: const Icon(BuzzIcons.smile, size: 24),
-                        onPressed: enabled ? onEmoji : null,
-                      ),
-                    ),
+                    child:
+                        audienceSlot?.stack ??
+                        SizedBox.square(
+                          dimension: buttonWidth,
+                          child: IconButton(
+                            tooltip: 'Emoji',
+                            style: _composerIconStyle,
+                            icon: const Icon(BuzzIcons.smile, size: 24),
+                            onPressed: enabled ? onEmoji : null,
+                          ),
+                        ),
                   ),
                 ),
                 if (showDictate)

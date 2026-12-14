@@ -20,7 +20,7 @@ TextOutboxDraft _draft(String text) => (
   recipients: const [],
   tags: const [],
   personal: false,
-  implicitSoloAgent: null,
+  implicitSoloAgents: const [],
 );
 
 Widget _rows(Object saved, {double bottomInset = 0, double textScale = 1}) =>

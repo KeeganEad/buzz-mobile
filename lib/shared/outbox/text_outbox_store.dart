@@ -29,7 +29,9 @@ typedef TextOutboxDraft = ({
   String content,
   List<String> recipients,
   List<List<String>> tags,
-  String? implicitSoloAgent,
+
+  /// Solo agents the viewer didn't type; each is rechecked before delivery.
+  List<String> implicitSoloAgents,
   bool personal,
 });
 
@@ -49,7 +51,11 @@ final class TextOutboxMessage {
           for (final tag in jsonDecode(row['tags'] as String) as List)
             (tag as List).cast<String>(),
         ],
-        implicitSoloAgent: row['solo_agent'] as String?,
+        // One key, as earlier releases stored it, or several joined by commas.
+        implicitSoloAgents: switch (row['solo_agent']) {
+          final String keys when keys.isNotEmpty => keys.split(','),
+          _ => const <String>[],
+        },
         personal: row['personal'] == 1,
       ),
       status = TextOutboxStatus.values.byName(row['status'] as String),
@@ -163,7 +169,9 @@ final class TextOutboxStore {
           draft.content,
           jsonEncode(draft.recipients),
           jsonEncode(draft.tags),
-          draft.implicitSoloAgent,
+          draft.implicitSoloAgents.isEmpty
+              ? null
+              : draft.implicitSoloAgents.join(','),
           draft.personal ? 1 : 0,
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
         ],

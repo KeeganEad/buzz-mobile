@@ -35,6 +35,7 @@ import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/agent_reply_handoff.dart';
 import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
@@ -1006,96 +1007,88 @@ void main() {
       lessThanOrEqualTo(390),
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
-  testWidgets('Solo and channel headers show bounded roster portraits', (
-    tester,
-  ) async {
-    for (final personalChat in [true, false]) {
-      for (final count in [1, 3, 7]) {
-        final members = [
-          for (var i = 0; i < count; i++)
-            ChannelMember(
-              pubkey: i == 0 ? 'self' : 'agent-$i',
-              role: i == 0 ? 'owner' : 'bot',
-              joinedAt: DateTime(2025),
-            ),
-        ];
-        await tester.pumpWidget(
-          _buildTestable(
-            personalChat: personalChat,
-            messages: const [],
-            members: members,
-            users: {
-              for (final member in members)
-                member.pubkey: UserProfile(
-                  pubkey: member.pubkey,
-                  displayName: member.pubkey,
-                ),
-            },
-          ),
-        );
-        await tester.pumpAndSettle();
-        final header = find.byKey(const ValueKey('dm-header-avatar'));
-        expect(header, findsOneWidget);
-        final portraits = tester
-            .widgetList<DmHeaderPortrait>(
-              find.descendant(
-                of: header,
-                matching: find.byType(DmHeaderPortrait),
+  testWidgets(
+    'Solo settings and channel headers show bounded roster portraits',
+    (tester) async {
+      for (final personalChat in [true, false]) {
+        for (final count in [1, 3, 7]) {
+          final members = [
+            for (var i = 0; i < count; i++)
+              ChannelMember(
+                pubkey: i == 0 ? 'self' : 'agent-$i',
+                role: i == 0 ? 'owner' : 'bot',
+                joinedAt: DateTime(2025),
               ),
-            )
-            .toList();
-        expect(
-          portraits.length,
-          personalChat
-              ? (count == 1 ? 1 : (count - 1).clamp(0, 4))
-              : count.clamp(0, 4),
-        );
-        expect(
-          portraits.every((portrait) => portrait.isAgent),
-          personalChat && count != 1,
-        );
-        expect(
-          find.byKey(const ValueKey('channel-header-member-count')),
-          findsNothing,
-        );
-        expect(
-          find.byKey(const ValueKey('channel-header-name')),
-          findsOneWidget,
-        );
-        await tester.pumpWidget(const SizedBox());
+          ];
+          await tester.pumpWidget(
+            _buildTestable(
+              personalChat: personalChat,
+              messages: const [],
+              members: members,
+              users: {
+                for (final member in members)
+                  member.pubkey: UserProfile(
+                    pubkey: member.pubkey,
+                    displayName: member.pubkey,
+                  ),
+              },
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('channel-header-member-count')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('channel-header-name')),
+            findsOneWidget,
+          );
+          // A Solo header is the chat's name; who is in it lives in the
+          // composer and at the top of chat settings.
+          final headerPortraits = find.byKey(
+            const ValueKey('dm-header-avatar'),
+          );
+          expect(headerPortraits, personalChat ? findsNothing : findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('channel-header-icon')),
+            personalChat ? findsOneWidget : findsNothing,
+          );
+          final Finder roster;
+          if (personalChat) {
+            await tester.tap(
+              find.byKey(const ValueKey('solo-header-settings')),
+            );
+            await tester.pumpAndSettle();
+            roster = find.byKey(const ValueKey('solo-details-avatars'));
+          } else {
+            roster = headerPortraits;
+          }
+          expect(roster, findsOneWidget);
+          final portraits = tester
+              .widgetList<DmHeaderPortrait>(
+                find.descendant(
+                  of: roster,
+                  matching: find.byType(DmHeaderPortrait),
+                ),
+              )
+              .toList();
+          expect(
+            portraits.length,
+            personalChat
+                ? (count == 1 ? 1 : (count - 1).clamp(0, 4))
+                : count.clamp(0, 4),
+          );
+          expect(
+            portraits.every((portrait) => portrait.isAgent),
+            personalChat && count != 1,
+          );
+          await tester.pumpWidget(const SizedBox());
+        }
       }
-    }
+    },
+  );
 
-    // Opening a Solo chat refetches its roster. While that fetch is in
-    // flight, the header draws the roster it already knows instead of the
-    // viewer alone, so the agent portrait doesn't flash away and back.
-    final listed = [
-      ChannelMember(pubkey: 'self', role: 'owner', joinedAt: DateTime(2025)),
-      ChannelMember(pubkey: 'agent-1', role: 'bot', joinedAt: DateTime(2025)),
-    ];
-    final fetch = Completer<List<ChannelMember>>();
-    await tester.pumpWidget(
-      _buildTestable(
-        personalChat: true,
-        messages: const [],
-        loadMembers: () => fetch.future,
-        channelsNotifier: _FakeChannelsNotifier([_testChannel])
-          ..listedMembers = listed,
-      ),
-    );
-    await tester.pump();
-    final portrait = tester.widget<DmHeaderPortrait>(
-      find.descendant(
-        of: find.byKey(const ValueKey('dm-header-avatar')),
-        matching: find.byType(DmHeaderPortrait),
-      ),
-    );
-    expect(portrait.isAgent, isTrue);
-    fetch.complete(listed);
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('Solo title opens aligned agent, workspace and member rows', (
+  testWidgets('Solo settings open with roster, workspace and member rows', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(402, 1120));
@@ -1143,7 +1136,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('dm-header-avatar')));
+    await tester.tap(find.byKey(const ValueKey('solo-header-settings')));
     await tester.pumpAndSettle();
     final quick = find.byKey(const ValueKey('channel-details-actions'));
     expect(
@@ -1158,20 +1151,16 @@ void main() {
     expect(find.text('No workspace'), findsOneWidget);
     expect(find.text('Start a huddle'), findsOneWidget);
     final settings = find.byType(MeChatSettings);
-    final agentCard = find
-        .ancestor(of: find.text('Agent'), matching: find.byType(AppListCard))
-        .first;
+    // Agents are chosen in the composer's stack, so settings has no Agent
+    // row: the chat's name and workspace sit right under the quick actions.
+    expect(find.text('Agent'), findsNothing);
     expect(
-      find.descendant(of: agentCard, matching: find.text('No workspace')),
-      findsNothing,
-    );
-    expect(
-      tester.getTopLeft(agentCard).dy,
+      tester.getTopLeft(settings).dy,
       greaterThanOrEqualTo(tester.getBottomLeft(quick).dy),
     );
     expect(
-      tester.getBottomLeft(agentCard).dy,
-      lessThan(tester.getTopLeft(find.text('Rename')).dy),
+      find.descendant(of: settings, matching: find.text('Rename')),
+      findsOneWidget,
     );
 
     await _capturePresence(tester, 'solo-details-alignment');
@@ -1183,9 +1172,10 @@ void main() {
       tester.getTopLeft(settings).dy,
       lessThan(tester.getTopLeft(members).dy),
     );
+    expect(find.byKey(const ValueKey('solo-details-avatars')), findsOneWidget);
     expect(
       find.descendant(
-        of: find.byKey(const ValueKey('channel-details-avatar')),
+        of: find.byKey(const ValueKey('channel-details-name')),
         matching: find.byIcon(BuzzIcons.messageCircle),
       ),
       findsOneWidget,
@@ -1202,7 +1192,6 @@ void main() {
     );
     expect(portraits, findsNWidgets(2));
     for (final leading in [
-      find.descendant(of: settings, matching: find.byType(AvatarImage)),
       find.byIcon(BuzzIcons.folder),
       find.byIcon(BuzzIcons.plus).first,
       portraits.first,
@@ -1227,15 +1216,6 @@ void main() {
     await tester.pumpAndSettle();
     await _capturePresence(tester, 'solo-details-management');
     expect(find.text('Leave conversation'), findsNothing);
-    expect(find.text('Leave conversation'), findsNothing);
-    await Scrollable.ensureVisible(
-      tester.element(find.text('Agent')),
-      alignment: 0.5,
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Agent'));
-    await tester.pumpAndSettle();
-    expect(find.byType(MeAssistantPickerSheet), findsOneWidget);
   });
 
   testWidgets('a member can leave a shared Solo', (tester) async {
@@ -10565,17 +10545,19 @@ void main() {
           ),
           findsOneWidget,
         );
+        final titleContentHeight = tester
+            .widget<FrostedAppBar>(find.byType(FrostedAppBar).first)
+            .titleContentHeight;
         expect(
           tester.getTopLeft(stickySurface).dy,
           closeTo(
+            // Docked just under the header, attached to the bar.
             frostedAppBarHeight(
                   tester.element(stickyHeader),
                   bottomHeight: Grid.xxs,
-                  titleContentHeight: tester
-                      .widget<FrostedAppBar>(find.byType(FrostedAppBar).first)
-                      .titleContentHeight,
+                  titleContentHeight: titleContentHeight,
                 ) +
-                Grid.twelve,
+                Grid.half,
             1,
           ),
         );
@@ -18812,6 +18794,120 @@ void main() {
       TargetPlatform.android,
     }),
   );
+
+  for (final outbox in [false, true]) {
+    testWidgets('Solo sends address the stack unless a tag opens the draft: '
+        'outbox=$outbox', (tester) async {
+      final solo = _RecordingOrdinarySender();
+      final queued = <(List<String>, List<String>)>[];
+      final owned = <String>[];
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [],
+          personalChat: true,
+          soloAgents: const [
+            AgentDirectoryEntry(pubkey: 'agent', displayName: 'Helper'),
+            AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
+          ],
+          users: const {
+            'person': UserProfile(pubkey: 'person', displayName: 'Alice'),
+            'agent': UserProfile(pubkey: 'agent', displayName: 'Helper'),
+            'other': UserProfile(pubkey: 'other', displayName: 'Scout'),
+          },
+          members: [
+            for (final (key, role) in [
+              ('agent', 'bot'),
+              ('other', 'bot'),
+              ('person', 'member'),
+            ])
+              ChannelMember(pubkey: key, role: role, joinedAt: DateTime(2026)),
+          ],
+          extraOverrides: [
+            meSendMessageProvider.overrideWithValue(solo),
+            meAssistantOwnershipProvider.overrideWith((ref, key) async {
+              owned.add(key);
+              return true;
+            }),
+            textOutboxSupportedProvider.overrideWithValue(outbox),
+            queueConversationTextProvider.overrideWithValue(({
+              required scope,
+              required id,
+              required channelId,
+              required channel,
+              required text,
+              required content,
+              required recipients,
+              required tags,
+              parentId,
+              rootId,
+              personal = false,
+              implicitSoloAgents = const [],
+              possiblySent,
+            }) async {
+              queued.add((recipients, implicitSoloAgents));
+            }),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ComposeBar),
+          matching: find.text('Message'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final editor = find.descendant(
+        of: find.byType(ComposeBar),
+        matching: find.byType(TextField),
+      );
+      Future<void> send(String draft) async {
+        await tester.enterText(editor, draft);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Send'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(editor).controller!.text, isEmpty);
+      }
+
+      // The stack starts on the chat's main agent.
+      await send('Hello');
+      // A tag that opens the draft decides, even a person's.
+      await send('@Alice Hello');
+      // A tag further in joins the stack.
+      await send('Ask @Alice');
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('audience-row-other')));
+      await tester.pumpAndSettle();
+      await send('Both');
+      const recipients = [
+        ['agent'],
+        ['person'],
+        ['agent', 'person'],
+        ['agent', 'other'],
+      ];
+      if (outbox) {
+        // Queued, the stack's agents are rechecked as owned on delivery;
+        // a typed person is not.
+        expect([for (final (r, _) in queued) r], recipients);
+        expect(
+          [for (final (_, implicit) in queued) implicit],
+          [
+            ['agent'],
+            <String>[],
+            ['agent'],
+            ['agent', 'other'],
+          ],
+        );
+        expect(solo.recipients, isEmpty);
+      } else {
+        expect(solo.recipients, recipients);
+        // Only the stack's agents need the viewer's ownership.
+        expect(owned.toSet(), {'agent', 'other'});
+        expect(queued, isEmpty);
+      }
+    });
+  }
 
   testWidgets('unknown Solo placement remains readable but cannot send', (
     tester,

@@ -16,6 +16,7 @@ extension on _ResolvedChannelDetailPage {
     required Widget? refreshNotice,
     required Widget? outboxRows,
     required String? selectedAssistant,
+    required ComposerAudience? audience,
     required Future<void> Function()? openAssistantPicker,
     required Widget? assistantNotice,
     required bool assistantBusy,
@@ -49,6 +50,7 @@ extension on _ResolvedChannelDetailPage {
           channel.id,
           selectedAssistant,
           mentionPubkeys,
+          toolbar: audience?.toolbar ?? const [],
         );
       }
       final donate = activeShareSuggestionDonor(ref);
@@ -62,6 +64,13 @@ extension on _ResolvedChannelDetailPage {
         channel: resolvedChannel,
         mediaTags: mediaTags,
       );
+      // What was just sent is who the next message addresses, as desktop
+      // seeds Solo's toolbar from the latest message.
+      if (personalChat && audience != null) {
+        final agents = {for (final a in audience.agents) a.pubkey};
+        final sent = recipients.where(agents.contains).toList();
+        if (sent.isNotEmpty) audience.onToolbarChanged(sent);
+      }
       donate(
         channelId: channel.id,
         displayName: displayName,
@@ -81,7 +90,7 @@ extension on _ResolvedChannelDetailPage {
         ref.invalidate(meGroupsProvider);
         throw StateError('Reconnect to verify this chat before sending.');
       }
-      String? implicitAgent;
+      var implicitAgents = const <String>[];
       if (personalChat) {
         if (!resolvedChannel.isPersonalChat(
           outboxScope?.pubkey,
@@ -90,13 +99,18 @@ extension on _ResolvedChannelDetailPage {
           throw StateError('Refresh Solo before sending to this chat.');
         }
         if (recipients.isEmpty) {
-          implicitAgent = selectedAssistant;
-          if (implicitAgent == null) {
-            throw StateError(
-              'Choose an agent in the chat header before sending.',
-            );
+          final agent = selectedAssistant;
+          if (agent == null) {
+            throw StateError('Choose an agent before sending.');
           }
-          recipients = [implicitAgent];
+          recipients = implicitAgents = [agent];
+        } else {
+          // The stack's agents were never typed; each is rechecked as owned
+          // before delivery.
+          implicitAgents = [
+            for (final key in recipients)
+              if (audience?.toolbar.contains(key) == true) key,
+          ];
         }
       }
       return queueText(
@@ -109,7 +123,7 @@ extension on _ResolvedChannelDetailPage {
         recipients: recipients,
         tags: tags,
         personal: personalChat,
-        implicitSoloAgent: implicitAgent,
+        implicitSoloAgents: implicitAgents,
         possiblySent: possiblySent,
       );
     }
@@ -145,6 +159,7 @@ extension on _ResolvedChannelDetailPage {
     ]) => ComposeBar(
       focusOnOpen:
           focusComposer && (personalChat || initialThreadRootId == null),
+      audience: personalChat && editText == null ? audience : null,
       onMissingRecipient:
           editText == null && personalChat && selectedAssistant == null
           ? () async => await openAssistantPicker?.call()

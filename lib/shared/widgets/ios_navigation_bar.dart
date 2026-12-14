@@ -138,6 +138,7 @@ class IosNavigationBar extends HookConsumerWidget {
     this.titleAvatar,
     this.titleAvatars = const [],
     this.titleMaxWidth,
+    this.titleSymbol,
     this.titlePresenceColor,
     this.titleRefreshing = false,
     this.onTitlePressed,
@@ -175,6 +176,10 @@ class IosNavigationBar extends HookConsumerWidget {
   /// Floating DM portraits above the existing glass title capsule.
   final List<IosNavigationAction> titleAvatars;
   final double? titleMaxWidth;
+
+  /// A glyph before the title in the title's own ink, such as the
+  /// conversation's kind. Uses the same symbol keys as actions.
+  final String? titleSymbol;
   final Color? titlePresenceColor;
 
   /// Shows a refresh bar along the bottom of the subtitled title capsule.
@@ -396,6 +401,7 @@ class IosNavigationBar extends HookConsumerWidget {
       'inlinePortrait': inlinePortrait,
       'portraitLayout': portraitLayout,
       'titleMaxWidth': titleMaxWidth,
+      'titleSymbol': ?titleSymbol,
       'portraitTopPadding': portraitTopPadding,
       'titleHasAnimatedPortrait':
           titleAvatars.length == 1 &&

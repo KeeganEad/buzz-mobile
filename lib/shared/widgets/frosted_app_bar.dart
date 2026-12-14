@@ -233,6 +233,9 @@ class FrostedAppBar extends StatelessWidget {
   /// Portraits floating above a DM title; empty for ordinary channel headers.
   final List<IosNavigationAction> nativeTitleAvatars;
   final double? nativeTitleMaxWidth;
+
+  /// A glyph before the native title, such as the conversation's kind.
+  final String? nativeTitleSymbol;
   final Color? nativeTitlePresenceColor;
 
   /// Shows a refresh bar in the native iOS title capsule.
@@ -286,6 +289,7 @@ class FrostedAppBar extends StatelessWidget {
     this.nativeTitleAvatar,
     this.nativeTitleAvatars = const [],
     this.nativeTitleMaxWidth,
+    this.nativeTitleSymbol,
     this.nativeTitlePresenceColor,
     this.nativeTitleRefreshing = false,
     this.onNativeTitlePressed,
@@ -571,6 +575,7 @@ class FrostedAppBar extends StatelessWidget {
         titleAvatar: nativeTitleAvatar,
         titleAvatars: nativeTitleAvatars,
         titleMaxWidth: nativeTitleMaxWidth,
+        titleSymbol: nativeTitleSymbol,
         titlePresenceColor: nativeTitlePresenceColor,
         titleRefreshing: nativeTitleRefreshing,
         onTitlePressed: onNativeTitlePressed,

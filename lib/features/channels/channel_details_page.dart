@@ -150,6 +150,20 @@ class ChannelDetailsPage extends HookConsumerWidget {
     final resolvedCurrentPubkey =
         currentPubkey?.toLowerCase() ??
         ref.watch(currentPubkeyProvider)?.toLowerCase();
+    // A chat alone with agents shows who is in it as the page's portrait,
+    // read here so every way into this page shows the same one.
+    final heroAvatars = solo
+        ? watchConversationPortraits(
+            ref,
+            resolvedChannel,
+            resolvedCurrentPubkey,
+            ref.watch(knownAgentPubkeysProvider),
+            soloMembers: ref.watch(
+              latestChannelMembersProvider(resolvedChannel.id),
+            ),
+            personalChat: true,
+          )
+        : const <IosNavigationAction>[];
     final currentMember = members.cast<ChannelMember?>().firstWhere(
       (member) => member?.pubkey.toLowerCase() == resolvedCurrentPubkey,
       orElse: () => null,
@@ -753,9 +767,8 @@ class ChannelDetailsPage extends HookConsumerWidget {
         solo: solo,
         heroAvatarUrl: counterpartProfile?.avatarUrl,
         heroIsAgent: counterpartProfile?.isAgent ?? false,
+        heroAvatars: heroAvatars,
         memberLabel: solo || isDirectDm ? null : memberLabel,
-
-        settings: settings,
         groups: [
           SheetActionSection(
             children: [
@@ -784,16 +797,6 @@ class ChannelDetailsPage extends HookConsumerWidget {
                 ),
             ],
           ),
-          if (settings != null)
-            SheetActionSection(
-              children: [
-                AppListRow(
-                  title: 'Agent',
-                  subtitle: settings.agentName,
-                  onTap: settings.onAgentTap,
-                ),
-              ],
-            ),
           if (regularChannel) ...[
             SheetActionSection(children: membersCard.children),
             SheetActionSection(children: organizationCard.children),
@@ -839,7 +842,21 @@ class ChannelDetailsPage extends HookConsumerWidget {
               : _channelDetailsIcon(resolvedChannel),
           nameKey: heroNameKey,
           displayName: displayName,
-          avatar: counterpart == null
+          // The portrait shows who is here, so the name carries the chat
+          // mark, as the chat's header and navigation row do.
+          nameIcon: solo ? BuzzIcons.messageCircle : null,
+          avatar: solo && heroAvatars.isNotEmpty
+              ? _SoloHeroPortraits(
+                  avatars: [
+                    for (final avatar in heroAvatars)
+                      (
+                        imageUrl: avatar.imageUrl,
+                        isAgent: avatar.avatarIsAgent,
+                        initial: avatar.avatarInitial ?? '?',
+                      ),
+                  ],
+                )
+              : counterpart == null
               ? null
               : AvatarImage(
                   key: const ValueKey('dm-details-avatar'),

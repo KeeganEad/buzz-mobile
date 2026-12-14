@@ -166,7 +166,7 @@ void main() {
               content: 'send this',
               recipients: const [],
               tags: const [],
-              implicitSoloAgent: null,
+              implicitSoloAgents: const [],
               personal: false,
             ), possiblySent: event);
           },

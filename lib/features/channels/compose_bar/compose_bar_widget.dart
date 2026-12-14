@@ -14,6 +14,9 @@ class ComposeBar extends HookConsumerWidget {
   final ComposeBarOnQueueText? onQueueText;
   final Future<void> Function()? onMissingRecipient;
 
+  /// Solo's agents and toolbar; replaces the emoji button with their stack.
+  final ComposerAudience? audience;
+
   /// Temporarily freezes composition while its destination is being changed.
   final bool interactionLocked;
 
@@ -72,6 +75,7 @@ class ComposeBar extends HookConsumerWidget {
     required this.onSend,
     this.onQueueText,
     this.onMissingRecipient,
+    this.audience,
   });
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -102,6 +106,7 @@ class ComposeBar extends HookConsumerWidget {
       [focusNode],
     );
     final isEmojiPickerOpen = useState(false);
+    final (audienceOpen, audienceRef) = _useAudienceState(audience);
     final inputTool = useState<_InputTool?>(null);
     useEffect(() {
       inputTool.value = null;
@@ -516,6 +521,7 @@ class ComposeBar extends HookConsumerWidget {
       controller.settleLegacyMentions(memberMentions, complete: false);
       final draft = controller.text;
       final mentions = controller.mentions;
+      final route = _audienceRoute(controller, audienceRef);
       final code = controller._styledCodeRanges(draft);
       final submittedOrigin = ComposerSendOrigin.capture(sendSurfaceKey);
       final bindings = [
@@ -539,15 +545,19 @@ class ComposeBar extends HookConsumerWidget {
       final cleanupStoredDraft = ref
           .read(composeDraftsProvider.notifier)
           .cleanupAfterSend(draftKey);
-      // Resolved before any await: see
-      // `_reportSendCancelledByCommunitySwitch`.
+      // Resolved before any await: see `_reportSendCancelledByCommunitySwitch`.
       final messenger = ScaffoldMessenger.maybeOf(context);
 
       // The recipients: every chip, then typed names the fallback resolves.
       final List<MentionCandidate> selectedMentions;
       final Map<int, int> nameEnds;
+      final List<({int start, String pubkey})> placed;
       try {
-        (recipients: selectedMentions, :nameEnds) = _resolveComposerMentions(
+        (
+          recipients: selectedMentions,
+          :nameEnds,
+          :placed,
+        ) = _resolveComposerMentions(
           draft,
           mentions,
           mentionsInvalid: controller.mentionsInvalid,
@@ -634,6 +644,10 @@ class ComposeBar extends HookConsumerWidget {
       }
 
       if (!context.mounted) return;
+      if (route?.call(outgoing, placed) == false) {
+        audienceOpen.value = true;
+        return;
+      }
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
         await onMissingRecipient!();
         return;
@@ -813,20 +827,10 @@ class ComposeBar extends HookConsumerWidget {
     final pasteClipboardImage = useCallback(() {
       ContextMenuController.removeAny();
       unawaited(
-        prepare(() async {
-          try {
-            final image = await ref
-                .read(mediaUploadServiceProvider)
-                .readClipboardImage();
-            if (image != null && context.mounted) {
-              queueAttachment(image, _PendingAttachmentKind.image);
-            } else if (context.mounted) {
-              uploadError.value = 'Unable to read pasted image';
-            }
-          } catch (error) {
-            if (context.mounted) uploadError.value = _formatUploadError(error);
-          }
-        }),
+        prepare(
+          () =>
+              _pasteClipboardImage(context, ref, queueAttachment, uploadError),
+        ),
       );
     }, [context, ref, queueAttachment, uploadError]);
     final format = _composerFormatter(controller, focusNode, isModifyingText);
@@ -934,7 +938,7 @@ class ComposeBar extends HookConsumerWidget {
           format: readOnly ? null : format,
         );
 
-    final suggestionPanel = chooserOpen && emojiSuggestions.isNotEmpty
+    final queryPanel = chooserOpen && emojiSuggestions.isNotEmpty
         ? TextFieldTapRegion(
             child: _ComposerSearchSuggestions<_EmojiChoice>(
               surfaceKey: const ValueKey('emoji-suggestions-popover'),
@@ -964,6 +968,15 @@ class ComposeBar extends HookConsumerWidget {
             onChannelSelect: insertChannel,
             onMentionSelect: insertMention,
           );
+    final (audiencePicker, audienceSlot) = _useAudienceControls(
+      open: audienceOpen,
+      enabled: !readOnly,
+      query: pickerQuery,
+      audience: audience,
+      latest: audienceRef,
+      controller: controller,
+    );
+    final suggestionPanel = audiencePicker ?? queryPanel;
     void openMedia(_AttachmentSurface surface) => _openComposerMedia(
       surface,
       inputTool,
@@ -1089,12 +1102,14 @@ class ComposeBar extends HookConsumerWidget {
             _usesMobileComposer && !interactionLocked && !voiceNote.isRecording,
         suggestions:
             defaultTargetPlatform == TargetPlatform.iOS &&
-                ((chooserOpen && emojiSuggestions.isNotEmpty) ||
+                (audiencePicker != null ||
+                    (chooserOpen && emojiSuggestions.isNotEmpty) ||
                     mentionChooser.query != null ||
                     channelQuery.value != null)
             ? suggestionPanel
             : null,
         onDismissSuggestions: () {
+          audienceOpen.value = false;
           emojiQuery.value = null;
           mentionChooser.close();
           channelQuery.value = null;
@@ -1162,6 +1177,7 @@ class ComposeBar extends HookConsumerWidget {
                   resizeDuration: resizeDuration,
                   onVoiceNote: voiceNote.startTranscription,
                   onEmoji: openEmoji,
+                  audienceSlot: audienceSlot,
                   hasPendingUploads: uploadingCount.value > 0,
                   canSend: canSend(),
                   isSending:

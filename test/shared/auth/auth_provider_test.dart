@@ -63,7 +63,7 @@ void main() {
           content: 'a saved message',
           recipients: const [],
           tags: const [],
-          implicitSoloAgent: null,
+          implicitSoloAgents: const [],
           personal: false,
         ));
       }

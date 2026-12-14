@@ -114,6 +114,8 @@ class _MessageList extends HookConsumerWidget {
       );
     final stickyHeaderHeight = useRef(0.0)
       ..value = StickyDateHeader.heightOf(context);
+    final stickyDockTop = useRef(0.0)
+      ..value = _stickyDockTop(context, appBarTitleContentHeight);
     final stickyDayLabel = useRef<String Function(int)>(formatDayHeading)
       ..value = useMemoized(() {
         int? day;
@@ -331,108 +333,26 @@ class _MessageList extends HookConsumerWidget {
           : 0.0;
     }
 
-    void updateStickyDateHeader(Iterable<ItemPosition> rawPositions) {
-      void setStickyDateHeader(
-        StickyDateHeaderState state, {
-        int? activeDayTimestamp,
-      }) {
-        stickyDateHeaderState.value = showUnreadNavigation
-            ? StickyDateHeaderState.hidden
-            : state;
-        stickyDayTimestamp.value = activeDayTimestamp;
-      }
-
-      final viewportHeight = timelineViewportHeight.value;
-      if (viewportHeight <= 0 || displayEntries.isEmpty) {
-        setStickyDateHeader(StickyDateHeaderState.hidden);
-        return;
-      }
-
-      final positions = rawPositions
-          .where(
-            (position) =>
-                position.index < displayEntries.length &&
-                position.itemLeadingEdge < 1 &&
-                position.itemTrailingEdge > 0,
-          )
-          .toList();
-      if (positions.isEmpty) {
-        if (!isLoadingOlder.value) {
-          setStickyDateHeader(StickyDateHeaderState.hidden);
-        }
-        return;
-      }
-
-      final stickyTop = headerHeight.value + Grid.twelve;
-      double physicalTop(ItemPosition position) =>
-          viewportHeight * (1 - position.itemTrailingEdge);
-      double physicalBottom(ItemPosition position) =>
-          viewportHeight * (1 - position.itemLeadingEdge);
-
-      final positionAtStickyTop = positions
-          .where(
-            (position) =>
-                physicalTop(position) <= stickyTop &&
-                physicalBottom(position) > stickyTop,
-          )
-          .firstOrNull;
-      if (positionAtStickyTop == null) {
-        if (!isLoadingOlder.value) {
-          setStickyDateHeader(StickyDateHeaderState.hidden);
-        }
-        return;
-      }
-
-      final activeDayTimestamp =
-          dayTimestampByReversedIndex[positionAtStickyTop.index];
-      final activeDayStartIndex =
-          dayStartByReversedIndex[positionAtStickyTop.index];
-      if (activeDayTimestamp == null || activeDayStartIndex == null) {
-        setStickyDateHeader(StickyDateHeaderState.hidden);
-        return;
-      }
-
-      final activeHeaderPosition = positions
-          .where((position) => position.index == activeDayStartIndex)
-          .firstOrNull;
-      final oldestVisibleIndex = positions
-          .map((position) => position.index)
-          .reduce((a, b) => a > b ? a : b);
-      final activeHeaderHasCrossed = activeHeaderPosition != null
-          ? physicalTop(activeHeaderPosition) <= stickyTop
-          : activeDayStartIndex > oldestVisibleIndex;
-      if (!activeHeaderHasCrossed) {
-        setStickyDateHeader(StickyDateHeaderState.hidden);
-        return;
-      }
-
-      double? nextHeaderTop;
-      for (final position in positions) {
-        if (!dayHeaderTimestampByReversedIndex.containsKey(position.index) ||
-            position.index >= activeDayStartIndex) {
-          continue;
-        }
-        final top = physicalTop(position);
-        if (top <= stickyTop ||
-            (nextHeaderTop != null && top >= nextHeaderTop)) {
-          continue;
-        }
-        nextHeaderTop = top;
-      }
-
-      final rawTranslateY = nextHeaderTop == null
-          ? 0.0
-          : min(0.0, nextHeaderTop - stickyTop - stickyHeaderHeight.value - 5);
-      final translateY = rawTranslateY
-          .clamp(-(stickyHeaderHeight.value + 5), 0.0)
-          .toDouble();
-      setStickyDateHeader(
-        StickyDateHeaderState(
-          label: stickyDayLabel.value(activeDayTimestamp),
-          translateY: (translateY * 2).round() / 2,
-        ),
-        activeDayTimestamp: activeDayTimestamp,
+    void updateStickyDateHeader(Iterable<ItemPosition> positions) {
+      final next = _stickyDateAt(
+        positions,
+        entryCount: displayEntries.length,
+        viewportHeight: timelineViewportHeight.value,
+        dockTop: stickyDockTop.value,
+        labelHeight: stickyHeaderHeight.value,
+        dayTimestampByIndex: dayTimestampByReversedIndex,
+        dayStartByIndex: dayStartByReversedIndex,
+        dayHeaderIndices: dayHeaderTimestampByReversedIndex,
+        label: stickyDayLabel.value,
       );
+      // Paging in older rows briefly leaves nothing under the dock line;
+      // keep the current label rather than flicker it off.
+      if (next == null && isLoadingOlder.value) return;
+      final (:state, :dayTimestamp) = next ?? _noStickyDate;
+      stickyDateHeaderState.value = showUnreadNavigation
+          ? StickyDateHeaderState.hidden
+          : state;
+      stickyDayTimestamp.value = dayTimestamp;
     }
 
     // A thread target is placed by its thread push, even when the list

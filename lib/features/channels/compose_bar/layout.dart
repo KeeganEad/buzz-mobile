@@ -25,6 +25,7 @@ class _ComposeBarLayout extends HookWidget {
   final Duration motionDuration;
   final Duration resizeDuration;
   final VoidCallback onEmoji;
+  final ({Widget stack, double width})? audienceSlot;
   final VoidCallback onVoiceNote;
 
   final bool canSend;
@@ -58,6 +59,7 @@ class _ComposeBarLayout extends HookWidget {
     required this.motionDuration,
     required this.resizeDuration,
     required this.onEmoji,
+    this.audienceSlot,
     required this.onVoiceNote,
     required this.canSend,
     required this.hasPendingUploads,
@@ -342,6 +344,7 @@ class _ComposeBarLayout extends HookWidget {
                     reducedMotion: resizeDuration == Duration.zero,
                     draft: controller.text,
                     onEmoji: onEmoji,
+                    audienceSlot: audienceSlot,
                     enabled: !readOnly,
                     onAttachments: onAttachmentTap,
                     attachmentSurface: attachmentSurface,

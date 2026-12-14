@@ -253,11 +253,12 @@ class _ThreadDetailView extends HookConsumerWidget {
     final screenSize = MediaQuery.sizeOf(context);
     final statusBarHeight = MediaQuery.viewPaddingOf(context).top;
     final headerHeight = _threadHeaderHeight(context);
-    // Position callbacks run on every scrolled frame; they read this instead
-    // of resolving the header height again.
-    final scrollHeaderHeight = useRef(headerHeight)..value = headerHeight;
     final stickyHeaderHeight = useRef(0.0)
       ..value = StickyDateHeader.heightOf(context);
+    // Position callbacks run on every scrolled frame; they read this instead
+    // of resolving the dock line again.
+    final stickyDockTop = useRef(0.0)
+      ..value = StickyDateHeader.dockTop(context, headerHeight: headerHeight);
     double linkedReplyTop() =>
         FrostedScaffold.yieldsHeaderToKeyboard(screenSize, geometry.keyboard)
         ? statusBarHeight
@@ -288,7 +289,7 @@ class _ThreadDetailView extends HookConsumerWidget {
       final update = stickyDateIndex.resolve(
         positions: positions,
         viewportHeight: viewportHeight(),
-        stickyTop: scrollHeaderHeight.value + Grid.twelve,
+        stickyTop: stickyDockTop.value,
         stickyHeaderHeight: stickyHeaderHeight.value,
       );
       stickyDateHeaderState.value = update.state;
@@ -997,7 +998,10 @@ class _ThreadDetailView extends HookConsumerWidget {
                   Positioned(
                     left: 0,
                     right: 0,
-                    top: _threadHeaderHeight(context) + Grid.twelve,
+                    top: StickyDateHeader.dockTop(
+                      context,
+                      headerHeight: _threadHeaderHeight(context),
+                    ),
                     child: StickyDateHeader(
                       key: const ValueKey('thread-sticky-date-header'),
                       state: stickyDateHeaderState,

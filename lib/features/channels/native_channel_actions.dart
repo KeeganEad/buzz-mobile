@@ -36,15 +36,17 @@ class _NativeChannelActions extends HookConsumerWidget {
     this.detailsChannel,
     this.heroAvatarUrl,
     this.heroIsAgent = false,
+    this.heroAvatars = const [],
     this.memberLabel,
     this.solo = false,
-    this.settings,
   });
   final bool solo;
-  final MeChatSettings? settings;
   final Channel? detailsChannel;
   final String? heroAvatarUrl;
   final bool heroIsAgent;
+
+  /// Who is in a chat alone with agents, drawn as the sheet's portrait.
+  final List<IosNavigationAction> heroAvatars;
   final String? memberLabel;
   final String? title;
   final List<Widget> groups;
@@ -57,9 +59,10 @@ class _NativeChannelActions extends HookConsumerWidget {
     final avatarCancellation = useRef<ValueNotifier<bool>?>(null);
     final resolvedImages = useState(<String, String>{});
     final imageSources = <String, bool>{
-      if (settings?.agentAvatarUrl?.isNotEmpty == true)
-        settings!.agentAvatarUrl!: true,
       if (heroAvatarUrl?.isNotEmpty == true) heroAvatarUrl!: heroIsAgent,
+      for (final avatar in heroAvatars)
+        if (avatar.imageUrl?.isNotEmpty == true)
+          avatar.imageUrl!: avatar.avatarIsAgent,
       for (final group in groups.whereType<SheetActionSection>())
         for (final row in group.children.whereType<_ChannelMemberPreviewRow>())
           if (row.avatarUrl?.isNotEmpty == true)
@@ -81,7 +84,13 @@ class _NativeChannelActions extends HookConsumerWidget {
             for (final entry in imageSources.entries) {
               final bytes = await nativeAvatarImage(
                 cancelled: cancelled,
-                dimension: entry.key == heroAvatarUrl ? 240 : 120,
+                dimension:
+                    entry.key == heroAvatarUrl ||
+                        heroAvatars.any(
+                          (avatar) => avatar.imageUrl == entry.key,
+                        )
+                    ? 240
+                    : 120,
                 url: entry.key,
                 initial: '?',
                 isAgent: entry.value,
@@ -183,12 +192,6 @@ class _NativeChannelActions extends HookConsumerWidget {
                 destructive: row.titleColor == colors.error,
               ),
               if (row.subtitle != null) 'subtitle': row.subtitle!,
-              if (row.subtitle != null && settings != null)
-                'agent': {
-                  'avatarUrl': imageSource(settings!.agentAvatarUrl),
-                  'initial': settings!.agentInitial,
-                  'selected': settings!.hasAgent,
-                },
             });
           } else if (row is AppListRowRaw && row.title is Text) {
             final label = (row.title as Text).data!;
@@ -226,6 +229,14 @@ class _NativeChannelActions extends HookConsumerWidget {
       if (detailsChannel != null) 'details': detailsChannel!.toJson(),
       'heroAvatarUrl': imageSource(heroAvatarUrl),
       'heroIsAgent': heroIsAgent,
+      'heroAvatars': [
+        for (final avatar in heroAvatars)
+          {
+            'url': imageSource(avatar.imageUrl),
+            'isAgent': avatar.avatarIsAgent,
+            'initial': avatar.avatarInitial ?? '?',
+          },
+      ],
       'memberLabel': memberLabel ?? '',
       'tiles':
           detailsChannel != null ||

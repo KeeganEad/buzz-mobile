@@ -124,9 +124,7 @@ Widget _modalApp({
                       ? (rename, render) => render(
                           MeChatSettings(
                             renameRow: rename,
-                            agentName: 'Terp',
                             workspaceName: 'No workspace',
-                            onAgentTap: () {},
                           ),
                         )
                       : null,
@@ -398,16 +396,17 @@ void main() {
         expect(find.byType(BuzzActionTile), findsNWidgets(soloDetails ? 2 : 1));
         expect(find.byType(AppListCard), findsWidgets);
         if (soloDetails) {
+          // Who is in the chat is the page's portrait.
           expect(
-            find.byKey(const ValueKey('channel-details-avatar')),
+            find.byKey(const ValueKey('solo-details-avatars')),
             findsOneWidget,
           );
-          expect(find.text('general'), findsOneWidget);
+          // The name carries the chat mark inline, before its text.
+          expect(find.textContaining('general'), findsOneWidget);
           expect(find.text('Mark unread'), findsOneWidget);
-          expect(find.text('Terp'), findsOneWidget);
           expect(find.text('No workspace'), findsOneWidget);
-          await tester.tap(find.text('Agent'));
-          expect(selected.removeLast(), 'Agent');
+          // Agents are chosen in the composer, not in settings.
+          expect(find.text('Agent'), findsNothing);
         }
         await tester.ensureVisible(find.text('Pin'));
         await tester.tap(find.text('Pin'));

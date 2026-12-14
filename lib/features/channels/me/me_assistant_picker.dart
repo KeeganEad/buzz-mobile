@@ -9,17 +9,24 @@ Future<List<String>> meRecipients(
   WidgetRef ref,
   String channelId,
   String? selected,
-  List<String> explicit,
-) async {
+  List<String> explicit, {
+  List<String> toolbar = const [],
+}) async {
   final sync = ref.read(meSyncProvider);
   final recipients = explicit.isNotEmpty ? explicit : [?selected];
   if (recipients.isEmpty) {
-    throw StateError('Choose an agent in the chat header before sending.');
+    throw StateError('Choose an agent before sending.');
   }
   sync.check();
   // Explicit mentions may address any member, including people and agents
-  // owned by someone else. Only the header's implicit agent needs ownership.
-  final implicit = explicit.isEmpty ? recipients : const <String>[];
+  // owned by someone else. Only agents the viewer didn't type (the header's
+  // or the composer stack's) need ownership.
+  final implicit = explicit.isEmpty
+      ? recipients
+      : [
+          for (final key in recipients)
+            if (toolbar.contains(key)) key,
+        ];
   for (final recipient in implicit.toSet()) {
     ref.invalidate(meAssistantOwnershipProvider(recipient));
   }

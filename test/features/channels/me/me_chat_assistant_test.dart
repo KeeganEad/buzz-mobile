@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show SemanticsAction;
 
 import 'package:buzz/features/channels/me/me_chat_assistant.dart';
+import 'package:buzz/features/channels/me/solo_audience.dart';
 import 'package:buzz/features/channels/me/me_workspace_picker.dart';
 import 'package:buzz/shared/widgets/frosted_scaffold.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
@@ -67,6 +68,26 @@ class _Harness extends HookConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AudienceHarness extends HookConsumerWidget {
+  const _AudienceHarness();
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final assistant = useMeChatAssistant(
+      context,
+      ref,
+      enabled: true,
+      channelId: 'chat',
+      initial: null,
+      messages: const [],
+    );
+    return Text(
+      assistant.audience?.toolbar.join(',') ?? '',
+      key: const ValueKey('toolbar'),
+      textDirection: TextDirection.ltr,
     );
   }
 }
@@ -703,5 +724,63 @@ void main() {
     await tester.tap(pending);
     await tester.pumpAndSettle();
     expect(find.textContaining('Your choice of $archivedName'), findsOneWidget);
+  });
+  testWidgets('a pick whose agents all left falls back to the seed', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final sync = MeSync(
+      RelaySessionNotifier(),
+      RelayConfig(
+        baseUrl: 'https://relay.test',
+        nsec: nostr.Nip19.encode(
+          prefix: nostr.Nip19Prefix.nsec,
+          data: '0' * 63 + '1',
+        ),
+      ),
+      prefs: await SharedPreferences.getInstance(),
+    );
+    var members = ['a', 'b'];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          meSyncProvider.overrideWithValue(sync),
+          meAssistantsProvider.overrideWith(
+            (ref) async => const [
+              AgentDirectoryEntry(pubkey: 'a', displayName: 'Alpha'),
+              AgentDirectoryEntry(pubkey: 'b', displayName: 'Beta'),
+            ],
+          ),
+          channelMembersProvider('chat').overrideWith(
+            (ref) async => [
+              for (final key in members)
+                ChannelMember(
+                  pubkey: key,
+                  role: 'bot',
+                  joinedAt: DateTime(2026),
+                ),
+            ],
+          ),
+          userCacheProvider.overrideWith(_Profiles.new),
+        ],
+        child: const MaterialApp(home: _AudienceHarness()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    String toolbar() =>
+        tester.widget<Text>(find.byKey(const ValueKey('toolbar'))).data!;
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(_AudienceHarness)),
+    );
+    expect(toolbar(), 'a');
+    container.read(soloToolbarPickProvider('chat').notifier).set(['b']);
+    await tester.pumpAndSettle();
+    expect(toolbar(), 'b');
+
+    // The picked agent leaves: the stack shows the seed, never nobody.
+    members = ['a'];
+    container.invalidate(channelMembersProvider('chat'));
+    await tester.pumpAndSettle();
+    expect(toolbar(), 'a');
   });
 }

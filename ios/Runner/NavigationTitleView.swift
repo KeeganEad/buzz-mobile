@@ -10,6 +10,8 @@ final class NavigationTitleView: UIVisualEffectView, UIGestureRecognizerDelegate
   private let subtitleStack = UIStackView()
   private let maximumWidth: CGFloat?
   private(set) var portraitSlot: UIView?
+  /// False once the title sits bare on the bar and needs the bar's material.
+  private(set) var hasCapsule = true
 
   init(title: String?, subtitle: String, color: UIColor, maximumWidth: CGFloat? = nil) {
     self.maximumWidth = maximumWidth
@@ -118,6 +120,24 @@ final class NavigationTitleView: UIVisualEffectView, UIGestureRecognizerDelegate
         badge.bottomAnchor.constraint(equalTo: avatarContainer.bottomAnchor),
       ])
     }
+    invalidateIntrinsicContentSize()
+  }
+
+  /// A leading glyph in the title's ink, such as the conversation's kind.
+  /// This title sits directly on the bar, like its row in the list, so it
+  /// drops the capsule material.
+  func setIcon(_ image: UIImage?) {
+    guard let image else { return }
+    effect = nil
+    hasCapsule = false
+    let icon = UIImageView(image: image)
+    icon.tintColor = titleLabel.textColor
+    icon.contentMode = .center
+    icon.isAccessibilityElement = false
+    icon.accessibilityIdentifier = "channel-navigation-title-icon"
+    icon.setContentHuggingPriority(.required, for: .horizontal)
+    icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+    contentStack.insertArrangedSubview(icon, at: 0)
     invalidateIntrinsicContentSize()
   }
 

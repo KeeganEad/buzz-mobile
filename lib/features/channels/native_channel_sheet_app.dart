@@ -96,6 +96,16 @@ class ChannelSheetContent extends HookWidget {
         .toList();
     final title = data['title'] as String? ?? '';
     final avatarUrl = data['heroAvatarUrl'] as String? ?? '';
+    final heroAvatars = [
+      for (final avatar in data['heroAvatars'] as List? ?? const [])
+        (
+          imageUrl: (avatar as Map)['url'] == ''
+              ? null
+              : avatar['url'] as String?,
+          isAgent: avatar['isAgent'] == true,
+          initial: avatar['initial'] as String? ?? '?',
+        ),
+    ];
     VoidCallback? select(Map<String, dynamic> row) =>
         row['enabled'] == true ? () => onSelect(row['id'] as String) : null;
     return Scaffold(
@@ -113,7 +123,10 @@ class ChannelSheetContent extends HookWidget {
                 icon: solo ? BuzzIcons.messageCircle : null,
                 nameKey: nameKey,
                 displayName: title,
-                avatar: avatarUrl.isEmpty
+                nameIcon: solo ? BuzzIcons.messageCircle : null,
+                avatar: solo && heroAvatars.isNotEmpty
+                    ? _SoloHeroPortraits(avatars: heroAvatars)
+                    : avatarUrl.isEmpty
                     ? null
                     : AvatarImage(
                         imageUrl: avatarUrl,
@@ -168,31 +181,7 @@ class ChannelSheetContent extends HookWidget {
                   verticalPadding: _channelDetailsSectionPadding,
                   children: [
                     for (final row in sections[index])
-                      if (row['agent'] case final Map agent)
-                        AppListRowRaw(
-                          leading: AvatarImage(
-                            imageUrl: agent['avatarUrl'] as String?,
-                            radius: 16,
-                            isAgent: agent['selected'] == true,
-                            backgroundColor: context.controlSurface,
-                            fallback: agent['selected'] == true
-                                ? Text(agent['initial'] as String)
-                                : const Icon(BuzzIcons.plus, size: 20),
-                          ),
-                          title: Text(
-                            row['label'] as String,
-                            style: sheetActionTextStyle.copyWith(
-                              color: context.colors.onSurface,
-                            ),
-                          ),
-                          subtitle: Text(
-                            row['subtitle'] as String,
-                            style: context.textTheme.bodySmall,
-                          ),
-                          trailing: const _ChannelDetailsChevron(),
-                          onTap: select(row),
-                        )
-                      else if (row['member'] is Map)
+                      if (row['member'] is Map)
                         _ChannelMemberPreviewRow(
                           size: memberSize,
                           padding: aligned ? Grid.xs : Grid.xxs,

@@ -24,8 +24,11 @@ class _ConversationAppBarTitle extends StatelessWidget {
     required this.presence,
     required this.onTap,
     this.avatars = const [],
+    this.icon,
   });
 
+  /// The conversation's kind, before its name, as its navigation row shows.
+  final IconData? icon;
   final Channel channel;
   final List<IosNavigationAction> avatars;
   final String label;
@@ -152,6 +155,17 @@ class _ConversationAppBarTitle extends StatelessWidget {
                         semanticLabel: 'Private conversation',
                       ),
                       const SizedBox(width: Grid.quarter),
+                    ],
+                    if (icon != null) ...[
+                      ExcludeSemantics(
+                        child: Icon(
+                          icon,
+                          key: ValueKey('$prefix-header-icon'),
+                          size: Grid.inventoryIconSize,
+                          color: context.colors.onSurface,
+                        ),
+                      ),
+                      const SizedBox(width: Grid.inventoryLabelGap),
                     ],
                     Flexible(
                       child: Text(
@@ -294,52 +308,14 @@ class _ConversationAppBarTitle extends StatelessWidget {
   List<ChannelMember>? soloMembers,
   bool personalChat = false,
 }) {
-  final normalizedCurrent = currentPubkey?.toLowerCase();
-  final members = !channel.isDm
-      ? (soloMembers?.map((member) => member.pubkey) ??
-            (personalChat ? [?currentPubkey] : const <String>[]))
-      : channel.participantPubkeys;
-  final normalized = members.map((key) => key.toLowerCase()).toSet().toList();
-  final others = normalized.where((key) => key != normalizedCurrent).toList();
-  final portraits =
-      (channel.isDm || personalChat
-              ? (others.isEmpty ? normalized : others)
-              : normalized)
-          .take(4)
-          .toList();
-  if (personalChat && portraits.isEmpty && normalizedCurrent != null) {
-    portraits.add(normalizedCurrent);
-  }
-  final avatars = <IosNavigationAction>[];
-  for (final key in portraits) {
-    final person = ref.watch(userCacheProvider.select((users) => users[key]));
-    if (person == null) ref.read(userCacheProvider.notifier).preload([key]);
-    avatars.add(
-      IosNavigationAction(
-        label: person?.label ?? key,
-        avatarIdentity: key,
-        avatarInitial:
-            person?.initial ?? (key.isEmpty ? '?' : key[0].toUpperCase()),
-        imageUrl: person?.avatarUrl,
-        avatarIsAgent:
-            agentPubkeys.contains(key) ||
-            (person?.isAgent ?? false) ||
-            (soloMembers?.any(
-                  (member) =>
-                      member.pubkey.toLowerCase() == key && member.isBot,
-                ) ??
-                false),
-      ),
-    );
-  }
-  if (avatars.isEmpty) {
-    avatars.add(
-      IosNavigationAction(
-        label: channel.name,
-        avatarInitial: dmAvatarInitial(channel, currentPubkey: currentPubkey),
-      ),
-    );
-  }
+  final avatars = watchConversationPortraits(
+    ref,
+    channel,
+    currentPubkey,
+    agentPubkeys,
+    soloMembers: soloMembers,
+    personalChat: personalChat,
+  );
   return (
     avatars: avatars,
     label: !channel.isDm
@@ -368,6 +344,10 @@ FrostedAppBar _useChannelAppBar(
   required List<NostrEvent>? huddleEvents,
   required String? voiceAgent,
   required Future<void> Function() openChannelDetails,
+
+  /// A chat alone with agents: its header is the chat's name, and who is in
+  /// it lives in the composer and in chat settings.
+  bool solo = false,
 }) {
   final openDetailsAction = useRef(openChannelDetails);
   openDetailsAction.value = openChannelDetails;
@@ -391,6 +371,7 @@ FrostedAppBar _useChannelAppBar(
   final openDetails = stableStreamChrome
       ? openLatestChannelDetails
       : openChannelDetails;
+  final avatars = solo ? const <IosNavigationAction>[] : dmHeader.avatars;
   FrostedAppBar buildHeader() => FrostedAppBar(
     horizontalInset: androidHeader ? Grid.gutter : Grid.xxs,
     bottomHeight: headerBottom,
@@ -403,7 +384,8 @@ FrostedAppBar _useChannelAppBar(
     nativeTitle: dmHeader.label,
     nativeSubtitle: '',
     nativeEphemeralLabel: retentionLabel,
-    nativeTitleAvatars: dmHeader.avatars,
+    nativeTitleAvatars: avatars,
+    nativeTitleSymbol: solo ? 'message.circle' : null,
     nativeTitleMaxWidth: headerTitleMaxWidth,
     // Loaded content stays readable while it reconnects and catches up;
     // the title capsule shows that it is not current yet.
@@ -418,6 +400,12 @@ FrostedAppBar _useChannelAppBar(
           huddleEvents,
           voiceAgent: voiceAgent,
         ),
+      if (solo)
+        IosNavigationAction(
+          label: 'Chat settings',
+          symbol: 'gearshape',
+          onPressed: openDetails,
+        ),
     ],
     iconColor: headerIconColor,
     titleContentHeight: appBarTitleContentHeight,
@@ -425,7 +413,8 @@ FrostedAppBar _useChannelAppBar(
     centerTitle: centerTitle,
     title: _ConversationAppBarTitle(
       channel: resolvedChannel,
-      avatars: dmHeader.avatars,
+      avatars: avatars,
+      icon: solo ? BuzzIcons.messageCircle : null,
       label: dmHeader.label,
       subtitle: '',
       presence: null,
@@ -438,6 +427,14 @@ FrostedAppBar _useChannelAppBar(
           channel: resolvedChannel,
           events: huddleEvents,
         ),
+      if (solo)
+        IconButton(
+          key: const ValueKey('solo-header-settings'),
+          tooltip: 'Chat settings',
+          color: context.colors.primary,
+          icon: const Icon(BuzzIcons.settings, size: 22),
+          onPressed: openDetails,
+        ),
     ],
   );
   final stableHeader =
@@ -449,9 +446,10 @@ FrostedAppBar _useChannelAppBar(
         implyLeading,
         messageActionBackdropActive,
         dmHeader.label,
+        solo,
         resolvedChannel.visibility,
         if (stableStreamChrome)
-          for (final avatar in dmHeader.avatars)
+          for (final avatar in avatars)
             (
               avatar.label,
               avatar.avatarIdentity,
@@ -470,6 +468,17 @@ FrostedAppBar _useChannelAppBar(
   return stableHeader ?? buildHeader();
 }
 
+/// The conversation's docked-date line; see [StickyDateHeader.dockTop].
+double _stickyDockTop(BuildContext context, double titleContentHeight) =>
+    StickyDateHeader.dockTop(
+      context,
+      headerHeight: _conversationHeaderHeight(
+        context,
+        titleContentHeight: titleContentHeight,
+      ),
+      titleContentHeight: titleContentHeight,
+    );
+
 Widget? _useStickyDateOverlay(
   BuildContext context, {
   required bool visible,
@@ -479,11 +488,7 @@ Widget? _useStickyDateOverlay(
   required DateHeaderScrollActivity dateScrollActivity,
 }) {
   final foregroundTop = visible
-      ? _conversationHeaderHeight(
-              context,
-              titleContentHeight: appBarTitleContentHeight,
-            ) +
-            Grid.twelve
+      ? _stickyDockTop(context, appBarTitleContentHeight)
       : null;
   Widget? buildForeground() => foregroundTop == null
       ? null

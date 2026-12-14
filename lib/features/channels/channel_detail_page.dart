@@ -105,6 +105,7 @@ import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
 import 'date_formatters.dart';
 import 'day_divider.dart';
+import 'conversation_portraits.dart';
 import 'dm_channel_labels.dart';
 import 'ephemeral_channel_display.dart';
 import '../../shared/emoji/emoji_picker.dart';
@@ -143,6 +144,7 @@ import 'timeline_message.dart';
 import 'edit_authority.dart';
 
 part 'channel_detail_page/message_list.dart';
+part 'channel_detail_page/sticky_date_tracking.dart';
 part 'channel_detail_page/initial_thread_route.dart';
 part 'channel_detail_page/jump_to_oldest_unread_button.dart';
 part 'channel_detail_page/row_cache.dart';
@@ -560,13 +562,15 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isConnectionInProgress &&
         !messagesNotifier.hasLoadedMessages &&
         !timeline.isShowingPreview;
+    // A Solo chat's header has no portraits, so it reserves no room for them.
+    final soloHeader = personalChat || resolvedChannel.isSolo;
     final appBarTitleContentHeight =
         defaultTargetPlatform == TargetPlatform.android
         ? max(
             48.0,
             _scaledTextHeight(context, context.textTheme.titleSmall!) + 8,
           )
-        : _twoLineAppBarTitleContentHeight(context) + 64;
+        : _twoLineAppBarTitleContentHeight(context) + (soloHeader ? 0 : 64);
 
     // Opening a forum, a DM or a Solo chat reads the whole channel: a forum
     // has no timeline to read row by row, and a DM or a Solo chat is all for
@@ -654,29 +658,18 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     chatSettingsControls.value = (assistant: assistant, workspace: workspace);
     Widget chatSettings(VoidCallback refresh, Widget renameRow) {
       final controls = chatSettingsControls.value;
-      Future<void> open(bool agent) async {
-        if (agent) {
-          await controls.assistant.openPicker?.call();
-        } else {
-          await controls.workspace.openPicker?.call();
-        }
+      Future<void> openWorkspace() async {
+        await controls.workspace.openPicker?.call();
         await WidgetsBinding.instance.endOfFrame;
         refresh();
       }
 
       return MeChatSettings(
         renameRow: renameRow,
-        agentName: controls.assistant.name,
-        agentAvatarUrl: controls.assistant.nativeAction.imageUrl,
-        agentInitial: controls.assistant.nativeAction.avatarInitial ?? '?',
-        hasAgent: controls.assistant.selected != null,
         workspaceName: controls.workspace.name,
-        onAgentTap: controls.assistant.openPicker == null
-            ? null
-            : () => open(true),
         onWorkspaceTap: controls.workspace.openPicker == null
             ? null
-            : () => open(false),
+            : openWorkspace,
       );
     }
 
@@ -760,6 +753,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       stableStreamChrome: stableStreamChrome,
       messageActionBackdropActive: messageActionBackdropActive,
       dmHeader: dmHeader,
+      solo: soloHeader,
       appBarTitleContentHeight: appBarTitleContentHeight,
       refreshing: resolvedChannel.isForum
           ? isConnectionInProgress &&
@@ -789,6 +783,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       refreshNotice: refreshNotice,
       outboxRows: outboxRows,
       selectedAssistant: assistant.selected,
+      audience: assistant.audience,
       openAssistantPicker: assistant.openPicker,
       assistantNotice: assistant.pendingNotice,
       assistantBusy:

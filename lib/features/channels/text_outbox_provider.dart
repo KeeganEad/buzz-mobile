@@ -73,7 +73,7 @@ final queueConversationTextProvider = Provider(
         String? parentId,
         String? rootId,
         bool personal = false,
-        String? implicitSoloAgent,
+        List<String> implicitSoloAgents = const [],
         NostrEvent? possiblySent,
       }) async {
         if (scope == null || ref.read(textOutboxScopeProvider) != scope) {
@@ -103,7 +103,7 @@ final queueConversationTextProvider = Provider(
             content: content,
             recipients: resolved,
             tags: tags,
-            implicitSoloAgent: implicitSoloAgent,
+            implicitSoloAgents: implicitSoloAgents,
             personal: personal,
           ), possiblySent: possiblySent);
         } catch (error) {
@@ -162,22 +162,14 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
               message.id,
             ),
         sender: ref.read(outboxSendMessageProvider),
-        prepare: (message) async {
-          if (message.draft.implicitSoloAgent case final agent?) {
+        prepare: (message) => verifyImplicitSoloAgents(
+          message.draft.implicitSoloAgents,
+          owns: (agent) {
             ref.invalidate(meAssistantOwnershipProvider(agent));
-            final owned = await ref.read(
-              meAssistantOwnershipProvider(agent).future,
-            );
-            if (!isCurrent()) {
-              throw ActiveCommunityChangedError(
-                'Queued send changed communities.',
-              );
-            }
-            if (!owned) {
-              throw const MentionTagException(MentionTagError.notMember);
-            }
-          }
-        },
+            return ref.read(meAssistantOwnershipProvider(agent).future);
+          },
+          isCurrent: isCurrent,
+        ),
         showAccepted: (message, event) {
           final draft = message.draft;
           if (event != null) {
@@ -258,3 +250,25 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     if (!disposed) wake();
   });
 });
+
+/// Rechecks, just before delivery, that the viewer still owns every Solo agent
+/// a queued message addresses without having typed it.
+///
+/// Throws [MentionTagException] when any of them is no longer the viewer's,
+/// and [ActiveCommunityChangedError] when the send went stale while checking.
+@visibleForTesting
+Future<void> verifyImplicitSoloAgents(
+  List<String> agents, {
+  required Future<bool> Function(String agent) owns,
+  required bool Function() isCurrent,
+}) async {
+  final unique = agents.toSet();
+  if (unique.isEmpty) return;
+  final owned = await Future.wait([for (final agent in unique) owns(agent)]);
+  if (!isCurrent()) {
+    throw ActiveCommunityChangedError('Queued send changed communities.');
+  }
+  if (owned.contains(false)) {
+    throw const MentionTagException(MentionTagError.notMember);
+  }
+}
