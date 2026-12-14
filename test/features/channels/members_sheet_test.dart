@@ -3,6 +3,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_identity_names_provider.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/members_sheet.dart';
+import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/features/profile/user_status.dart';
 import 'package:buzz/features/profile/user_status_cache_provider.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
@@ -14,6 +15,9 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
+
+import '../../helpers/fake_relay.dart';
 
 class _Cache extends UserCacheNotifier {
   @override
@@ -38,6 +42,8 @@ Future<void> _pump(
   Set<String> archived = const {},
   Set<String> working = const {},
   String channelType = 'stream',
+  List<Override> relay = const [],
+  String? currentPubkey,
 }) async {
   final names = IdentityNameSources.empty.scope(
     members.map((m) => m.pubkey),
@@ -46,6 +52,7 @@ Future<void> _pump(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        ...relay,
         channelMembersProvider('channel').overrideWith((ref) async => members),
         channelIdentityNamesProvider('channel').overrideWith((ref) => names),
         userCacheProvider.overrideWith(_Cache.new),
@@ -69,7 +76,7 @@ Future<void> _pump(
                 createdAt: DateTime(2026),
                 memberCount: members.length,
               ),
-              currentPubkey: _key(0),
+              currentPubkey: currentPubkey ?? _key(0),
               onMemberTap: (_, key) => onTap?.call(key),
             ),
           ),
@@ -266,6 +273,47 @@ void main() {
           .widget<SegmentedButton<String>>(find.byType(SegmentedButton<String>))
           .selected,
       {'member'},
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a removal stored as a request says so', (tester) async {
+    // NIP-MA: the channel's membership authority decides.
+    final relay = FakeRelay()..storeAsRequests((event) => event.kind == 9001);
+    final roster = _roster(2, 0);
+    roster[0] = ChannelMember(
+      pubkey: relay.pubkey,
+      role: 'owner',
+      joinedAt: DateTime(2026),
+      displayName: 'Me',
+    );
+    await _pump(
+      tester,
+      roster,
+      relay: relay.overrides,
+      currentPubkey: relay.pubkey,
+    );
+    ProviderScope.containerOf(
+      tester.element(find.byType(MembersSheet)),
+    ).listen(relaySessionProvider, (_, _) {});
+    await tester.pump(const Duration(milliseconds: 50));
+    final row = find.ancestor(
+      of: find.text('Person 1'),
+      matching: find.byType(ListTile),
+    );
+    await tester.tap(
+      find.descendant(of: row, matching: find.byIcon(BuzzIcons.ellipsis)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove from conversation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+
+    expect(relay.published.single.kind, 9001);
+    expect(
+      find.text('Removal requested. The membership authority will decide.'),
+      findsOneWidget,
     );
     expect(tester.takeException(), isNull);
   });

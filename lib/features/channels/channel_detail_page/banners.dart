@@ -44,6 +44,8 @@ class _ReadOnlyNotice extends HookConsumerWidget {
     final isJoining = useState(false);
     // The relay accepted a join that this client could not confirm yet.
     final isUnconfirmed = useState(false);
+    // The relay stored the join for the channel's membership authority.
+    final requested = useState<String?>(null);
     final place = channel.isForum ? 'forum' : 'conversation';
     final isOpen = channel.visibility == 'open' && !channel.isArchived;
     // Joining a guest-join channel grants a role that cannot post, so it
@@ -60,6 +62,8 @@ class _ReadOnlyNotice extends HookConsumerWidget {
             : actions.joinChannel(channel.id));
       } on ChannelJoinUnconfirmed {
         if (context.mounted) isUnconfirmed.value = true;
+      } on MembershipRequestPending catch (request) {
+        if (context.mounted) requested.value = request.message;
       } catch (_) {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showFeedbackSnackBar(
@@ -76,6 +80,8 @@ class _ReadOnlyNotice extends HookConsumerWidget {
         ? 'This $place is archived and read-only on mobile.'
         : isOpen && channel.joinsAsGuest
         ? 'This $place is read-only'
+        : canJoin && requested.value != null
+        ? requested.value!
         : canJoin && isUnconfirmed.value
         ? 'Join sent, but not confirmed yet'
         : canJoin
@@ -110,7 +116,7 @@ class _ReadOnlyNotice extends HookConsumerWidget {
             ),
             textAlign: TextAlign.center,
           ),
-          if (canJoin)
+          if (canJoin && requested.value == null)
             FilledButton(
               key: const ValueKey('channel-join-button'),
               style: FilledButton.styleFrom(

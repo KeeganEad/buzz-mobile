@@ -212,7 +212,15 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
 
       _ensureScopeCurrent();
       if (!channel.isMember) {
-        await _joinChannel(channel.id);
+        try {
+          await _joinChannel(channel.id);
+        } on MembershipRequestPending {
+          // The channel's membership authority decides. Sending the join
+          // again can't help, so setup doesn't wait on it, and doesn't open
+          // a channel the user isn't in yet.
+          _ensureScopeCurrent();
+          continue;
+        }
         _ensureScopeCurrent();
       }
       if (starter.slug == 'welcome-everyone') {

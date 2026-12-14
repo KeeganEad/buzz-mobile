@@ -403,6 +403,13 @@ class ChannelDetailsPage extends HookConsumerWidget {
       try {
         await ref.read(channelActionsProvider).joinChannel(resolvedChannel.id);
         if (context.mounted) Navigator.of(context).pop(false);
+      } on MembershipRequestPending catch (request) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showFeedbackSnackBar(
+            SnackBar(content: Text(request.message)),
+            kind: ToastKind.generic,
+          );
+        }
       } on ChannelJoinUnconfirmed {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showFeedbackSnackBar(

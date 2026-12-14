@@ -771,7 +771,14 @@ class _NonMemberAddOutcome {
   final List<String> notAdded;
   final List<String> errors;
 
-  const _NonMemberAddOutcome({required this.notAdded, required this.errors});
+  /// Adds stored as requests for the channel's membership authority.
+  final List<String> requests;
+
+  const _NonMemberAddOutcome({
+    required this.notAdded,
+    required this.errors,
+    this.requests = const [],
+  });
 
   static const empty = _NonMemberAddOutcome(notAdded: [], errors: []);
 }
@@ -808,6 +815,7 @@ Future<_NonMemberAddOutcome> _addMentionedNonMembers(
 
   final notAdded = <String>[];
   final errors = <String>[];
+  final requests = <String>[];
   for (final (pubkeys, role) in pending) {
     try {
       await channelActions.addMembers(
@@ -817,14 +825,28 @@ Future<_NonMemberAddOutcome> _addMentionedNonMembers(
       );
     } on StateError {
       rethrow;
+    } on MembershipRequestPending catch (request) {
+      notAdded.addAll(pubkeys);
+      requests.add(request.message);
     } catch (error) {
-      notAdded.addAll(
-        error is AddMembersException ? error.failures.keys : pubkeys,
-      );
+      if (error is AddMembersException) {
+        notAdded
+          ..addAll(error.failures.keys)
+          ..addAll(error.requested);
+        if (error.requested.isNotEmpty) {
+          requests.add('Add requested. The membership authority will decide.');
+        }
+      } else {
+        notAdded.addAll(pubkeys);
+      }
       errors.add(_composeSendErrorMessage(error));
     }
   }
-  return _NonMemberAddOutcome(notAdded: notAdded, errors: errors);
+  return _NonMemberAddOutcome(
+    notAdded: notAdded,
+    errors: errors,
+    requests: requests,
+  );
 }
 
 /// Mentioned identities that aren't in the channel yet, plus whether the sender
@@ -1010,6 +1032,11 @@ class _OutgoingMentions {
       messenger?.showFeedbackSnackBar(
         SnackBar(content: Text(outcome.errors.join(' '))),
         kind: ToastKind.error,
+      );
+    } else if (outcome.requests.isNotEmpty) {
+      messenger?.showFeedbackSnackBar(
+        SnackBar(content: Text(outcome.requests.toSet().join(' '))),
+        kind: ToastKind.generic,
       );
     }
   }

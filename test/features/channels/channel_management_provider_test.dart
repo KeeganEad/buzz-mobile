@@ -81,6 +81,86 @@ void main() {
     });
   }
 
+  // NIP-MA: a channel with a membership authority stores these as requests
+  // and answers `OK true "pending: ..."`. Nothing that follows an applied
+  // change may run: no saved-message purge, no removal, no join read-back.
+  final requests =
+      <(String, int, Future<void> Function(ChannelActions), String)>[
+        ('a leave', 9022, (a) => a.leaveChannel(_channelId), 'Leave requested'),
+        ('a join', 9021, (a) => a.joinChannel(_channelId), 'Join requested'),
+        (
+          'an add',
+          9000,
+          (a) => a.addMembers(channelId: _channelId, pubkeys: ['a' * 64]),
+          'Add requested',
+        ),
+        (
+          'a role change',
+          9000,
+          (a) => a.changeMemberRole(
+            channelId: _channelId,
+            pubkey: 'a' * 64,
+            role: 'admin',
+          ),
+          'Role change requested',
+        ),
+        (
+          'a removal',
+          9001,
+          (a) => a.removeMember(channelId: _channelId, pubkey: 'a' * 64),
+          'Removal requested',
+        ),
+      ];
+  for (final (name, kind, act, message) in requests) {
+    test('$name stored as a request changes nothing locally', () async {
+      final relay = FakeRelay()..storeAsRequests((event) => event.kind == kind);
+      final scope = (communityId: 'cache-test-community', pubkey: relay.pubkey);
+      const page = (channelId: _channelId, rootId: '');
+      final root = await Directory.systemTemp.createTemp('buzz-request');
+      addTearDown(() => root.delete(recursive: true));
+      final container = ProviderContainer(
+        overrides: [
+          ...relay.overrides,
+          channelsProvider.overrideWith(_ChannelsAfterLeave.new),
+          savedMessageRootProvider.overrideWith((ref) async => root),
+          savedMessageScopeProvider.overrideWithValue(scope),
+        ],
+      );
+      addTearDown(container.dispose);
+      final store = container.read(savedMessageStoreProvider);
+      final saved = relay.sign(
+        kind: EventKind.streamMessage,
+        content: 'Saved history',
+        createdAt: 1700000000,
+        tags: [
+          ['h', _channelId],
+        ],
+      );
+      await store.save(store.capture(scope, page), [saved], relayAuthor: null);
+      final connected = Completer<void>();
+      container.listen(relaySessionProvider, (_, state) {
+        if (state.status == SessionStatus.connected && !connected.isCompleted) {
+          connected.complete();
+        }
+      }, fireImmediately: true);
+      await connected.future;
+
+      await expectLater(
+        act(container.read(channelActionsProvider)),
+        throwsA(
+          isA<MembershipRequestPending>().having(
+            (e) => e.message,
+            'message',
+            startsWith(message),
+          ),
+        ),
+      );
+      expect(relay.published.single.kind, kind);
+      expect(await store.read(store.capture(scope, page)), [saved]);
+      expect(relay.queries, isEmpty, reason: 'no join read-back');
+    });
+  }
+
   test('leave completes without waiting for the saved-page purge', () async {
     final relay = FakeRelay();
     final scope = (communityId: 'cache-test-community', pubkey: relay.pubkey);

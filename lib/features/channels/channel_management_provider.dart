@@ -106,7 +106,11 @@ String dmAgentRefusedMessage({
 class AddMembersException implements Exception {
   final Map<String, String> failures;
 
-  const AddMembersException(this.failures);
+  /// Pubkeys the relay stored as requests for the channel's membership
+  /// authority (NIP-MA) rather than adding.
+  final Set<String> requested;
+
+  const AddMembersException(this.failures, {this.requested = const {}});
 
   String get message => failures.entries
       .map((entry) => '${shortPubkey(entry.key)}: ${entry.value}')

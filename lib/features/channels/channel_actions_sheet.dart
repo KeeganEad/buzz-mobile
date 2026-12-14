@@ -718,6 +718,14 @@ Future<void> _confirmAndRun(
     if (ownerNavigator.mounted && ownerRoute?.isCurrent == true) {
       ownerNavigator.pop(true);
     }
+  } on MembershipRequestPending catch (request) {
+    // Nothing changed yet: keep the conversation open.
+    detachedResult?.complete(null);
+    if (messenger == null || !messenger.mounted) return;
+    messenger.showFeedbackSnackBar(
+      SnackBar(content: Text(request.message)),
+      kind: ToastKind.generic,
+    );
   } catch (error) {
     detachedResult?.complete(null);
     if (messenger == null || !messenger.mounted) return;

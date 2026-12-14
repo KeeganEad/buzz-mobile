@@ -147,6 +147,8 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
                 role: role,
               );
         }
+      } on MembershipRequestPending catch (request) {
+        if (context.mounted) error.value = request.message;
       } catch (_) {
         if (context.mounted) {
           error.value = role == null
