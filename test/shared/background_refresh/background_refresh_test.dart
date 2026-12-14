@@ -182,23 +182,27 @@ void main() {
     });
   });
 
-  test('a refresh that fails reaches native as an error, with the session '
-      'released', () {
+  test('a refresh that throws, before or after it holds the session, answers '
+      'native false rather than an error, with the session released', () {
     fakeAsync((async) {
       final native = _Native();
       var releases = 0;
-      final refresh = BackgroundRefresh(
-        holdSession: (_) =>
-            () => releases++,
-        prepare: () async => true,
-        connect: (_) async => throw StateError('no socket'),
-        refresh: (_) async => true,
-      );
-      unawaited(_attach(refresh, []));
-      async.flushMicrotasks();
-      native.call('run', {'elapsedMs': 0});
-      async.flushMicrotasks();
-      expect(native.errors['run']?.message, contains('no socket'));
+      for (final stage in ['prepare', 'connect']) {
+        final refresh = BackgroundRefresh(
+          holdSession: (_) =>
+              () => releases++,
+          prepare: () async =>
+              stage == 'prepare' ? throw StateError('no auth') : true,
+          connect: (_) async => throw StateError('no socket'),
+          refresh: (_) async => true,
+        );
+        unawaited(_attach(refresh, []));
+        async.flushMicrotasks();
+        native.call('run', {'elapsedMs': 0}, stage);
+        async.flushMicrotasks();
+        expect(native.errors[stage], isNull);
+        expect(native.answers[stage], isFalse);
+      }
       expect(releases, 1);
     });
   });

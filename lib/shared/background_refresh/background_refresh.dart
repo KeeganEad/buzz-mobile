@@ -152,8 +152,8 @@ class BackgroundRefresh {
 
 /// Answers native's calls with [refresh], and tells native it may deliver.
 ///
-/// Native replies to iOS only when `run` returns, so an error thrown here
-/// reaches it as a failure instead of leaving the task open.
+/// Native replies to iOS only when `run` returns. A run that throws answers
+/// false, so the task still ends.
 Future<void> attachBackgroundRefresh(BackgroundRefresh refresh) async {
   backgroundRefreshChannel.setMethodCallHandler(
     (call) => _handleCall(refresh, call),
@@ -175,9 +175,16 @@ Future<Object?> _handleCall(BackgroundRefresh refresh, MethodCall call) async {
     case 'run':
       final arguments = call.arguments as Map<Object?, Object?>;
       final elapsed = Duration(milliseconds: arguments['elapsedMs']! as int);
-      final outcome = await refresh.run(elapsed: elapsed);
-      debugPrint('[BackgroundRefresh] ${outcome.name}');
-      return outcome == BackgroundRefreshOutcome.completed;
+      try {
+        final outcome = await refresh.run(elapsed: elapsed);
+        debugPrint('[BackgroundRefresh] ${outcome.name}');
+        return outcome == BackgroundRefreshOutcome.completed;
+      } catch (error) {
+        // Native treats an error reply as a protocol bug, so a refresh that
+        // failed, for example on unreadable sign-in state, answers false.
+        debugPrint('[BackgroundRefresh] failed: ${error.runtimeType}');
+        return false;
+      }
     case 'expire':
       refresh.expire();
       return null;
