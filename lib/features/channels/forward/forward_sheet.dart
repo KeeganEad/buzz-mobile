@@ -64,9 +64,9 @@ Future<void> showForwardSheet(
       child: ForwardSheet(
         payload: payload,
         sourceChannelId: channelId,
+        // An unknown source counts as private, as on desktop.
         sourcePrivate:
-            source != null &&
-            (source.isPrivate || source.isDm || source.isSolo),
+            source == null || source.isPrivate || source.isDm || source.isSolo,
         draftKey: 'forward-note:${message.id}',
         sender: ref.read(forwardSenderProvider)(ref),
       ),
