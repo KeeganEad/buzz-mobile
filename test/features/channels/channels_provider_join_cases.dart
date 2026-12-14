@@ -216,7 +216,9 @@ void _confirmedJoinCases() {
           overrides: [
             savedPrefsProvider.overrideWithValue(prefs),
             relayConfigProvider.overrideWith(() => _UnreadsConfig(keys.nsec)),
-            buzzV1DiscoveryProvider.overrideWithValue((_) async => true),
+            buzzV1DiscoveryProvider.overrideWithValue(
+              (_, {canSend}) async => true,
+            ),
             nipRsSettledProvider.overrideWithValue(true),
             hostedHttpClientFactoryProvider.overrideWithValue(
               ({

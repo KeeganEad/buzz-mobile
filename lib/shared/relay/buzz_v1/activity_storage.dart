@@ -77,8 +77,10 @@ abstract interface class ActivityStorage {
 const maxActivitySavedRows = activityFillPages * activityPageLimit;
 
 /// The most a saved list's database may take, in 4 KiB pages (8 MiB). A
-/// write that would pass it drops the saved list, and the next start reads
-/// page one.
+/// write keeps at most a quarter past [maxActivitySavedRows], plus one
+/// slice of inserts, which takes well under this; a write sqlite still
+/// refuses (rows far larger than the relay sends, or a full disk) leaves
+/// the list the database last committed.
 const maxActivitySavedPages = 2048;
 
 /// The database layout. A database of any other version reads as no saved
@@ -147,16 +149,18 @@ Future<void> removeOrphanActivityLists(
 /// what the read changed, not the list's length; only those rows cross to
 /// the other isolate. The whole list crosses only when the database doesn't
 /// hold the previous save (the first save, after a fill, a failed write or
-/// a [clear]). A load reads the most recent [maxRows] rows straight from
-/// typed columns, with no JSON to decode, and drops any beyond them there.
-/// While the file's place isn't known in time, each load reads as no saved
-/// list and each save is skipped; later ones still use it once it is.
+/// a [clear]). A load reads the most recent [maxRows] rows and writes
+/// nothing; the other isolate hands them back as a few JSON slices sqlite
+/// builds, and the rows are built here a slice at a time. While the file's
+/// place isn't known in time, each load reads as no saved list and each
+/// save is skipped; later ones still use it once it is.
 class SqliteActivityStorage implements ActivityStorage {
   SqliteActivityStorage(
     Future<File?> file, {
     this.maxRows = maxActivitySavedRows,
     this.maxPages = maxActivitySavedPages,
     @visibleForTesting this.openTimeout = const Duration(seconds: 3),
+    @visibleForTesting this.loadSlice = 250,
   }) : _place = file.catchError((Object error) {
          debugPrint('buzz_v1 activity storage has no file: $error');
          return null;
@@ -173,8 +177,17 @@ class SqliteActivityStorage implements ActivityStorage {
 
   final int maxRows;
   final int maxPages;
+
+  /// How many rows a load builds before it lets the UI isolate run again.
+  final int loadSlice;
+
   Future<void> _ops = Future.value();
   bool _closed = false;
+
+  /// Operations on each database, across every storage that opens it, so a
+  /// store closing as the next one for the same list opens can't write,
+  /// or delete, under it.
+  static final _byPath = <String, Future<void>>{};
 
   /// The newest list asked to be saved and what changed since the last
   /// write, until the next write takes them. Saves asked while one waits
@@ -192,6 +205,20 @@ class SqliteActivityStorage implements ActivityStorage {
   /// the next write may hold only what changed.
   bool _inSync = false;
 
+  /// Whether the database may hold rows past the bound that the last load
+  /// left out. The list never held them, so a removal it reads can't reach
+  /// them; the next write trims them first, leaving the database what the
+  /// list holds.
+  bool _trimDue = false;
+
+  /// Set when sqlite refused a write as full: the database keeps the list
+  /// and marker it last committed, which still read as one consistent list,
+  /// and saves stop until a [clear]. A whole rewrite would be refused too:
+  /// the database holds only what the list holds, so it's no smaller. A
+  /// storage is made per connection, so the next one tries again, as after
+  /// a disk that was briefly full.
+  bool _refused = false;
+
   /// Completes once every operation asked so far has run.
   @visibleForTesting
   Future<void> get idle => _ops;
@@ -207,17 +234,68 @@ class SqliteActivityStorage implements ActivityStorage {
     return result;
   }
 
-  @override
-  Future<SavedActivity?> load() => _then(() async {
+  /// Runs [op] on the database's path once every operation any storage
+  /// asked of that database before it has run, or gives [none] when there
+  /// is no file.
+  Future<T> _onFile<T>(T none, Future<T> Function(String path) op) async {
     final file = await _file;
-    if (file == null || _closed) return null;
-    final saved = await _loadOffIsolate(file.path, maxRows);
-    _inSync = saved != null;
-    return _closed ? null : saved;
-  }).catchError((Object _) => null);
+    if (file == null) return none;
+    final path = file.path;
+    final result = (_byPath[path] ?? Future.value()).then((_) => op(path));
+    final done = result.then<void>((_) {}, onError: (Object _) {});
+    _byPath[path] = done;
+    unawaited(
+      done.then((_) {
+        if (identical(_byPath[path], done)) _byPath.remove(path);
+      }),
+    );
+    return result;
+  }
+
+  @override
+  Future<SavedActivity?> load() => _then(
+    () => _onFile(null, (path) async {
+      if (_closed) return null;
+      final raw = await _loadOffIsolate(path, (
+        maxRows: maxRows,
+        slice: loadSlice,
+      ));
+      final saved = raw == null ? null : await _build(path, raw);
+      _inSync = saved != null;
+      _trimDue = saved != null;
+      return _closed ? null : saved;
+    }),
+  ).catchError((Object _) => null);
+
+  /// The list [raw] holds, its rows built one slice at a time with a turn
+  /// of the event loop between slices, so a long list never holds the UI
+  /// isolate for its whole length. A row this client never wrote reads as
+  /// no saved list and deletes the database, so the next start reads page
+  /// one.
+  Future<SavedActivity?> _build(String path, _RawList raw) async {
+    final rows = <String, ActivityRow>{};
+    try {
+      for (final (index, slice) in raw.slices.indexed) {
+        if (index > 0) await Future<void>.delayed(Duration.zero);
+        for (final value in _decodeSlice(slice)) {
+          final row = _rowFrom(value);
+          rows[row.key] = row;
+        }
+      }
+      return SavedActivity.keyed(
+        rows,
+        marker: raw.marker,
+        totals: _totalsFrom(raw.totals),
+      );
+    } on FormatException {
+      await _discard(path);
+      return null;
+    }
+  }
 
   @override
   void save(SavedActivity saved, {ActivityChanges? changes}) {
+    if (_refused) return;
     _latest = saved;
     if (changes == null) {
       _whole = true;
@@ -237,7 +315,7 @@ class SqliteActivityStorage implements ActivityStorage {
     unawaited(
       // A write that finds nothing left was folded into an earlier one.
       _then(() async {
-        if (generation == _generation) await _writeLatest();
+        if (generation == _generation && !_refused) await _writeLatest();
       }).catchError((Object _) {}),
     );
   }
@@ -268,58 +346,74 @@ class SqliteActivityStorage implements ActivityStorage {
     _upserts.clear();
     _removed.clear();
     _inSync = false;
+    _refused = false;
     unawaited(
       // Runs even once closed: forgetting the list must outlast the store.
-      _then(() async {
-        final file = await _file;
-        if (file != null) await _discard(file.path);
-      }).catchError((Object _) {}),
+      _then(() => _onFile(null, _discard)).catchError((Object _) {}),
     );
   }
 
   @override
   void close() => _closed = true;
 
-  Future<void> _write(SavedActivity saved, ActivityChanges? changes) async {
-    final file = await _file;
-    if (file == null || _closed) return;
-    final limits = (maxRows: maxRows, maxPages: maxPages);
-    var written = _Written.needsWhole;
-    if (changes != null) {
-      final merge = (
-        changes: changes,
-        marker: saved.marker,
-        totals: saved.totals,
-      );
-      written = await _mergeOffIsolate(file.path, merge, limits);
-    }
-    if (written == _Written.needsWhole && !_closed) {
-      final (:result, :created) = await _replaceOffIsolate(
-        file.path,
-        saved,
-        limits,
-      );
-      written = result;
-      // Closed meanwhile, as when the person or relay changes: a list this
-      // write created, perhaps after cleanup swept the old one, is removed.
-      if (_closed && created) await _discard(file.path);
-    }
-    _inSync = written == _Written.done;
-  }
+  Future<void> _write(SavedActivity saved, ActivityChanges? changes) =>
+      _onFile(null, (path) async {
+        if (_closed) return;
+        final generation = _generation;
+        final limits = (maxRows: maxRows, maxPages: maxPages);
+        var written = _Written.needsWhole;
+        if (changes != null) {
+          final merge = (
+            changes: changes,
+            marker: saved.marker,
+            totals: saved.totals,
+            trim: _trimDue,
+          );
+          written = await _mergeOffIsolate(path, merge, limits);
+        }
+        if (written == _Written.needsWhole && !_closed) {
+          final (:result, :created) = await _replaceOffIsolate(
+            path,
+            saved,
+            limits,
+          );
+          written = result;
+          // Closed meanwhile, as when the person or relay changes: a list
+          // this write created, perhaps after cleanup swept the old one, is
+          // removed. A store opened since for the same list waits for this.
+          if (_closed && created) await _discard(path);
+        }
+        if (written == _Written.refused && generation == _generation) {
+          debugPrint('buzz_v1 activity storage is full; saving stops');
+          _refused = true;
+        }
+        _inSync = written == _Written.done;
+        if (_inSync) _trimDue = false;
+      });
 }
 
 /// What a write did: [needsWhole] when the database held no list to merge
-/// into, or was unreadable or full and was deleted; [dropped] when a whole
-/// write was deleted that way.
-enum _Written { done, needsWhole, dropped }
+/// into, or was unreadable and was deleted; [dropped] when a whole write
+/// found it unreadable that way; [refused] when sqlite refused it as full,
+/// leaving what the database last committed.
+enum _Written { done, needsWhole, dropped, refused }
 
 typedef _Limits = ({int maxRows, int maxPages});
 
-/// A save's changes, with the marker and totals they bring.
+/// A load's bound and how many rows each JSON slice holds.
+typedef _LoadLimits = ({int maxRows, int slice});
+
+/// A saved list as the other isolate reads it: its rows as JSON slices,
+/// each an array of row arrays in [_rowColumns] order.
+typedef _RawList = ({String marker, String? totals, List<String> slices});
+
+/// A save's changes, with the marker and totals they bring, and whether
+/// the rows past the bound a load left out are trimmed first.
 typedef _Merge = ({
   ActivityChanges changes,
   String marker,
   ActivityTotals? totals,
+  bool trim,
 });
 
 // Top level, so the closure sent to the other isolate holds only its
@@ -327,8 +421,8 @@ typedef _Merge = ({
 // the storage, whose futures can't be sent. Results come back without a
 // copy, as `Isolate.run` hands them over when its isolate exits.
 
-Future<SavedActivity?> _loadOffIsolate(String path, int maxRows) =>
-    runBuzzV1OffIsolate(() => _loadDatabase(path, maxRows));
+Future<_RawList?> _loadOffIsolate(String path, _LoadLimits limits) =>
+    runBuzzV1OffIsolate(() => _loadDatabase(path, limits));
 
 Future<_Written> _mergeOffIsolate(String path, _Merge merge, _Limits limits) =>
     runBuzzV1OffIsolate(() => _mergeDatabase(path, merge, limits));
@@ -367,78 +461,87 @@ const _rowColumns =
     'preview_id, preview_pubkey, preview_created_at';
 
 /// How long sqlite itself waits on another connection's lock before a
-/// statement fails busy.
+/// statement fails busy, at most: never past what's left of
+/// [debugActivityBusyLimit].
 @visibleForTesting
 var debugActivityBusyTimeout = const Duration(seconds: 5);
 
 /// How long an operation keeps trying again, all told, while another
 /// connection holds the list's lock (one store closing as the next opens).
 /// sqlite's own busy wait doesn't cover every statement on every platform.
-const _busyLimit = Duration(seconds: 5);
+@visibleForTesting
+var debugActivityBusyLimit = const Duration(seconds: 5);
 const _busyPause = Duration(milliseconds: 20);
 
-/// Runs [work] on the database at [path], or returns [missing] when there
-/// is none. An unreadable database, or one that would pass [maxPages], is
-/// deleted and gives [dropped]. Another connection's lock is waited out,
-/// for up to [_busyLimit], rather than failing the operation: each try is
-/// rolled back whole, so trying again repeats nothing.
+/// The database's outcomes besides [work]'s own: none at [missing], an
+/// unreadable one deleted, and a write refused as full.
+typedef _Outcomes<T> = ({T missing, T dropped, T refused});
+
+/// Runs [work] on the database at [path], or gives the [_Outcomes]: missing
+/// when there is none; dropped, deleting it, when it's unreadable; refused,
+/// keeping what it last committed, when a write would pass [maxPages] or
+/// the disk is full. Another connection's lock is waited out, for up to
+/// [debugActivityBusyLimit] all told, rather than failing the operation:
+/// each try is rolled back whole, so trying again repeats nothing.
 T _withDatabase<T>(
-  String path, {
-  required T missing,
-  required T dropped,
+  String path,
+  _Outcomes<T> outcomes, {
   required T Function(Database db) work,
   int maxPages = maxActivitySavedPages,
   bool create = false,
 }) {
   final waited = Stopwatch()..start();
   while (true) {
+    final left = debugActivityBusyLimit - waited.elapsed;
+    final wait = left < debugActivityBusyTimeout
+        ? left
+        : debugActivityBusyTimeout;
     try {
       return _withDatabaseOnce(
         path,
-        missing: missing,
-        dropped: dropped,
+        outcomes,
         work: work,
         maxPages: maxPages,
         create: create,
+        busyWait: wait.isNegative ? Duration.zero : wait,
       );
     } on SqliteException catch (error) {
       final busy = error.resultCode == SqlError.SQLITE_BUSY;
-      if (!busy || waited.elapsed >= _busyLimit) rethrow;
+      if (!busy || waited.elapsed >= debugActivityBusyLimit) rethrow;
       sleep(_busyPause);
     }
   }
 }
 
 T _withDatabaseOnce<T>(
-  String path, {
-  required T missing,
-  required T dropped,
+  String path,
+  _Outcomes<T> outcomes, {
   required T Function(Database db) work,
   required int maxPages,
   required bool create,
+  required Duration busyWait,
 }) {
-  if (!create && !File(path).existsSync()) return missing;
+  if (!create && !File(path).existsSync()) return outcomes.missing;
   Database? db;
   try {
     if (create) File(path).parent.createSync(recursive: true);
     db = sqlite3.open(path);
-    db.execute(
-      'PRAGMA busy_timeout = ${debugActivityBusyTimeout.inMilliseconds}',
-    );
+    db.execute('PRAGMA busy_timeout = ${busyWait.inMilliseconds}');
     db.execute('PRAGMA max_page_count = $maxPages');
     return work(db);
   } on SqliteException catch (error) {
     _rollBack(db);
+    if (error.resultCode == SqlError.SQLITE_FULL) return outcomes.refused;
     if (!_drops(error)) rethrow;
     db?.close();
     db = null;
     _discardSync(path);
-    return dropped;
+    return outcomes.dropped;
   } on FormatException {
     db?.close();
     db = null;
     _discardSync(path);
-    return dropped;
+    return outcomes.dropped;
   } finally {
     db?.close();
   }
@@ -458,7 +561,6 @@ void _rollBack(Database? db) {
 bool _drops(SqliteException error) => const {
   SqlError.SQLITE_CORRUPT,
   SqlError.SQLITE_NOTADB,
-  SqlError.SQLITE_FULL,
 }.contains(error.resultCode);
 
 /// The database holds a list of this layout: a schema version and its
@@ -467,70 +569,78 @@ bool _holdsList(Database db) =>
     db.userVersion == _schemaVersion &&
     db.select('SELECT 1 FROM list').isNotEmpty;
 
-/// The saved list, newest rows first up to [maxRows], or null. Rows beyond
-/// [maxRows] are deleted here, off the UI isolate.
-SavedActivity? _loadDatabase(String path, int maxRows) => _withDatabase(
+/// The saved list, newest rows first up to the bound, or null. Reads only:
+/// rows past the bound stay until a write trims them, so a load never
+/// fails on a write and never throws away what it read.
+_RawList? _loadDatabase(String path, _LoadLimits limits) => _withDatabase(
   path,
-  missing: null,
-  dropped: null,
+  (missing: null, dropped: null, refused: null),
   work: (db) {
     if (!_holdsList(db)) return null;
     final [list] = db.select('SELECT marker, totals FROM list');
-    final rows = <String, ActivityRow>{};
-    final query = db.prepare(
-      'SELECT $_rowColumns FROM rows $_newestFirst LIMIT ?',
-    );
-    try {
-      final cursor = query.selectCursor([maxRows]);
-      while (cursor.moveNext()) {
-        final row = _rowFrom(cursor.current);
-        rows[row.key] = row;
-      }
-    } finally {
-      query.close();
-    }
-    if (rows.length == maxRows) _trim(db, maxRows);
-    return SavedActivity.keyed(
-      rows,
+    final slices = db.select(_slicesQuery, [limits.slice, limits.maxRows]);
+    return (
       marker: list['marker'] as String,
-      totals: _totalsFrom(list['totals'] as String?),
+      totals: list['totals'] as String?,
+      slices: [for (final slice in slices) slice['slice'] as String],
     );
   },
 );
 
 /// One order for every query that keeps the newest rows, ties broken by
-/// key, so a load and its trim keep the same ones.
+/// key, so a load and a trim keep the same ones. The rows_newest index
+/// holds rows in this order.
 const _newestFirst = 'ORDER BY at DESC, key';
 
-void _trim(Database db, int maxRows) => db.execute(
-  'DELETE FROM rows WHERE key NOT IN '
-  '(SELECT key FROM rows $_newestFirst LIMIT ?)',
-  [maxRows],
-);
+/// The newest rows up to a bound, as JSON slices of a given number of
+/// rows: a handful of strings rather than an object per field, so the
+/// other isolate, which shares the UI isolate's heap, allocates little.
+const _slicesQuery =
+    'SELECT json_group_array(json_array($_rowColumns)) AS slice FROM '
+    '(SELECT *, (row_number() OVER ($_newestFirst) - 1) / ? AS n '
+    'FROM rows $_newestFirst LIMIT ?) '
+    'GROUP BY n ORDER BY n';
 
-/// A save keeps every row the list holds, so the next load trims to the
-/// same rows the list shows; only a list grown to twice [maxRows] in one
-/// run is trimmed here, so it stays inside the page bound.
+/// The rows a save keeps before it trims: the bound and a quarter more. A
+/// row past the bound stays while the list still holds it, so removing a
+/// newer one later doesn't leave the database a row short of the list;
+/// past this, the newest [maxRows] are kept.
+int _keptRows(int maxRows) => maxRows + (maxRows + 3) ~/ 4;
+
+/// Rows inserted between checks against [_keptRows], so a write never
+/// holds more than one slice past it, whatever it saves.
+const _insertSlice = 500;
+
 void _trimOverflow(Database db, int maxRows) {
   final [count] = db.select('SELECT count(*) AS n FROM rows');
-  if ((count['n'] as int) > 2 * maxRows) _trim(db, maxRows);
+  if ((count['n'] as int) > _keptRows(maxRows)) _trim(db, maxRows);
 }
+
+/// Keeps the newest [maxRows] rows, the ones a load reads.
+void _trim(Database db, int maxRows) => db.execute(
+  'DELETE FROM rows WHERE key IN '
+  '(SELECT key FROM rows $_newestFirst LIMIT -1 OFFSET ?)',
+  [maxRows],
+);
 
 /// [merge] written into the database at [path]: only the rows it changed,
 /// and the marker and totals, in one transaction.
 _Written _mergeDatabase(String path, _Merge merge, _Limits limits) =>
     _withDatabase(
       path,
-      missing: _Written.needsWhole,
       // An unreadable database is rewritten whole at once.
-      dropped: _Written.needsWhole,
+      (
+        missing: _Written.needsWhole,
+        dropped: _Written.needsWhole,
+        refused: _Written.refused,
+      ),
       maxPages: limits.maxPages,
       work: (db) {
         if (!_holdsList(db)) return _Written.needsWhole;
         db.execute('BEGIN');
+        if (merge.trim) _trim(db, limits.maxRows);
         _deleteRows(db, merge.changes.removed);
-        _insertRows(db, merge.changes.upserts);
-        _trimOverflow(db, limits.maxRows);
+        _insertRows(db, merge.changes.upserts, limits.maxRows);
         _setList(db, merge.marker, merge.totals);
         db.execute('COMMIT');
         return _Written.done;
@@ -549,16 +659,18 @@ _Written _mergeDatabase(String path, _Merge merge, _Limits limits) =>
   final existed = File(path).existsSync();
   final result = _withDatabase(
     path,
-    missing: _Written.needsWhole,
-    dropped: _Written.dropped,
+    (
+      missing: _Written.needsWhole,
+      dropped: _Written.dropped,
+      refused: _Written.refused,
+    ),
     maxPages: limits.maxPages,
     create: true,
     work: (db) {
       db.execute('BEGIN');
       _createSchema(db);
       db.execute('DELETE FROM rows');
-      _insertRows(db, saved.rows);
-      _trimOverflow(db, limits.maxRows);
+      _insertRows(db, saved.rows, limits.maxRows);
       _setList(db, saved.marker, saved.totals);
       db.execute('COMMIT');
       return _Written.done;
@@ -568,12 +680,11 @@ _Written _mergeDatabase(String path, _Merge merge, _Limits limits) =>
 }
 
 /// The database at [path] has this layout, or is empty and can take it.
-bool _layoutCurrent(String path) => _withDatabase(
-  path,
+bool _layoutCurrent(String path) => _withDatabase(path, (
   missing: true,
   dropped: true,
-  work: (db) => db.userVersion == _schemaVersion || db.userVersion == 0,
-);
+  refused: true,
+), work: (db) => db.userVersion == _schemaVersion || db.userVersion == 0);
 
 void _createSchema(Database db) {
   db.execute('''
@@ -594,7 +705,7 @@ void _createSchema(Database db) {
       preview_pubkey TEXT,
       preview_created_at INTEGER
     ) WITHOUT ROWID;
-    CREATE INDEX IF NOT EXISTS rows_at ON rows (at);
+    CREATE INDEX IF NOT EXISTS rows_newest ON rows (at DESC, key);
   ''');
   db.userVersion = _schemaVersion;
 }
@@ -616,55 +727,83 @@ void _deleteRows(Database db, List<String> keys) {
   }
 }
 
-void _insertRows(Database db, Iterable<ActivityRow> rows) {
+/// Inserts [rows] [_insertSlice] at a time, trimming after each slice, so
+/// the database stays inside its page bound however long the list it
+/// saves: a held list has no bound of its own.
+void _insertRows(Database db, Iterable<ActivityRow> rows, int maxRows) {
   final statement = db.prepare(
     'INSERT OR REPLACE INTO rows (key, $_rowColumns) '
     'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   );
   try {
+    var inSlice = 0;
     for (final row in rows) {
-      final preview = row.preview;
-      statement.execute([
-        row.key,
-        row.kind.name,
-        row.id,
-        row.channelId,
-        row.at,
-        row.unread ? 1 : 0,
-        row.muted ? 1 : 0,
-        preview?.id,
-        preview?.pubkey,
-        preview?.createdAt,
-      ]);
+      statement.execute(_columnsOf(row));
+      if (++inSlice < _insertSlice) continue;
+      inSlice = 0;
+      _trimOverflow(db, maxRows);
     }
   } finally {
     statement.close();
   }
+  _trimOverflow(db, maxRows);
 }
 
-/// A saved row read back. Throws [FormatException] for one this client
-/// never wrote, so the database is dropped and the next start reads page
-/// one.
-ActivityRow _rowFrom(Row raw) {
+List<Object?> _columnsOf(ActivityRow row) {
+  final preview = row.preview;
+  return [
+    row.key,
+    row.kind.name,
+    row.id,
+    row.channelId,
+    row.at,
+    row.unread ? 1 : 0,
+    row.muted ? 1 : 0,
+    preview?.id,
+    preview?.pubkey,
+    preview?.createdAt,
+  ];
+}
+
+/// One JSON slice a load read, as its row arrays.
+List<Object?> _decodeSlice(String slice) {
+  final decoded = jsonDecode(slice);
+  if (decoded is List<Object?>) return decoded;
+  throw const FormatException('Saved activity rows are unreadable');
+}
+
+/// A saved row read back from its array in [_rowColumns] order. Throws
+/// [FormatException] for one this client never wrote, so the database is
+/// dropped and the next start reads page one.
+ActivityRow _rowFrom(Object? raw) {
   try {
-    final kind = ActivityRowKind.values.byName(raw['kind'] as String);
-    final id = raw['id'] as String;
-    final previewId = raw['preview_id'] as String?;
+    final [
+      kindName,
+      id,
+      channelId,
+      at,
+      unread,
+      muted,
+      previewId,
+      previewPubkey,
+      previewCreatedAt,
+    ] = raw! as List<Object?>;
+    final kind = ActivityRowKind.values.byName(kindName! as String);
     return ActivityRow(
       kind: kind,
-      id: id,
-      channelId: raw['channel_id'] as String,
-      rootId: kind == ActivityRowKind.thread ? id : null,
-      at: raw['at'] as int,
+      id: id! as String,
+      channelId: channelId! as String,
+      rootId: kind == ActivityRowKind.thread ? id as String : null,
+      at: at! as int,
       preview: previewId == null
           ? null
           : ActivityPreview(
-              id: previewId,
-              pubkey: raw['preview_pubkey'] as String,
-              createdAt: raw['preview_created_at'] as int,
+              id: previewId as String,
+              pubkey: previewPubkey! as String,
+              createdAt: previewCreatedAt! as int,
             ),
-      unread: raw['unread'] == 1,
-      muted: raw['muted'] == 1,
+      unread: unread == 1,
+      muted: muted == 1,
     );
   } on Object {
     throw const FormatException('Saved activity row is unreadable');

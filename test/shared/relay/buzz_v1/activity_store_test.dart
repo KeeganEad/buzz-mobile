@@ -245,6 +245,37 @@ void main() {
     });
   });
 
+  test('a since page that removes many conversations from a long list costs '
+      'a pass over the rows, not one per conversation', () async {
+    for (var i = 0; i < maxActivitySavedRows; i++) {
+      relay.put(
+        threadRow(i.toRadixString(16).padLeft(64, '0'), 'c${i % 100}', at: i),
+      );
+    }
+    final store = open();
+    await store.sync();
+    expect(store.state.rows, hasLength(maxActivitySavedRows));
+    relay.queued.add(
+      http.Response(
+        jsonEncode({
+          'rows': [],
+          'removed': [
+            for (var i = 0; i < 5000; i++) {'kind': 'channel', 'id': 'x$i'},
+            {'kind': 'channel', 'id': 'c0'},
+          ],
+          'marker': '99.0',
+        }),
+        200,
+      ),
+    );
+    final clock = Stopwatch()..start();
+    await store.sync();
+    clock.stop();
+    expect(store.state.rows, hasLength(maxActivitySavedRows - 100));
+    // One per conversation was about 150 million row checks, seconds here.
+    expect(clock.elapsed, lessThan(const Duration(milliseconds: 500)));
+  });
+
   test('429 waits out Retry-After when it is longer than the backoff', () {
     fakeAsync((async) {
       relay
