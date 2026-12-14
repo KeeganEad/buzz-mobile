@@ -455,6 +455,57 @@ ForwardPayload snapshotForForward({
   return payload;
 }
 
+/// The kind 9 event a forward sends: its [content] and every tag but the
+/// destination's `h`, `p` and `e`.
+typedef ForwardEvent = ({String content, List<List<String>> tags});
+
+/// Builds the event for [payload] and the forwarder's [note].
+///
+/// [note] is what the composer wrote and [noteTags] the tags it produced for
+/// it: `mention` references for people outside the destination and `emoji`
+/// for custom emoji. A note with mentions is written as Markdown so they
+/// render; a plain note is escaped so it reads as typed, as desktop does.
+/// Throws [ForwardProblem] when the note makes the event too big.
+ForwardEvent composeForward(
+  ForwardPayload payload,
+  String note, {
+  List<List<String>> noteTags = const [],
+  bool hasMentions = false,
+}) {
+  final trimmed = note.trim();
+  if (trimmed.length > forwardMaxNoteLength) {
+    throw const ForwardProblem(
+      'This note is too long. Shorten your note and try again.',
+    );
+  }
+  final emoji = {
+    for (final e in payload.snapshot.emoji ?? const <CustomEmoji>[])
+      e.shortcode,
+  };
+  final tags = [
+    ...payload.tags,
+    for (final tag in noteTags)
+      if (tag.isNotEmpty &&
+          tag[0] != 'imeta' &&
+          tag[0] != forwardTagName &&
+          !(tag[0] == 'emoji' && tag.length > 1 && emoji.contains(tag[1])))
+        tag,
+  ];
+  final content = payload.snapshot.body(
+    hasMentions ? trimmed : forwardLiteral(trimmed),
+  );
+  final problem = forwardSizeProblem(
+    ForwardPayload(snapshot: payload.snapshot, tags: tags),
+    content,
+  );
+  if (problem != null) {
+    throw const ForwardProblem(
+      'This forward is too long. Shorten your note and try again.',
+    );
+  }
+  return (content: content, tags: tags);
+}
+
 String? _imetaUrl(List<String> tag) {
   for (final part in tag.skip(1)) {
     if (part.startsWith('url ') && part.length > 4) return part.substring(4);
@@ -585,7 +636,7 @@ String _maskUnrendered(String content) {
       fence = marker;
     } else if (inside &&
         marker != null &&
-        marker[0] == fence![0] &&
+        marker[0] == fence[0] &&
         marker.length >= fence.length) {
       fence = null;
     }

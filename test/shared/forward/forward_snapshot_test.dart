@@ -460,4 +460,63 @@ void main() {
       expect(second.snapshot.mentionLabels, first.mentionLabels);
     });
   });
+
+  group('composeForward', () {
+    final payload = snap('Read **this**');
+    final quote = payload.snapshot.quote;
+
+    test('writes a plain note literally', () {
+      final event = composeForward(payload, '  Please read. (soon)  ');
+      expect(event.content, 'Please read\\. \\(soon\\)\n\n$quote');
+      expect(event.tags, payload.tags);
+    });
+
+    test('writes a note with mentions as Markdown', () {
+      final event = composeForward(
+        payload,
+        'Hi @Visible, **see this**',
+        noteTags: [
+          ['mention', reader],
+        ],
+        hasMentions: true,
+      );
+      expect(event.content, 'Hi @Visible, **see this**\n\n$quote');
+      expect(event.tags, contains(equals(['mention', reader])));
+    });
+
+    test('sends just the quote for an empty note', () {
+      expect(composeForward(payload, '   ').content, quote);
+    });
+
+    test('keeps note emoji the snapshot lacks', () {
+      final withEmoji = snap(
+        ':party:',
+        tags: [
+          ['emoji', 'party', 'https://example.org/p.png'],
+        ],
+      );
+      final event = composeForward(
+        withEmoji,
+        ':wave:',
+        noteTags: [
+          ['emoji', 'party', 'https://example.org/p.png'],
+          ['emoji', 'wave', 'https://example.org/w.png'],
+          ['imeta', 'url https://example.org/x.png'],
+        ],
+      );
+      expect(event.tags.where((t) => t[0] == 'emoji').map((t) => t[1]), [
+        'party',
+        'wave',
+      ]);
+      expect(event.tags.where((t) => t[0] == 'imeta'), isEmpty);
+    });
+
+    test('refuses a note that makes the event too big', () {
+      final big = snap('x' * 14500);
+      expect(
+        () => composeForward(big, 'y' * 4000),
+        throwsA(isA<ForwardProblem>()),
+      );
+    });
+  });
 }

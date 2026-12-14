@@ -22,6 +22,7 @@ class _ComposerControls extends StatelessWidget {
     required this.onAttachments,
     required this.attachmentSurface,
     required this.onVoiceNote,
+    this.showAttachments = true,
   });
   final _AttachmentSurface attachmentSurface;
   final Widget child;
@@ -40,6 +41,10 @@ class _ComposerControls extends StatelessWidget {
   final ValueChanged<BuildContext> onAttachments;
   final VoidCallback onVoiceNote;
 
+  /// Whether the attachment trigger takes the leading slot. Without it the
+  /// emoji button leads and the field starts one slot sooner.
+  final bool showAttachments;
+
   @override
   Widget build(BuildContext context) => TextFieldTapRegion(
     child: LayoutBuilder(
@@ -51,7 +56,8 @@ class _ComposerControls extends StatelessWidget {
         // The smile outline sits 6 pt inside its button. Send fills its circle.
         const leadingStep = buttonWidth + Grid.xxs;
         const trailingStep = leadingStep + 6;
-        const leading = leadingStep + buttonWidth + 2;
+        final emojiLeft = showAttachments ? leadingStep : 0.0;
+        final leading = emojiLeft + buttonWidth + 2;
         // Android has no device transcription backend yet, so no Dictate.
         final showDictate = defaultTargetPlatform == TargetPlatform.iOS;
         final trailingButtons = (showDictate ? 1 : 0) + (showSend ? 1 : 0);
@@ -133,22 +139,23 @@ class _ComposerControls extends StatelessWidget {
                           ),
                   ),
                 ),
-                Positioned(
-                  left: 0,
-                  bottom: 0,
-                  child: Center(
-                    child: _AttachmentTrigger(
-                      turns: dictationTurns,
-                      key: const ValueKey('composer-plus'),
-                      size: buttonWidth,
-                      enabled: enabled,
-                      surface: attachmentSurface,
-                      onTap: onAttachments,
+                if (showAttachments)
+                  Positioned(
+                    left: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: _AttachmentTrigger(
+                        turns: dictationTurns,
+                        key: const ValueKey('composer-plus'),
+                        size: buttonWidth,
+                        enabled: enabled,
+                        surface: attachmentSurface,
+                        onTap: onAttachments,
+                      ),
                     ),
                   ),
-                ),
                 Positioned(
-                  left: leadingStep,
+                  left: emojiLeft,
                   bottom: 0,
                   width: buttonWidth,
                   child: Center(

@@ -170,6 +170,28 @@ final mentionHistoryProvider =
       MentionHistoryNotifier.new,
     );
 
+/// Who `@` offers in a composer that is not a conversation's own, by the
+/// composer's draft key: a note on a forward offers the people it is going
+/// to, whoever the key names. A scoped composer offers only these people,
+/// with no directory search and no agents of the viewer's.
+class MentionScopes extends Notifier<Map<String, List<ChannelMember>>> {
+  @override
+  Map<String, List<ChannelMember>> build() => const {};
+
+  void set(String draftKey, List<ChannelMember> members) =>
+      state = {...state, draftKey: members};
+
+  void clear(String draftKey) {
+    if (!state.containsKey(draftKey)) return;
+    state = {...state}..remove(draftKey);
+  }
+}
+
+final mentionScopesProvider =
+    NotifierProvider<MentionScopes, Map<String, List<ChannelMember>>>(
+      MentionScopes.new,
+    );
+
 /// Ranked mention candidates for a channel + query, by the portable mention
 /// rules: channel members, the agents offered here, and (in streams, forums
 /// and DMs) people from a community directory search. A multi-word
@@ -177,6 +199,19 @@ final mentionHistoryProvider =
 /// found, is prose: it has no choices.
 final mentionCandidatesProvider = Provider.family
     .autoDispose<List<MentionCandidate>, MentionChooserArgs>((ref, args) {
+      final scope = ref.watch(
+        mentionScopesProvider.select((scopes) => scopes[args.channelId]),
+      );
+      if (scope != null) {
+        return _chooserCandidates(
+          ref,
+          members: scope,
+          query: args.query,
+          directory: false,
+          offerOwnedAgents: false,
+          historyKey: args.channelId,
+        );
+      }
       final channelsAsync = ref.watch(channelsProvider);
       final membersAsync = ref.watch(channelMembersProvider(args.channelId));
       final sessionStatus = ref.watch(relaySessionProvider).status;

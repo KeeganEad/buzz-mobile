@@ -28,6 +28,7 @@ class _ComposeBarLayout extends HookWidget {
   final VoidCallback onVoiceNote;
 
   final bool canSend;
+  final bool showAttachments;
   final bool hasPendingUploads;
   final bool isSending;
   final bool readOnly;
@@ -60,6 +61,7 @@ class _ComposeBarLayout extends HookWidget {
     required this.onEmoji,
     required this.onVoiceNote,
     required this.canSend,
+    this.showAttachments = true,
     required this.hasPendingUploads,
     required this.isSending,
     this.readOnly = false,
@@ -328,6 +330,7 @@ class _ComposeBarLayout extends HookWidget {
                     expansion: progress,
                     showSend:
                         hasDraft ||
+                        canSend ||
                         attachments.isNotEmpty ||
                         hasPendingUploads ||
                         isSending,
@@ -344,6 +347,7 @@ class _ComposeBarLayout extends HookWidget {
                     onEmoji: onEmoji,
                     enabled: !readOnly,
                     onAttachments: onAttachmentTap,
+                    showAttachments: showAttachments,
                     attachmentSurface: attachmentSurface,
                     onVoiceNote: onVoiceNote,
                     child: child!,
