@@ -5,6 +5,7 @@ import '../../../shared/relay/relay_session_types.dart';
 import '../channel.dart';
 import '../channel_management_provider.dart';
 import '../channels_provider.dart';
+import '../me/me_chat_assistant.dart' show readMeChatAssistant;
 import '../me/me_page.dart' show startSoloChatFromForward;
 import '../send_message_provider.dart';
 import '../text_outbox_provider.dart';
@@ -62,8 +63,18 @@ class AppForwardSender implements ForwardSender {
     }
 
     final channel = await _destination(target);
-    // As on desktop, a forward addresses only the people its note mentions.
-    final recipients = request.mentionPubkeys;
+    // A forward addresses the people its note mentions. Into a Solo chat with
+    // no mention, it wakes the agent the chat's header would, as a message
+    // typed there does.
+    var recipients = request.mentionPubkeys;
+    String? implicitAgent;
+    if (channel.isSolo && recipients.isEmpty) {
+      implicitAgent = await readMeChatAssistant(_container, channel.id);
+      if (implicitAgent == null) {
+        throw StateError('Mention the agent this is for in the note.');
+      }
+      recipients = [implicitAgent];
+    }
     final content = request.event.content;
     if (_container.read(textOutboxSupportedProvider)) {
       await _container.read(queueConversationTextProvider)(
@@ -76,6 +87,7 @@ class AppForwardSender implements ForwardSender {
         recipients: recipients,
         tags: tags,
         personal: channel.isSolo,
+        implicitSoloAgent: implicitAgent,
       );
     } else {
       // Without an outbox, as the composer does there, it sends directly.

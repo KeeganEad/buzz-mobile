@@ -23,6 +23,7 @@ import 'app_journey.dart';
 const _general = '11111111-1111-4111-8111-111111111111';
 const _random = '22222222-2222-4222-8222-222222222222';
 const _secret = '33333333-3333-4333-8333-333333333333';
+const _solo = '44444444-4444-4444-8444-444444444444';
 
 NostrEvent _forwardTo(AppJourney app, String channel) => app
     .sent(EventKind.streamMessage)
@@ -451,6 +452,70 @@ void main() {
       hasLength(1),
     );
     app.expectSees(['Sending to New Solo chat']);
+    await app.quit();
+  });
+
+  testWidgets('a forward into an existing Solo chat with no mention wakes '
+      'the chat\'s agent, as a message typed there does', (tester) async {
+    final agent = nostr.Keys.generate().public;
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      beforeLaunch: (app) => app.relay.seed([
+        app.relay.sign(
+          kind: 39002,
+          tags: [
+            ['d', _solo],
+            ['p', app.relay.pubkey],
+            ['p', agent],
+          ],
+        ),
+        app.relay.sign(
+          kind: 39000,
+          tags: [
+            ['d', _solo],
+            ['name', 'design chat'],
+            ['t', 'stream'],
+            ['t', 'buzz.solo'],
+            ['private'],
+            ['P', app.relay.pubkey],
+          ],
+        ),
+      ]),
+      overrides: [
+        ..._outbox(),
+        meAssistantsProvider.overrideWith(
+          (ref) async => [
+            AgentDirectoryEntry(pubkey: agent, displayName: 'Helper'),
+          ],
+        ),
+        meAssistantOwnershipProvider.overrideWith((ref, _) async => true),
+      ],
+    );
+    app.teammatePosts(_general, 'can you summarize this?');
+    await app.openTab('Messages');
+    await app.tapText('general');
+    await tester.longPress(find.text('can you summarize this?'));
+    await app.settle();
+    await app.tapText('Forward');
+    await tester.tap(find.byKey(const Key('forward-row-$_solo')));
+    await app.settle();
+
+    await app.tapText('Add a note (optional)');
+    await tester.enterText(find.byType(TextField), 'thoughts?');
+    await app.settle(const Duration(seconds: 1));
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await _until(
+      app,
+      () => app
+          .sent(EventKind.streamMessage)
+          .any((e) => e.getTagValue('h') == _solo),
+    );
+
+    final event = _forwardTo(app, _solo);
+    expect(event.content, startsWith('thoughts?\n\nForwarded message from '));
+    expect(event.tags.where((t) => t.first == 'p').map((t) => t[1]), [agent]);
+    expect(app.relay.stored.where((e) => e.id == event.id), hasLength(1));
     await app.quit();
   });
 

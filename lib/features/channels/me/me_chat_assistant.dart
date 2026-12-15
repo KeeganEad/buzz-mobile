@@ -16,8 +16,10 @@ import '../../../shared/widgets/avatar_image.dart';
 import '../../../shared/widgets/frosted_app_bar.dart';
 import '../../../shared/widgets/modal_presentation.dart';
 import '../channel_management_provider.dart';
+import '../channels_provider.dart';
 import '../../../shared/relay/channel_event_order.dart';
 import 'me_assistant_picker_sheet.dart';
+import 'me_messages_provider.dart';
 import 'me_settings_sheet.dart';
 
 /// Resolves a remembered choice or the assistant already used in a synced chat.
@@ -51,6 +53,42 @@ String? resolveMeAssistant({
   return null;
 }
 
+/// Where a Solo chat's header choice of agent is saved on this phone.
+String meAssistantPrefKey(MeSync sync, String channelId) =>
+    'me-assistant:${sync.community}:${sync.pubkey}:$channelId';
+
+/// The agent a Solo chat's header would address, read once by a sender with
+/// no chat page open, such as a forward: the saved choice, the only owned
+/// agent in the chat, or the one the viewer's loaded messages there last
+/// addressed. Null when that is ambiguous, as in the header.
+Future<String?> readMeChatAssistant(
+  ProviderContainer container,
+  String channelId,
+) async {
+  final sync = container.read(meSyncProvider);
+  final saved = sync.prefs?.getString(meAssistantPrefKey(sync, channelId));
+  final agents = await container.read(meAssistantsProvider.future);
+  final roster = channelMembersProvider(channelId);
+  final members = container.exists(roster)
+      ? await container.read(roster.future)
+      : container
+            .read(channelsProvider.notifier)
+            .cachedMembersForChannel(channelId);
+  final messages = meMessagesProvider(channelId);
+  return resolveMeAssistant(
+    selected: saved,
+    available: {
+      for (final agent in agents)
+        if (members.any((member) => member.pubkey == agent.pubkey))
+          agent.pubkey,
+    },
+    viewer: sync.pubkey,
+    messages: container.exists(messages)
+        ? container.read(messages).value ?? const []
+        : const [],
+  );
+}
+
 final _savedAssistantProvider = Provider.autoDispose.family<String?, String>(
   (ref, key) => ref.watch(meSyncProvider).prefs?.getString(key),
 );
@@ -73,9 +111,7 @@ useMeChatAssistant(
   required List<NostrEvent> messages,
 }) {
   final sync = enabled ? ref.watch(meSyncProvider) : null;
-  final key = sync == null
-      ? ''
-      : 'me-assistant:${sync.community}:${sync.pubkey}:$channelId';
+  final key = sync == null ? '' : meAssistantPrefKey(sync, channelId);
   final saved = enabled ? ref.watch(_savedAssistantProvider(key)) : null;
   final container = ProviderScope.containerOf(context, listen: false);
   final busy = useState(false);
