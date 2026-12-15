@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:buzz/shared/http/app_http_client.dart';
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
 import 'package:buzz/shared/relay/relay_query_response.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,33 +30,69 @@ void main() {
     expect(requests.single.headers['Accept-Encoding'], 'gzip');
   });
 
-  test('the default transport leaves a gzip body for the decoder', () async {
-    final compressed = gzip.encode(utf8.encode('[]'));
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
-    server.listen((request) async {
-      request.response
-        ..headers.set(HttpHeaders.contentEncodingHeader, 'gzip')
-        ..headers.contentType = ContentType.json
-        ..add(compressed);
-      await request.response.close();
-    });
+  // `dart:io` inflates on the calling isolate, so the default transport
+  // leaves its gzip bodies for the decoder: with no native session, and for
+  // the cleartext relay a native session hands to `dart:io`.
+  for (final native in [false, true]) {
+    test(
+      'the default transport leaves a gzip body for the decoder, '
+      '${native ? 'beside a native session' : 'with no native session'}',
+      () async {
+        final compressed = gzip.encode(utf8.encode('[]'));
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final asked = <String?>[];
+        server.listen((request) async {
+          asked.add(request.headers.value(HttpHeaders.acceptEncodingHeader));
+          request.response
+            ..headers.set(HttpHeaders.contentEncodingHeader, 'gzip')
+            ..headers.contentType = ContentType.json
+            ..add(compressed);
+          await request.response.close();
+        });
+        var sessionRequests = 0;
+        if (native) {
+          debugSetNativeHttpSession(
+            HttpTraffic.api,
+            MockClient((_) async {
+              sessionRequests++;
+              return http.Response('', 500);
+            }),
+          );
+          addTearDown(() => debugSetNativeHttpSession(HttpTraffic.api, null));
+        }
 
-    final client = RelayHttpQueryClient();
-    addTearDown(client.close);
-    final response = await client.post(
-      Uri.parse('http://127.0.0.1:${server.port}/query'),
-      headers: const {'Content-Type': 'application/json'},
-      body: const [],
-      timeout: const Duration(seconds: 5),
-    );
+        final client = RelayHttpQueryClient();
+        addTearDown(client.close);
+        final url = Uri.parse('http://127.0.0.1:${server.port}/query');
+        final posted = await client.post(
+          url,
+          headers: const {'Content-Type': 'application/json'},
+          body: const [],
+          timeout: const Duration(seconds: 5),
+        );
+        final bounded = await client.sendBounded(
+          http.Request('GET', url),
+          maxBytes: 1024,
+          timeout: const Duration(seconds: 5),
+          call: null,
+        );
 
-    expect(response.bodyBytes, compressed);
-    expect(
-      relayResponseText(response.bodyBytes, response.headers['content-type']),
-      '[]',
+        for (final response in [posted, bounded]) {
+          expect(response.bodyBytes, compressed);
+          expect(
+            relayResponseText(
+              response.bodyBytes,
+              response.headers['content-type'],
+            ),
+            '[]',
+          );
+        }
+        expect(asked.first, 'gzip');
+        expect(sessionRequests, 0);
+      },
     );
-  });
+  }
 
   test('a timed-out request is aborted, not left running', () async {
     final aborted = Completer<void>();

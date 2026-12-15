@@ -39,16 +39,33 @@ final _sessions = <HttpTraffic, http.Client?>{};
 ///
 /// Elsewhere this is `http.Client()`, which also honors `http.runWithClient`.
 ///
+/// [cleartext] makes the `dart:io` client a native session's handle keeps
+/// for the requests the session does not carry; see [SharedSessionClient]. It
+/// defaults to `http.Client()`, which inflates gzip on the calling isolate.
+///
 /// Every request through the returned client is counted for diagnostics
 /// ([appHttpDiagnostics]).
-http.Client newAppHttpClient([HttpTraffic traffic = HttpTraffic.api]) {
+http.Client newAppHttpClient([
+  HttpTraffic traffic = HttpTraffic.api,
+  http.Client Function()? cleartext,
+]) {
   final session = _sessions.putIfAbsent(traffic, _openNativeSession);
   if (session == null) return _CountedClient(http.Client(), traffic);
   return _CountedClient(
-    SharedSessionClient(session, streamsUploads: !Platform.isAndroid),
+    SharedSessionClient(
+      session,
+      cleartext: cleartext,
+      streamsUploads: !Platform.isAndroid,
+    ),
     traffic,
   );
 }
+
+/// Stands [session] in for the platform's native session for [traffic], or
+/// with null goes back to the platform's own.
+@visibleForTesting
+void debugSetNativeHttpSession(HttpTraffic traffic, http.Client? session) =>
+    session == null ? _sessions.remove(traffic) : _sessions[traffic] = session;
 
 /// Makes [newAppHttpClient] use `dart:io` in this isolate from now on, for an
 /// engine that lives only briefly. A native session belongs to the process,

@@ -12,16 +12,22 @@ import 'relay_query_response.dart' show RelayResponseTooLarge;
 /// The default transport. On iOS and Android, the app-wide native session
 /// inflates gzip natively, off the Dart isolate. `dart:io` would inflate on
 /// the calling isolate, so leave its responses compressed for the response
-/// decoder.
+/// decoder. That covers the `dart:io` client a native session's handle keeps
+/// for requests the session does not carry, such as those to a relay served
+/// over `http://`.
+http.Client _defaultTransport() => hasNativeHttpSession
+    ? newAppHttpClient(HttpTraffic.api, _dartIoTransport)
+    : countedAppHttpClient(_dartIoTransport());
+
+/// A `dart:io` client that leaves gzip bodies compressed.
 ///
 /// A non-`dart:io` client supplied through `http.runWithClient`, such as a
 /// `MockClient`, is used as is. An `IOClient` is replaced, not closed, since
 /// it may be shared.
-http.Client _defaultTransport() {
-  if (hasNativeHttpSession) return newAppHttpClient();
+http.Client _dartIoTransport() {
   final client = http.Client();
-  if (client is! IOClient) return countedAppHttpClient(client);
-  return countedAppHttpClient(IOClient(HttpClient()..autoUncompress = false));
+  if (client is! IOClient) return client;
+  return IOClient(HttpClient()..autoUncompress = false);
 }
 
 /// Owns the reusable HTTP transport used for relay `/query` requests.
