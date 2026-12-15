@@ -183,6 +183,7 @@ class NostrEvent {
         sig: sig,
       );
     }
+    final thread = readThreadReference(tags);
     return NostrEvent._withThreadReference(
       id: id,
       pubkey: pubkey,
@@ -191,7 +192,11 @@ class NostrEvent {
       tags: tags,
       content: content,
       sig: sig,
-      threadReference: readThreadReference(tags),
+      // Most events have no thread. Sharing one empty record keeps them from
+      // each holding their own; in release builds only a constant here does.
+      threadReference: thread.parentId == null
+          ? const (parentId: null, rootId: null)
+          : thread,
     );
   }
 

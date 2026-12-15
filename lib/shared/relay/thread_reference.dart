@@ -46,7 +46,7 @@ final _threadReferences = Expando<({String? parentId, String? rootId})>();
     if (tag[3] == 'reply') parentId = id.toLowerCase();
     if (tag[3] == 'root') rootId = id.toLowerCase();
   }
-  if (parentId == null) return const (parentId: null, rootId: null);
+  if (parentId == null) return (parentId: null, rootId: null);
   return (parentId: parentId, rootId: rootId ?? parentId);
 }
 
