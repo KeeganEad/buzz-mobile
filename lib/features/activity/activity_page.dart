@@ -143,6 +143,8 @@ class ActivityPage extends HookConsumerWidget {
     final drafts = ref.watch(composeDraftsProvider);
     final allItems = ref.watch(inboxItemsProvider);
     final myPk = ref.watch(myPubkeyProvider);
+    // Keeps counting reconnects while no feed row is built, e.g. under Drafts.
+    ref.listen(_reconnectsProvider, (_, _) {});
 
     // Cache the last non-empty feed so the UI doesn't flash on rebuild.
     final hasLoadedOnce = useRef(false);
@@ -493,9 +495,7 @@ class ActivityPage extends HookConsumerWidget {
       );
     }
 
-    // Rows cache the edits they read, so an edit missed while disconnected
-    // needs a fresh read: on pull-to-refresh, and after a reconnect once
-    // Activity shows. Rows keep their text while it runs.
+    // Rows cache the edits they read; pull-to-refresh reads them again.
     void rereadEdits() {
       for (final item in visibleItems) {
         if (_editTarget(item.item) case final target?) {
@@ -503,21 +503,6 @@ class ActivityPage extends HookConsumerWidget {
         }
       }
     }
-
-    final editsStale = useState(false);
-    ref.listen(relaySessionProvider.select((s) => s.status), (was, now) {
-      if (was == SessionStatus.reconnecting && now == SessionStatus.connected) {
-        editsStale.value = true;
-      }
-    });
-    final rereadNow = editsStale.value && Visibility.of(context);
-    useEffect(() {
-      if (rereadNow) {
-        editsStale.value = false;
-        rereadEdits();
-      }
-      return null;
-    }, [rereadNow]);
 
     Future<void> refresh() async {
       rereadEdits();

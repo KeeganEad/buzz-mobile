@@ -14,6 +14,29 @@ const _inboxRowPadding = EdgeInsets.symmetric(
 
 const _editableKinds = {EventKind.streamMessage, EventKind.streamMessageV2};
 
+/// Reconnects in this community, and the count each row's edits were read
+/// at.
+final _reconnectsProvider = NotifierProvider.autoDispose<_Reconnects, int>(
+  _Reconnects.new,
+);
+
+class _Reconnects extends Notifier<int> {
+  final editsReadAt = <MessageAuxTarget, int>{};
+
+  @override
+  int build() {
+    ref.watch(relayConfigProvider);
+    ref.watch(myPubkeyProvider);
+    editsReadAt.clear();
+    ref.listen(relaySessionProvider.select((s) => s.status), (was, now) {
+      if (was == SessionStatus.reconnecting && now == SessionStatus.connected) {
+        state++;
+      }
+    });
+    return 0;
+  }
+}
+
 /// The message whose edits [item]'s row reads, if it can be edited.
 MessageAuxTarget? _editTarget(FeedItem item) => switch (item.channelId) {
   final channelId? when _editableKinds.contains(item.kind) => (
@@ -26,8 +49,21 @@ MessageAuxTarget? _editTarget(FeedItem item) => switch (item.channelId) {
 /// The text of [item] after its latest permitted edit. Like Home's cards,
 /// only rows the list builds read their edits, so a closed Activity reads
 /// none.
-String _useEditedContent(WidgetRef ref, FeedItem item) {
+String _useEditedContent(BuildContext context, WidgetRef ref, FeedItem item) {
   final target = _editTarget(item);
+  // A row whose edits were read before a reconnect reads them again when it
+  // next shows, in case it missed one while disconnected.
+  final reconnects = ref.watch(_reconnectsProvider);
+  final shown = Visibility.of(context);
+  useEffect(() {
+    if (target == null || !shown) return null;
+    final readAt = ref.read(_reconnectsProvider.notifier).editsReadAt;
+    if ((readAt[target] ?? reconnects) < reconnects) {
+      ref.invalidate(messageAuxHistoryProvider(target));
+    }
+    readAt[target] = reconnects;
+    return null;
+  }, [target, reconnects, shown]);
   final aux = target == null
       ? const <NostrEvent>[]
       : ref.watch(messageAuxProvider(target));
@@ -87,7 +123,7 @@ class _InboxRow extends HookConsumerWidget {
     final today = useToday();
     final senderPubkey = item.item.pubkey.toLowerCase();
     final mentionPubkeys = mentionedPubkeysFromTags(item.item.tags);
-    final content = _useEditedContent(ref, item.item);
+    final content = _useEditedContent(context, ref, item.item);
     // Identity links name their own keys: resolve those for display only.
     // Only links in the two-line preview render, so only those resolve.
     final linkedPubkeys = useMemoized(

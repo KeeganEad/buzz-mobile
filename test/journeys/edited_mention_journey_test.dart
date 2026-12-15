@@ -1,4 +1,5 @@
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
@@ -103,10 +104,20 @@ void main() {
     expect(app.relay.sockets.length, greaterThan(1), reason: 'reconnected');
     app.expectSees(['budget moved to next week']);
 
+    // So does one made while another filter showed.
+    app.relay.seed([edit(later, 'budget moved to Monday')]);
+    await chooseType(app, 'Drafts');
+    expect(app.sees('budget is done, thanks'), isFalse);
+    app.relay.drop();
+    await app.settle();
+    expect(app.relay.sockets.length, greaterThan(2), reason: 'reconnected');
+    await chooseType(app, 'All');
+    app.expectSees(['budget moved to Monday']);
+
     // Pull-to-refresh reads it again too.
     app.relay.seed([edit(later, 'budget is back on for Friday')]);
     await tester.fling(
-      find.text('budget moved to next week'),
+      find.text('budget moved to Monday'),
       const Offset(0, 400),
       1000,
     );
@@ -134,4 +145,16 @@ void main() {
     expect(app.sees('can you take the launch plan?'), isFalse);
     await app.quit();
   });
+}
+
+Future<void> chooseType(AppJourney app, String label) async {
+  await app.tester.tap(find.byKey(const ValueKey('activity-type-menu')));
+  await app.settle();
+  await app.tester.tap(
+    find.descendant(
+      of: find.byKey(const ValueKey('activity-type-popover')),
+      matching: find.text(label),
+    ),
+  );
+  await app.settle();
 }
