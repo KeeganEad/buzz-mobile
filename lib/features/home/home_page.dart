@@ -491,11 +491,12 @@ class HomePage extends HookConsumerWidget {
       semanticLabel: 'Search',
       onPressed: openSearch,
     );
-    Widget newMessageButton() => defaultTargetPlatform == TargetPlatform.iOS
+    Widget newMessageButton(ValueChanged<bool> onMenuVisibilityChanged) => ios
         ? IosMessageCreateButton(
             key: const ValueKey('home-bottom-new'),
             actions: creationActions,
             icon: 'compose',
+            onMenuVisibilityChanged: onMenuVisibilityChanged,
             dividerBefore: const {3},
             accessibilityLabel: 'New message',
             width: mobileTabBarHeight,
@@ -830,37 +831,28 @@ class HomePage extends HookConsumerWidget {
           const SizedBox.shrink(),
       ],
     );
-    Widget navigationBar(
-      BuildContext gateContext,
-      Axis axis, {
-      bool stretch = false,
-    }) => MessagesNavigationBar(
+    Widget navigationBar(Axis axis) => MessagesNavigationBar(
       axis: axis,
-      stretch: stretch,
+      stretch: axis == Axis.horizontal,
       selectedTab: currentTab,
       activityUnread: hasUnreadInbox,
       selectTab: trySelectTab,
     );
-    // The tabs stretch beside New, on phones and on tablets' list pane.
-    Widget tabBarWithNew(BuildContext gateContext) => Padding(
+    // Center the tabs and New as a group, including any visible extensions.
+    Widget tabBarWithNew() => Padding(
       padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
       child: LayoutBuilder(
-        builder: (_, constraints) => Row(
-          children: [
-            Expanded(
-              child: navigationBar(gateContext, Axis.horizontal, stretch: true),
-            ),
-            ExtensionDestinationStrip(
-              destinations: extensionDestinations
-                  .take(_barExtensionRoom(constraints.maxWidth))
-                  .toList(),
-              size: mobileTabBarHeight,
-              floating: true,
-              canOpen: mayCover,
-            ),
-            const SizedBox(width: Grid.xs),
-            newMessageButton(),
-          ],
+        builder: (_, constraints) => _BottomTabRow(
+          tabs: navigationBar(Axis.horizontal),
+          extensions: ExtensionDestinationStrip(
+            destinations: extensionDestinations
+                .take(_barExtensionRoom(constraints.maxWidth))
+                .toList(),
+            size: mobileTabBarHeight,
+            floating: true,
+            canOpen: mayCover,
+          ),
+          newButton: newMessageButton,
         ),
       ),
     );
@@ -936,7 +928,7 @@ class HomePage extends HookConsumerWidget {
                             searchButton(),
                           ],
                           const Spacer(),
-                          navigationBar(railContext, Axis.vertical),
+                          navigationBar(Axis.vertical),
                         ],
                       ),
                     ),
@@ -966,7 +958,7 @@ class HomePage extends HookConsumerWidget {
                         ? const SizedBox.shrink()
                         : _HiddenUnderKeyboard(
                             child: _NativeControlsOffstage(
-                              builder: tabBarWithNew,
+                              builder: (_) => tabBarWithNew(),
                             ),
                           ),
                   ),
@@ -1108,7 +1100,7 @@ class HomePage extends HookConsumerWidget {
                               bottom: mobileTabBarBottom(paneContext),
                               height: mobileTabBarHeight,
                               child: _NativeControlsOffstage(
-                                builder: tabBarWithNew,
+                                builder: (_) => tabBarWithNew(),
                               ),
                             ),
                           ],
