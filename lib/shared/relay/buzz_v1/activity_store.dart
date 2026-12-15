@@ -283,6 +283,10 @@ class ActivityStore extends ChangeNotifier {
   int _wanted = 0;
   int _covered = 0;
 
+  /// [_wanted] at the last [unpause]: the refreshes the resume's own read
+  /// is there for.
+  int _wantedAtResume = 0;
+
   /// What the read now out will cover once it applies.
   int _covers = 0;
 
@@ -717,12 +721,14 @@ class ActivityStore extends ChangeNotifier {
 
   /// Discovery after the relay refused a read says it still offers
   /// `buzz_v1`: a refresh asked while that read was out reads now, unless
-  /// [pump] is false (a resume whose own read follows). Either way the wait
-  /// is over, so a write applied after it reads its own follow-up.
+  /// [pump] is false (a resume whose own read follows); one asked since the
+  /// resume, as by a write applied while the check was out, reads now
+  /// either way. The wait is over, so a write applied after it reads its
+  /// own follow-up.
   void accessConfirmed({bool pump = true}) {
     if (!_awaitingAccess) return;
     _awaitingAccess = false;
-    if (pump) _pump();
+    if (pump || _wanted > _wantedAtResume) _pump();
   }
 
   /// The app went to the background: no new request starts, and nothing
@@ -739,6 +745,7 @@ class ActivityStore extends ChangeNotifier {
   void unpause() {
     if (!_paused) return;
     _paused = false;
+    _wantedAtResume = _wanted;
     // A refusal's pause stays until the next trigger.
     _queue.gateOpened();
   }
