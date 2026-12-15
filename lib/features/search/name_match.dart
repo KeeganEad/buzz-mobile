@@ -36,20 +36,31 @@ List<String> _codePoints(String value) =>
 /// name costs its own length to match, however long the text is.
 class MatchNeedle {
   /// [text] must already be lowercased.
-  MatchNeedle(this.text) : letters = _codePoints(text.replaceAll(_spaces, ''));
+  MatchNeedle(String text) : this._(text, text.replaceAll(_spaces, ''));
+
+  MatchNeedle._(this.text, this.joined) : letters = _codePoints(joined);
 
   /// A needle whose [letters] the caller supplies, so a test can count the
   /// reads of them.
   @visibleForTesting
-  const MatchNeedle.of(this.text, this.letters);
+  MatchNeedle.of(this.text, this.letters)
+    : joined = text.replaceAll(_spaces, '');
 
   /// The typed text, lowercased.
   final String text;
 
-  /// The code points of [text] without its whitespace: spaces in typed text
-  /// only separate words; they need not match.
+  /// [text] without its whitespace: spaces in typed text only separate
+  /// words; they need not match.
+  final String joined;
+
+  /// The code points of [joined].
   final List<String> letters;
 }
+
+/// How many names [matchNeedleRank] has split into code points, so a test can
+/// pin that a name which cannot match is not split.
+@visibleForTesting
+int debugMatchNamesSplit = 0;
 
 /// Returns how well [label] matches [needle] as a [MatchRank], or null for no
 /// match. [needle] must already be lowercased.
@@ -59,12 +70,19 @@ int? matchRank(String label, String needle) =>
 /// [matchRank] for a needle prepared once and matched against many names.
 int? matchNeedleRank(String label, MatchNeedle needle) {
   final text = label.toLowerCase();
+  // Every rank needs the typed letters in the name, in order. Decided on
+  // UTF-16 units, before the name is split into code points and without
+  // reading the letters: a name that cannot match allocates nothing more,
+  // and a long paste costs each name nothing. Code points in order are
+  // units in order, so no match is lost.
+  final joined = needle.joined;
+  if (joined.length > text.length) return null;
+  var held = 0;
+  for (var at = 0; held < joined.length && at < text.length; at++) {
+    if (text.codeUnitAt(at) == joined.codeUnitAt(held)) held++;
+  }
+  if (held < joined.length) return null;
   final letters = needle.letters;
-  // A name holds no more code points than UTF-16 units, so it cannot hold
-  // more letters than that in order, nor the longer text they came from as
-  // itself or a part of itself. Decided before the name is split, and
-  // without reading the letters: a long paste costs each name nothing.
-  if (letters.length > text.length) return null;
   final typed = needle.text;
   if (text == typed) return MatchRank.exact;
 
@@ -81,10 +99,12 @@ int? matchNeedleRank(String label, MatchNeedle needle) {
   if (substring) return MatchRank.substring;
 
   if (letters.isEmpty) return null;
+  debugMatchNamesSplit++;
   final chars = _codePoints(text);
 
-  // Letters in order, the loosest rank. Without them nothing below matches,
-  // so a name that misses skips the word-run search.
+  // Letters in order, the loosest rank, this time by code point: units in
+  // order can be halves of two different characters. Without them nothing
+  // below matches, so a name that misses skips the word-run search.
   var found = 0;
   for (final char in chars) {
     if (found < letters.length && char == letters[found]) found++;

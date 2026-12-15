@@ -153,6 +153,136 @@ void main() {
     expect(fits.reads, greaterThan(channels.length));
     expect(fits.reads, lessThan(channels.length * 200));
   });
+
+  // What a keystroke's ranking costs a long channel list, counted: no clock.
+  test('a keystroke matches and orders no more channels than it must', () {
+    List<String> names(Iterable<Channel> channels) => [
+      for (final channel in channels) channel.name,
+    ];
+    int counted(int Function() count, void Function() run) {
+      final before = count();
+      run();
+      return count() - before;
+    }
+
+    // A name that does not hold the typed letters in order is not split into
+    // code points, and reads none of the letters: "tlq" finds its "t" and
+    // "l" in every name and its "q" in none.
+    final planning = [
+      for (var i = 0; i < 2000; i++)
+        _channel('Team-Launch-Planning-$i', isMember: true),
+    ];
+    final misses = _CountedLetters('tlq'.split(''));
+    expect(
+      counted(
+        () => debugMatchNamesSplit,
+        () => expect(
+          rankChannelsByNeedle(planning, MatchNeedle.of('tlq', misses)),
+          isEmpty,
+        ),
+      ),
+      0,
+    );
+    expect(misses.reads, 0);
+    // The count is of real splits: each name that holds "tlp" is split.
+    expect(
+      counted(
+        () => debugMatchNamesSplit,
+        () => rankSearchChannels(planning, 'tlp'),
+      ),
+      planning.length,
+    );
+
+    // The rows are the best eight, kept as the pass goes; the matches are
+    // not sorted. 5,000 matches already in rank order cost one comparison
+    // each, where sorting them costs tens of thousands.
+    final inOrder = [
+      for (var i = 0; i < 5000; i++) _channel('ops-$i', isMember: true),
+    ];
+    expect(
+      counted(
+        () => debugSearchChannelComparisons,
+        () => expect(
+          names(rankSearchChannels(inOrder, 'ops')),
+          names(inOrder.take(8)),
+        ),
+      ),
+      lessThan(inOrder.length),
+    );
+    // At worst each match is better than every row so far, and is compared
+    // with each of the eight.
+    final bestLast = [
+      for (var i = 0; i < 5000; i++)
+        _channel('ops-${9999 - i}', isMember: false),
+    ];
+    expect(
+      counted(
+        () => debugSearchChannelComparisons,
+        () => expect(
+          names(rankSearchChannels(bestLast, 'ops')),
+          names(bestLast.reversed.take(8)),
+        ),
+      ),
+      lessThanOrEqualTo(bestLast.length * searchChannelResultLimit),
+    );
+
+    // Text typed on to the last text matches only the names that text
+    // matched: a name that matches the longer text matched the shorter.
+    final mixed = [
+      for (var i = 0; i < 1000; i++) ...[
+        _channel('team-$i', isMember: i.isEven),
+        _channel('ops-$i', isMember: true),
+        _channel('tools-$i', isMember: false),
+        _channel('atlas-$i', isMember: true, archived: i.isOdd),
+      ],
+    ];
+    RankedChannels rank(
+      String text, {
+      RankedChannels? after,
+      List<Channel>? of,
+    }) => RankedChannels.of(of ?? mixed, MatchNeedle(text), narrowing: after);
+    int matched(void Function() run) =>
+        counted(() => debugSearchChannelNamesMatched, run);
+
+    late RankedChannels t;
+    expect(matched(() => t = rank('t')), mixed.length);
+    expect(t.matched.length, 3000);
+    late RankedChannels te;
+    expect(matched(() => te = rank('te', after: t)), 3000);
+    expect(te.matched.length, 1000);
+    expect(names(te.rows), names(rank('te').rows));
+    expect(names(te.rows), [for (var i = 0; i < 16; i += 2) 'team-$i']);
+    late RankedChannels team1;
+    expect(matched(() => team1 = rank('team-1', after: te)), 1000);
+    expect(names(team1.rows), names(rank('team-1').rows));
+    expect(names(team1.matched), names(rank('team-1').matched));
+    // Every team channel with a 1 in its number.
+    expect(team1.matched.length, 271);
+    // Rows that tie on rank keep the list's order among the narrowed
+    // channels, and an archived one still follows the live ones.
+    final at = rank('at', after: rank('a'));
+    expect(names(at.rows), names(rank('at').rows));
+    expect(names(at.rows), [for (var i = 0; i < 16; i += 2) 'atlas-$i']);
+
+    // Anything else is matched against the whole list: text that does not
+    // start with the last text (a deletion, a paste), the same text over
+    // another list object, and text after a bare "#", which matched every
+    // name and listed joined channels only.
+    expect(matched(() => rank('t', after: te)), mixed.length);
+    expect(matched(() => rank('ops', after: te)), mixed.length);
+    final reloaded = [...mixed];
+    expect(matched(() => rank('tea', after: te, of: reloaded)), mixed.length);
+    final bare = rank('');
+    expect(bare.matched.length, 2500);
+    expect(matched(() => rank('to', after: bare)), mixed.length);
+    expect(names(rank('to', after: bare).rows).first, 'tools-0');
+    // So is text that completes half a character the last text ended with:
+    // the half was a letter of that text and is none of this one.
+    final emoji = [_channel('a-😀', isMember: true)];
+    final half = rank('a\uD83D', of: emoji);
+    expect(half.matched, isEmpty);
+    expect(names(rank('a😀', after: half, of: emoji).rows), ['a-😀']);
+  });
 }
 
 Channel _channel(

@@ -723,12 +723,15 @@ void main() {
     expect(tester.getTopLeft(design).dy, lessThan(settled));
     final desHeld = session.holds['des'] = Completer<void>();
     final rankings = debugSearchChannelsRanked;
+    final namesMatched = debugSearchChannelNamesMatched;
     await type('des');
     expect(session.searches.last, 'de');
     expect(top(_desmond), settled);
     expect(tester.getTopLeft(design).dy, lessThan(settled));
-    // The keystroke ranked the channels, once.
+    // The keystroke ranked the channels, once, and matched one name: the
+    // design channel's, which "de" matched, and not the team channel's.
     expect(debugSearchChannelsRanked, rankings + 1);
+    expect(debugSearchChannelNamesMatched, namesMatched + 1);
     // The debounce ends and the read is in flight: nothing has moved, and
     // the channel rows the keystroke ranked are not published again. Nor
     // are the channels ranked again: the list is the one the keystroke read.
