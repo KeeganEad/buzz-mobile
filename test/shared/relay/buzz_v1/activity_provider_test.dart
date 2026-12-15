@@ -1516,6 +1516,10 @@ class _CarrySource implements CarryoverSource {
   Set<String>? muted() => mutes;
 
   @override
+  bool get storesNothing =>
+      carryInputs.contexts.isEmpty && carryInputs.overridden.isEmpty;
+
+  @override
   CarryInputs inputs() => carryInputs;
 }
 

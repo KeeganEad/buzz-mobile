@@ -573,9 +573,9 @@ void main() {
 
     relay.put(channelRow('general', at: 1));
     await older.sync();
-    older.settleMutes();
+    expect(await older.settleMutes(), isTrue);
     expect(flags.flags, const ActivityFlags(mutesMoved: true));
-    older.settleCarryover();
+    expect(await older.settleCarryover(), isTrue);
     expect([older.mutesMoved, older.carried], [true, true]);
     expect(flags.flags, _allFlags);
 
@@ -601,11 +601,28 @@ void main() {
     storage = _SlowLoadStorage(null);
     final store = open();
     expect([store.mutesMoved, store.carried], [true, false]);
-    store.settleCarryover();
+    expect(await store.settleCarryover(), isTrue);
     expect(flags.flags, _allFlags);
     (storage as _SlowLoadStorage).release();
     await store.loaded;
     expect(storage.saves, 0);
+    expect(flags.flags, _allFlags);
+  });
+
+  test('a flag that fails to save is not set, and the marks stay held until '
+      'a save succeeds', () async {
+    flags.failSaves = (value) => value.carried;
+    relay.put(channelRow('general', at: 1));
+    final store = open();
+    await store.sync();
+    expect(await store.settleMutes(), isTrue);
+    expect(await store.settleCarryover(), isFalse);
+    expect([store.mutesMoved, store.carried], [true, false]);
+    expect(flags.flags, const ActivityFlags(mutesMoved: true));
+
+    flags.failSaves = null;
+    expect(await store.settleCarryover(), isTrue);
+    expect(store.carried, isTrue);
     expect(flags.flags, _allFlags);
   });
 
@@ -619,10 +636,12 @@ void main() {
       [false, false, false],
     );
     // Never written over: what is saved may say the carryover has run.
-    store
-      ..settleMutes()
-      ..settleCarryover();
+    expect(
+      [await store.settleMutes(), await store.settleCarryover()],
+      [false, false],
+    );
     expect(flags.saves, 0);
+    expect([store.mutesMoved, store.carried], [false, false]);
   });
 
   test('a trigger reads through a network or relay failure, never a wait the '

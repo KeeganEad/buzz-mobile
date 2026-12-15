@@ -685,6 +685,12 @@ class _DeviceCarrySource implements CarryoverSource {
       _channels.unreadCatchUpSettled &&
       !_ref.read(unreadHistoryIncompleteProvider);
 
+  /// From NIP-RS alone: no channel list or unread walk.
+  @override
+  bool get storesNothing =>
+      _ref.read(readStateProvider).contexts.isEmpty &&
+      _ref.read(readStateProvider.notifier).activeChannelOverrides.isEmpty;
+
   /// Member channels the list shows, as the channel list highlights them.
   @override
   CarryInputs inputs() {

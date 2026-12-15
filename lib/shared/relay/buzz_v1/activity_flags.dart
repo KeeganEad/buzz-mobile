@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -46,7 +44,9 @@ abstract interface class ActivityFlagStorage {
   /// start. A name this build doesn't know is ignored.
   ActivityFlags? load();
 
-  void save(ActivityFlags flags);
+  /// True once [flags] are written; false when the write failed, so the
+  /// caller can try again rather than act as if they were saved.
+  Future<bool> save(ActivityFlags flags);
 }
 
 /// [ActivityFlags] in the app's preferences, beside the NIP-RS journal.
@@ -77,14 +77,31 @@ class PrefsActivityFlagStorage implements ActivityFlagStorage {
   }
 
   @override
-  void save(ActivityFlags flags) => unawaited(
-    _prefs
-        .setStringList(_key, flags._names)
-        .then<void>(
-          (_) {},
-          onError: (Object error) => debugPrint(
-            'buzz_v1 activity flags failed to save: ${error.runtimeType}',
-          ),
-        ),
-  );
+  Future<bool> save(ActivityFlags flags) async {
+    final previous = _prefs.getStringList(_key);
+    try {
+      if (await _prefs.setStringList(_key, flags._names)) return true;
+      debugPrint('buzz_v1 activity flags failed to save');
+    } on Object catch (error) {
+      debugPrint('buzz_v1 activity flags failed to save: ${error.runtimeType}');
+    }
+    await _restore(previous);
+    return false;
+  }
+
+  /// Puts back what a failed write left in the preferences' in-memory copy,
+  /// which they update before writing: a store made again in this process
+  /// must not read flags that were never saved.
+  Future<void> _restore(List<String>? previous) async {
+    try {
+      if (previous == null) {
+        await _prefs.remove(_key);
+      } else {
+        await _prefs.setStringList(_key, previous);
+      }
+    } on Object catch (error) {
+      // The write fails again, but the in-memory copy is put back first.
+      debugPrint('buzz_v1 activity flags not restored: ${error.runtimeType}');
+    }
+  }
 }

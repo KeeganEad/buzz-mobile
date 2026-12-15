@@ -48,6 +48,10 @@ class _Source implements CarryoverSource {
   bool historyComplete = true;
   int historyChecks = 0;
 
+  /// How often the channel list was read, each a walk of every unread event
+  /// on the device.
+  int inputsReads = 0;
+
   @override
   bool get evidenceReady {
     historyChecks++;
@@ -58,11 +62,17 @@ class _Source implements CarryoverSource {
   Set<String>? muted() => mutes;
 
   @override
-  CarryInputs inputs() => CarryInputs(
-    contexts: contexts,
-    overridden: overridden,
-    channels: channels,
-  );
+  bool get storesNothing => contexts.isEmpty && overridden.isEmpty;
+
+  @override
+  CarryInputs inputs() {
+    inputsReads++;
+    return CarryInputs(
+      contexts: contexts,
+      overridden: overridden,
+      channels: channels,
+    );
+  }
 }
 
 class _Fixed implements math.Random {
@@ -79,6 +89,8 @@ class _Fixed implements math.Random {
   @override
   int nextInt(int max) => 0;
 }
+
+const _allFlags = ActivityFlags(mutesMoved: true, carried: true);
 
 typedef _Run = ({
   ActivityStore store,
@@ -406,6 +418,177 @@ void main() {
       expect(run.store.carried, isTrue);
       expect(marked, [IntentOutcome.applied]);
       expect(sent().last, markThrough('general'));
+    });
+  });
+
+  test('a carry with a known outcome is not sent again after a backoff: '
+      'only the unknown ones go, with the same operands', () {
+    fakeAsync((async) {
+      relay
+        ..put(channelRow('general', at: 1, unread: true))
+        ..put(channelRow('random', at: 1, unread: true));
+      final source = _Source(
+        channels: [
+          unreadGeneral,
+          const CarryChannel(id: 'random', dm: false, rowUnread: true),
+        ],
+        contexts: {'general': 5, 'random': 5},
+      );
+      final run = start(source);
+      unawaited(run.store.sync());
+      async.flushMicrotasks();
+      // The first answer settles general; random stays unknown, pass after
+      // pass, for a few minutes of backoff.
+      relay.queued.add(answer(['applied', 'unknown']));
+      for (var i = 0; i < 400; i++) {
+        relay.queued.add(answer(['unknown']));
+      }
+      unawaited(run.carryover.run());
+      async.flushMicrotasks();
+      wait(async, const Duration(minutes: 2));
+      expect(run.store.carried, isFalse);
+      expect(relay.queued, isNotEmpty);
+      final checks = source.historyChecks;
+
+      // The relay recovers: random goes, from the list built once, and
+      // general, already confirmed, never goes again. The list is built,
+      // so the unread history going incomplete again doesn't hold it.
+      relay.queued.clear();
+      source.historyComplete = false;
+      wait(async, const Duration(minutes: 6));
+      expect(source.historyChecks, checks);
+      expect(posts().last, [carry('random')]);
+      expect(
+        sent().where(
+          (intent) => jsonEncode(intent) == jsonEncode(carry('general')),
+        ),
+        hasLength(1),
+      );
+      expect(source.inputsReads, 1);
+      expect(run.store.carried, isTrue);
+    });
+  });
+
+  test('after a backoff the mute step sends only what is still owed: a mute '
+      'undone here meanwhile is dropped, one made meanwhile goes, and a '
+      'known one never goes again', () {
+    fakeAsync((async) {
+      relay
+        ..put(channelRow('quiet', at: 1))
+        ..put(channelRow('news', at: 1));
+      relay.put(channelRow('later', at: 1));
+      final source = _Source(mutes: {'quiet', 'news', 'done'}, contexts: {});
+      relay.put(channelRow('done', at: 1));
+      final run = start(source);
+      unawaited(run.store.sync());
+      async.flushMicrotasks();
+      // The first answer settles one mute; the rest stay unknown.
+      relay.queued.add(answer(['unknown', 'unknown', 'applied']));
+      for (var i = 0; i < 400; i++) {
+        relay.queued.add(answer(['unknown', 'unknown']));
+      }
+      unawaited(run.carryover.run());
+      async.flushMicrotasks();
+      final first = posts().first.map(jsonEncode).toList();
+      final settled = (posts().first.last as Map)['target'] as Map;
+      wait(async, const Duration(minutes: 1));
+      expect(run.store.mutesMoved, isFalse);
+      expect(first, hasLength(3));
+
+      // News is unmuted and later muted on this device during the backoff.
+      source.mutes = {'quiet', 'done', 'later'}..remove('news');
+      relay.queued.clear();
+      final before = sent().length;
+      wait(async, const Duration(minutes: 6));
+      final after = [
+        for (final intent in sent().skip(before)) jsonEncode(intent),
+      ];
+      expect(after, isNot(contains(jsonEncode(mute('news')))));
+      expect(after, contains(jsonEncode(mute('later'))));
+      final known = settled['channel_id'] as String;
+      expect(after, isNot(contains(jsonEncode(mute(known)))));
+      for (final owed in {'quiet', 'done'}.difference({known})) {
+        expect(after, contains(jsonEncode(mute(owed))));
+      }
+      expect(run.store.mutesMoved, isTrue);
+    });
+  });
+
+  test('a carried flag that fails to save keeps the marks held and sends no '
+      'carry again; the save is tried again after a backoff', () {
+    fakeAsync((async) {
+      flags.failSaves = (value) => value.carried;
+      relay.put(channelRow('general', at: 1, unread: true));
+      final run = start(_Source(channels: [unreadGeneral]));
+      flush(async, run);
+      expect(posts(), [
+        [carry('general')],
+      ]);
+      expect(flags.flags, const ActivityFlags(mutesMoved: true));
+      expect(run.store.carried, isFalse);
+
+      List<IntentOutcome>? marked;
+      run.store
+          .send([ReadIntent.markThrough('general', hex('1'))])
+          .then((outcomes) => marked = outcomes);
+      wait(async, const Duration(milliseconds: 500));
+      expect(marked, isNull);
+
+      // The write works the next time: nothing is carried again.
+      flags.failSaves = null;
+      wait(async, oneTimeBackoff(0, _Fixed(0.5)));
+      expect(flags.flags, _allFlags);
+      expect(run.store.carried, isTrue);
+      expect(marked, [IntentOutcome.applied]);
+      expect(posts(), [
+        [carry('general')],
+        [markThrough('general')],
+      ]);
+    });
+  });
+
+  test('a mutesMoved flag that fails to save holds the carries; the mutes '
+      'are not sent again when the save is tried again', () {
+    fakeAsync((async) {
+      flags.failSaves = (value) => value.mutesMoved;
+      relay
+        ..put(channelRow('general', at: 1, unread: true))
+        ..put(channelRow('quiet', at: 1));
+      final run = start(_Source(mutes: {'quiet'}, channels: [unreadGeneral]));
+      flush(async, run);
+      expect(posts(), [
+        [mute('quiet')],
+      ]);
+      expect(run.store.mutesMoved, isFalse);
+      expect(flags.flags, const ActivityFlags());
+
+      flags.failSaves = null;
+      wait(async, oneTimeBackoff(0, _Fixed(0.5)));
+      expect(posts(), [
+        [mute('quiet')],
+        [carry('general')],
+      ]);
+      expect(flags.flags, _allFlags);
+      expect(run.store.carried, isTrue);
+    });
+  });
+
+  test('while the unread history is incomplete, the evidence check reads '
+      'only NIP-RS, never the channel list', () {
+    fakeAsync((async) {
+      relay.put(channelRow('general', at: 1, unread: true));
+      final source = _Source(channels: [unreadGeneral])
+        ..historyComplete = false;
+      final run = start(source);
+      flush(async, run);
+      wait(async, const Duration(minutes: 3));
+      expect(source.historyChecks, greaterThan(2));
+      expect(source.inputsReads, 0);
+
+      source.historyComplete = true;
+      wait(async, const Duration(minutes: 5));
+      expect(source.inputsReads, 1);
+      expect(run.store.carried, isTrue);
     });
   });
 

@@ -48,10 +48,6 @@ class CarryInputs {
   final Set<String> overridden;
 
   final List<CarryChannel> channels;
-
-  /// NIP-RS stores no read position or unread at all, so nothing can be
-  /// carried, whatever the evidence shows.
-  bool get storesNothing => contexts.isEmpty && overridden.isEmpty;
 }
 
 /// What the carryover reads of this device.
@@ -67,6 +63,14 @@ abstract interface class CarryoverSource {
   /// so a channel that shows no unread has none.
   bool get evidenceReady;
 
+  /// NIP-RS stores no read position or unread at all, so nothing can be
+  /// carried, whatever the evidence shows. Read from NIP-RS alone, as it is
+  /// asked on every pass while the unread history is incomplete: never by
+  /// walking the channel list's unread events, as [inputs] does.
+  bool get storesNothing;
+
+  /// What NIP-RS holds and shows. Walks every member channel's unread
+  /// events, so the carryover reads it once per store, to build the carries.
   CarryInputs inputs();
 }
 
@@ -122,8 +126,8 @@ List<ReadIntent> muteIntents(
       ReadIntent.setState(row.channelId, muted: true),
 ];
 
-/// Each step's intents are sent this many times, resending only those with
-/// an unknown outcome, before the carryover backs off.
+/// Each step's intents are sent this many times per pass, resending only
+/// those with an unknown outcome, before the carryover backs off.
 const _attempts = 3;
 
 /// How many attempts in a row the carryover waits for the unread history
@@ -137,7 +141,8 @@ enum _Stop {
   /// Waiting for a trigger: the list, NIP-RS, the mutes or the roster.
   waiting,
 
-  /// An outcome stayed unknown: back off and try again.
+  /// An outcome stayed unknown, or a flag failed to save: back off and try
+  /// again.
   unknown,
 
   /// The unread history isn't complete yet: back off and look again.
@@ -149,7 +154,13 @@ enum _Stop {
 /// `set_state` each), then one `carry_unread` per channel or DM NIP-RS
 /// shows unread.
 /// Every other mark waits in the store until both have a known outcome for
-/// every intent.
+/// every intent and the flag saying so is saved.
+///
+/// A pass after a backoff resends only the intents whose outcome is still
+/// unknown, with the same operands, as the relay doc asks: the carries are
+/// listed once and kept, and the mutes are listed afresh (they can change
+/// here meanwhile) less those already known. A pass whose flag failed to
+/// save sends nothing and saves again.
 ///
 /// It runs once the list has answered this start, NIP-RS has settled, the
 /// mutes are known and the roster is confirmed, and once the unread history
@@ -179,6 +190,18 @@ class ActivityCarryover {
   int _failures = 0;
   int _unready = 0;
   bool _closed = false;
+
+  /// Conversations whose `set_state muted` has a known outcome: the mute
+  /// step lists the mutes afresh each pass, as they can change here during
+  /// a backoff, and leaves these out. A mute's operands are the same each
+  /// time.
+  final _mutesKnown = <String>{};
+
+  /// The carries whose outcome isn't known yet: null until first listed,
+  /// then only what is left, as what NIP-RS shows is read once. The app
+  /// drops the store and its carryover together when access changes, so a
+  /// new list starts afresh.
+  List<ReadIntent>? _carriesLeft;
 
   /// The mutes, once the carryover can run; null until then, and for good
   /// while the store's flags can't be read: they may say it has run.
@@ -218,42 +241,58 @@ class ActivityCarryover {
     final muted = _readyMutes;
     if (muted == null) return _Stop.waiting;
     if (!_store.mutesMoved) {
-      if (!await _settle(() => muteIntents(muted, _store.state.rows))) {
-        return _Stop.unknown;
-      }
+      final mutes = [
+        for (final intent in muteIntents(muted, _store.state.rows))
+          if (!_mutesKnown.contains(intent.channelId)) intent,
+      ];
+      final left = await _settle(mutes);
+      final unknown = {for (final intent in left) intent.channelId};
+      _mutesKnown.addAll([
+        for (final intent in mutes)
+          if (!unknown.contains(intent.channelId)) intent.channelId,
+      ]);
       if (_closed) return _Stop.waiting;
-      _store.settleMutes();
+      if (left.isNotEmpty || !await _store.settleMutes()) return _Stop.unknown;
     }
     // NIP-RS may have started reloading while the mutes went out.
     if (!_settled.value) return _Stop.waiting;
     if (!_source.confirmed) return _Stop.waiting;
-    final ready = _source.evidenceReady || _source.inputs().storesNothing;
-    _unready = ready ? 0 : _unready + 1;
-    if (!ready && _unready < carryEvidenceAttempts) return _Stop.evidence;
-    List<ReadIntent> carries() =>
-        carryIntents(_source.inputs(), muted, _store.state.rows);
-    if (!await _settle(carries)) {
+    if (_carriesLeft == null && !_evidenceReady()) return _Stop.evidence;
+    final carries = _carriesLeft ??= carryIntents(
+      _source.inputs(),
+      muted,
+      _store.state.rows,
+    );
+    final left = _carriesLeft = await _settle(carries);
+    if (_closed) return _Stop.waiting;
+    if (left.isNotEmpty || !await _store.settleCarryover()) {
       return _Stop.unknown;
     }
-    if (_closed) return _Stop.waiting;
-    _store.settleCarryover();
     return null;
   }
 
-  /// Sends what [intents] lists, resending only those whose outcome is
-  /// unknown, until every outcome is known or the attempts run out. True
-  /// when all are known.
-  Future<bool> _settle(List<ReadIntent> Function() intents) async {
-    var left = intents();
+  /// Whether the unread history can be trusted to carry from, or has stayed
+  /// incomplete for long enough that the carryover goes with what it shows.
+  bool _evidenceReady() {
+    final ready = _source.evidenceReady || _source.storesNothing;
+    _unready = ready ? 0 : _unready + 1;
+    return ready || _unready >= carryEvidenceAttempts;
+  }
+
+  /// Sends [intents], resending only those whose outcome is unknown, until
+  /// every outcome is known or the attempts run out. Returns those still
+  /// unknown: none when all are known.
+  Future<List<ReadIntent>> _settle(List<ReadIntent> intents) async {
+    var left = intents;
     for (var attempt = 0; attempt < _attempts && left.isNotEmpty; attempt++) {
       final outcomes = await _store.carry(left);
-      if (_closed) return false;
+      if (_closed) return left;
       left = [
         for (var i = 0; i < left.length; i++)
           if (outcomes[i] == IntentOutcome.unknown) left[i],
       ];
     }
-    return left.isEmpty;
+    return left;
   }
 
   void _later(Duration wait) {

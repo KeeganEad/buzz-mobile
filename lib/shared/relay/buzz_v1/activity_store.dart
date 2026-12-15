@@ -374,26 +374,31 @@ class ActivityStore extends ChangeNotifier {
   bool get listLoaded => _answered;
 
   /// The carryover's outcome is known for every mark it sent: saves
-  /// [carried], which later starts read. Opens [send]'s marks, held until
-  /// now.
-  void settleCarryover() {
-    if (_closed || _flags.carried) return;
-    _setFlags(const ActivityFlags(carried: true));
+  /// [carried], which later starts read, and once it is saved opens
+  /// [send]'s marks, held until now. False when the save failed, so the
+  /// carryover saves again rather than carrying again on the next start.
+  Future<bool> settleCarryover() async {
+    if (!await _saveFlags(const ActivityFlags(carried: true))) return false;
     _queue.gateOpened();
+    return true;
   }
 
-  /// Every mute the carryover sent has a known outcome.
-  void settleMutes() => _setFlags(const ActivityFlags(mutesMoved: true));
+  /// Every mute the carryover sent has a known outcome: saves [mutesMoved].
+  /// False when the save failed.
+  Future<bool> settleMutes() =>
+      _saveFlags(const ActivityFlags(mutesMoved: true));
 
-  void _setFlags(ActivityFlags set) {
+  /// Saves the flags with [set] added, apart from the list: a clear, a close
+  /// or a list the caches directory lost leaves them. They change here only
+  /// once the save succeeded. Flags that couldn't be read are never saved
+  /// over, as they may say a step has run.
+  Future<bool> _saveFlags(ActivityFlags set) async {
+    if (_closed || !_flagsKnown) return false;
     final next = _flags.merge(set);
-    if (_closed || next == _flags) return;
+    if (next == _flags) return true;
+    if (!await _flagStorage.save(next) || _closed) return false;
     _flags = next;
-    // Saved at once, apart from the list: a clear, a close or a list the
-    // caches directory lost leaves them. Flags that couldn't be read are
-    // never saved over, as they may say a step has run.
-    if (!_flagsKnown) return;
-    _flagStorage.save(_flags);
+    return true;
   }
 
   /// A new value per change, so listeners can compare by identity.

@@ -41,12 +41,17 @@ class MemoryActivityFlagStorage implements ActivityFlagStorage {
   ActivityFlags? flags;
   int saves = 0;
 
+  /// A write of flags this says true for fails: nothing is kept.
+  bool Function(ActivityFlags value)? failSaves;
+
   @override
   ActivityFlags? load() => flags;
 
   @override
-  void save(ActivityFlags value) {
+  Future<bool> save(ActivityFlags value) async {
+    if (failSaves?.call(value) ?? false) return false;
     flags = value;
     saves++;
+    return true;
   }
 }

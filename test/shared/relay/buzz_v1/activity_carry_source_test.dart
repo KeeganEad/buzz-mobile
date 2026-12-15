@@ -58,17 +58,27 @@ class _Channels extends ChannelsNotifier {
           .reduce((a, b) => a > b ? a : b),
   };
 
+  /// How often the unread events were walked.
+  int walks = 0;
+
   @override
   Map<String, Map<String, ObservedUnreadEvent>>
-  get observedUnreadEventsByChannel => {
-    for (final MapEntry(:key, :value) in events.entries)
-      key: {for (final event in value) event.id: event},
-  };
+  get observedUnreadEventsByChannel {
+    walks++;
+    return {
+      for (final MapEntry(:key, :value) in events.entries)
+        key: {for (final event in value) event.id: event},
+    };
+  }
 }
 
 class _Reads extends ReadStateNotifier {
-  _Reads(this.contexts);
+  _Reads(this.contexts, this.overrides);
   final Map<String, int> contexts;
+  final Set<String> overrides;
+
+  @override
+  Set<String> get activeChannelOverrides => overrides;
 
   @override
   ReadStateState build() => ReadStateState(
@@ -99,13 +109,14 @@ ProviderContainer _container({
   required List<Channel> channels,
   Map<String, List<ObservedUnreadEvent>> events = const {},
   Map<String, int> contexts = const {},
+  Set<String> overrides = const {},
   bool mutesReady = true,
   Set<String> muted = const {},
 }) {
   final container = ProviderContainer(
     overrides: [
       channelsProvider.overrideWith(() => _Channels(channels, events)),
-      readStateProvider.overrideWith(() => _Reads(contexts)),
+      readStateProvider.overrideWith(() => _Reads(contexts, overrides)),
       channelMutesProvider.overrideWith(() => _Mutes(mutesReady, muted)),
     ],
   );
@@ -164,6 +175,38 @@ void main() {
     final dm = channels['dm1']!;
     expect(dm.dm, isTrue);
     expect(dm.rowUnread, isTrue);
+  });
+
+  test('whether NIP-RS stores anything is read from NIP-RS alone, without '
+      'walking the unread events', () async {
+    final events = {
+      'general': [_event('plain', 20, mention: true)],
+    };
+    final empty = _container(channels: [_channel('general')], events: events);
+    final emptySource = await _source(empty);
+    final emptyChannels = empty.read(channelsProvider.notifier) as _Channels;
+    expect(emptySource.storesNothing, isTrue);
+    expect(emptyChannels.walks, 0);
+
+    final stored = _container(
+      channels: [_channel('general')],
+      events: events,
+      contexts: {'general': 10},
+    );
+    final storedSource = await _source(stored);
+    final storedChannels = stored.read(channelsProvider.notifier) as _Channels;
+    expect(storedSource.storesNothing, isFalse);
+    expect(storedChannels.walks, 0);
+    // The full read does walk them, which is why it is read once.
+    storedSource.inputs();
+    expect(storedChannels.walks, greaterThan(0));
+
+    // A synced unread with no read position is stored state too.
+    final overridden = _container(
+      channels: [_channel('general')],
+      overrides: {'general'},
+    );
+    expect((await _source(overridden)).storesNothing, isFalse);
   });
 
   test('mutes are unknown until they load, then the muted set', () async {
