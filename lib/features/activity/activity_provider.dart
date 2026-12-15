@@ -77,6 +77,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
   Timer? _liveRefreshTimer;
+  Timer? _groupMentionsSafetyNet;
   Future<void>? _refreshInFlight;
   int? _refreshGeneration;
   bool _refreshQueued = false;
@@ -117,6 +118,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // Mentions of the viewer's mentionable groups are read beside its own,
     // so joining or leaving one reads again with the new set.
     ref.watch(myMentionableGroupsProvider);
+    // How the relay follows group mentions live decides which subscriptions
+    // open, so a descriptor read after setup opens (or stops) them.
+    ref.watch(liveGroupMentionsProvider);
 
     final generation = ++_subscriptionGeneration;
     final currentScope =
@@ -243,6 +247,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
               _unsubscribeGroupMentions.length < live.maxSubscriptions;
           start += live.maxGroups
         ) {
+          // A retired subscription sends no further REQ, refused or not.
+          if (generation != _subscriptionGeneration) return;
           try {
             final unsubscribeGroups = await session.subscribe(
               NostrFilter(
@@ -265,8 +271,19 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             }
             _unsubscribeGroupMentions.add(unsubscribeGroups);
           } catch (error) {
+            if (generation != _subscriptionGeneration) return;
             debugPrint('[ActivityNotifier] group mentions refused: $error');
           }
+        }
+        // NIP-LM: the relay can drop a live mention without saying so, so
+        // the feed reads its history again now and then (unmarked, as the
+        // reads always are). This also covers groups past the subscription
+        // cap.
+        if (groupIds.isNotEmpty) {
+          _groupMentionsSafetyNet = Timer.periodic(
+            groupMentionsSafetyNetInterval,
+            (_) => _scheduleLiveRefresh(generation),
+          );
         }
       }
     } catch (error) {
@@ -534,6 +551,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   void _clearLiveSubscriptions() {
     _liveRefreshTimer?.cancel();
     _liveRefreshTimer = null;
+    _groupMentionsSafetyNet?.cancel();
+    _groupMentionsSafetyNet = null;
     _refreshInFlight = null;
     _refreshGeneration = null;
     _refreshQueued = false;
@@ -1135,6 +1154,11 @@ class _PendingResurface {
   final int generation;
   bool retry = false;
 }
+
+/// How often Activity reads group mentions again while it follows them live
+/// (NIP-LM's safety net for mentions the relay dropped without a CLOSED).
+@visibleForTesting
+const groupMentionsSafetyNetInterval = Duration(minutes: 5);
 
 final activityProvider =
     AsyncNotifierProvider<ActivityNotifier, HomeFeedResponse>(
