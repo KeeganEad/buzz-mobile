@@ -6,7 +6,11 @@ import UserNotifications
 final class NotificationService: UNNotificationServiceExtension {
   private var handoff: BuzzNotificationHandoff<UNNotificationContent>?
   private var resolvedScope: BuzzNotificationCacheScope?
-  private var bestAttemptContent: UNMutableNotificationContent?
+  /// What is delivered if time runs out. Expiry arrives on another thread than the
+  /// one the outcome is handled on, so it is read and replaced under the lock, and
+  /// content is put here only once it is complete and is not edited afterwards.
+  private var bestAttemptContent: UNNotificationContent?
+  private let bestAttemptLock = NSLock()
   private var restrictedFallbackContent: UNMutableNotificationContent?
   private lazy var interactionCleanup = BuzzInteractionCleanupRetry(
     containerURL: Self.environment.containerURL, deletion: interactionDeletionDeadline)
@@ -49,7 +53,6 @@ final class NotificationService: UNNotificationServiceExtension {
     // to be replaced and reads like an instruction to the user.
     content.body = "You have a new message."
     restrictedFallbackContent = Self.restrictedFallback(from: content)
-    bestAttemptContent = content
     var cleanUserInfo = content.userInfo
     cleanUserInfo.removeValue(forKey: BuzzPushNavigationTarget.userInfoKey)
     cleanUserInfo.removeValue(forKey: BuzzNotificationReplyContext.userInfoKey)
@@ -58,6 +61,7 @@ final class NotificationService: UNNotificationServiceExtension {
       .expired(receivedAt: receivedAt), in: cleanUserInfo)
     // Only a resolved message offers Reply; the extension sets it below.
     content.categoryIdentifier = ""
+    setBestAttempt(content)
 
     let configuration = URLSessionConfiguration.ephemeral
     // The relay's hosts set a Cloudflare cookie the extension must never send back.
@@ -72,38 +76,44 @@ final class NotificationService: UNNotificationServiceExtension {
     resolver.resolveOutcome { [weak self] outcome in
       guard let self else { return }
       // finish re-checks scope, authorization and age restriction.
-      self.finish(self.resolved(outcome, into: content, receivedAt: receivedAt))
+      self.finish(self.resolved(outcome, replacing: content, receivedAt: receivedAt))
     }
   }
 
-  /// The content for this push now that its outcome is known.
+  /// The content for this push now that its outcome is known. `fallback` is what
+  /// expiry delivers meanwhile, and is left as it was prepared.
   private func resolved(
-    _ outcome: BuzzPushResolveOutcome, into content: UNMutableNotificationContent,
+    _ outcome: BuzzPushResolveOutcome, replacing fallback: UNNotificationContent,
     receivedAt: Date
   ) -> UNNotificationContent {
-    guard let resolution = outcome.resolution else {
-      // Says what the generic notification is waiting on, or clears the marker when
-      // a message was claimed and no later push will offer it again.
-      content.userInfo = BuzzGenericNotificationMarker.setting(
-        BuzzGenericNotificationMarker(outcome: outcome, receivedAt: receivedAt),
-        in: content.userInfo)
-      return content
+    if let resolution = outcome.resolution {
+      guard let scope = resolution.notificationScope, Self.environment.isCurrent(scope),
+        resolver?.isStillAuthorized() == true
+      else { return Self.restrictedFallback(from: fallback) }
+      resolvedScope = scope
     }
-    guard let scope = resolution.notificationScope, Self.environment.isCurrent(scope),
-      resolver?.isStillAuthorized() == true
-    else { return Self.restrictedFallback(from: content) }
-    resolvedScope = scope
-    // Cleared before anything else, so content that expiry delivers part-way
-    // through never shows a message and still carries the marker.
-    content.userInfo = BuzzGenericNotificationMarker.setting(nil, in: content.userInfo)
-    resolution.apply(to: content, selectedCommunityID: Self.environment.selectedCommunityID)
-    bestAttemptContent = content
+    // A copy: the message, or the generic text saying what it waits on, with no
+    // marker when a message was claimed and no later push will offer it again.
+    let content = outcome.content(
+      replacing: fallback, receivedAt: receivedAt,
+      selectedCommunityID: Self.environment.selectedCommunityID)
+    setBestAttempt(content)
+    guard let resolution = outcome.resolution else { return content }
     return communicationPresenter.present(ordinaryContent: content, resolution: resolution)
   }
 
+  private func setBestAttempt(_ content: UNNotificationContent) {
+    bestAttemptLock.lock()
+    defer { bestAttemptLock.unlock() }
+    bestAttemptContent = content
+  }
+
   override func serviceExtensionTimeWillExpire() {
-    if let bestAttemptContent {
-      finish(bestAttemptContent)
+    bestAttemptLock.lock()
+    let content = bestAttemptContent
+    bestAttemptLock.unlock()
+    if let content {
+      finish(content)
     }
   }
 
