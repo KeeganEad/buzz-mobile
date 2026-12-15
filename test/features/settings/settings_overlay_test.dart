@@ -10,6 +10,8 @@ import 'package:buzz/features/profile/settings_profile_header.dart';
 import 'package:buzz/features/profile/user_status_provider.dart';
 import 'package:buzz/features/settings/settings_page.dart';
 import 'package:buzz/shared/custom_emoji/custom_emoji_provider.dart';
+import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/features/profile/user_status.dart';
@@ -230,6 +232,7 @@ void main() {
     );
   }
   _closingSettingsKeepsHomeNativeViews();
+  _settingsAfterSignInKeepsHomeNativeViews();
 }
 
 void _closingSettingsKeepsHomeNativeViews() {
@@ -329,6 +332,158 @@ void _closingSettingsKeepsHomeNativeViews() {
       debugDefaultTargetPlatformOverride = null;
     },
   );
+}
+
+void _settingsAfterSignInKeepsHomeNativeViews() {
+  // Signing in mounts Home behind the setup screen, and its community can
+  // load after Home shows. Re-creating Home's native views on the way, or
+  // in the first Settings round trip after, can empty iOS's accessibility
+  // tree as the original Settings bug did.
+  testWidgets('the first Settings round trip after sign-in keeps Home\'s '
+      'native views', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    PackageInfo.setMockInitialValues(
+      appName: 'Buzz',
+      packageName: 'xyz.block.buzz',
+      version: '0.16.0',
+      buildNumber: '432',
+      buildSignature: '',
+    );
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final created = <int, String>{};
+    final disposed = <int, String>{};
+    var stage = 'signed out';
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+      call,
+    ) async {
+      if (call.method == 'create') {
+        final args = call.arguments as Map;
+        final id = args['id'] as int;
+        created[id] = args['viewType'] as String;
+        final channel = MethodChannel('${args['viewType']}/$id');
+        messenger.setMockMethodCallHandler(channel, (_) async => null);
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      } else if (call.method == 'dispose') {
+        final id = call.arguments as int;
+        disposed[id] = '${created[id]} while $stage';
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    final signedIn = ValueNotifier(false);
+    final settingUp = ValueNotifier(true);
+    final community = ValueNotifier<Community?>(null);
+    addTearDown(signedIn.dispose);
+    addTearDown(settingUp.dispose);
+    addTearDown(community.dispose);
+    final homePage = HomePage(
+      onAgents: showAgents,
+      openBestieConversation: (_, _, _) async {},
+      settingsPageBuilder: (_) => SettingsPage(
+        profileHeader: const SettingsProfileHeader(),
+        identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          savedPrefsProvider.overrideWithValue(prefs),
+          relayConfigProvider.overrideWith(_Config.new),
+          appLifecycleProvider.overrideWith(_Lifecycle.new),
+          profileProvider.overrideWith(_Profile.new),
+          presenceProvider.overrideWith(_Presence.new),
+          userStatusProvider.overrideWith(_Status.new),
+          customEmojiListProvider.overrideWithValue(const []),
+          activeCommunityProvider.overrideWith((ref) async {
+            void changed() => ref.invalidateSelf();
+            community.addListener(changed);
+            ref.onDispose(() => community.removeListener(changed));
+            return community.value;
+          }),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          // Like the app's root: the signed-out entry swaps in place for
+          // Home, which the setup screen covers until it completes.
+          home: ListenableBuilder(
+            listenable: Listenable.merge([signedIn, settingUp]),
+            builder: (context, _) => Stack(
+              fit: StackFit.expand,
+              children: [
+                ExcludeSemantics(
+                  excluding: settingUp.value,
+                  child: Offstage(
+                    offstage: settingUp.value,
+                    child: signedIn.value ? homePage : const Scaffold(),
+                  ),
+                ),
+                if (settingUp.value) const ColoredBox(color: Colors.white),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    stage = 'signing in';
+    signedIn.value = true;
+    await tester.pump();
+    Future<void> loadCommunity() async {
+      stage = 'loading the community';
+      community.value = Community.create(
+        name: 'Test',
+        relayUrl: 'wss://relay.test',
+        pubkey: 'a' * 64,
+        nsec: null,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    stage = 'finishing setup';
+    settingUp.value = false;
+    await tester.pumpAndSettle();
+    // The account's community can settle after Home is already up.
+    await loadCommunity();
+    final home = {...created.keys};
+    expect(home, isNotEmpty);
+    stage = 'opening Settings';
+    tester
+        .widget<IosMessageCreateButton>(
+          find.byWidgetPredicate(
+            (w) =>
+                w is IosMessageCreateButton &&
+                w.accessibilityLabel == 'Community menu',
+          ),
+        )
+        .actions
+        .firstWhere((action) => action.label == 'Settings')
+        .onPressed!();
+    await tester.pumpAndSettle();
+    final settings = find.byType(SettingsPage);
+    expect(settings, findsOneWidget);
+    stage = 'closing Settings';
+    Navigator.of(tester.element(settings)).pop();
+    await tester.pumpAndSettle();
+    expect(settings, findsNothing);
+    expect(
+      {for (final id in home) id: ?disposed[id]},
+      isEmpty,
+      reason: 'Home keeps every native view it created',
+    );
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
 }
 
 class _Presence extends PresenceNotifier {
