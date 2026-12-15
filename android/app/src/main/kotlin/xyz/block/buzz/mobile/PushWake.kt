@@ -26,10 +26,17 @@ import java.util.concurrent.TimeUnit
  * is known only after the fetch.
  *
  * If nothing has been posted after [GENERIC_AFTER_MS] the handler posts a
- * generic notification in the "Other" channel, which the result then replaces
- * silently, or removes when it finds nothing. It stays, beside any named ones,
+ * generic notification in the "Other" channel, which the result then replaces,
+ * silently when that post alerted, or removes when it finds nothing. It does
+ * not alert when the user has turned the "Other" channel off or down, and
+ * the result's messages then alert as usual. It stays, beside any named ones,
  * when the result reports a message it lost track of, and while a community
- * it is waiting on still can't be read (see [PendingGenericStore]).
+ * it is waiting on still can't be read (see [PendingGenericStore]). A later
+ * wake that reads the messages it was posted for posts them silently when
+ * it alerted for them (see [WakeNotifier.postConversations]).
+ * A wake that posts only such messages and could not read every community
+ * posts the generic notification again, to alert: its push may be for a
+ * message it could not read (see [PendingGeneric.standsInForWake]).
  * A watchdog ends the work at [WATCHDOG_MS] whatever Dart does, inside the
  * time FCM gives a handler, and leaves the generic notification when no
  * result came.
@@ -106,6 +113,11 @@ internal object PushWake {
         private var outstanding = 0
         private var answered = false
         private var genericShown = false
+        // Whether a generic notification this wake posted alerted. One
+        // posted silently, or in a channel the user has turned off or
+        // down, did not, and then nothing this wake posts is silenced
+        // for it.
+        private var genericAlerted = false
         private var finished = false
         // Uptime the generic notification is scheduled for; Dart is told the
         // time left until this same instant.
@@ -211,11 +223,14 @@ internal object PushWake {
             val notifications = (map["notifications"] as List<*>).map { WakeNotification.fromDart(it) }
             val failed = failedCommunities(map)
             answered = true
+            // Whether a conversation alerted. None does when each only shows
+            // messages an earlier generic notification alerted for.
+            var alerted = false
             if (notifications.isNotEmpty()) {
                 val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
                     if (key is String && png is ByteArray) key to png else null
                 }.toMap()
-                notifier.postConversations(notifications, avatars, silent = genericShown)
+                alerted = notifier.postConversations(notifications, avatars, silent = genericAlerted)
                 log("posted count=${notifications.size}")
             }
             when {
@@ -223,10 +238,20 @@ internal object PushWake {
                 // later wake finds it, so the generic notification stands in
                 // for it, beside any named ones, until the user clears it.
                 map["unreported"] == true -> {
-                    val silent = genericShown || notifications.isNotEmpty()
-                    if (notifier.keepGeneric(genericShown, silent, failed)) genericShown = true
+                    val silent = genericAlerted || alerted
+                    val kept = notifier.keepGeneric(genericShown, silent, failed)
+                    if (kept.posted) genericShown = true
+                    if (kept.alerted) genericAlerted = true
                 }
-                notifications.isEmpty() && map["incomplete"] == true -> showGeneric(failed)
+                // Nothing the wake found alerted and it could not read every
+                // community, so the generic notification alerts for it,
+                // whether or not one is showing already.
+                PendingGeneric.standsInForWake(
+                    incomplete = map["incomplete"] == true,
+                    found = notifications.isNotEmpty(),
+                    alerted = alerted,
+                    postedThisWake = genericShown,
+                ) -> showGeneric(failed)
                 // A busy relay turned a community away, so it may have a
                 // message no named notification covers. The generic stays,
                 // silently, until a later wake reads that community.
@@ -257,7 +282,7 @@ internal object PushWake {
                 return
             }
             genericShown = true
-            notifier.postGeneric(silent = silent, failedCommunityIds = failed)
+            if (notifier.postGeneric(silent = silent, failedCommunityIds = failed)) genericAlerted = true
         }
 
         /**
