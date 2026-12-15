@@ -1190,7 +1190,11 @@ void main() {
         expect(store.awaitingAccess, isTrue);
         final before = gets();
 
-        store.accessConfirmed(pump: false);
+        // Confirmed during a resume, as the provider does.
+        store
+          ..pause()
+          ..unpause()
+          ..accessConfirmed(pump: false);
         expect(store.awaitingAccess, isFalse);
         async.elapse(const Duration(minutes: 10));
         expect(gets(), before);

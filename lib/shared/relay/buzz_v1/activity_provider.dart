@@ -272,11 +272,13 @@ class _ActivityBinding {
   Timer? _rediscover;
   int _discoveryFailures = 0;
 
-  /// Opens that failed, counted so the [send] calls already waiting share
-  /// that outcome rather than each discovering again. A transport failure
-  /// or timeout the app left before it answered isn't counted, even if it
-  /// is back by then: it is asked again in the foreground. An answer from
-  /// the relay or the account counts wherever the app was.
+  /// Opens that failed in the foreground, counted so the [send] calls
+  /// already waiting share that outcome rather than each discovering again.
+  /// A transport failure or timeout the app left before it answered isn't
+  /// counted, even if it is back by then: it is asked again in the
+  /// foreground. A status from the relay, or an account signed out or
+  /// denied, counts however many leaves it spans. One that lands in the background isn't counted:
+  /// the resume discovers again, and the marks waiting go with it.
   int _failedOpens = 0;
 
   /// [_leaves] when the open under way started: every call waiting on it
@@ -297,7 +299,9 @@ class _ActivityBinding {
       debugPrint('buzz_v1 discovery failed: $error');
       _opening = null;
       final mayClear = _mayClear(error);
-      if (!mayClear || (!_background && leaves == _leaves)) _failedOpens++;
+      // The relay or the account answered: a leave doesn't explain it.
+      final answered = !mayClear || error is Nip11StatusException;
+      if (!_background && (answered || leaves == _leaves)) _failedOpens++;
       if (error case Nip11StatusException(statusCode: 404 || 410)) {
         _waitForTrigger();
         _absent = true;
