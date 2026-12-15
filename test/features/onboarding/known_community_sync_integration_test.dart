@@ -379,6 +379,84 @@ void main() {
   );
 
   test(
+    'communities saved before sign-in are uploaded once, by address only',
+    () async {
+      if (!HostedEnvironment.enabled) return;
+      FlutterSecureStorage.setMockInitialValues({});
+      const address = 'wss://team.example:8443';
+      final account = _Account()..urls = [address];
+      final secure = FakeSecureStorage();
+      // As an older build wrote them: no account fields, and a key that is not
+      // the account's.
+      final nsec = nostr.Keys('2'.padLeft(64, '0')).nsec;
+      await secure.write(
+        key: 'buzz_communities',
+        value: jsonEncode([
+          for (final (id, url) in [
+            ('team', address),
+            ('insecure', 'ws://insecure.example'),
+          ])
+            {
+              'id': id,
+              'name': id,
+              'relayUrl': url,
+              'nsec': nsec,
+              'addedAt': DateTime(2025).toIso8601String(),
+            },
+        ]),
+      );
+      final storage = CommunityStorage(secure: secure);
+      // The app's own sync, as the provider wires it to storage.
+      ProviderContainer start() => ProviderContainer(
+        overrides: [
+          builderlabAccountProvider.overrideWithValue(account),
+          communityStorageProvider.overrideWithValue(storage),
+          communitySnapshotWriterProvider.overrideWithValue((_) async {}),
+          communityPushLeaseRevocationEnqueuerProvider.overrideWithValue(
+            (_) async => false,
+          ),
+        ],
+      );
+      var container = start();
+      addTearDown(() => container.dispose());
+      await container.read(communityListProvider.future);
+      await container.read(knownCommunitySyncProvider)!.synchronize();
+      expect(account.calls, ['add']);
+      expect(account.targets, [address]);
+      // The list in memory carries the stamp, so a later save keeps it.
+      final listed = await container.read(communityListProvider.future);
+      final saved = await storage.loadAll();
+      for (final (id, owned) in [('team', true), ('insecure', false)]) {
+        final inMemory = listed.singleWhere((c) => c.id == id);
+        final stored = saved.singleWhere((c) => c.id == id);
+        expect(
+          inMemory.accountSyncOwner,
+          owned ? '${account.accountOrigin.origin}\nowner' : isNull,
+        );
+        expect(inMemory.accountSyncOwner, stored.accountSyncOwner);
+        expect(inMemory.accountSyncRevision, stored.accountSyncRevision);
+        expect(stored.nsec, nsec);
+      }
+      await container.read(knownCommunitySyncProvider)!.synchronize();
+      expect(account.calls, ['add']);
+      // Restart: a new sync finds the record already uploaded.
+      container.dispose();
+      container = start();
+      await container.read(communityListProvider.future);
+      await container.read(knownCommunitySyncProvider)!.synchronize();
+      expect(account.calls, ['add']);
+      // Leaving reports the removal for the same address.
+      await container
+          .read(communityListProvider.notifier)
+          .removeCommunity('team');
+      await container.read(knownCommunitySyncProvider)!.synchronize();
+      expect(account.calls, ['add', 'remove']);
+      expect(account.targets, [address, address]);
+      expect((await storage.loadAll()).map((c) => c.id), ['insecure']);
+    },
+  );
+
+  test(
     'an unreadable account session leaves local add and removal local-only',
     () async {
       if (!HostedEnvironment.enabled) return;

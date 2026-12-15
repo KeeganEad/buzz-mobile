@@ -33,8 +33,9 @@ class Community {
   /// fallbacks always appear in the short form onboarding shows.
   String get name => HostedEnvironment.communityDisplayName(_name, relayUrl);
 
-  /// Account origin and subject that explicitly saved this destination.
-  /// Legacy/unclaimed records remain local; they are never uploaded on sign-in.
+  /// Account origin and subject whose list this destination is uploaded to:
+  /// the account signed in when it was saved, or, for a record saved with no
+  /// account, the first one account sync verifies afterwards.
   final String? accountSyncOwner;
 
   /// Unique revision persisted atomically with an explicit local join.

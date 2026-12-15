@@ -14,6 +14,13 @@ final knownCommunitySyncProvider = Provider<KnownCommunitySync?>((ref) {
         ref.read(communityStorageProvider).loadForAccountSync(),
     acknowledgeRemoval: (revision) =>
         ref.read(communityStorageProvider).acknowledgeRemoval(revision),
+    claimUnowned: (owner) async {
+      final changed = await ref
+          .read(communityStorageProvider)
+          .claimForAccountSync(owner);
+      // Saves made from the in-memory list must carry the new stamps.
+      if (changed && ref.mounted) ref.invalidate(communityListProvider);
+    },
   );
   ref.onDispose(sync.dispose);
   return sync;

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:buzz/shared/community/community.dart';
+import 'package:buzz/shared/community/community_storage.dart';
 import 'package:buzz/shared/hosted/hosted_environment.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_communities.dart';
@@ -66,39 +67,63 @@ Community _claimed(
 );
 
 void main() {
-  test(
-    'retained and legacy destinations are not claimed by the next account',
-    () async {
-      final account = _Account();
-      final local = [
-        _claimed('wss://private-a.example'),
-        _claimed(
-          'wss://legacy.example',
-        ).copyWith(accountSyncOwner: null, accountSyncRevision: null),
-      ];
-      final sync = KnownCommunitySync(
-        account: account,
-        storage: FakeSecureStorage(),
-        localCommunities: () async => local,
-      );
-      addTearDown(sync.dispose);
-      await sync.synchronize();
-      account.subject.value = null;
-      await sync.synchronize();
-      account.subject.value = 'another';
-      await sync.synchronize();
-      expect(account.calls.map((c) => (c.subject, c.relay)), [
-        ('owner', 'wss://private-a.example'),
-      ]);
-      local.add(
-        await sync.prepareAddition(_claimed('wss://explicit-b.example')),
-      );
-      await sync.synchronize();
-      expect(account.calls.last.subject, 'another');
-      expect(account.calls.last.relay, 'wss://explicit-b.example');
-      expect(account.calls, hasLength(2));
-    },
-  );
+  test('a destination saved with no account goes to the next verified account, '
+      'and one stamped for another account never does', () async {
+    final account = _Account();
+    final storage = CommunityStorage(
+      secure: FakeSecureStorage(),
+      visible: (_) => true,
+    );
+    Community unstamped(String url) => _claimed(
+      url,
+    ).copyWith(accountSyncOwner: null, accountSyncRevision: null);
+    await storage.save(_claimed('wss://private-a.example'));
+    await storage.save(unstamped('wss://legacy.example'));
+    final sync = KnownCommunitySync(
+      account: account,
+      storage: FakeSecureStorage(),
+      localCommunities: storage.loadForAccountSync,
+      claimUnowned: storage.claimForAccountSync,
+    );
+    addTearDown(sync.dispose);
+    await sync.synchronize();
+    await sync.synchronize();
+    // Each address once: the stamped one, then the one saved with no account.
+    expect(account.calls.map((c) => (c.subject, c.path, c.relay)), [
+      ('owner', '/v1/buzz/known-communities/add', 'wss://private-a.example'),
+      ('owner', '/v1/buzz/known-communities/add', 'wss://legacy.example'),
+    ]);
+    final stamped = await storage.loadAll();
+    expect(stamped.map((c) => c.accountSyncOwner).toSet(), {
+      '${HostedEnvironment.origin.origin}\nowner',
+    });
+    // Saved while signed out, with a second account signing in afterwards.
+    account.subject.value = null;
+    await sync.synchronize();
+    await storage.save(unstamped('wss://signed-out.example'));
+    await sync.synchronize();
+    expect(account.calls, hasLength(2));
+    account.subject.value = 'another';
+    await sync.synchronize();
+    await sync.synchronize();
+    expect(account.calls.skip(2).map((c) => (c.subject, c.relay)), [
+      ('another', 'wss://signed-out.example'),
+    ]);
+    // The first account's records keep their owner and revision.
+    final after = await storage.loadAll();
+    for (final before in stamped) {
+      final kept = after.singleWhere((c) => c.id == before.id);
+      expect(kept.accountSyncOwner, before.accountSyncOwner);
+      expect(kept.accountSyncRevision, before.accountSyncRevision);
+    }
+    await storage.save(
+      await sync.prepareAddition(_claimed('wss://explicit-b.example')),
+    );
+    await sync.synchronize();
+    expect(account.calls.last.subject, 'another');
+    expect(account.calls.last.relay, 'wss://explicit-b.example');
+    expect(account.calls, hasLength(4));
+  });
 
   test('reconciles owned secure additions, then records removals', () async {
     final account = _Account();

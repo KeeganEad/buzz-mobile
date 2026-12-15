@@ -36,6 +36,7 @@ class KnownCommunitySync extends ChangeNotifier {
     required this.account,
     required this.localCommunities,
     this.acknowledgeRemoval,
+    this.claimUnowned,
     FlutterSecureStorage? storage,
     this.retryDelay = const Duration(seconds: 2),
   }) : _storage = storage ?? accountSecureStorage {
@@ -51,6 +52,10 @@ class KnownCommunitySync extends ChangeNotifier {
 
   /// Removes a credential-free local tombstone only after server acknowledgment.
   final Future<void> Function(String revision)? acknowledgeRemoval;
+
+  /// Stamps device records that have no account stamp with the given owner, so
+  /// this pass uploads their addresses. Null leaves them on the device only.
+  final Future<void> Function(String owner)? claimUnowned;
   final FlutterSecureStorage _storage;
 
   /// Initial transient retry delay; subsequent failures back off up to 32x.
@@ -130,8 +135,9 @@ class KnownCommunitySync extends ChangeNotifier {
 
   /// Stamp only explicit additions. Saving this returned record atomically with
   /// credentials is the durable add intent; a later journal failure cannot turn
-  /// a completed join into an authentication failure. Unclaimed legacy records
-  /// and another account's retained records are never automatically uploaded.
+  /// a completed join into an authentication failure. Another account's
+  /// retained records are never uploaded. A record with no stamp is uploaded
+  /// only once [claimUnowned] has stamped it for a verified account.
   Future<Community> prepareAddition(Community community) async {
     final subject = await account.localEditSubject();
     if (subject == null &&
@@ -206,6 +212,10 @@ class KnownCommunitySync extends ChangeNotifier {
       final subject = session.subject;
       attemptSubject = subject;
       if (_blockedSubject == subject) return;
+      // A record saved with no account goes to the first verified one. Only
+      // its address is ever sent, by the reconcile below.
+      await claimUnowned?.call(_owner(subject));
+      if (!_current(subject)) return;
       // Local deletion and this intent share a single storage commit. Drain it
       // independently of the older account-only journal, even if that is broken.
       final committed = await localCommunities();

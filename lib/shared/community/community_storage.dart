@@ -77,6 +77,32 @@ class CommunityStorage {
         );
       });
 
+  /// Stamps each shown record that has no account stamp and an address the
+  /// account list can hold with [owner], in one write, so account sync uploads
+  /// it. A record stamped for any account is left as it is, and so is its key.
+  /// Returns whether a record changed.
+  Future<bool> claimForAccountSync(String owner) =>
+      _pendingInvites.run(() async {
+        final all = await loadAll();
+        var changed = false;
+        for (var i = 0; i < all.length; i++) {
+          final item = all[i];
+          if (item.accountSyncOwner != null ||
+              knownCommunityAddress(item.relayUrl) == null) {
+            continue;
+          }
+          all[i] = item.copyWith(
+            accountSyncOwner: owner,
+            accountSyncRevision: const Uuid().v4(),
+          );
+          changed = true;
+        }
+        // A removal queued for the same account and address is dropped by this
+        // write: the record is still saved here, so it stays listed.
+        if (changed) await _saveList(all);
+        return changed;
+      });
+
   Future<List<Community>> _loadStored() async {
     final raw = await _secure.read(key: _keyCommunities);
     if (raw != null) return _decodeList(raw);
