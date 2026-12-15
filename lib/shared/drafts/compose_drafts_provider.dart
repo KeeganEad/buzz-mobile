@@ -494,7 +494,8 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   }
 
   void remove(String key) {
-    if (!state.any((d) => d.key == key)) return;
+    // A widget's teardown can ask after the app's providers are gone.
+    if (!ref.mounted || !state.any((d) => d.key == key)) return;
     _persist([...state.where((d) => d.key != key)]);
   }
 
