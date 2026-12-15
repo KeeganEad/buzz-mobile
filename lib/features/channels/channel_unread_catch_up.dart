@@ -301,6 +301,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         session,
         filters,
         operation: 'unread catch-up',
+        ensureCurrent: fence.ensureCurrent,
         failedChannelIds: failedChannelIds,
       );
       // The relay round-trip above is the window Jed's probes park in: a newer
@@ -664,6 +665,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
               ),
           ],
           operation: 'thread root lookup',
+          ensureCurrent: fence.ensureCurrent,
           failedChannelIds: failed,
         );
         if (!_lifecycleRef.mounted ||
@@ -876,6 +878,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
           if (shared) ..._headDeletionFilters(heads, since),
         ],
         operation: 'activity gap read',
+        ensureCurrent: fence.ensureCurrent,
         failedChannelIds: failedChannelIds,
         optional: true,
       );

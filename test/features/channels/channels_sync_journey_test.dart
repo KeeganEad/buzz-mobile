@@ -1348,6 +1348,101 @@ void main() {
         expect(membershipReads(), readsBeforeDeadlineOpen + 1);
         expect(metadataReqs(), metadataReqsBeforeOpen + 1);
 
+        // A run that expires during its unread catch-up stops that catch-up
+        // too. Its HTTP batch, failing while Buzz is suspended, falls back to
+        // no websocket requests, so the open's new socket carries only the
+        // open's own requests.
+        bool isCatchUpBatch(Map<String, dynamic> f) => f['limit'] == 1000;
+        int catchUpReqs() => relay.reqs
+            .where(
+              (m) => m
+                  .skip(2)
+                  .any((f) => isCatchUpBatch(f as Map<String, dynamic>)),
+            )
+            .length;
+        open();
+        connectWait();
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        var expiredCatchUpHeld = false;
+        final expiredCatchUp = relay.holdQuery(
+          match: (f) {
+            if (expiredCatchUpHeld || !isCatchUpBatch(f)) return false;
+            return expiredCatchUpHeld = true;
+          },
+        );
+        runRefresh();
+        connectWait();
+        expect(expiredCatchUpHeld, isTrue);
+        expect(outcome, isNull);
+        background.expire();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.expired);
+        expect(status(), isNot(SessionStatus.connected));
+        relay.failQuery(isCatchUpBatch);
+        expiredCatchUp.complete();
+        settle();
+        final catchUpReqsBeforeOpen = catchUpReqs();
+        open();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(catchUpReqs(), catchUpReqsBeforeOpen);
+
+        // A run cut off while it waits on a catch-up it didn't start, here
+        // that of a read the app started on a socket a reply holds, leaves
+        // that catch-up running for whoever waits on it.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final releaseReply = session.holdForBackgroundWork(
+          const Duration(seconds: 30),
+        );
+        unawaited(
+          session.connectForBackgroundWork(timeout: const Duration(seconds: 5)),
+        );
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        var callerReadHeld = false;
+        final callerRead = relay.holdQuery(
+          match: (f) {
+            if (callerReadHeld || !isMembershipRead(f)) return false;
+            return callerReadHeld = true;
+          },
+        );
+        final notifier = container.read(channelsProvider.notifier);
+        unawaited(notifier.refresh());
+        settle();
+        expect(callerReadHeld, isTrue);
+        outcome = null;
+        unawaited(
+          background
+              .run(elapsed: const Duration(seconds: 24))
+              .then((value) => outcome = value),
+        );
+        settle();
+        var callerCatchUpHeld = false;
+        final callerCatchUp = relay.holdQuery(
+          match: (f) {
+            if (callerCatchUpHeld || !isCatchUpBatch(f)) return false;
+            return callerCatchUpHeld = true;
+          },
+        );
+        callerRead.complete();
+        settle();
+        expect(callerCatchUpHeld, isTrue);
+        var callerSettled = false;
+        unawaited(
+          notifier.waitForUnreadCatchUp().then((_) => callerSettled = true),
+        );
+        async.elapse(const Duration(seconds: 1));
+        expect(outcome, BackgroundRefreshOutcome.deadline);
+        expect(status(), SessionStatus.connected);
+        callerCatchUp.complete();
+        settle();
+        expect(callerSettled, isTrue);
+        releaseReply();
+
         // Buzz is left while its socket reconnects. A reconnect that lands
         // within the grace period publishes away.
         for (final reconnectAfter in const [
