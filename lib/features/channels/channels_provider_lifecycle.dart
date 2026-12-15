@@ -230,6 +230,11 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
   /// would settle it, and [ChannelsNotifier.waitForUnreadCatchUp] would wait
   /// for a list read nothing schedules. Settle it as a failed catch-up is
   /// settled: unread history incomplete, with a retry.
+  ///
+  /// The retry is the list's own: the failure counts as a change the list
+  /// has not read, so the first list read to begin from here on answers it.
+  /// Counted when a timer of its own came due, it could be counted after
+  /// that read began, and the list would be read again for nothing.
   Never _settleUnreadAfterFailedRead(Object error, StackTrace stack) {
     final live = _liveFence;
     if (error is! StaleChannelRefresh &&
@@ -240,7 +245,8 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
       _lifecycleRef.read(_historyStatusProvider.notifier).setIncomplete(true);
       _settledUnreadGeneration = _subscriptionVersion;
       _notifyUnreadReadinessChanged();
-      _unreadCatchUpRetry.schedule(_retryUnreadCatchUp);
+      _channelListChanges++;
+      _listReadRetry.schedule(_readListIfChanged);
     }
     Error.throwWithStackTrace(error, stack);
   }

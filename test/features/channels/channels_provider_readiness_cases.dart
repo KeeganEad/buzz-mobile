@@ -302,6 +302,87 @@ void _unreadReadinessCases() {
     }
   });
 
+  // The retry such a failed read asks for is a list read, and the list's own
+  // retry may be pending already. The backoffs come due 3.75 to 6.25 s after
+  // they are scheduled, so the times below hold whatever the jitter.
+  for (final due in ['with a read of its own to make', 'with none to make']) {
+    _testWithClock('a refresh that fails an unread catch-up shares a pending '
+        'list retry $due', (clock) {
+      final session =
+          _FakeRelaySession(
+              memberships: [_membership(_channelA, 'me')],
+              metadata: [_meta(id: _channelA, name: 'Alpha')],
+            )
+            // The first latest-message read times out, which schedules the
+            // list retry: 3.75 to 6.25 s from now.
+            ..latestBatchError = RelayException(
+              503,
+              '{"error":"query timed out"}',
+            )
+            ..pauseNextUnreadCatchUpQuery();
+      final container = _buildContainer(session: session);
+      container.listen(channelsProvider, (_, _) {});
+      clock.flushMicrotasks();
+      final notifier = container.read(channelsProvider.notifier);
+      try {
+        expect(container.read(channelsProvider).requireValue, hasLength(1));
+        // What one list read asks of the membership index.
+        final perRead = session.membershipRequestCount;
+        session.latestBatchError = null;
+        if (due == 'with none to make') {
+          // A refresh at 1 s reads all the retry was for, and leaves its
+          // timer. Its catch-up's request stays out in turn.
+          clock.elapse(const Duration(seconds: 1));
+          session.pauseNextUnreadCatchUpQuery();
+          unawaited(notifier.refresh());
+          clock.flushMicrotasks();
+          expect(session.membershipRequestCount, perRead * 2);
+          clock.elapse(const Duration(seconds: 2));
+        } else {
+          clock.elapse(const Duration(seconds: 3));
+        }
+
+        // At 3 s, with unread history still out, a refresh fails.
+        final reads = session.membershipRequestCount;
+        final timers = clock.pendingTimers.length;
+        session.membershipFailures = 1;
+        unawaited(notifier.refresh());
+        clock.flushMicrotasks();
+        expect(session.membershipFailures, 0);
+        expect(container.read(unreadHistoryIncompleteProvider), isTrue);
+        expect(clock.pendingTimers, hasLength(timers), reason: 'a new timer');
+
+        // The list retry's read is held at its metadata until 10 s. A retry
+        // of the catch-up's own would come due at 6.75 to 9.25 s, with that
+        // read out, and ask for another.
+        final gate = session.metadataGate = Completer<void>();
+        clock.elapse(const Duration(seconds: 7));
+        expect(session.membershipRequestCount, reads + perRead);
+        expect(container.read(unreadHistoryIncompleteProvider), isTrue);
+        session.metadataGate = null;
+        gate.complete();
+        clock.flushMicrotasks();
+        expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+        var settled = false;
+        notifier.waitForUnreadCatchUp().then((_) => settled = true);
+        clock.flushMicrotasks();
+        expect(settled, isTrue);
+
+        // That read answered the failure: once the 10 s between list reads
+        // have passed, nothing reads memberships or unread history again.
+        final queries = session.queryBatches.length;
+        clock.elapse(const Duration(seconds: 7));
+        expect(session.membershipRequestCount, reads + perRead);
+        expect(session.queryBatches, hasLength(queries));
+        clock.elapse(const Duration(minutes: 10));
+        expect(session.membershipRequestCount, reads + perRead);
+        expect(session.queryBatches, hasLength(queries));
+      } finally {
+        container.dispose();
+      }
+    });
+  }
+
   for (final failure in ['deadline', 'exception', 'read-state unavailable']) {
     test('destination unread $failure permits degraded landing', () async {
       final session = _UnreadFailureSession(failure);
