@@ -84,9 +84,7 @@ import os.log
     BuzzNotificationReplyBridge.registerCategory()
     QuickSendBridge.shared.startEngine = { [weak self] in self?.ensureEngine() }
     // iOS requires every background task handler to be registered before
-    // launch finishes. A task that arrives after the scene's engine stopped
-    // starts a new one, as a quick send does.
-    backgroundRefresh.startEngine = { [weak self] in self?.ensureEngine() }
+    // launch finishes.
     backgroundRefresh.register()
     // The engine and its plugins come before super, which forwards the launch
     // to the plugins registered so far.

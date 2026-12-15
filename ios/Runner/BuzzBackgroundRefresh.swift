@@ -13,9 +13,9 @@ import os.log
 /// or iOS runs out of patience. `BackgroundRefreshCoordinator` holds the run
 /// when Dart is not attached yet and guarantees it completes once.
 ///
-/// A task that arrives with no engine running, after a launch in the
-/// background or after the scene's engine stopped, starts one first through
-/// `startEngine`, and the run waits until its Dart attaches.
+/// A task that arrives with no engine running, after the scene's engine
+/// stopped, completes as failed at once: a new engine has no list the app
+/// loaded, so its Dart would skip the refresh anyway.
 final class BuzzBackgroundRefresh {
   /// iOS decides when to run the task. This is only the earliest it may.
   private static let earliestBeginInterval: TimeInterval = 15 * 60
@@ -28,12 +28,6 @@ final class BuzzBackgroundRefresh {
   private let identifier: String
   private var channel: FlutterMethodChannel?
   private var enterBackgroundObserver: NSObjectProtocol?
-  /// Starts the app's engine when none is running. Called before each run
-  /// begins, so the run has a Dart to deliver it to.
-  var startEngine: (() -> Void)?
-
-  /// Whether a run is waiting for Dart or being refreshed by it.
-  var isRunning: Bool { coordinator.isRunning }
 
   init() {
     identifier = Self.permittedIdentifier()
@@ -118,7 +112,11 @@ final class BuzzBackgroundRefresh {
     // Ask for the next run now: iOS may suspend the app as soon as this task
     // completes, before a request made after it is submitted.
     schedule()
-    let run = beginRun { [scheduling] success in
+    guard channel != nil else {
+      scheduling.async { task.setTaskCompleted(success: false) }
+      return
+    }
+    let run = coordinator.begin { [scheduling] success in
       // Behind the submit above, so the next request is in before iOS can
       // suspend the app for this one.
       scheduling.async { task.setTaskCompleted(success: success) }
@@ -132,19 +130,12 @@ final class BuzzBackgroundRefresh {
       DispatchQueue.main.async {
         guard let self else { return }
         if self.coordinator.expire(run: run) == .neverDelivered {
-          // The engine started for this task did not attach in time.
+          // The engine's Dart did not attach in time.
           os_log(
             "Buzz background refresh expired before Dart attached", type: .info)
         }
       }
     }
-  }
-
-  /// Starts the engine if none is running, then begins a run that completes
-  /// through `completeTask`. Returns nil when a run was already going.
-  func beginRun(completeTask: @escaping (Bool) -> Void) -> Int? {
-    startEngine?()
-    return coordinator.begin(complete: completeTask)
   }
 
   private func deliver(_ delivery: BackgroundRefreshDelivery) {

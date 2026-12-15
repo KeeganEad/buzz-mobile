@@ -6,7 +6,7 @@ status: proposed
 
 When iOS wakes the mobile app in the background, for example for a [quick send](../../CONTEXT.md#quick-send), the work runs in the app's normal Dart code, in the same Flutter engine the window uses. The app starts its engine when the process launches, so a cold background launch, with or without a window, runs `main()` before the intent's `perform()` asks Dart for anything. The engine stops when the window's scene disconnects, and work that arrives after that, before a new scene, starts a fresh one the same way. A quick send at a launch with no window still can't be answered there, because the quick send host doesn't mount while the app is detached, so it fails at its 20 s deadline, as on main.
 
-A cold launch for a `BGAppRefreshTask` reaches Dart the same way, but the refresh skips it: it refreshes only a channel list the app already loaded, and a launch in the background has none. So background refresh covers only an app iOS resumes from suspension; refreshing on a cold launch is future work.
+A cold launch for a `BGAppRefreshTask` reaches Dart the same way, but the refresh skips it: it refreshes only an app that has been opened since launch and has its channel list loaded. So background refresh covers only an app iOS resumes from suspension; refreshing on a cold launch is future work. Until then, a cold launch still costs what any background launch does: once sign-in settles, startup connects the relay session and reads the channel list once, and the grace period closes the socket. The cold-launch work either removes that or uses it for the refresh. A task that arrives after the scene's engine stopped completes as failed at once rather than start a new engine.
 
 ## Considered options
 
