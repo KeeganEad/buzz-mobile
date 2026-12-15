@@ -422,18 +422,15 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
       session: ref.read(relaySessionProvider.notifier),
       nsec: config.nsec,
     ),
-    // Listened while it loads: a queued send to a conversation no page has
-    // open would otherwise see the roster disposed before it arrives.
     fetchMembers: (channelId) async {
-      final members = ref.listen(
-        channelMembersProvider(channelId).future,
-        (_, _) {},
-      );
-      try {
-        return await members.read();
-      } finally {
-        members.close();
-      }
+      final roster = channelMembersProvider(channelId);
+      // A page's roster when one is loaded. Otherwise one read: unwatched,
+      // the provider can be disposed mid-load, and a listened one retries.
+      if (ref.exists(roster)) return ref.read(roster.future);
+      final events = await ref
+          .read(relaySessionProvider.notifier)
+          .fetchHistory(NostrFilters.channelMembers(channelId));
+      return events.isEmpty ? const [] : channelMembersFromRoster(events.first);
     },
     readUserCache: () => ref.read(userCacheProvider),
     addLocalMessage: (channelId, event) {

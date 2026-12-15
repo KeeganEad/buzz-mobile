@@ -15,6 +15,8 @@ import 'package:buzz/features/channels/composer_send_origin.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/relay/relay.dart';
 
+import '../../helpers/fake_relay.dart';
+
 void main() {
   test(
     'retry publishes the journaled signature after a lost acknowledgement',
@@ -404,6 +406,49 @@ void main() {
 
     session.accept();
     await result;
+  });
+
+  test('a DM send whose roster read is refused publishes after one read, '
+      'to the DM\'s listed participants', () async {
+    final relay = FakeRelay();
+    final recipient = 'b' * 64;
+    bool roster(List<dynamic> req) => req
+        .skip(2)
+        .whereType<Map<String, dynamic>>()
+        .any((filter) => (filter['kinds'] as List?)?.contains(39002) == true);
+    relay.refuseReq(
+      (filter) => (filter['kinds'] as List?)?.contains(39002) == true,
+      'restricted: not now',
+    );
+    // As in the app, whose root scope retries a listened relay read.
+    final container = ProviderContainer(
+      overrides: relay.overrides,
+      retry: relayProviderRetry,
+    );
+    addTearDown(container.dispose);
+    final connected = Completer<void>();
+    container.listen(relaySessionProvider, (_, state) {
+      if (state.status == SessionStatus.connected && !connected.isCompleted) {
+        connected.complete();
+      }
+    }, fireImmediately: true);
+    await connected.future;
+
+    final waited = Stopwatch()..start();
+    await container.read(sendMessageProvider)(
+      channelId: _channelId,
+      content: 'hello',
+      channel: _dmChannel([relay.pubkey, recipient]),
+    );
+
+    expect(waited.elapsed, lessThan(const Duration(seconds: 5)));
+    expect(relay.reqs.where(roster), hasLength(1));
+    final sent = relay.stored.singleWhere(
+      (e) => e.kind == EventKind.streamMessage,
+    );
+    expect(sent.tags.where((t) => t.first == 'p').map((t) => t[1]), [
+      recipient,
+    ]);
   });
 
   test('cancels delivery after the active community changes', () async {

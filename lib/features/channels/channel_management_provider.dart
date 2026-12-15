@@ -528,20 +528,7 @@ final channelMembersProvider = FutureProvider.autoDispose
         );
         return const [];
       }
-      final event = events.first;
-      final joinedAt = DateTime.fromMillisecondsSinceEpoch(
-        event.createdAt * 1000,
-        isUtc: true,
-      );
-      final members = membersFromEvent(event)
-          .map(
-            (m) => ChannelMember(
-              pubkey: m.pubkey,
-              role: m.role,
-              joinedAt: joinedAt,
-            ),
-          )
-          .toList();
+      final members = channelMembersFromRoster(events.first);
       snapshotCache.write(
         relayBaseUrl: relayBaseUrl,
         pubkey: pubkey,
@@ -551,6 +538,18 @@ final channelMembersProvider = FutureProvider.autoDispose
       );
       return members;
     });
+
+/// The members a kind:39002 roster lists, joined when it was written.
+List<ChannelMember> channelMembersFromRoster(NostrEvent event) {
+  final joinedAt = DateTime.fromMillisecondsSinceEpoch(
+    event.createdAt * 1000,
+    isUtc: true,
+  );
+  return [
+    for (final m in membersFromEvent(event))
+      ChannelMember(pubkey: m.pubkey, role: m.role, joinedAt: joinedAt),
+  ];
+}
 
 /// The latest roster for [channelId] in the current relay, account, and
 /// channel scope, or null if none has loaded in that scope yet.
