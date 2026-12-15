@@ -8,8 +8,10 @@ import '../../shared/auth/auth_provider.dart';
 import '../../shared/community/community_provider.dart';
 import '../../shared/me/me_assistants.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
+import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/outbox/text_outbox_store.dart';
+import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/share/share_suggestions.dart';
 import 'channel.dart';
@@ -80,22 +82,31 @@ final queueConversationTextProvider = Provider(
           throw ActiveCommunityChangedError('Queued send changed communities.');
         }
         // A possibly delivered event is republished as signed, so its row
-        // keeps the recipients it was signed with.
+        // keeps the recipients it was signed with. Any other DM row keeps
+        // its partners and typed mentions, and this build decides its tags
+        // when it's signed, from the same rule as a live send.
+        final dmPartners = possiblySent == null && channel?.isDm == true
+            ? [
+                for (final partner in dmParticipantPubkeys(
+                  channel!,
+                  _queuedDmRoster(ref, channelId),
+                ))
+                  if (partner.toLowerCase() != scope.pubkey.toLowerCase())
+                    partner.toLowerCase(),
+              ]
+            : null;
+        // The recipients a build from main sends as is after a rollback:
+        // the same rule, decided now from what the app holds. Signing
+        // rewrites them to the signed tags.
         final resolved = possiblySent != null
             ? readMentionTags(possiblySent.tags).mentions
-            : channel?.isDm == true
+            : dmPartners != null
             ? messageMentionPubkeys(
-                channel: channel!,
                 senderPubkey: scope.pubkey,
                 explicitMentions: recipients,
-                // Only a roster already loaded: reading one here would
-                // start a relay fetch the queued send doesn't need.
-                dmRecipientPubkeys: dmParticipantPubkeys(
-                  channel,
-                  ref.exists(channelMembersProvider(channelId))
-                      ? ref.read(channelMembersProvider(channelId)).value
-                      : null,
-                ),
+                dmPartners: dmPartners,
+                knownAgentPubkeys: () => readSendAgentPubkeys(ref),
+                profiles: () => ref.read(userCacheProvider),
               )
             : recipients;
         try {
@@ -109,6 +120,25 @@ final queueConversationTextProvider = Provider(
             tags: tags,
             implicitSoloAgent: implicitSoloAgent,
             personal: personal,
+            dmPartners: dmPartners,
+            // Typed mentions, plus a 1:1 partner already known to be an
+            // agent, so a restart before the directory loads keeps its wake.
+            // A partner tagged only because its profile was missing or
+            // undecided isn't kept: signing decides that again from the
+            // profile it has then.
+            mentions: dmPartners == null
+                ? null
+                : [
+                    ...recipients,
+                    ?dmKnownAgentPartner(
+                      dmPartners,
+                      alreadyTagged: {
+                        for (final pubkey in recipients) pubkey.toLowerCase(),
+                      },
+                      knownAgentPubkeys: () => readSendAgentPubkeys(ref),
+                      profiles: () => ref.read(userCacheProvider),
+                    ),
+                  ],
           ), possiblySent: possiblySent);
         } catch (error) {
           debugPrint('Could not commit a queued send: ${error.runtimeType}');
@@ -262,3 +292,14 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     if (!disposed) wake();
   });
 });
+
+/// The roster a queued DM saves its partners from, as the composer's
+/// preflight admits mentions: the loaded roster, kept while a refresh is in
+/// flight, or the conversation metadata when the last read failed. A roster
+/// cached before a failed read can predate a member who joined in place,
+/// whom the preflight already admitted from the metadata.
+List<ChannelMember>? _queuedDmRoster(Ref ref, String channelId) {
+  final read = ref.read(channelMembersProvider(channelId));
+  if (read.hasError && !read.isLoading) return null;
+  return ref.read(latestChannelMembersProvider(channelId));
+}

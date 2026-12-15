@@ -183,11 +183,13 @@ class _Relay extends RelaySessionNotifier {
           ['p', peer],
         ]),
       );
+      // The relay's create_dm makes every participant a member, an agent
+      // included, so the role never names the Bestie as one.
       _stored.add(
         _sign(39002, [
           ['d', dmId],
           ['p', owner.public, '', 'member'],
-          ['p', peer, '', 'bot'],
+          ['p', peer, '', 'member'],
         ]),
       );
     }

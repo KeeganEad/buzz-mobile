@@ -59,6 +59,7 @@ import 'activity_provider.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
+import '../../shared/activity/thread_participation.dart';
 import 'inbox_item.dart';
 import 'inbox_local_state_provider.dart';
 import 'inbox_read_state.dart';
@@ -97,6 +98,21 @@ const _activityTypeOptions = {
   InboxFilter.reminders: 'Reminders',
   InboxFilter.drafts: 'Drafts',
 };
+
+/// Snapshot only the openers that can move between these two filters.
+/// Participation itself is mutable, so compare membership by value.
+@immutable
+class _JoinedOpeners {
+  const _JoinedOpeners(this.ids);
+  final Set<String> ids;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _JoinedOpeners && setEquals(ids, other.ids);
+
+  @override
+  int get hashCode => Object.hashAllUnordered(ids);
+}
 
 class ActivityPage extends HookConsumerWidget {
   const ActivityPage({
@@ -180,27 +196,43 @@ class ActivityPage extends HookConsumerWidget {
     // Mentions, Threads and sender filters apply to each event before
     // regrouping, so a row shows the matching activity rather than a later
     // unrelated message from the same conversation.
+    final events = allItems.expand((i) => i.groupItems);
+    final byThread = filter.value == InboxFilter.thread;
+    final byMention = filter.value == InboxFilter.mention;
+    final mentions = [
+      if (byThread || byMention)
+        for (final event in events)
+          if (event.category == 'mention') event.id,
+    ];
+    final joined = mentions.isEmpty
+        ? const <String>{}
+        : ref
+              .watch(
+                threadParticipationProvider.select(
+                  (participation) => _JoinedOpeners({
+                    for (final id in mentions)
+                      if (participation.contains(myPk, id)) id,
+                  }),
+                ),
+              )
+              .ids;
+
     final candidates = buildInboxItems(
-      allItems
-          .expand((i) => i.groupItems)
-          .where(
-            (e) =>
-                (filter.value != InboxFilter.mention ||
-                    e.category == 'mention') &&
-                (filter.value != InboxFilter.thread || isThreadReply(e.tags)) &&
-                includesSender(e),
-          ),
+      events.where(
+        (e) =>
+            (!byMention ||
+                (e.category == 'mention' && !joined.contains(e.id))) &&
+            (!byThread || isThreadReply(e.tags) || joined.contains(e.id)) &&
+            includesSender(e),
+      ),
       isDmChannel: (id) =>
           (channelById[id]?.isDm ?? false) ||
           ref.read(channelsProvider.notifier).hiddenDmIds.contains(id),
     );
-    final rowsArePartial =
-        filter.value == InboxFilter.thread ||
-        filter.value == InboxFilter.mention ||
-        sender.value != 'Anyone';
+    final rowsArePartial = byThread || byMention || sender.value != 'Anyone';
     final visibleItems = [
       for (final item in candidates)
-        if (matchesInboxFilter(item, filter.value) &&
+        if ((byThread || matchesInboxFilter(item, filter.value)) &&
             (!unreadOnly.value || !isDone(item)))
           item,
     ];
@@ -377,6 +409,21 @@ class ActivityPage extends HookConsumerWidget {
         );
         return;
       }
+      // Resolve the tap before a closed DM can suspend navigation.
+      // Deep-link to the represented message: oldest unread in the group,
+      // falling back to the latest event.
+      final target = item.deepLinkTarget(
+        (event) => isInboxEventRead(event, markerOf: markerOf),
+      );
+      final thread = threadReferenceOf(target.tags);
+      // A reply also sent to the channel opens in its thread when the row is
+      // a thread row, so the row's ordinary replies stay in view.
+      final threadRootId =
+          isBroadcastReply(target.tags) && item.threadRootId == null
+          ? null
+          : thread.parentId ??
+                (byThread && joined.contains(target.id) ? target.id : null);
+
       var channel = channelById[channelId];
       if (channel == null &&
           myPk != null &&
@@ -426,19 +473,6 @@ class ActivityPage extends HookConsumerWidget {
         return;
       }
       final resolvedChannel = channel;
-
-      // Deep-link to the represented message: oldest unread in the group,
-      // falling back to the latest event.
-      final target = item.deepLinkTarget(
-        (event) => isInboxEventRead(event, markerOf: markerOf),
-      );
-      final thread = threadReferenceOf(target.tags);
-      // A reply also sent to the channel opens in its thread when the row is
-      // a thread row, so the row's ordinary replies stay in view.
-      final threadRootId =
-          isBroadcastReply(target.tags) && item.threadRootId == null
-          ? null
-          : thread.parentId;
 
       if (!context.mounted) return;
       openConversation(

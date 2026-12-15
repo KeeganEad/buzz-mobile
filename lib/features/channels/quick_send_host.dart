@@ -175,7 +175,14 @@ Future<void> _quickSend(
       try {
         // Once the DM is known, a blocked attempt also needs draft recovery.
         await _confirmedScope(ref, scope);
-        await send(channelId: dm.id, content: content, channel: dm);
+        // The Bestie is an agent, and an agent wakes only on a tag naming
+        // it, whether or not the directory has loaded yet.
+        await send(
+          channelId: dm.id,
+          content: content,
+          channel: dm,
+          mentionPubkeys: [bestie],
+        );
         return;
       } catch (failure) {
         // Catching up after a reconnect can use the relay's write quota. The

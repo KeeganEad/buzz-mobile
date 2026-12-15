@@ -138,6 +138,20 @@ extension _ChannelListChanges on ChannelsNotifier {
     if (_lifecycleRef.exists(messages) &&
         _lifecycleRef.read(messages.notifier).isAccessDenied) {
       _lifecycleRef.invalidate(messages);
+      // Typing and huddle state were refused with it. Each subscribes again
+      // only if it used up its retries; one that recovered is left alone.
+      final typing = channelTypingProvider(channelId);
+      if (_lifecycleRef.exists(typing)) {
+        _lifecycleRef.read(typing.notifier).resubscribeIfGaveUp();
+      }
+      final huddle = huddleLifecycleProvider(channelId);
+      if (_lifecycleRef.exists(huddle)) {
+        final state = _lifecycleRef.read(huddle);
+        // A pending retry keeps it loading. Reloading restarts its retries.
+        if (state.hasError && !state.isLoading) {
+          _lifecycleRef.invalidate(huddle, asReload: true);
+        }
+      }
     }
   }
 

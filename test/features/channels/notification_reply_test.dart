@@ -585,6 +585,7 @@ class _RecordingSender implements SendMessage {
     String? rootEventId,
     List<String>? mentionPubkeys,
     Channel? channel,
+    List<String>? dmPartners,
     List<List<String>> mediaTags = const [],
     FutureOr<void> Function(NostrEvent)? beforePublish,
     void Function()? validateDelivery,
