@@ -1139,6 +1139,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                             liveHead,
                           ...replies,
                         ],
+                        prefillWholeLevel: relayRepliesAvailable,
                       ),
                     ],
                   ),

@@ -55,6 +55,7 @@ class _ComposerSpeechPrefs extends Fake implements SharedPreferences {
   final SharedPreferences delegate;
   Completer<void>? holdNextDraftWrite;
   bool rejectDraftWrites = false;
+  bool rejectNextDraftWrite = false;
   bool rejectRecoveryWrites = false;
   bool rejectRetainedWrites = false;
   bool rejectRemoval = false;
@@ -62,6 +63,7 @@ class _ComposerSpeechPrefs extends Fake implements SharedPreferences {
   final hiddenKeys = <String>{};
   final cachedWrites = <String, String>{};
   int removalCalls = 0;
+  int draftWrites = 0;
 
   @override
   Future<void> reload() async {
@@ -101,10 +103,16 @@ class _ComposerSpeechPrefs extends Fake implements SharedPreferences {
 
   @override
   Future<bool> setString(String key, String value) async {
+    if (key.startsWith('compose_drafts_v1:')) draftWrites++;
     if (key.startsWith('compose_drafts_v1:') && holdNextDraftWrite != null) {
       final hold = holdNextDraftWrite!;
       holdNextDraftWrite = null;
       await hold.future;
+    }
+    if (rejectNextDraftWrite && key.startsWith('compose_drafts_v1:')) {
+      rejectNextDraftWrite = false;
+      cachedWrites[key] = value;
+      return false;
     }
     if ((rejectDraftWrites && key.startsWith('compose_drafts_v1:')) ||
         (rejectRecoveryWrites && key.startsWith('composer_transcription:')) ||

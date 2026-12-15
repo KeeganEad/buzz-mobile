@@ -458,7 +458,11 @@ class ActivityPage extends HookConsumerWidget {
       }
       openConversation(
         context,
-        ConversationTarget(channel: channel, threadRootId: draft.threadHeadId),
+        ConversationTarget(
+          channel: channel,
+          threadRootId: draft.threadHeadId,
+          focusComposer: channel.isForum && draft.threadHeadId != null,
+        ),
         selectionId: 'draft:${draft.channelId}:${draft.threadHeadId}',
       );
     }
@@ -500,7 +504,7 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = _RemindersList(onOpen: openReminder);
     } else if (filter.value == InboxFilter.drafts) {
       bodySliver = _DraftsList(
-        drafts: drafts,
+        drafts: drafts.where((d) => !d.recovered).toList(),
         channelById: channelById,
         myPubkey: myPk,
         onOpen: openDraft,

@@ -1,8 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:nostr/nostr.dart' as nostr;
+import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/drafts/draft_attachments.dart';
+import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/forum/forum_models.dart';
 import 'package:buzz/features/forum/forum_post_card.dart';
@@ -17,6 +22,8 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+part 'forum_reply_draft.dart';
 
 const _channelId = 'forum-channel';
 
@@ -96,6 +103,7 @@ Widget _buildPostsView({
   required ForumPostsResponse postsResponse,
   Channel? channel,
   double? headerHeight,
+  _ReplySession? session,
   Map<String, UserProfile> users = const {},
 }) {
   final ch = channel ?? _forumChannel;
@@ -103,6 +111,8 @@ Widget _buildPostsView({
     overrides: [
       userCacheProvider.overrideWith(() => _FakeUserCacheNotifier(users)),
       profileProvider.overrideWith(() => _FakeProfileNotifier()),
+      savedPrefsProvider.overrideWithValue(_testPrefs),
+      if (session != null) ...session.overrides,
       forumPostsProvider(ch.id).overrideWith((ref) async => postsResponse),
       relayClientProvider.overrideWithValue(
         RelayClient(baseUrl: 'http://localhost:3000'),
@@ -127,6 +137,7 @@ late SharedPreferences _testPrefs;
 
 Widget _buildThreadPage({
   required ForumThreadResponse threadResponse,
+  _ReplySession? session,
   String postEventId = 'post1',
   String? currentPubkey = 'self',
   bool isMember = true,
@@ -144,6 +155,7 @@ Widget _buildThreadPage({
         _channelId,
       ).overrideWith((ref) async => channelBotPubkeys),
       profileProvider.overrideWith(() => _FakeProfileNotifier()),
+      if (session != null) ...session.overrides,
       forumThreadProvider((
         channelId: _channelId,
         eventId: postEventId,
@@ -919,30 +931,10 @@ void main() {
       expect(isAgent('forum-reply-avatar-human-reply'), isFalse);
     });
 
-    testWidgets('reply draft uses the published reply text style', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        _buildThreadPage(
-          threadResponse: ForumThreadResponse(
-            post: _makePost(),
-            replies: const [],
-            totalReplies: 0,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Reply to this post\u2026'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(EditableText), 'Draft reply');
-      await tester.pump();
-
-      // A draft wraps exactly as the reply it publishes.
-      final field = tester.widget<EditableText>(find.byType(EditableText));
-      expect(field.style.fontSize, messageBodyTextStyle.fontSize);
-      expect(field.style.height, messageBodyTextStyle.height);
-    });
+    testWidgets(
+      'reply draft keeps its style and retries only on the original post',
+      _replyDraft,
+    );
 
     testWidgets('shows original post and replies header', (tester) async {
       await tester.pumpWidget(

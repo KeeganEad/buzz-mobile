@@ -24,6 +24,7 @@ import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/widgets/concentric_sheet_surface.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -644,19 +645,115 @@ void main() {
     expect(padding.bottom, Grid.xl + footerClearance + keyboardInset);
   });
 
-  testWidgets('keeps no-results feedback above the keyboard', (tester) async {
-    const keyboardInset = 300.0;
-    tester.view.physicalSize = const Size(320, 640);
+  // The message quotes the query in full: one that fits a line in the test
+  // font, a public key with no space to break at, and a paste taller than the
+  // space above the keyboard.
+  for (final (name, query) in [
+    ('a short query', 'zz'),
+    ('a long unbroken query', 'npub1${'q' * 57}'),
+    ('a pasted unbroken query', 'x' * 900),
+  ]) {
+    testWidgets('keeps no-results feedback for $name inside the gutters and '
+        'above the keyboard', (tester) async {
+      const keyboardInset = 300.0;
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            searchProvider.overrideWith(
+              () => _FakeSearchNotifier(SearchState(query: query)),
+            ),
+            recentSearchesProvider.overrideWith(
+              () => _FakeRecentSearchesNotifier(const []),
+            ),
+            profileProvider.overrideWith(() => _FakeProfileNotifier()),
+          ],
+          child: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                viewInsets: const EdgeInsets.only(bottom: keyboardInset),
+              ),
+              child: const SearchPage(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final noResults = find.byKey(const Key('search-no-results-state'));
+      final text = "No results for '$query'";
+      final message = find.text(text);
+      const width = 320.0;
+      final keyboardTop =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio -
+          keyboardInset;
+
+      expect(noResults, findsOneWidget);
+      final rect = tester.getRect(message);
+      expect(rect.left, greaterThanOrEqualTo(Grid.gutter));
+      expect(rect.right, lessThanOrEqualTo(width - Grid.gutter));
+      expect(rect.center.dx, width / 2);
+
+      // Every line is centred, the last and shortest included.
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: message, matching: find.byType(RichText)),
+      );
+      final lines = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: 0, extentOffset: text.length),
+      );
+      expect(lines, isNotEmpty);
+      for (final line in lines) {
+        expect(
+          (line.left + line.right) / 2,
+          closeTo(paragraph.size.width / 2, 0.01),
+        );
+      }
+
+      // No line is cut off: the text is laid out at its full height, and
+      // what does not fit above the keyboard scrolls into view.
+      expect(
+        paragraph.size.height,
+        paragraph.getMaxIntrinsicHeight(paragraph.size.width),
+      );
+      final space = Rect.fromLTRB(
+        0,
+        tester.getRect(noResults).top,
+        width,
+        keyboardTop,
+      );
+      if (rect.height < space.height) {
+        expect(rect.center.dy, space.center.dy);
+      } else {
+        expect(rect.top, greaterThan(space.top));
+        await tester.dragFrom(space.center, Offset(0, -rect.height));
+        await tester.pumpAndSettle();
+      }
+      expect(tester.getRect(message).bottom, lessThan(keyboardTop));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  // With the keyboard down, a paste too tall for the body scrolls clear of
+  // the bottom safe area (a three-button navigation bar here), which the
+  // page's SafeArea leaves to the body.
+  testWidgets('scrolls a long no-results message clear of the bottom safe '
+      'area with the keyboard down', (tester) async {
+    const safeBottom = 48.0;
+    final query = 'x' * 900;
+    tester.view.physicalSize = const Size(360, 640);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    const query = 'missing';
     await tester.pumpWidget(
       WidgetHelpers.testable(
         overrides: [
           searchProvider.overrideWith(
-            () => _FakeSearchNotifier(const SearchState(query: query)),
+            () => _FakeSearchNotifier(SearchState(query: query)),
           ),
           recentSearchesProvider.overrideWith(
             () => _FakeRecentSearchesNotifier(const []),
@@ -666,7 +763,8 @@ void main() {
         child: Builder(
           builder: (context) => MediaQuery(
             data: MediaQuery.of(context).copyWith(
-              viewInsets: const EdgeInsets.only(bottom: keyboardInset),
+              padding: const EdgeInsets.only(bottom: safeBottom),
+              viewPadding: const EdgeInsets.only(bottom: safeBottom),
             ),
             child: const SearchPage(),
           ),
@@ -677,14 +775,141 @@ void main() {
 
     final noResults = find.byKey(const Key('search-no-results-state'));
     final message = find.text("No results for '$query'");
-    final keyboardTop =
-        tester.view.physicalSize.height / tester.view.devicePixelRatio -
-        keyboardInset;
+    const safeTop = 640.0 - safeBottom;
 
     expect(noResults, findsOneWidget);
-    expect(tester.getBottomLeft(message).dy, lessThan(keyboardTop));
+    final rect = tester.getRect(message);
+    expect(rect.bottom, greaterThan(safeTop));
+
+    // Start above the safe area: a drag inside the padding doesn't scroll.
+    final stateTop = tester.getRect(noResults).top;
+    await tester.dragFrom(
+      Offset(180, (stateTop + safeTop) / 2),
+      Offset(0, -rect.height),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.getRect(message).bottom, lessThanOrEqualTo(safeTop));
     expect(tester.takeException(), isNull);
   });
+
+  // Search opens with the keyboard up. The prompt (the icon and the text
+  // under it) and the failed channel search notice are centred in the body
+  // the keyboard leaves visible, and scroll when a small screen and a large
+  // text size leave them too little room.
+  const failedSearch = SearchState(query: 'zz', channelSearchFailed: true);
+  for (final (name, state, size, keyboardInset, scale) in [
+    (
+      'the prompt with the keyboard down',
+      SearchState.initial(),
+      Size(390, 844),
+      0.0,
+      1.0,
+    ),
+    (
+      'the prompt with the keyboard up',
+      SearchState.initial(),
+      Size(390, 844),
+      336.0,
+      1.0,
+    ),
+    (
+      'the prompt at a large text size on a small screen',
+      SearchState.initial(),
+      Size(320, 568),
+      300.0,
+      3.0,
+    ),
+    (
+      'the failed channel search with the keyboard up',
+      failedSearch,
+      Size(390, 844),
+      336.0,
+      1.0,
+    ),
+    (
+      'the failed channel search at a large text size on a small screen',
+      failedSearch,
+      Size(320, 568),
+      300.0,
+      2.0,
+    ),
+  ]) {
+    testWidgets('centres $name above the keyboard', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            searchProvider.overrideWith(() => _FakeSearchNotifier(state)),
+            recentSearchesProvider.overrideWith(
+              () => _FakeRecentSearchesNotifier(const []),
+            ),
+            profileProvider.overrideWith(() => _FakeProfileNotifier()),
+          ],
+          child: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: TextScaler.linear(scale),
+                viewInsets: EdgeInsets.only(bottom: keyboardInset),
+              ),
+              child: const SearchPage(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // The first and last things each state shows.
+      final Finder first;
+      final Finder last;
+      if (state.query.isEmpty) {
+        final prompt = find.byKey(const Key('search-empty-state'));
+        first = find.ancestor(
+          of: find.descendant(of: prompt, matching: find.byType(Icon)),
+          matching: find.byType(Container),
+        );
+        last = find.descendant(
+          of: prompt,
+          matching: find.text('Search messages, channels, and people'),
+        );
+      } else {
+        first = find.text("Open channel search couldn't finish.");
+        last = find.widgetWithText(TextButton, 'Retry channels');
+      }
+      expect(first, findsOneWidget);
+      expect(last, findsOneWidget);
+
+      // The body under the filter chips, down to the keyboard, or to the
+      // bottom of the screen when the keyboard is down.
+      final keyboardTop = size.height - keyboardInset;
+      final filters = find.byKey(const ValueKey('search-header-filters'));
+      final space = Rect.fromLTRB(
+        0,
+        tester.getRect(filters).bottom + Grid.xxs,
+        size.width,
+        keyboardTop,
+      );
+
+      final whole = tester.getRect(first).expandToInclude(tester.getRect(last));
+      expect(whole.top, greaterThanOrEqualTo(space.top));
+      if (whole.height < space.height) {
+        expect(whole.bottom, lessThanOrEqualTo(keyboardTop));
+        expect(whole.center.dy, closeTo(space.center.dy, 0.01));
+        expect(whole.center.dx, closeTo(size.width / 2, 0.01));
+      } else {
+        // Too tall to fit: nothing is squeezed or cut off, and a drag brings
+        // the end above the keyboard.
+        expect(tester.getRect(last).bottom, greaterThan(keyboardTop));
+        await tester.dragFrom(space.center, Offset(0, -whole.height));
+        await tester.pumpAndSettle();
+      }
+      expect(tester.getRect(last).bottom, lessThanOrEqualTo(keyboardTop));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('same-name people results get distinct labels', (tester) async {
     final first = 'a' * 64, second = 'b' * 64, archived = 'c' * 64;

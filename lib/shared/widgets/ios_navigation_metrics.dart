@@ -12,6 +12,7 @@ class IosNavigationMetrics {
     this.bookDivision,
     this.portraitHeader,
     this.portraitWindowSize,
+    this.systemScrollEdge = false,
   });
 
   final double compactHeight;
@@ -22,6 +23,10 @@ class IosNavigationMetrics {
   final Rect? bookDivision;
   final Rect? portraitHeader;
   final Size? portraitWindowSize;
+
+  /// Whether UIKit can draw a soft scroll edge (iOS 26 and later). False
+  /// until native reports it, so Flutter keeps drawing its own fade.
+  final bool systemScrollEdge;
 
   Rect? portraitHeaderFor(Size size) =>
       portraitWindowSize == size ? portraitHeader : null;
@@ -56,6 +61,7 @@ class IosNavigationMetrics {
       bookDivision: old.bookDivision,
       portraitHeader: header,
       portraitWindowSize: size,
+      systemScrollEdge: old.systemScrollEdge,
     );
   }
 
@@ -130,6 +136,7 @@ class IosNavigationMetrics {
       bookDivision: division,
       portraitHeader: old.portraitHeader,
       portraitWindowSize: old.portraitWindowSize,
+      systemScrollEdge: old.systemScrollEdge,
     );
   }
 
@@ -139,26 +146,38 @@ class IosNavigationMetrics {
   static void update(BuildContext context, Map<Object?, Object?> values) {
     final notifier = _MetricsScope.of(context);
     if (notifier == null) return;
+    final old = notifier.value;
+    // The OS capability holds even when a measurement is unusable, such as
+    // Duo's zero-height control row, which keeps the previous dimensions.
+    final systemScrollEdge = values['systemScrollEdge'] == true;
     final compact = (values['compactHeight'] as num?)?.toDouble();
     final expanded = (values['expandedHeight'] as num?)?.toDouble();
-    if (compact == null || !compact.isFinite || compact <= 0) return;
-    final extra = expanded == null
-        ? notifier.value.largeTitleHeight
-        : expanded - compact;
-    if (!extra.isFinite || extra < 0) return;
-    if ((notifier.value.compactHeight - compact).abs() < 0.1 &&
-        (notifier.value.largeTitleHeight - extra).abs() < 0.1) {
+    var compactHeight = old.compactHeight;
+    var largeTitleHeight = old.largeTitleHeight;
+    if (compact != null && compact.isFinite && compact > 0) {
+      final extra = expanded == null
+          ? old.largeTitleHeight
+          : expanded - compact;
+      if (extra.isFinite && extra >= 0) {
+        compactHeight = compact;
+        largeTitleHeight = extra;
+      }
+    }
+    if ((old.compactHeight - compactHeight).abs() < 0.1 &&
+        (old.largeTitleHeight - largeTitleHeight).abs() < 0.1 &&
+        old.systemScrollEdge == systemScrollEdge) {
       return;
     }
     notifier.value = IosNavigationMetrics(
-      compactHeight: compact,
-      largeTitleHeight: extra,
-      railCenterX: notifier.value.railCenterX,
-      railTopClearance: notifier.value.railTopClearance,
-      windowSize: notifier.value.windowSize,
-      bookDivision: notifier.value.bookDivision,
-      portraitHeader: notifier.value.portraitHeader,
-      portraitWindowSize: notifier.value.portraitWindowSize,
+      compactHeight: compactHeight,
+      largeTitleHeight: largeTitleHeight,
+      railCenterX: old.railCenterX,
+      railTopClearance: old.railTopClearance,
+      windowSize: old.windowSize,
+      bookDivision: old.bookDivision,
+      portraitHeader: old.portraitHeader,
+      portraitWindowSize: old.portraitWindowSize,
+      systemScrollEdge: systemScrollEdge,
     );
   }
 }

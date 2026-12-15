@@ -2279,6 +2279,9 @@ class _FakeComposeDraftsNotifier extends ComposeDraftsNotifier {
   _FakeComposeDraftsNotifier(this._drafts);
 
   @override
+  String get scope => 'test';
+
+  @override
   List<ComposeDraft> build() => _drafts;
 }
 

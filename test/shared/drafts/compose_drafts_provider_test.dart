@@ -1,4 +1,5 @@
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/drafts/draft_attachments.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,6 +34,70 @@ void main() {
     addTearDown(container.dispose);
     return container;
   }
+
+  test(
+    'Solo Retry retires its original attachment across restart and preserves the next draft',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final container = await containerWithPrefs();
+      final drafts = container.read(composeDraftsProvider.notifier);
+      const key = 'new-solo';
+      void stage(String leaf) => drafts.save(
+        key: key,
+        channelId: key,
+        text: 'same caption',
+        attachments: [
+          DraftAttachment(
+            kind: DraftAttachmentKind.image,
+            name: 'photo.png',
+            leaf: leaf,
+          ),
+        ],
+      );
+      stage('a' * 32);
+      final original = drafts.draftFor(key)!.fingerprint;
+      final finish = drafts.beginUpload(key)!;
+      stage('b' * 32);
+      expect(await finish(false), isTrue);
+      final restarted = await containerWithPrefs();
+      final store = restarted.read(composeDraftsProvider.notifier);
+      expect(restarted.read(composeDraftsProvider), hasLength(2));
+      expect(await store.retireSoloDraft(original), isTrue);
+      expect(
+        restarted.read(composeDraftsProvider).single.attachments.single.leaf,
+        'b' * 32,
+      );
+      expect(await store.retireSoloDraft(original), isTrue);
+      expect(store.draftFor(key), isNotNull);
+      const note = DraftAttachment(
+        kind: DraftAttachmentKind.voiceNote,
+        name: 'note',
+        mime: 'audio/mp4',
+        duration: Duration(seconds: 1),
+        waveform: [0.4],
+      );
+      store.save(
+        key: 'other',
+        channelId: 'other',
+        text: '',
+        attachments: [note],
+      );
+      final digest = store.draftFor('other')!.fingerprint;
+      await store.pendingWrite;
+      final loaded = (await containerWithPrefs()).read(
+        composeDraftsProvider.notifier,
+      );
+      expect(loaded.draftFor('other')!.fingerprint, digest);
+      expect(await loaded.retireSoloDraft(digest), isTrue);
+      expect(loaded.draftFor('other'), isNull);
+      store.remove('other');
+      expect(
+        await store.retireSoloDraft(store.draftFor(key)!.fingerprint),
+        isTrue,
+      );
+      expect(restarted.read(composeDraftsProvider), isEmpty);
+    },
+  );
 
   test('late delivery clears only the submitted draft', () async {
     SharedPreferences.setMockInitialValues({});

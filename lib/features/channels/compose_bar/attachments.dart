@@ -2,14 +2,12 @@ part of '../compose_bar.dart';
 
 bool _rejectsNonVoiceAttachment(
   _ComposerVoiceNote voiceNote,
-  List<_PendingAttachment> attachments,
+  _DraftAttachments attachments,
   ValueNotifier<String?> uploadError,
 ) {
   if (!voiceNote.isPreparing &&
       voiceNote.recorder == null &&
-      !attachments.any(
-        (attachment) => attachment.kind == _PendingAttachmentKind.voiceNote,
-      )) {
+      !attachments.hasVoiceNote) {
     return false;
   }
   uploadError.value = voiceNote.recorder != null || voiceNote.isPreparing
@@ -18,31 +16,21 @@ bool _rejectsNonVoiceAttachment(
   return true;
 }
 
-bool _queueComposerAttachment(
-  XFile file,
-  _PendingAttachmentKind kind,
+void Function(XFile, DraftAttachmentKind) _singleAttachmentQueue(
+  bool Function() rejects,
   ObjectRef<_ComposerVoiceNote> voiceNote,
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ValueNotifier<String?> uploadError,
-  ObjectRef<int> draftRevision, {
-  bool deleteAfterUse = false,
-}) {
-  if (kind != _PendingAttachmentKind.voiceNote &&
-      _rejectsNonVoiceAttachment(
-        voiceNote.value,
-        attachments.value,
-        uploadError,
-      )) {
-    return false;
+  ObjectRef<int> draftRevision,
+) => (file, kind) {
+  if (rejects() ||
+      _rejectsNonVoiceAttachment(voiceNote.value, attachments, uploadError)) {
+    return;
   }
-  draftRevision.value += 1;
+  draftRevision.value++;
   uploadError.value = null;
-  attachments.value = [
-    ...attachments.value,
-    _PendingAttachment(file: file, kind: kind, deleteAfterUse: deleteAfterUse),
-  ];
-  return true;
-}
+  attachments.add([_PendingAttachment(file: file, kind: kind)]);
+};
 
 final _pickedVideoExtension = RegExp(
   r'\.(mp4|mov|m4v|webm|3gp|3gpp|3g2|avi|mkv)$',
@@ -61,28 +49,27 @@ bool _isPickedVideo(XFile file) {
 bool _queueComposerImages(
   List<XFile> images,
   _ComposerVoiceNote voiceNote,
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ValueNotifier<String?> uploadError,
   ObjectRef<int> draftRevision,
   bool deleteAfterUse,
 ) {
   if (images.isEmpty ||
-      _rejectsNonVoiceAttachment(voiceNote, attachments.value, uploadError)) {
+      _rejectsNonVoiceAttachment(voiceNote, attachments, uploadError)) {
     return false;
   }
   draftRevision.value += 1;
   uploadError.value = null;
-  attachments.value = [
-    ...attachments.value,
+  attachments.add([
     for (final image in images)
       _PendingAttachment(
         file: image,
         kind: _isPickedVideo(image)
-            ? _PendingAttachmentKind.video
-            : _PendingAttachmentKind.image,
+            ? DraftAttachmentKind.video
+            : DraftAttachmentKind.image,
         deleteAfterUse: deleteAfterUse,
       ),
-  ];
+  ]);
   return true;
 }
 
@@ -421,36 +408,49 @@ class _ComposeDraftPayload {
   }
 }
 
-enum _PendingAttachmentKind { image, video, voiceNote, file }
-
 @immutable
 class _PendingAttachment {
   static var _nextId = 0;
 
   final int id;
+  final DraftAttachment? saved;
   final XFile? localFile;
   XFile get file => localFile!;
+  XFile get uploadFile => saved?.copyFile ?? file;
+
+  _PendingAttachment copied(DraftAttachment record) => _PendingAttachment(
+    id: id,
+    saved: record,
+    // A recording can be deleted after copying. Keep picker previews
+    // mounted on the same image provider or video poster.
+    file: saved?.ownsTemporary == true ? record.copyFile : localFile,
+    kind: kind,
+    duration: duration,
+    waveform: waveform,
+  );
   final ComposerGif? gif;
-  final _PendingAttachmentKind kind;
+  final DraftAttachmentKind kind;
   final bool deleteAfterUse;
   final Duration? duration;
   final List<double> waveform;
 
   _PendingAttachment({
-    required XFile file,
+    int? id,
+    required XFile? file,
+    this.saved,
     required this.kind,
     this.deleteAfterUse = false,
     this.duration,
     this.waveform = const [],
-  }) : id = _nextId++,
+  }) : id = id ?? _nextId++,
        localFile = file,
        gif = null;
 
-  _PendingAttachment.gif(ComposerGif selected)
+  _PendingAttachment.gif(ComposerGif selected, {this.saved})
     : id = _nextId++,
       localFile = null,
       gif = selected,
-      kind = _PendingAttachmentKind.image,
+      kind = DraftAttachmentKind.image,
       deleteAfterUse = false,
       duration = null,
       waveform = const [];
@@ -474,21 +474,14 @@ Future<void> _deleteOwnedAttachments(
   }
 }
 
-void _useOwnedAttachmentCleanup(
-  ValueNotifier<List<_PendingAttachment>> attachments,
-) {
-  useEffect(
-    () =>
-        () => unawaited(_deleteOwnedAttachments(attachments.value)),
-    [attachments],
-  );
-}
-
 void _removePendingAttachment(
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ObjectRef<int> draftRevision,
   int id,
 ) {
+  if (!attachments.current || !attachments.value.any((item) => item.id == id)) {
+    return;
+  }
   draftRevision.value += 1;
   final removed = attachments.value.where((attachment) => attachment.id == id);
   attachments.value = _withoutAttachment(attachments.value, id);
@@ -497,15 +490,70 @@ void _removePendingAttachment(
 
 Future<void> _retainAndQueueImages(
   BuildContext context,
+  _DraftAttachments attachments,
   List<XFile> images,
   bool Function(List<XFile>, {bool deleteAfterUse}) queueImages,
 ) async {
-  final retained = await retainTemporaryImages(images);
+  if (!attachments.accepts(images.length)) return;
+  final retained = await attachments.retainImages(images);
   if (!context.mounted || !queueImages(retained, deleteAfterUse: true)) {
     for (final image in retained) {
       await _deleteXFile(image);
     }
   }
+}
+
+// The blobs are already hosted. If only the relay acknowledgement is
+// missing, the existing outbox can replay the exact signed event, including
+// its media tags. Never queue an unsigned retry of an attachment upload.
+Future<void> _deliverUploadedMessage(
+  _ComposeDraftPayload payload,
+  _OutgoingMentions outgoing,
+  ComposeBarOnSend send,
+  ComposeBarOnQueueText? queue,
+) {
+  final tags = [...payload.mediaTags, ...outgoing.referenceTags];
+  Future<void> publish() =>
+      send(payload.content, outgoing.pubkeys, mediaTags: tags);
+  if (queue == null) return publish();
+  return ComposerSendOrigin.uponLocalInsertion(
+    () {},
+    publish,
+    connectionFallback: (event) async {
+      if (event == null) throw RelayNotConnectedError();
+      await queue(
+        const Uuid().v4(),
+        payload.content,
+        payload.content,
+        outgoing.pubkeys,
+        tags,
+        possiblySent: event,
+      );
+    },
+  );
+}
+
+Future<List<BlobDescriptor>> _uploadBatch(
+  List<_PendingAttachment> items,
+  MediaUploadService service,
+  UploadCancellationToken cancellation,
+  ValueChanged<double> progress,
+) async {
+  final uploaded = <BlobDescriptor>[];
+  for (final (index, item) in items.indexed) {
+    if (item.gif != null) continue;
+    uploaded.add(
+      await _uploadPendingAttachment(
+        service,
+        item,
+        onProgress: (part) => progress((index + part) / items.length),
+        cancellationToken: cancellation,
+      ),
+    );
+    if (cancellation.isCancelled) break;
+    progress((index + 1) / items.length);
+  }
+  return uploaded;
 }
 
 Future<BlobDescriptor> _uploadPendingAttachment(
@@ -514,24 +562,25 @@ Future<BlobDescriptor> _uploadPendingAttachment(
   ValueChanged<double>? onProgress,
   UploadCancellationToken? cancellationToken,
 }) => switch (attachment.kind) {
-  _PendingAttachmentKind.image => service.uploadImage(
-    attachment.file,
+  DraftAttachmentKind.gif => throw StateError('GIF already hosted'),
+  DraftAttachmentKind.image => service.uploadImage(
+    attachment.uploadFile,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
-  _PendingAttachmentKind.video => service.uploadVideo(
-    attachment.file,
+  DraftAttachmentKind.video => service.uploadVideo(
+    attachment.uploadFile,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
-  _PendingAttachmentKind.voiceNote => service.uploadVoiceNote(
-    attachment.file,
+  DraftAttachmentKind.voiceNote => service.uploadVoiceNote(
+    attachment.uploadFile,
     duration: attachment.duration ?? Duration.zero,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
-  _PendingAttachmentKind.file => service.uploadFile(
-    attachment.file,
+  DraftAttachmentKind.file => service.uploadFile(
+    attachment.uploadFile,
     onProgress: onProgress,
     cancellationToken: cancellationToken,
   ),
@@ -765,7 +814,8 @@ class _AttachmentStrip extends StatelessWidget {
           separatorBuilder: (_, _) => const SizedBox(width: Grid.half),
           itemBuilder: (context, index) {
             final attachment = attachments[index];
-            if (attachment.kind == _PendingAttachmentKind.voiceNote) {
+            if (attachment.kind == DraftAttachmentKind.voiceNote &&
+                attachment.localFile != null) {
               return SizedBox(
                 width: constraints.maxWidth,
                 child: VoiceNoteAttachment.local(
@@ -797,9 +847,14 @@ class _AttachmentStrip extends StatelessWidget {
                             errorBuilder: (_, _, _) =>
                                 const Icon(BuzzIcons.image),
                           )
-                        : attachment.kind == _PendingAttachmentKind.video
+                        : attachment.localFile == null
+                        ? const Icon(
+                            BuzzIcons.file,
+                            semanticLabel: 'Attachment unavailable',
+                          )
+                        : attachment.kind == DraftAttachmentKind.video
                         ? _PendingVideoThumbnail(file: attachment.file)
-                        : attachment.kind == _PendingAttachmentKind.image &&
+                        : attachment.kind == DraftAttachmentKind.image &&
                               attachment.file.path.isNotEmpty
                         ? Image.file(
                             File(attachment.file.path),
@@ -812,7 +867,7 @@ class _AttachmentStrip extends StatelessWidget {
                               ),
                             ),
                           )
-                        : attachment.kind == _PendingAttachmentKind.image
+                        : attachment.kind == DraftAttachmentKind.image
                         ? _MemoryAttachmentImage(file: attachment.file)
                         : ColoredBox(
                             color: context.colors.surface,
@@ -926,17 +981,17 @@ Future<T> _prepareComposerAttachment<T>(
 
 bool Function(ComposerGif) _stageComposerGif(
   bool Function() rejects,
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ObjectRef<int> revision,
   ObjectRef<_ComposerVoiceNote> voiceNote,
   ValueNotifier<String?> error,
 ) => (gif) {
   if (rejects()) return false;
   // Dismiss the picker to reveal the voice-note error in the composer.
-  if (_rejectsNonVoiceAttachment(voiceNote.value, attachments.value, error)) {
+  if (_rejectsNonVoiceAttachment(voiceNote.value, attachments, error)) {
     return true;
   }
-  attachments.value = [...attachments.value, _PendingAttachment.gif(gif)];
+  attachments.add([_PendingAttachment.gif(gif)]);
   revision.value++;
   return true;
 };
@@ -955,7 +1010,7 @@ void _reportSentGifs(List<_PendingAttachment> attachments) {
 
 void _queuePastedImage(
   KeyboardInsertedContent content,
-  void Function(XFile, _PendingAttachmentKind) queueAttachment,
+  void Function(XFile, DraftAttachmentKind) queueAttachment,
   ValueNotifier<String?> uploadError,
 ) {
   final bytes = content.data;
@@ -966,6 +1021,55 @@ void _queuePastedImage(
 
   queueAttachment(
     XFile.fromData(bytes, name: 'Pasted image'),
-    _PendingAttachmentKind.image,
+    DraftAttachmentKind.image,
   );
 }
+
+Future<void> _pickThenQueue(
+  BuildContext context,
+  WidgetRef ref,
+  ValueNotifier<String?> uploadError,
+  void Function(XFile, DraftAttachmentKind) queueAttachment,
+  DraftAttachmentKind kind,
+) async {
+  final service = ref.read(mediaUploadServiceProvider);
+  final pick = kind == DraftAttachmentKind.video
+      ? service.pickGalleryVideo
+      : service.pickAttachmentFile;
+  uploadError.value = null;
+  try {
+    final picked = await pick();
+    if (picked == null || !context.mounted) return;
+    queueAttachment(picked, kind);
+  } catch (error) {
+    if (context.mounted) {
+      uploadError.value = _formatUploadError(error);
+    }
+  }
+}
+
+VoidCallback _useClipboardImage(
+  BuildContext context,
+  WidgetRef ref,
+  ValueNotifier<String?> uploadError,
+  void Function(XFile, DraftAttachmentKind) queueAttachment,
+  Future<void> Function(Future<void> Function()) prepare,
+) => useCallback(() {
+  ContextMenuController.removeAny();
+  unawaited(
+    prepare(() async {
+      try {
+        final image = await ref
+            .read(mediaUploadServiceProvider)
+            .readClipboardImage();
+        if (image != null && context.mounted) {
+          queueAttachment(image, DraftAttachmentKind.image);
+        } else if (context.mounted) {
+          uploadError.value = 'Unable to read pasted image';
+        }
+      } catch (error) {
+        if (context.mounted) uploadError.value = _formatUploadError(error);
+      }
+    }),
+  );
+}, [context, ref, queueAttachment, uploadError]);

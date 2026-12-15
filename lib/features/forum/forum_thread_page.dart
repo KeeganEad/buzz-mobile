@@ -338,6 +338,7 @@ class _ThreadContent extends HookConsumerWidget {
           ComposeBar(
             focusOnOpen: focusComposer,
             channelId: channelId,
+            threadHeadId: post.eventId,
             hintText: 'Reply to this post\u2026',
             textStyle: messageBodyTextStyle,
             onSend:

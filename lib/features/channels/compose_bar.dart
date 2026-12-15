@@ -30,6 +30,8 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:uuid/uuid.dart';
+import '../../shared/widgets/confirmation_dialog.dart';
+import '../../shared/drafts/draft_attachments.dart';
 
 import '../../shared/agents/owned_agent_directory.dart';
 import '../../shared/identity_names/identity_name_policy.dart';
@@ -91,6 +93,8 @@ part 'compose_bar/agent_mention_prefill.dart';
 part 'compose_bar/markdown_editing_controller.dart';
 part 'compose_bar/composer_chips.dart';
 part 'compose_bar/draft_lifecycle.dart';
+part 'compose_bar/draft_attachments.dart';
+part 'compose_bar/failed_sends.dart';
 part 'compose_bar/suggestions.dart';
 part 'compose_bar/mention_chooser.dart';
 part 'compose_bar/attachments.dart';

@@ -127,7 +127,11 @@ class _DraftsList extends ConsumerWidget {
               color: context.colors.onSurfaceVariant,
             ),
             title: Text(
-              draft.text,
+              draft.text.trim().isEmpty
+                  ? (draft.attachments.length == 1
+                        ? 'Attachment'
+                        : '${draft.attachments.length} attachments')
+                  : draft.text,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),

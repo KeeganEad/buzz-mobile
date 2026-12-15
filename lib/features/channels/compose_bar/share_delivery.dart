@@ -8,7 +8,7 @@ void _useComposerShareDelivery({
   required WidgetRef ref,
   required String draftKey,
   required _MarkdownEditingController controller,
-  required ValueNotifier<List<_PendingAttachment>> attachments,
+  required _DraftAttachments attachments,
   required ObjectRef<int> draftRevision,
   required ObjectRef<_ComposerVoiceNote> voiceNote,
   required ValueNotifier<String?> uploadError,
@@ -33,7 +33,9 @@ void _useComposerShareDelivery({
       // One share at a time, so each gets its own Add or Replace answer.
       delivering.value = true;
       try {
-        while (context.mounted) {
+        while (context.mounted && attachments.current) {
+          await attachments.ready;
+          if (!context.mounted || !attachments.current) return;
           final share = ref
               .read(composerShareInboxProvider.notifier)
               .take(draftKey);
@@ -60,7 +62,7 @@ Future<void> _deliverShare(
   BuildContext context,
   PendingShare share,
   _MarkdownEditingController controller,
-  ValueNotifier<List<_PendingAttachment>> attachments,
+  _DraftAttachments attachments,
   ObjectRef<int> draftRevision,
   ObjectRef<_ComposerVoiceNote> voiceNote,
   ValueNotifier<String?> uploadError,
@@ -72,7 +74,7 @@ Future<void> _deliverShare(
     // The composer owns its copies; the app group's are deleted right away.
     // The pending share is only a hand-off: the items stay in the app they
     // were shared from, so a failed copy is re-shared rather than retried.
-    files = await retainTemporaryImages([
+    files = await attachments.retainImages([
       for (final path in share.files) XFile(path),
     ]);
   } catch (error) {
@@ -89,21 +91,37 @@ Future<void> _deliverShare(
     }
     return;
   }
-  final hasDraft =
-      controller.text.trim().isNotEmpty || attachments.value.isNotEmpty;
+  final hasDraft = controller.text.trim().isNotEmpty || attachments.hasMedia;
   final replace =
-      context.mounted && hasDraft && await _confirmReplaceDraft(context);
-  if (!context.mounted) {
+      context.mounted &&
+      attachments.current &&
+      hasDraft &&
+      await _confirmReplaceDraft(context);
+  if (!context.mounted || !attachments.current) {
     for (final file in files) {
       await _deleteXFile(file);
     }
     return;
   }
+  if (files.isNotEmpty &&
+      !attachments.accepts(files.length, replace: replace)) {
+    for (final file in files) {
+      await _deleteXFile(file);
+    }
+    return;
+  }
+  if (!replace) {
+    await attachments.ready;
+    if (!context.mounted || !attachments.current) {
+      for (final file in files) {
+        await _deleteXFile(file);
+      }
+      return;
+    }
+  }
   if (replace) {
     draftRevision.value += 1;
-    final removed = attachments.value;
-    attachments.value = const [];
-    unawaited(_deleteOwnedAttachments(removed));
+    attachments.replaceAll();
     controller.clear();
   }
   if (text.isNotEmpty) {
