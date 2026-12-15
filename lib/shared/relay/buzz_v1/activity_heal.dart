@@ -188,15 +188,18 @@ class ActivityHeal {
       // the next `since` read covers.
       if (applied) await _store.refresh();
       if (!_due) return false;
-      if (unknown) return true;
+      // A read held or failed hasn't covered this pass: another now would
+      // put more than [healPassIntents] marks in one `since` window.
+      if (unknown || (applied && _store.refreshOwed)) return true;
       if (!full) break;
     }
     _store.settleHeal();
     return false;
   }
 
-  /// Sends up to [healPassIntents] marks, a request at a time. [full] when
-  /// it stopped at that limit, with rows perhaps left.
+  /// Sends up to [healPassIntents] marks, a request at a time, stopping
+  /// after a request that left a mark unknown. [full] when it stopped at
+  /// that limit, with rows perhaps left.
   Future<({bool full, bool unknown, bool applied})> _sendPass() async {
     final tried = Set.of(_settled);
     var sent = 0;
@@ -224,6 +227,8 @@ class ActivityHeal {
         _settled.add(key);
         applied |= outcome == IntentOutcome.applied;
       }
+      // The relay left a mark unknown: send no more until it has answered.
+      if (unknown) break;
     }
     return (full: sent >= healPassIntents, unknown: unknown, applied: applied);
   }

@@ -55,7 +55,9 @@ extension ReadStateJournal on ReadStateManager {
       _effectiveState.addAll(contexts(journal['observed']));
       _localContexts.addAll(contexts(journal['local']));
       // A journal saved before this build has none: what it holds as local
-      // can't be told from a peer's.
+      // can't be told from a peer's, so the heal covers only reads made
+      // from here on. An older build saving over it drops the key, with the
+      // same result.
       if (journal['proven'] case final Map proven) {
         _provenContexts.addAll(contexts(proven));
       }

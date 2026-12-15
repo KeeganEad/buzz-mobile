@@ -507,6 +507,55 @@ void main() {
     });
   });
 
+  test('a since read held after a pass holds the next pass until it has '
+      'read', () async {
+    await carriedEarlier();
+    for (var i = 0; i < 1000; i++) {
+      relay.put(channelRow('c$i', at: 1000, unread: true));
+    }
+    final source = _Source({for (var i = 0; i < 1000; i++) 'c$i': 1000});
+    fakeAsync((async) {
+      final run = start(async, source);
+      trigger(async, run);
+      final before = relay.requests.length;
+      // The pass's 9 writes, then its since read fails.
+      relay.failAfter(9, http.Response('', 503));
+      wait(async, healJitter);
+      wait(async, const Duration(minutes: 1));
+      expect(methods().skip(before).take(11), [
+        for (var i = 0; i < 9; i++) 'POST 100',
+        'GET',
+        'GET',
+      ]);
+      expect(posts(), [for (var i = 0; i < 10; i++) 100]);
+      expect(run.store.healed, isTrue);
+    });
+  });
+
+  test('a request that leaves a mark unknown ends the pass: no more '
+      'requests go until the relay has answered it', () async {
+    await carriedEarlier();
+    for (var i = 0; i < 230; i++) {
+      relay.put(channelRow('c$i', at: 1000, unread: true));
+    }
+    fakeAsync((async) {
+      final run = start(
+        async,
+        _Source({for (var i = 0; i < 230; i++) 'c$i': 1000}),
+      );
+      trigger(async, run);
+      relay.queued.add(answer([...List.filled(99, 'applied'), 'unknown']));
+      // The queue resends the unknown one three times, then gives up.
+      for (var i = 0; i < 3; i++) {
+        relay.queued.add(answer(['unknown']));
+      }
+      wait(async, healJitter ~/ 2);
+      wait(async, const Duration(milliseconds: 3500));
+      expect(posts(), [100, 1, 1, 1]);
+      expect(run.store.healed, isFalse);
+    });
+  });
+
   test('a pass with an outcome still unknown sends only that intent again: '
       'a muted row that applied is not resent', () async {
     await carriedEarlier();

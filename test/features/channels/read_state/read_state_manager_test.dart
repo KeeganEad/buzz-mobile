@@ -1474,6 +1474,9 @@ void main() {
     await prefs.setString(key, jsonEncode(journal()..remove('proven')));
     final older = create();
     expect(older.ownContexts, isEmpty);
+    // A read made now counts, though the carried local value is past it.
+    older.markContextRead('peer', 92);
+    expect(older.ownContexts, {'peer': 92});
     older.dispose(flushPending: false);
   });
 

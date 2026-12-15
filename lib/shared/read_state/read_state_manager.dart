@@ -639,12 +639,16 @@ class ReadStateManager {
     final current = _effectiveState[contextId] ?? 0;
     final local = _localContexts[contextId] ?? 0;
     final localAdvanced = publishable && unixTimestamp > local;
-    if (unixTimestamp <= current && !localAdvanced) return false;
-    _effectiveState[contextId] = max(current, unixTimestamp);
-    if (localAdvanced) {
-      _localContexts[contextId] = unixTimestamp;
-      _provenContexts[contextId] = unixTimestamp;
+    // Against its own map: a local value carried from legacy storage or an
+    // own slot may already be past a read this installation now makes.
+    final provenAdvanced =
+        publishable && unixTimestamp > (_provenContexts[contextId] ?? 0);
+    if (unixTimestamp <= current && !localAdvanced && !provenAdvanced) {
+      return false;
     }
+    _effectiveState[contextId] = max(current, unixTimestamp);
+    if (localAdvanced) _localContexts[contextId] = unixTimestamp;
+    if (provenAdvanced) _provenContexts[contextId] = unixTimestamp;
     return true;
   }
 

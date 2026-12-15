@@ -154,7 +154,7 @@ class ReadStateState {
 }
 
 /// The hand-made unreads in force at one moment; see
-/// [ReadStateNotifier.hasHandMarkedUnread], which [covers] answers alike.
+/// [ReadStateNotifier.hasHandMarkedUnread], which asks [covers].
 class HandMarkedUnread {
   const HandMarkedUnread({required this.channels, required this.threads});
 
@@ -416,17 +416,8 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   /// session-local (cleared when the notifier builds), so after a restart only
   /// the synced channel mark and Inbox marks protect a row. The heal accepts
   /// that window.
-  bool hasHandMarkedUnread(String channelId, {String? threadRootId}) {
-    if (threadRootId == null &&
-        (_manager?.activeChannelOverrides.contains(channelId) ?? false)) {
-      return true;
-    }
-    return _forcedUnreadContexts.values.any(
-      (force) =>
-          force.channelId == channelId &&
-          (threadRootId == null || force.threadRootId == threadRootId),
-    );
-  }
+  bool hasHandMarkedUnread(String channelId, {String? threadRootId}) =>
+      handMarkedUnread().covers(channelId, threadRootId);
 
   /// Record an explicit follow or unfollow; see [ReadStateManager]. Returns
   /// false when it could not be recorded.

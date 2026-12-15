@@ -420,8 +420,13 @@ class ActivityStore extends ChangeNotifier {
     bool refresh = true,
   }) => _queue.send(intents, refresh: refresh);
 
+  /// A refresh is asked and no read has applied that covers it: held by a
+  /// wait, a pause or an access check, or failed.
+  bool get refreshOwed => _owed;
+
   /// Reads `since` once, as an applied write sent with `refresh: true`
-  /// asks; completes when that read has run, or at once while it is held.
+  /// asks; completes when that read has run, or at once while it is held
+  /// ([refreshOwed] then stays true).
   Future<void> refresh() {
     if (_closed || _paused) return Future.value();
     _wantRefresh();
