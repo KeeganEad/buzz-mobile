@@ -811,9 +811,7 @@ final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   final feed = ref.watch(activityProvider).value;
   final channelsNotifier = ref.read(channelsProvider.notifier);
   // A mute applies to DM traffic the feed already read, as the channel list
-  // applies it to what it received; follows count only while it's muted, and
-  // a follow change rebuilds this through the channel list. Mentions still
-  // count.
+  // applies it to what it received. Mentions still count.
   ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
   final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
   bool quieted(FeedItem item) {

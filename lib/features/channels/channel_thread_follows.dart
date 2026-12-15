@@ -223,16 +223,9 @@ extension _ChannelThreadFollows on ChannelsNotifier {
         next.unfollowedRootIds,
       ),
     };
-    // A follow dropped back to automatic narrows a muted DM like an unfollow.
-    final unfollowedOrDropped = {
-      ...unfollowed,
-      ...(previous?.followedRootIds ?? const <String>{}).difference(
-        next.followedRootIds,
-      ),
-    };
-    if (unfollowedOrDropped.isEmpty && widened.isEmpty) return;
+    if (unfollowed.isEmpty && widened.isEmpty) return;
     // Only channels holding a reply in a changed thread read differently.
-    final changedRoots = {...unfollowedOrDropped, ...widened};
+    final changedRoots = {...unfollowed, ...widened};
     for (final MapEntry(key: channelId, value: events)
         in _observedUnreadEventsByChannel.entries) {
       if (events.values.any((observed) {

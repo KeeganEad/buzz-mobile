@@ -372,23 +372,20 @@ void _threadInterestCases() {
         // Also sent to the channel, so it is read like a top-level post.
         'broadcast reply to mine': mentioned,
       },
-      mutedStream: {
-        'muted: mention': mentioned,
-        'muted: reply to mine': threadReply(mine(1)),
-      },
+      // A mute lets only mentions through, even in the reader's threads.
+      mutedStream: {'muted: mention': mentioned},
       dm: {
         'dm: plain': mentioned,
         // An unfollow quiets a DM's thread only while the DM is muted.
         'dm: reply to mine, unfollowed': (mine(5), true, true, true),
       },
-      mutedDm: {'muted dm: reply to mine': (mine(1), true, true, true)},
       opened: {'opened: plain': ordinary},
     });
     expect(latest(), {
       stream: 46,
       mutedStream: 49,
       dm: 40,
-      mutedDm: 50,
+      mutedDm: null,
       opened: 50,
     });
     expect(
@@ -403,10 +400,8 @@ void _threadInterestCases() {
         'reply to mine',
         'broadcast reply to mine',
         'muted: mention',
-        'muted: reply to mine',
         'dm: plain',
         'dm: reply to mine, unfollowed',
-        'muted dm: reply to mine',
       ]),
     );
   });

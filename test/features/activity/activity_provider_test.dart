@@ -1531,7 +1531,7 @@ void main() {
   });
 
   test(
-    'following a thread in a muted DM lets its reply into Activity',
+    'following a thread in a muted DM keeps its reply out of Activity',
     () async {
       final root = 'f' * 64;
       final session = _RecordingSessionNotifier();
@@ -1579,7 +1579,8 @@ void main() {
       (container.read(channelsProvider.notifier) as _FixedChannelsNotifier)
           .republish();
       await Future<void>.delayed(Duration.zero);
-      expect(inbox(), {'thread-reply'});
+      // A mute lets only mentions through, as on desktop.
+      expect(inbox(), isEmpty);
     },
   );
 

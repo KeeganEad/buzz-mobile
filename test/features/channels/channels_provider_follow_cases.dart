@@ -204,8 +204,8 @@ void _threadFollowCases() {
         .map((event) => event.id);
 
     for (final channelType in ['stream', 'dm']) {
-      test('a reply in your thread gets through a muted $channelType, '
-          'while its own posts stay quiet', () async {
+      test('a muted $channelType quiets replies in your own thread too, '
+          'as on desktop', () async {
         final (container, session, _) = await start(
           channelType: channelType,
           muted: {_channelA},
@@ -216,9 +216,8 @@ void _threadFollowCases() {
           ..emit(reply)
           ..emit(post);
         await _settle();
-        expect(observed(container), contains(reply.id));
-        expect(activity(container), [reply.id]);
-        expect(observed(container), isNot(contains(post.id)));
+        expect(observed(container), isEmpty);
+        expect(activity(container), isEmpty);
       });
     }
 
@@ -244,7 +243,7 @@ void _threadFollowCases() {
     });
 
     test(
-      'muting a DM quiets what already arrived, but not your threads',
+      'muting a DM quiets what already arrived, your threads included',
       () async {
         final mutes = _TestMutes();
         final (container, session, _) = await start(
@@ -261,8 +260,8 @@ void _threadFollowCases() {
 
         mutes.mute(_channelA);
         await _settle();
-        expect(activity(container), [reply.id]);
-        expect(observed(container), isNot(contains(post.id)));
+        expect(activity(container), isEmpty);
+        expect(observed(container), isEmpty);
       },
     );
 
@@ -323,32 +322,6 @@ void _threadFollowCases() {
       expect(observed(container), isEmpty);
     });
 
-    test('in a muted DM, dropping a follow back to automatic quiets its '
-        'reply', () async {
-      final (container, session, follows) = await start(
-        channelType: 'dm',
-        muted: {_channelA},
-      );
-      follows.choose(followed: {root});
-      session.emit(reply);
-      await _settle();
-      expect(observed(container), contains(reply.id));
-
-      // No unfollow is added: the follow just goes back to automatic. The
-      // list republishes, so surfaces built from it (the Activity inbox)
-      // judge the reply again.
-      var published = 0;
-      final subscription = container.listen(
-        channelsProvider,
-        (_, _) => published++,
-      );
-      addTearDown(subscription.close);
-      follows.choose();
-      await _settle();
-      expect(observed(container), isNot(contains(reply.id)));
-      expect(published, greaterThan(0));
-    });
-
     for (final muted in [false, true]) {
       // Desktop parity: an unmuted DM counts every thread, as on main; a
       // muted one honors your unfollow.
@@ -376,8 +349,8 @@ void _threadFollowCases() {
       });
     }
 
-    test('an unfollow in a muted DM quiets a counted thread reply, not a '
-        'mention, and following again brings it back', () async {
+    test('a muted DM lets only a mention through, even in a thread you '
+        'follow', () async {
       final (container, session, follows) = await start(
         channelType: 'dm',
         muted: {_channelA},
@@ -401,15 +374,11 @@ void _threadFollowCases() {
         ..emit(mention)
         ..emit(post);
       await _settle();
-      expect(activity(container), unorderedEquals([reply.id, mention.id]));
-
-      follows.choose(unfollowed: {root});
-      await _settle();
       expect(activity(container), [mention.id]);
 
       follows.choose(followed: {root});
       await _settle();
-      expect(activity(container), unorderedEquals([reply.id, mention.id]));
+      expect(activity(container), [mention.id]);
     });
 
     for (final synced in [false, true]) {
