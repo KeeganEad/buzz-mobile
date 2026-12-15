@@ -962,10 +962,12 @@ class ReadStateManager {
             _servesThisCommunity &&
             _ownsJournal &&
             (!_disposed || allowDisposed);
-        // A snapshot from a connection that has since changed is thrown
-        // away unmerged, so it settles nothing: the gate keeps the verdict
-        // of the last snapshot that was merged, or failed.
-        if (merges) checkConnection?.call();
+        // A snapshot this manager won't merge, or one from a connection
+        // that has since changed, is thrown away undecoded, so it settles
+        // nothing: the gate keeps the verdict of the last snapshot that was
+        // merged, or failed.
+        if (!merges) return;
+        checkConnection?.call();
         final newest = _settleSnapshot(read, succeeded: true);
         if (newest) {
           // This read was the retry the backoff timer was waiting to make.
@@ -974,12 +976,6 @@ class ReadStateManager {
           _snapshotRetryTimer = null;
           if (identical(syncError, _snapshotError)) syncError = null;
           _snapshotError = null;
-        }
-        if (!merges) {
-          // Not merged here, but it still can't settle on an older
-          // snapshot's verdict.
-          if (newest) _snapshotComplete = _ownRecordsDecode(events, decrypt);
-          return;
         }
         snapshot = events;
         final complete = _mergeEvents(events, decrypt: decrypt);

@@ -605,6 +605,47 @@ void main() {
     expect(phone.syncError, isA<StateError>());
   });
 
+  test('a snapshot read after dispose is neither decoded nor settled', () async {
+    final phone = await device('phone');
+    phone.markContextRead(channel, clock - 100);
+    await phone.flush();
+    expect(phone.snapshotRead, isTrue);
+    // An own record that doesn't decode: walking it would mark the read
+    // incomplete.
+    final journalKey =
+        '${keys.public}:${Uri.encodeComponent(normalizeCommunityRelayUrl(phone.relayUrl))}';
+    final journal = ReadStateStorage(prefs).readJournal(journalKey)!;
+    final coordinate = '$readStateUnreadDTagPrefix${journal['unreadSlot']}';
+    relay.retained[coordinate] = signedBy(
+      keys,
+      NostrEvent(
+        id: '',
+        pubkey: keys.public,
+        createdAt: clock,
+        kind: EventKind.readState,
+        tags: [
+          ['d', coordinate],
+          ['t', readStateUnreadTag],
+        ],
+        content: crypto.encrypt('{"v":2}'),
+        sig: '',
+      ),
+    );
+    phone.markContextRead(channel, clock - 50);
+    final gate = Completer<void>();
+    relay.hold = gate.future;
+    final fetches = relay.fetches;
+    final publish = phone.flush().catchError((Object _) {});
+    await pumpEventQueue();
+    expect(relay.fetches, fetches + 1);
+
+    phone.dispose(flushPending: false);
+    gate.complete();
+    await publish;
+
+    expect(phone.snapshotRead, isTrue);
+  });
+
   test('a journaled unread retry superseded by a newer own head and left '
       'out of an overfull fallback stays pending and fails visibly, without '
       'holding back the rest of the flush', () async {
