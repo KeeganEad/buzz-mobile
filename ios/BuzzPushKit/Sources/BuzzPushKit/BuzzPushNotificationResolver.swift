@@ -143,6 +143,13 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   // content plus JSON escaping, tags, and envelopes.
   // Each record still passes the cache's separate content and signature checks.
   static let maximumPresentationResponseBytes = 2 * 1_024 * 1_024
+  /// The most one community's answer to the repair's request may hold. The relay is
+  /// asked for 50 messages per policy, but how much it sends is the relay's choice,
+  /// and the answer is held in memory beside the push it arrives with. A larger one
+  /// is dropped unread and counts as no answer.
+  static let maximumRepairResponseBytes = 1_024 * 1_024
+  /// How long the repair's request may go without a byte, as for the push's own query.
+  static let repairRequestTimeout: TimeInterval = 8
 
   private let session: URLSession
   private let makeRetrySession: () -> URLSession
@@ -248,7 +255,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     from eligible: BuzzPushEligibleCommunities,
     completion: @escaping (BuzzPushCandidates) -> Void
   ) {
-    fetch(from: eligible.communities, of: eligible, completion: completion) { community in
+    fetch(from: eligible.communities, of: eligible, by: .pushOwn, completion: completion) {
+      community in
       community.policies.map { $0.filter.queryFilter(since: nil, limit: Self.newestQueryLimit) }
     }
   }
@@ -258,6 +266,14 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// notifications arrived, which its newest few may no longer include. A community
   /// none of them may stand for is sent nothing, and with no such community this
   /// completes at once. What comes back is for a repair only, never for a push.
+  ///
+  /// It shares nothing with the push's own query. Each community's request is a
+  /// transfer of its own, at low priority and limited to
+  /// ``maximumRepairResponseBytes``, and its answer is decoded and checked where that
+  /// transfer completes, not on the resolver's session. Each key is read and each
+  /// request signed on the caller's thread, so a caller that must not wait for that
+  /// calls this from a queue it can spare. A transfer that fails is not tried again,
+  /// and ``cancel()`` does not stop one.
   func fetchRepairCandidates(
     covering placeholders: [BuzzNotificationRepairPlaceholder],
     from eligible: BuzzPushEligibleCommunities,
@@ -268,7 +284,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       windows[community.id] = Self.repairQueryWindow(for: community.id, placeholders: placeholders)
     }
     fetch(
-      from: eligible.communities.filter { windows[$0.id] != nil }, of: eligible,
+      from: eligible.communities.filter { windows[$0.id] != nil }, of: eligible, by: .repair,
       completion: completion
     ) { community in
       guard let window = windows[community.id] else { return [] }
@@ -282,6 +298,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// Sends each of `communities` one `/query` with the filters `filters` gives for it.
   private func fetch(
     from communities: [PushLeaseCommunity], of eligible: BuzzPushEligibleCommunities,
+    by transfer: QueryTransfer,
     completion: @escaping (BuzzPushCandidates) -> Void,
     filters: (PushLeaseCommunity) -> [[String: Any]]
   ) {
@@ -299,7 +316,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     var failedIDs: Set<String> = []
     for community in communities {
       group.enter()
-      query(community, filters: filters(community)) { answer, assertion in
+      query(community, filters: filters(community), by: transfer) { answer, assertion in
         lock.lock()
         switch answer {
         case .answered(let messages):
@@ -435,9 +452,20 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     case failed
   }
 
+  /// How a `/query` for messages is carried.
+  private enum QueryTransfer {
+    /// The push's own query: the resolver's session, with one retry of a timeout or
+    /// lost connection, and the whole answer buffered.
+    case pushOwn
+    /// The repair's request: a ``BuzzNotificationDownload`` of its own, limited in
+    /// size, low in priority and not retried.
+    case repair
+  }
+
   private func query(
     _ community: PushLeaseCommunity,
     filters: [[String: Any]],
+    by transfer: QueryTransfer,
     completion: @escaping (QueryAnswer, BuzzRelayAssertion?) -> Void
   ) {
     guard let privateKey = accountPrivateKey(for: community), community.pubkey?.isEmpty == false else {
@@ -453,38 +481,98 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       completion(.failed, nil)
       return
     }
-    withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
-      (assertion, finish: @escaping ((Data?, URLResponse?), Bool) -> Void) in
-      self.send(
-        url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header,
-        session: self.session,
-        canRetry: {
-          self.matchingPrivateKey(for: community) == privateKey && self.isCurrent(assertion)
+    switch transfer {
+    case .pushOwn:
+      withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
+        (assertion, finish: @escaping ((Data?, URLResponse?), Bool) -> Void) in
+        self.send(
+          url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header,
+          session: self.session,
+          canRetry: {
+            self.matchingPrivateKey(for: community) == privateKey && self.isCurrent(assertion)
+          }
+        ) { data, response in
+          finish((data, response), BuzzRelayAssertionIssuer.isChallenge(response))
         }
-      ) { data, response in
-        finish((data, response), BuzzRelayAssertionIssuer.isChallenge(response))
+      } completion: { result, assertion in
+        let (data, response) = result
+        let succeeded =
+          (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+        completion(
+          self.answer(succeeded ? data : nil, from: community, assertion: assertion), assertion)
       }
-    } completion: { result, assertion in
-      let (data, response) = result
-      guard self.matchingPrivateKey(for: community) != nil, self.isCurrent(assertion),
-        let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
-        let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
-      else {
-        completion(.failed, assertion)
-        return
+    case .repair:
+      withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
+        (assertion, finish: @escaping (Data?, Bool) -> Void) in
+        guard
+          var request = Self.signedQuery(
+            url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header)
+        else {
+          finish(nil, false)
+          return
+        }
+        request.timeoutInterval = Self.repairRequestTimeout
+        BuzzNotificationDownload.start(
+          request: request, configuration: self.session.configuration,
+          maximumBytes: Self.maximumRepairResponseBytes, priority: URLSessionTask.lowPriority
+        ) { result in
+          switch result {
+          case .success(let data): finish(data, false)
+          case .failure(BuzzNotificationDownload.Failure.challenged): finish(nil, true)
+          case .failure(BuzzNotificationDownload.Failure.tooLarge):
+            NSLog(
+              "Notification repair answer over %d bytes dropped", Self.maximumRepairResponseBytes)
+            finish(nil, false)
+          case .failure: finish(nil, false)
+          }
+        }
+      } completion: { data, assertion in
+        // This runs where the transfer completed, on a queue that is that transfer's
+        // alone, so the push's own answer does not wait for these checks.
+        completion(self.answer(data, from: community, assertion: assertion), assertion)
       }
-      completion(
-        .answered(
-          Self.messages(
-            events: events.filter { event in
-              event.hasValidIDAndSignature()
-                && community.policies.contains { policy in
-                  PushLeaseMatcher.matches(event: event, policy: policy)
-                }
-            },
-            community: community
-          )), assertion)
     }
+  }
+
+  /// Reads a community's reply to a message query from the body of a successful
+  /// response: the events that verify and match one of its policies. `data` is nil
+  /// when the transfer failed. The reply counts only while the account, and the
+  /// organization session behind `assertion`, are still the ones it was fetched for.
+  private func answer(
+    _ data: Data?, from community: PushLeaseCommunity, assertion: BuzzRelayAssertion?
+  ) -> QueryAnswer {
+    guard matchingPrivateKey(for: community) != nil, isCurrent(assertion),
+      let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
+    else { return .failed }
+    return .answered(
+      Self.messages(
+        events: events.filter { event in
+          event.hasValidIDAndSignature()
+            && community.policies.contains { policy in
+              PushLeaseMatcher.matches(event: event, policy: policy)
+            }
+        },
+        community: community
+      ))
+  }
+
+  /// A signed `POST` of `body` to a relay's `/query`, or nil when it can't be signed.
+  private static func signedQuery(
+    url: URL, body: Data, privateKey: String, federatedIdentity: String?
+  ) -> URLRequest? {
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.httpBody = body
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    guard
+      let auth = try? NostrHTTPAuth.authorizationHeader(
+        url: url, method: "POST", body: body, privateKeyHex: privateKey)
+    else { return nil }
+    request.setValue(auth, forHTTPHeaderField: "Authorization")
+    if let federatedIdentity {
+      request.setValue(federatedIdentity, forHTTPHeaderField: "Nostr-Federated-Identity")
+    }
+    return request
   }
 
   /// Runs `attempt` with the relay's NIP-FI assertion, if any. A hosted relay is tried without
@@ -719,19 +807,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
     withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
       (assertion, finish: @escaping (Result<Data, Error>?, Bool) -> Void) in
-      var request = URLRequest(url: url)
-      request.httpMethod = "POST"
-      request.httpBody = body
-      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      guard let auth = try? NostrHTTPAuth.authorizationHeader(
-        url: url, method: "POST", body: body, privateKeyHex: privateKey)
+      guard
+        let request = Self.signedQuery(
+          url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header)
       else {
         finish(nil, false)
         return
-      }
-      request.setValue(auth, forHTTPHeaderField: "Authorization")
-      if let assertion {
-        request.setValue(assertion.header, forHTTPHeaderField: "Nostr-Federated-Identity")
       }
       BuzzNotificationDownload.start(
         request: request, configuration: self.session.configuration,

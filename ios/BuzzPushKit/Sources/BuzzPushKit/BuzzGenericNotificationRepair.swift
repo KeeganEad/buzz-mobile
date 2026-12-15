@@ -212,6 +212,13 @@ struct BuzzGenericRepairPlan: Equatable {
 /// request has been answered by the time the push's own content is ready, and from
 /// then on it asks no relay for anything: the pairing, the sender and conversation of
 /// each replacement, the adds and the removals are all work on this device.
+///
+/// The repair's request shares nothing with the push's own query but the network.
+/// It is set up on a queue of its own, and each community's request is a transfer of
+/// its own, at low priority and limited in size, whose answer is checked where that
+/// transfer completes. It is still sent while the push's own query is out, not
+/// after its answer: sent later, its answer would nearly always come after the
+/// push's own content is ready, and the pass would repair nothing.
 public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   /// What a pass changed in Notification Center.
   public struct Report: Equatable, Sendable {
@@ -243,13 +250,18 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   private let budget: TimeInterval
   private let schedule: Schedule
   /// Everything the pass does runs here, one step at a time, except the cache's
-  /// claim. Not private, so a test can wait for what was still queued when the pass
-  /// ended.
+  /// claim and the set-up of the repair's request. Not private, so a test can wait
+  /// for what was still queued when the pass ended.
   let queue = DispatchQueue(label: "buzz.notification.repair")
   /// Where the pass waits for the cache's lock and records its pairings. Another run
   /// of the extension can hold that lock, and a wait for it on `queue` would keep
   /// the budget from ending the pass. Not private, for the same reason as `queue`.
   let claimQueue = DispatchQueue(label: "buzz.notification.repair.claim")
+  /// Where the repair's request is set up: a key read and a signature for each
+  /// community it goes to. That is work for the generic notifications, not for the
+  /// push, so it is kept off `queue` and given a lower priority. Not private, for
+  /// the same reason as `queue`.
+  let repairQueue = DispatchQueue(label: "buzz.notification.repair.request", qos: .utility)
   private let stopLock = NSLock()
   private var stopped = false
   // Read and written on `queue` only.
@@ -319,10 +331,15 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
           return
         }
         listed = (delivered, placeholders)
-        resolver.fetchRepairCandidates(covering: placeholders, from: eligible) { [self] fetched in
-          // Kept for the moment the push's own content is ready. An answer that
-          // arrives after that is not used.
-          queue.async { [self] in repairAnswer = fetched }
+        // Set up away from `queue`: each key read and each signature made here would
+        // come before the push's own content, which is handed back on `queue`.
+        repairQueue.async { [self] in
+          resolver.fetchRepairCandidates(covering: placeholders, from: eligible) {
+            [self] fetched in
+            // Kept for the moment the push's own content is ready. An answer that
+            // arrives after that is not used.
+            queue.async { [self] in repairAnswer = fetched }
+          }
         }
       }
       // Without a center the list is known at once, and with no push and nothing to

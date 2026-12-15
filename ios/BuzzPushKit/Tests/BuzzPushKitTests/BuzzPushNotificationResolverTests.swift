@@ -1216,6 +1216,14 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     XCTAssertEqual(issuerBodies.count, 1)
     XCTAssertEqual(issuerBodies.first?["relay_url"] as? String, "wss://relay.org.example")
     XCTAssertEqual(issuerBodies.first?["nostr_pubkey"] as? String, Self.ownPubkey)
+    // It serves a repair's request too, which is sent on a transfer of its own.
+    func repairsRequest() throws -> BuzzPushCandidates {
+      repairCandidates(makeResolver(
+        communitiesData: try snapshotData([community(relayUrl: "wss://relay.org.example")]),
+        now: Date(timeIntervalSince1970: TimeInterval(Self.now)), assertionIssuer: issuer))
+    }
+    XCTAssertEqual(try repairsRequest().newestFirst.map(\.event.content), ["Enforced hello"])
+    XCTAssertEqual(issuerBodies.count, 1)
 
     // A redirecting relay is refused, so its target never sees the assertion.
     URLProtocolStub.redirect = { request in
@@ -1224,6 +1232,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     XCTAssertNil(resolve(makeResolver(
       communitiesData: try snapshotData([community(relayUrl: "wss://relay.org.example")]),
       now: Date(timeIntervalSince1970: TimeInterval(Self.now)), assertionIssuer: issuer)))
+    XCTAssertEqual(try repairsRequest().failedCommunityIDs, ["community-id"])
     XCTAssertEqual(redirectedHeaders, [])
     URLProtocolStub.redirect = nil
 
@@ -1280,7 +1289,9 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       loadHostedSession: { sharedHosted }, now: { clock })
     // A compact JWS with an `iat`, as the issuer sends.
     let issued = "e30.eyJpYXQiOjAsImp0aSI6Imhvc3RlZCJ9.c2ln"
-    let enforcing: Set<String> = ["team.communities.example", "pending.communities.example"]
+    let enforcing: Set<String> = [
+      "team.communities.example", "pending.communities.example", "other.communities.example",
+    ]
     var issuedRelays: [String] = []
     var builderlabCalls = 0
     var boundPubkey: String?
@@ -1361,6 +1372,15 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       relayAssertions["team.communities.example"]?.dropFirst(before).allSatisfy {
         $0 == "Bearer \(issued)"
       } == true)
+
+    // A repair's request is challenged and answered the same way.
+    let repair = repairCandidates(makeResolver(
+      communitiesData: try snapshotData([community(relayUrl: "wss://other.communities.example")]),
+      now: clock, assertionIssuer: issuer))
+    XCTAssertEqual(repair.newestFirst.map(\.event.content), ["Hosted hello"])
+    XCTAssertEqual(relayAssertions["other.communities.example"], [nil, "Bearer \(issued)"])
+    XCTAssertEqual(
+      issuedRelays, ["wss://team.communities.example", "wss://other.communities.example"])
 
     // Hosts outside the hosted community domain never reach the hosted issuer.
     let calls = builderlabCalls
@@ -1686,6 +1706,27 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     return result
   }
 
+  /// What a repair's request returns for a generic notification that arrived at
+  /// `now` and may stand for a message in any community.
+  func repairCandidates(_ resolver: BuzzPushNotificationResolver) -> BuzzPushCandidates {
+    let completed = expectation(description: "repair's request answered")
+    var result = BuzzPushCandidates(
+      communities: [], configuredCommunityIDs: [], failedCommunityIDs: [],
+      deferredCommunityIDs: [], newestFirst: [])
+    resolver.fetchRepairCandidates(
+      covering: [
+        BuzzNotificationRepairPlaceholder(
+          identifier: "generic",
+          marker: .expired(receivedAt: Date(timeIntervalSince1970: TimeInterval(Self.now))))
+      ], from: resolver.eligibleCommunities()
+    ) {
+      result = $0
+      completed.fulfill()
+    }
+    wait(for: [completed], timeout: 2)
+    return result
+  }
+
   func resolve(_ resolver: BuzzPushNotificationResolver) -> BuzzPushResolution? {
     let completed = expectation(description: "resolver completed")
     var result: BuzzPushResolution?
@@ -1822,6 +1863,8 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     static var onStopLoading: ((URLRequest) -> Void)?
     static var redirect: ((URLRequest) -> URL?)?
     static var requests: [URLRequest] = []
+    /// The `URLSessionTask` priority each of `requests` was sent with, in that order.
+    static var priorities: [Float] = []
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -1829,6 +1872,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     override func startLoading() {
       Self.lock.lock()
       Self.requests.append(request)
+      Self.priorities.append(task?.priority ?? .nan)
       let handler = Self.handler
       let redirect = Self.redirect
       let deliverAnswer = Self.deliverAnswer
@@ -1868,6 +1912,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       onStopLoading = nil
       redirect = nil
       requests = []
+      priorities = []
       lock.unlock()
     }
   }
