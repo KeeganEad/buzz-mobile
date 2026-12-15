@@ -1595,10 +1595,13 @@ void main() {
         expect(names(), contains('eighth'));
 
         // Buzz is left while its socket reconnects. A reconnect that lands
-        // within the grace period publishes away.
-        for (final reconnectAfter in const [
-          Duration(seconds: 1),
-          Duration(seconds: 3),
+        // within the grace period publishes away, even when the device clock
+        // jumps forward in between: the grace period is measured on the
+        // session's monotonic clock.
+        for (final (reconnectAfter, clockStep) in const [
+          (Duration(seconds: 1), Duration.zero),
+          (Duration(seconds: 3), Duration.zero),
+          (Duration(milliseconds: 900), Duration(seconds: 6)),
         ]) {
           open();
           connectWait();
@@ -1610,6 +1613,7 @@ void main() {
           final presenceBeforeLeave = presence().length;
           leave();
           async.elapse(reconnectAfter);
+          now = now.add(reconnectAfter + clockStep);
           reconnectingAuth.complete();
           settle();
           expect(status(), SessionStatus.connected);
@@ -1618,7 +1622,8 @@ void main() {
         }
 
         // Left while the socket stays down, no presence goes out then, and a
-        // refresh 20 minutes later publishes none either.
+        // refresh 20 minutes later publishes none either, even after the
+        // device clock was set back an hour.
         open();
         connectWait();
         expect(status(), SessionStatus.connected);
@@ -1628,6 +1633,8 @@ void main() {
         expect(status(), isNot(SessionStatus.connected));
         final presenceBeforeOfflineLeave = presence().length;
         leave();
+        settle();
+        now = now.subtract(const Duration(hours: 1));
         async.elapse(const Duration(minutes: 20));
         now = now.add(const Duration(minutes: 20));
         offlineLeaveAuth.complete();

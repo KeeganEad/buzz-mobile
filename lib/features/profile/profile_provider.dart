@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:clock/clock.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/crypto/nip_oa.dart';
@@ -289,7 +288,7 @@ class PresenceNotifier extends AsyncNotifier<String> {
   // background once, when connected within the grace period, and no later
   // connect does.
   bool _backgroundStatusOwed = false;
-  DateTime? _leftForegroundAt;
+  Duration? _leftForegroundAt;
 
   @override
   Future<String> build() {
@@ -324,9 +323,11 @@ class PresenceNotifier extends AsyncNotifier<String> {
       if (!_backgroundStatusOwed) return Future.value(status);
       // A reconnect that lands within the grace period still publishes it.
       // A connect after that, such as for a background refresh, publishes
-      // nothing. The wall clock counts, since iOS may suspend the app first.
-      final leftAt = _leftForegroundAt ??= clock.now();
-      if (clock.now().difference(leftAt) >= _backgroundGrace) {
+      // nothing. Measured on the session's clock for durations, which a
+      // change to the device clock doesn't move.
+      final elapsed = ref.read(relaySessionProvider.notifier).elapsed;
+      final leftAt = _leftForegroundAt ??= elapsed;
+      if (elapsed - leftAt >= _backgroundGrace) {
         _backgroundStatusOwed = false;
       } else if (ref.read(relaySessionProvider).status ==
           SessionStatus.connected) {
