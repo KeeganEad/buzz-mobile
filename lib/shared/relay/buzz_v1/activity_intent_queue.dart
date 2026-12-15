@@ -86,12 +86,21 @@ class ActivityIntentQueue {
   /// resends, or the queue closed first) is not sent again.
   ///
   /// With [refresh] false, its applied intents don't run [onApplied].
+  /// With [resendAnswered] false, an intent the relay answered without
+  /// naming its outcome, or answered malformed, is left unknown at once
+  /// rather than resent in place, so what is queued behind it goes next;
+  /// only a failure that may clear by itself is still retried.
   Future<List<IntentOutcome>> send(
     List<ReadIntent> intents, {
     bool refresh = true,
+    bool resendAnswered = true,
   }) {
     if (_closed || intents.isEmpty) return Future.value(_unknown(intents));
-    final job = _Job(List.of(intents), refresh: refresh);
+    final job = _Job(
+      List.of(intents),
+      refresh: refresh,
+      resendAnswered: resendAnswered,
+    );
     _jobs.add(job);
     unawaited(_pump());
     return job.done.future;
@@ -227,9 +236,10 @@ class ActivityIntentQueue {
   /// unsettled, and gives up on those past the limit. Returns whether it
   /// gave up on all of them.
   static bool _giveUp(_Job job, List<int> left, Map<int, int> resends) {
+    final limit = job.resendAnswered ? _maxResends : 0;
     for (final at in left) {
       final count = resends[at] = (resends[at] ?? 0) + 1;
-      if (count > _maxResends) job.finished.add(at);
+      if (count > limit) job.finished.add(at);
     }
     return left.every(job.finished.contains);
   }
@@ -293,11 +303,14 @@ class ActivityIntentQueue {
 enum _Step { done, paused, dropped }
 
 class _Job {
-  _Job(this.intents, {required this.refresh})
+  _Job(this.intents, {required this.refresh, required this.resendAnswered})
     : outcomes = [for (final _ in intents) IntentOutcome.unknown];
 
   /// An applied intent asks for the store's `since` read.
   final bool refresh;
+
+  /// An answered intent with no named outcome is resent in place.
+  final bool resendAnswered;
 
   final List<ReadIntent> intents;
   final List<IntentOutcome> outcomes;

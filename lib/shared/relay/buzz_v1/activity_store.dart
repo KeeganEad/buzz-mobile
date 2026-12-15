@@ -305,6 +305,10 @@ class ActivityStore extends ChangeNotifier {
   /// What the read now out will cover once it applies.
   int _covers = 0;
 
+  /// The refreshes a list read that applied has covered: unlike [_covered],
+  /// never moved by a refusal or failure.
+  int _readCovered = 0;
+
   /// A refresh is owed.
   bool get _owed => _covered < _wanted;
 
@@ -424,11 +428,15 @@ class ActivityStore extends ChangeNotifier {
   /// given up on, an outcome is [IntentOutcome.unknown].
   ///
   /// With [refresh] false, an applied mark asks for no `since` read: the
-  /// caller asks once for many with [refresh].
+  /// caller asks once for many with [refresh]. With [resendAnswered] false,
+  /// a mark the relay answered without an outcome is left unknown at once,
+  /// for the caller to send again later, rather than resent ahead of what
+  /// is queued behind it.
   Future<List<IntentOutcome>> send(
     List<ReadIntent> intents, {
     bool refresh = true,
-  }) => _queue.send(intents, refresh: refresh);
+    bool resendAnswered = true,
+  }) => _queue.send(intents, refresh: refresh, resendAnswered: resendAnswered);
 
   /// A refresh is asked and no read has applied that covers it: held by a
   /// wait, a pause or an access check, or failed.
@@ -436,12 +444,18 @@ class ActivityStore extends ChangeNotifier {
 
   /// Reads `since` once, as an applied write sent with `refresh: true`
   /// asks; completes when that read has run, or at once while it is held,
-  /// paused included ([refreshOwed] then stays true).
-  Future<void> refresh() {
-    if (_closed) return Future.value();
+  /// paused included ([refreshOwed] then stays true). Returns its ticket
+  /// for [readCovered].
+  Future<int> refresh() async {
     _wantRefresh();
-    return _reading ?? Future.value();
+    final wanted = _wanted;
+    await (_reading ?? Future<void>.value());
+    return wanted;
   }
+
+  /// A list read that covers the refresh [ticket] names has applied: not
+  /// one held, refused or failed, which brings none of the relay's rows.
+  bool readCovered(int ticket) => _readCovered >= ticket;
 
   /// The relay's current rows for applied targets, as a write echoed them.
   ///
@@ -710,6 +724,7 @@ class ActivityStore extends ChangeNotifier {
       if (dropped()) return false;
       _list = list;
       if (_covers > _covered) _covered = _covers;
+      if (_covers > _readCovered) _readCovered = _covers;
       _failures = 0;
       _retryAt = null;
       _status = ActivityStatus.ready;
