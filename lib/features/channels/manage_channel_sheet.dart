@@ -8,7 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/relay/relay.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/widgets/buzz_toast.dart';
 import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/text_editor.dart';
 import 'channel.dart';
@@ -26,6 +28,12 @@ Future<bool?> showManageChannelSheet({
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final actions = container.read(channelActionsProvider);
+  // Saves finish after the editor closes, so report only to a live caller.
+  final ValueChanged<Channel>? reportUpdate = onChannelUpdated == null
+      ? null
+      : (updated) {
+          if (context.mounted) onChannelUpdated(updated);
+        };
   var nameDraft = channel.name;
   var descriptionDraft = channel.description;
   var retry = false;
@@ -103,13 +111,17 @@ Future<bool?> showManageChannelSheet({
           continue;
         }
         if (result['action'] != 'save' || !canEditDetails) return false;
-        final updated = await _saveDetails(
+        if (_channelName(nameDraft).isEmpty) {
+          throw const FormatException('Name is required.');
+        }
+        _saveDetailsInstantly(
+          context,
           actions,
           channel,
           nameDraft,
           descriptionDraft,
+          reportUpdate,
         );
-        if (context.mounted) onChannelUpdated?.call(updated);
         return false;
       } catch (_) {
         if (!context.mounted || !canPresent()) return false;
@@ -133,10 +145,39 @@ Future<bool?> showManageChannelSheet({
       child: ManageChannelSheet(
         channel: channel,
         canEditDetails: canEditDetails,
-        onChannelUpdated: onChannelUpdated,
+        onChannelUpdated: reportUpdate,
         initialName: nameDraft,
         initialDescription: descriptionDraft,
       ),
+    ),
+  );
+}
+
+/// Saves without waiting for the relay: a new name shows at once and the
+/// editor can close. A failure puts the old name back and says so in a toast.
+void _saveDetailsInstantly(
+  BuildContext context,
+  ChannelActions actions,
+  Channel channel,
+  String name,
+  String description,
+  ValueChanged<Channel>? onChannelUpdated,
+) {
+  final toastContext = Navigator.of(context, rootNavigator: true).context;
+  unawaited(
+    _saveDetails(actions, channel, name, description).then(
+      (updated) => onChannelUpdated?.call(updated),
+      onError: (Object error) {
+        debugPrint('Conversation edit failed: $error');
+        if (error is ActiveCommunityChangedError || !toastContext.mounted) {
+          return;
+        }
+        showBuzzToast(
+          toastContext,
+          'Couldn’t save changes',
+          kind: ToastKind.error,
+        );
+      },
     ),
   );
 }
@@ -223,7 +264,6 @@ class ManageChannelSheet extends HookConsumerWidget {
     );
     useListenable(name);
     useListenable(description);
-    final saving = useState(false);
     final openingCanvas = useState(false);
     final error = useState<String?>(null);
     final canvas = ref.watch(channelCanvasProvider(channel.id));
@@ -239,29 +279,19 @@ class ManageChannelSheet extends HookConsumerWidget {
     final changed =
         canonicalName != channel.name.trim() ||
         description.text.trim() != channel.description.trim();
-    final busy = saving.value || openingCanvas.value;
+    final busy = openingCanvas.value;
 
-    Future<void> save() async {
+    void save() {
       if (busy || !canEditDetails || !changed || canonicalName.isEmpty) return;
-      saving.value = true;
-      error.value = null;
-      try {
-        final updated = await _saveDetails(
-          actions,
-          channel,
-          name.text,
-          description.text,
-        );
-        if (!context.mounted) return;
-        onChannelUpdated?.call(updated);
-        Navigator.of(context).pop(false);
-      } catch (_) {
-        if (context.mounted) {
-          error.value = 'Couldn’t save changes';
-        }
-      } finally {
-        if (context.mounted) saving.value = false;
-      }
+      _saveDetailsInstantly(
+        context,
+        actions,
+        channel,
+        name.text,
+        description.text,
+        onChannelUpdated,
+      );
+      Navigator.of(context).pop(false);
     }
 
     Future<void> editCanvas() async {
@@ -411,7 +441,7 @@ class ManageChannelSheet extends HookConsumerWidget {
                 canEditDetails && changed && canonicalName.isNotEmpty && !busy
                 ? save
                 : null,
-            child: Text(saving.value ? 'Saving…' : 'Save'),
+            child: const Text('Save'),
           ),
         ],
       ),

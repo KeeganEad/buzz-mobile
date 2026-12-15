@@ -67,6 +67,7 @@ import '../channel_detail_page.dart';
 import '../open_conversation.dart';
 import '../channel_management_provider.dart';
 import '../channels_provider.dart';
+import '../pending_channel_edits.dart';
 import '../channel_sections/channel_sections_provider.dart';
 
 part 'me_page_helpers.dart';
@@ -118,7 +119,7 @@ class MePage extends HookConsumerWidget {
     final groups = ref.watch(meGroupsProvider);
     final offlineSaveFailed =
         ref.watch(meOfflineSaveWarningProvider).value ?? false;
-    final channels = ref.watch(channelsProvider);
+    final channels = ref.watch(listedChannelsProvider);
     // Rows read unread state themselves; keep it alive while Solo is shown.
     final unreadIds = ref.watch(meUnreadChannelIdsProvider);
     final busy = useState(false);
@@ -597,7 +598,8 @@ class _SoloFilterSection extends HookConsumerWidget {
             final organization = routeRef.watch(meGroupsProvider).value;
             final layout = routeRef.watch(sidebarLayoutProvider);
             final list =
-                routeRef.watch(channelsProvider).value ?? const <Channel>[];
+                routeRef.watch(listedChannelsProvider).value ??
+                const <Channel>[];
             final legacy = organization?.channels ?? const <String>[];
             final assignments = organization?.assignments ?? const {};
             final mode =

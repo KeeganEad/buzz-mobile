@@ -6,6 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../shared/theme/theme.dart';
 import '../../../shared/widgets/collapsible_section_body.dart';
+import '../../../shared/widgets/animated_list_rows.dart';
 import '../../../shared/widgets/collapsible_sliver_body.dart';
 
 import '../channel_sections/section_options_button.dart';
@@ -104,6 +105,17 @@ class MeSection extends HookWidget {
               ),
             ],
           );
+    // Chats that join or leave the section grow in or collapse out.
+    final rows = [
+      for (final (:row, :motion) in useAnimatedRows(children, (w) => w.key))
+        row.key == null
+            ? row
+            : AnimatedListRow(
+                key: AnimatedRowKey(row.key),
+                motion: motion,
+                child: row,
+              ),
+    ];
     if (sliver) {
       return SliverMainAxisGroup(
         slivers: [
@@ -118,7 +130,7 @@ class MeSection extends HookWidget {
           ),
           CollapsibleSliverBody(
             expanded: isOpen,
-            sliver: SliverList.list(children: children),
+            sliver: SliverList.list(children: rows),
           ),
         ],
       );
@@ -129,7 +141,7 @@ class MeSection extends HookWidget {
         header,
         CollapsibleSectionBody(
           expanded: isOpen,
-          child: Column(children: children),
+          child: Column(children: rows),
         ),
       ],
     );

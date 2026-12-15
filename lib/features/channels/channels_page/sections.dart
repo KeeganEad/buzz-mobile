@@ -437,7 +437,7 @@ class _ChannelSection extends StatelessWidget {
   );
 }
 
-class _SectionChannelsBody extends StatelessWidget {
+class _SectionChannelsBody extends HookWidget {
   final String title;
   final String sectionKey;
   const _SectionChannelsBody({
@@ -477,21 +477,29 @@ class _SectionChannelsBody extends StatelessWidget {
       alwaysShown ?? (_) => false,
     );
     final hiddenCount = channels.length - displayed.length;
+    // Rows that join or leave the section (archive, delete, leave, a change
+    // from another device) grow in or collapse out.
+    final rows = useAnimatedRows(displayed, (c) => c.id);
     return CollapsibleSliverBody(
       expanded: expanded,
       sliver: channels.isEmpty && emptySliver != null
           ? emptySliver!
           : SliverList.builder(
-              itemCount: displayed.length + (hiddenCount == 0 ? 0 : 1),
+              itemCount: rows.length + (hiddenCount == 0 ? 0 : 1),
               findChildIndexCallback: (key) {
-                final index = displayed.indexWhere(
-                  (c) => key is ValueKey<String> && c.id == key.value,
+                final index = rows.indexWhere(
+                  (r) => key is AnimatedRowKey && r.row.id == key.value,
                 );
                 return index < 0 ? null : index;
               },
               itemBuilder: (context, index) {
-                if (index < displayed.length) {
-                  return buildRow(displayed[index]);
+                if (index < rows.length) {
+                  final (:row, :motion) = rows[index];
+                  return AnimatedListRow(
+                    key: AnimatedRowKey(row.id),
+                    motion: motion,
+                    child: buildRow(row),
+                  );
                 }
                 return SectionShowMore(
                   liveContent: (ref) =>

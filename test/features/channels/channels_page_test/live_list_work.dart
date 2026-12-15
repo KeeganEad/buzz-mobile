@@ -170,9 +170,11 @@ void _liveListWorkTests(
     );
     final out = <String>[];
     Future<void> record(String step) async {
-      // Past the 2 s error grace timer and the skeleton reveal.
+      // Past the 2 s error grace timer, the skeleton reveal and a joining
+      // row's grow-in.
       await tester.pump();
       await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(seconds: 1));
       await tester.pump();
       out.add('$step: ${snapshot(tester, container)}');
     }

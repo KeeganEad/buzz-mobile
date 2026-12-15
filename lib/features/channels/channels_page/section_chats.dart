@@ -6,7 +6,7 @@ SectionChatContent _watchSectionChats(
   String title,
   bool messages,
 ) {
-  final all = ref.watch(channelsProvider).value ?? const <Channel>[];
+  final all = ref.watch(listedChannelsProvider).value ?? const <Channel>[];
   final legacy =
       ref.watch(meGroupsProvider).value?.channels ?? const <String>[];
   final viewer = ref.watch(myPubkeyProvider);

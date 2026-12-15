@@ -1,5 +1,8 @@
 part of 'channel_actions_sheet.dart';
 
+/// Renames [channel]. The editor closes on Save and the new name shows at
+/// once; if the relay rejects it, the name the relay has comes back with an
+/// error toast.
 Future<void> _renameConversation(
   BuildContext context,
   WidgetRef ref,
@@ -7,6 +10,7 @@ Future<void> _renameConversation(
   ValueChanged<String>? onRenamed,
 }) {
   final actions = ref.read(channelActionsProvider);
+  final toastContext = Navigator.of(context, rootNavigator: true).context;
   return showTextEditor(
     context: context,
     title: 'Rename',
@@ -19,8 +23,25 @@ Future<void> _renameConversation(
         throw const FormatException('Channel name is required.');
       }
       if (trimmed == channel.name) return;
-      await actions.updateChannel(channelId: channel.id, name: trimmed);
-      if (context.mounted) onRenamed?.call(trimmed);
+      unawaited(
+        actions
+            .updateChannel(channelId: channel.id, name: trimmed)
+            .then(
+              (_) {
+                if (context.mounted) onRenamed?.call(trimmed);
+              },
+              onError: (Object error) {
+                debugPrint('Renaming ${channel.id} failed: $error');
+                if (error is ActiveCommunityChangedError) return;
+                if (!toastContext.mounted) return;
+                showBuzzToast(
+                  toastContext,
+                  'Couldn’t rename conversation. Try again.',
+                  kind: ToastKind.error,
+                );
+              },
+            ),
+      );
     },
   );
 }
@@ -149,24 +170,12 @@ Future<bool?> showConversationPopover({
             item(
               channel.isArchived ? 'Unarchive' : 'Archive',
               BuzzIcons.archive,
-              () {
-                final verb = channel.isArchived ? 'Unarchive' : 'Archive';
-                return _confirmAndRun(
-                  context,
-                  ref,
-                  title: '$verb ${channel.name}?',
-                  body: channel.isArchived
-                      ? 'Members can post again.'
-                      : 'The conversation will become read-only.',
-                  confirmLabel: verb,
-                  action: () {
-                    final actions = ref.read(channelActionsProvider);
-                    return channel.isArchived
-                        ? actions.unarchiveChannel(channel.id)
-                        : actions.archiveChannel(channel.id);
-                  },
-                );
-              },
+              () => _setArchivedInstantly(
+                context,
+                ref,
+                channel,
+                archived: !channel.isArchived,
+              ),
             ),
         ],
       );

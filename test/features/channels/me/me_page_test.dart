@@ -30,6 +30,7 @@ import 'package:buzz/shared/me/me_assistants.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
+import 'package:buzz/shared/widgets/buzz_toast_host.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -361,6 +362,7 @@ void main() {
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
+          builder: (context, child) => BuzzToastHost(child: child!),
           home: ConversationPaneScope(controller: pane, child: const MePage()),
         ),
       ),
@@ -384,9 +386,8 @@ void main() {
     expect(container.exists(huddleLifecycleProvider('loose')), isFalse);
     await tester.tap(find.text('Archive'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Archive'));
-    await tester.pumpAndSettle();
     expect(actions, ['archive loose']);
+    expect(find.text('Conversation archived'), findsOneWidget);
     expect(pane.selectedId, isNull);
     pane.open('loose', (_) => const SizedBox());
     await tester.pumpAndSettle();

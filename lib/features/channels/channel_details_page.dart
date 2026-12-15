@@ -104,7 +104,12 @@ class ChannelDetailsPage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final displayedChannel = useState(channel);
-    final resolvedChannel = displayedChannel.value;
+    final resolvedChannel =
+        applyPendingChannelEdits(
+          displayedChannel.value,
+          ref.watch(pendingChannelEditsProvider.select((e) => e[channel.id])),
+        ) ??
+        displayedChannel.value;
     final solo = personalChat || resolvedChannel.isSolo;
     final regularChannel = !solo && !resolvedChannel.isDm;
     const noun = 'conversation';
@@ -672,30 +677,22 @@ class ChannelDetailsPage extends HookConsumerWidget {
             AppListRow(
               icon: BuzzIcons.archive,
               title: 'Archive $noun',
-              onTap: () => _confirmAndRun(
+              onTap: () => _setArchivedInstantly(
                 context,
                 ref,
-                title: 'Archive $lifecycleName?',
-                body: 'The $noun will become read-only.',
-                confirmLabel: 'Archive',
-                action: () => ref
-                    .read(channelActionsProvider)
-                    .archiveChannel(resolvedChannel.id),
+                resolvedChannel,
+                archived: true,
               ),
             ),
           if (canUnarchive)
             AppListRow(
               icon: BuzzIcons.archiveRestore,
               title: 'Unarchive $noun',
-              onTap: () => _confirmAndRun(
+              onTap: () => _setArchivedInstantly(
                 context,
                 ref,
-                title: 'Unarchive $lifecycleName?',
-                body: 'The $noun will become active again.',
-                confirmLabel: 'Unarchive',
-                action: () => ref
-                    .read(channelActionsProvider)
-                    .unarchiveChannel(resolvedChannel.id),
+                resolvedChannel,
+                archived: false,
               ),
             ),
           if (canDelete)
@@ -703,16 +700,13 @@ class ChannelDetailsPage extends HookConsumerWidget {
               icon: BuzzIcons.trash2,
               title: 'Delete $noun',
               titleColor: context.colors.error,
-              onTap: () => _confirmAndRun(
+              onTap: () => _confirmAndDeleteInstantly(
                 context,
                 ref,
+                channelId: resolvedChannel.id,
                 title: 'Delete $lifecycleName?',
                 body:
                     'This permanently deletes the $noun and cannot be undone.',
-                confirmLabel: 'Delete',
-                action: () => ref
-                    .read(channelActionsProvider)
-                    .deleteChannel(resolvedChannel.id),
               ),
             ),
         ],

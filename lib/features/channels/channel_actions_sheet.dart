@@ -2,6 +2,7 @@ import '../../shared/widgets/tabler_star_icon.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
+import '../../shared/widgets/buzz_toast.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -50,6 +51,7 @@ import 'channel_mutes/channel_mutes_provider.dart';
 import 'channel_sections/channel_sections_provider.dart';
 import 'channel_stars/channel_stars_provider.dart';
 import 'channels_provider.dart';
+import 'pending_channel_edits.dart';
 import 'channels_page/messages_activity.dart';
 import 'manage_channel_sheet.dart';
 import 'members_sheet.dart';
@@ -499,30 +501,22 @@ class ChannelActionsSheet extends HookConsumerWidget {
                 _ActionTile(
                   icon: BuzzIcons.archive,
                   label: 'Archive conversation',
-                  onTap: () => _confirmAndRun(
+                  onTap: () => _setArchivedInstantly(
                     context,
                     ref,
-                    title: 'Archive #${currentChannel.name}?',
-                    body: 'The conversation will become read-only.',
-                    confirmLabel: 'Archive',
-                    action: () => ref
-                        .read(channelActionsProvider)
-                        .archiveChannel(channel.id),
+                    channel,
+                    archived: true,
                   ),
                 ),
               if (canUnarchive)
                 _ActionTile(
                   icon: BuzzIcons.archiveRestore,
                   label: 'Unarchive conversation',
-                  onTap: () => _confirmAndRun(
+                  onTap: () => _setArchivedInstantly(
                     context,
                     ref,
-                    title: 'Unarchive #${currentChannel.name}?',
-                    body: 'The conversation will become active again.',
-                    confirmLabel: 'Unarchive',
-                    action: () => ref
-                        .read(channelActionsProvider)
-                        .unarchiveChannel(channel.id),
+                    channel,
+                    archived: false,
                   ),
                 ),
               if (canDelete)
@@ -530,16 +524,13 @@ class ChannelActionsSheet extends HookConsumerWidget {
                   icon: BuzzIcons.trash2,
                   label: 'Delete conversation',
                   destructive: true,
-                  onTap: () => _confirmAndRun(
+                  onTap: () => _confirmAndDeleteInstantly(
                     context,
                     ref,
+                    channelId: channel.id,
                     title: 'Delete #${currentChannel.name}?',
                     body:
                         'This permanently deletes the conversation and cannot be undone.',
-                    confirmLabel: 'Delete',
-                    action: () => ref
-                        .read(channelActionsProvider)
-                        .deleteChannel(channel.id),
                   ),
                 ),
             ],
@@ -684,26 +675,14 @@ Future<void> _confirmAndRun(
   // opened over it may still depend on its context.
   final ownerNavigator = Navigator.of(sheetContext);
   final ownerRoute = ModalRoute.of(sheetContext);
-  final pageContext = Navigator.of(sheetContext, rootNavigator: true).context;
   final messenger = ScaffoldMessenger.maybeOf(sheetContext);
-  final confirmed = await showBuzzDialog<bool>(
-    context: pageContext,
-    builder: (dialogContext) => AlertDialog(
-      title: Text(title),
-      content: Text(body),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(dialogContext).pop(false),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(dialogContext).pop(true),
-          child: Text(confirmLabel),
-        ),
-      ],
-    ),
+  final confirmed = await _confirmConversationAction(
+    sheetContext,
+    title: title,
+    body: body,
+    confirmLabel: confirmLabel,
   );
-  if (confirmed != true || !sheetContext.mounted) return;
+  if (!confirmed || !sheetContext.mounted) return;
   Completer<bool?>? detachedResult;
   try {
     // Resolve provider-backed dependencies before disposing their owner.
@@ -730,6 +709,132 @@ Future<void> _confirmAndRun(
       kind: ToastKind.error,
     );
   }
+}
+
+Future<bool> _confirmConversationAction(
+  BuildContext sheetContext, {
+  required String title,
+  required String body,
+  required String confirmLabel,
+}) async {
+  final pageContext = Navigator.of(sheetContext, rootNavigator: true).context;
+  final confirmed = await showBuzzDialog<bool>(
+    context: pageContext,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(title),
+      content: Text(body),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: Text(confirmLabel),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
+/// An archive, unarchive or delete that shows at once (see
+/// [PendingChannelEdits]): the sheet or page that offered it closes right
+/// away, as it does after a confirmed action, and a toast offers [undo] when
+/// given. If the relay rejects [action], the conversation's state comes back
+/// with a toast saying [failure].
+void _runInstantly(
+  BuildContext sheetContext, {
+  required Future<void> Function() action,
+  required String failure,
+  ({String message, String failure, Future<void> Function() action})? undo,
+}) {
+  final ownerNavigator = Navigator.of(sheetContext);
+  final ownerRoute = ModalRoute.of(sheetContext);
+  final toastContext = Navigator.of(sheetContext, rootNavigator: true).context;
+  void report(Future<void> pending, String message) {
+    unawaited(
+      pending.catchError((Object error) {
+        debugPrint('Conversation action failed: $error');
+        if (error is ActiveCommunityChangedError || !toastContext.mounted) {
+          return;
+        }
+        showBuzzToast(toastContext, message, kind: ToastKind.error);
+      }),
+    );
+  }
+
+  // The action shows its edit before this returns, so the conversation is
+  // already gone from (or back in) the list as its sheet or page closes.
+  report(action(), failure);
+  if (ownerRoute is _NativeChannelSheetRoute && ownerNavigator.mounted) {
+    ownerRoute.lifecycleResult = Future.value(true);
+    ownerNavigator.removeRoute(ownerRoute);
+  } else if (ownerNavigator.mounted && ownerRoute?.isCurrent == true) {
+    ownerNavigator.pop(true);
+  }
+  if (undo == null || !toastContext.mounted) return;
+  showBuzzToast(
+    toastContext,
+    undo.message,
+    actionLabel: 'Undo',
+    onRetry: () => report(undo.action(), undo.failure),
+  );
+}
+
+/// Archives or unarchives [channel] at once, with Undo in a toast.
+void _setArchivedInstantly(
+  BuildContext sheetContext,
+  WidgetRef ref,
+  Channel channel, {
+  required bool archived,
+}) {
+  final actions = ref.read(channelActionsProvider);
+  Future<void> archive() => actions.archiveChannel(channel.id);
+  Future<void> unarchive() => actions.unarchiveChannel(channel.id);
+  const archiveFailure = 'Couldn’t archive conversation. Try again.';
+  const unarchiveFailure = 'Couldn’t unarchive conversation. Try again.';
+  _runInstantly(
+    sheetContext,
+    action: archived ? archive : unarchive,
+    failure: archived ? archiveFailure : unarchiveFailure,
+    undo: archived
+        ? (
+            message: 'Conversation archived',
+            failure: unarchiveFailure,
+            action: unarchive,
+          )
+        : (
+            message: 'Conversation unarchived',
+            failure: archiveFailure,
+            action: archive,
+          ),
+  );
+}
+
+/// Deletes [channel] once confirmed. It leaves the list at once and comes
+/// back if the relay rejects the delete. There is no Undo: a delete the relay
+/// accepted is permanent.
+Future<void> _confirmAndDeleteInstantly(
+  BuildContext sheetContext,
+  WidgetRef ref, {
+  required String channelId,
+  required String title,
+  required String body,
+}) async {
+  final actions = ref.read(channelActionsProvider);
+  final confirmed = await _confirmConversationAction(
+    sheetContext,
+    title: title,
+    body: body,
+    confirmLabel: 'Delete',
+  );
+  if (!confirmed || !sheetContext.mounted) return;
+  _runInstantly(
+    sheetContext,
+    action: () => actions.deleteChannel(channelId),
+    failure: 'Couldn’t delete conversation. Try again.',
+  );
 }
 
 Future<void> _showMoveSectionSheet(

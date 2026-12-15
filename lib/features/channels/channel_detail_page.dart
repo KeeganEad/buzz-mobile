@@ -100,6 +100,7 @@ import 'typing_motion_preview.dart';
 import 'huddle_agents_provider.dart';
 import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
+import 'pending_channel_edits.dart';
 import 'unread_badge/observed_unread_event.dart';
 import 'compose_bar.dart';
 import 'composer_dock_size_reporter.dart';
@@ -327,8 +328,15 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     // Ownership comes from the signing identity, not reloadable profile metadata.
     final currentPubkey = ref.watch(currentPubkeyProvider);
     final baseChannel = listedChannel ?? channel;
-    final resolvedChannel =
+    final relayChannel =
         detailsAsync.whenData(baseChannel.mergeDetails).value ?? baseChannel;
+    // A rename or archive sent from here shows before the relay confirms it.
+    final resolvedChannel =
+        applyPendingChannelEdits(
+          relayChannel,
+          ref.watch(pendingChannelEditsProvider.select((e) => e[channel.id])),
+        ) ??
+        relayChannel;
     final stableStreamChrome = isOrdinaryStream && resolvedChannel.isStream;
     final participantCount = resolvedChannel.participantPubkeys
         .map((pubkey) => pubkey.trim().toLowerCase())

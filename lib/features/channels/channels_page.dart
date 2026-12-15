@@ -1,3 +1,4 @@
+import '../../shared/widgets/animated_list_rows.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../../shared/widgets/swipe_read_action.dart';
 import '../../shared/widgets/leading_section.dart';
@@ -129,6 +130,7 @@ import 'channel_sort/channel_sort_provider.dart';
 import 'channel_sort/channel_sort_storage.dart';
 import 'channel_stars/channel_stars_provider.dart';
 import 'channels_provider.dart';
+import 'pending_channel_edits.dart';
 import '../../shared/read_state/deferred_read_state_update.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
@@ -709,7 +711,7 @@ class ChannelsPage extends HookConsumerWidget {
       // only this body; parent updates still construct a fresh one.
       child: Consumer(
         builder: (context, bodyRef, _) {
-          final live = bodyRef.watch(channelsProvider);
+          final live = bodyRef.watch(listedChannelsProvider);
           if (live.asData?.value case final data?) {
             cachedChannels.value = data;
           }

@@ -24,6 +24,7 @@ import 'channel.dart';
 import 'channel_metadata_updates.dart';
 import 'channel_sections/channel_sections_provider.dart';
 import 'channels_provider.dart';
+import 'pending_channel_edits.dart';
 import 'saved_channel_page.dart';
 
 export 'channel_metadata_updates.dart';

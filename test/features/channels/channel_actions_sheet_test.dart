@@ -20,6 +20,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/buzz_action_tile.dart';
 import 'package:buzz/shared/widgets/app_list_card.dart';
+import 'package:buzz/shared/widgets/buzz_toast_host.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -68,6 +69,7 @@ Widget _app({
   ],
   child: MaterialApp(
     theme: AppTheme.light(),
+    builder: (context, child) => BuzzToastHost(child: child!),
     home: Scaffold(
       body: ChannelActionsSheet(channel: channel, isUnread: isUnread),
     ),
@@ -110,6 +112,7 @@ Widget _modalApp({
   ],
   child: MaterialApp(
     theme: AppTheme.light(),
+    builder: (context, child) => BuzzToastHost(child: child!),
     home: Builder(
       builder: (context) => Scaffold(
         body: TextButton(
@@ -642,12 +645,15 @@ void main() {
     expect(find.text('Delete conversation'), findsNothing);
 
     await tester.tap(find.text('Unarchive conversation'));
-    await tester.pumpAndSettle();
-    expect(find.text('Unarchive #general?'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, 'Unarchive'));
-    await tester.pumpAndSettle();
+    await tester.pump();
 
+    expect(find.text('Unarchive #general?'), findsNothing);
     expect(actions.unarchivedChannelId, 'channel-id');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Conversation unarchived'), findsOneWidget);
+    await tester.tap(find.text('Undo'));
+    await tester.pump();
+    expect(actions.archivedChannelId, 'channel-id');
   });
 
   testWidgets('owned non-owner agent grants no lifecycle actions', (
@@ -1110,7 +1116,8 @@ void main() {
   });
 
   testWidgets(
-    'native channel editor shares the profile form and retains failed drafts',
+    'native channel editor shares the profile form and closes on Save, '
+    'even when the save then fails',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -1121,8 +1128,8 @@ void main() {
             presentations.add(
               Map<Object?, Object?>.from(call.arguments as Map),
             );
-            // Cancel instead of looping if a failed save keeps re-presenting.
-            if (call.method != 'presentChannel' || presentations.length > 2) {
+            // Cancel instead of looping if a failed save re-presents.
+            if (call.method != 'presentChannel' || presentations.length > 1) {
               return {'action': 'cancel'};
             }
             return {
@@ -1151,23 +1158,17 @@ void main() {
             ref,
             onUpdateChannel: (_, name, description) async {
               updates.add((name, description));
-              if (updates.length == 1) throw Exception('offline');
+              throw Exception('offline');
             },
           ),
         ),
       );
       await tester.pumpAndSettle();
       await selectNativeManageChannel(tester);
-      expect(updates, [
-        ('renamed', 'Updated description'),
-        ('renamed', 'Updated description'),
-      ]);
-      expect(presentations, hasLength(2));
+      expect(updates, [('renamed', 'Updated description')]);
+      expect(presentations, hasLength(1));
       expect(presentations.first['title'], 'Edit conversation');
       expect(presentations.first['multiline'], false);
-      expect(presentations.last['initialValue'], 'renamed');
-      expect(presentations.last['allowUnchangedSubmission'], true);
-      expect(presentations.last['description'], 'Updated description');
       expect(find.byType(ManageChannelSheet), findsNothing);
       debugDefaultTargetPlatformOverride = null;
     },
@@ -1633,8 +1634,12 @@ class _FakeChannelActions extends ChannelActions {
     Future<bool> Function()? mayPublish,
   }) async {}
 
+  String? archivedChannelId;
+
   @override
-  Future<void> archiveChannel(String channelId) async {}
+  Future<void> archiveChannel(String channelId) async {
+    archivedChannelId = channelId;
+  }
 
   @override
   Future<void> unarchiveChannel(String channelId) async {
