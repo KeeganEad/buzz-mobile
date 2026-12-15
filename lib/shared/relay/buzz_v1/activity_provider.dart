@@ -258,6 +258,11 @@ class _ActivityBinding {
 
   /// In the background a connection reads nothing; the next resume does.
   bool _background = false;
+
+  /// Times the app has gone to the background: a discovery that spans one
+  /// may have been dropped by it, so its failure is the app's, not the
+  /// relay's.
+  int _leaves = 0;
   bool _closed = false;
 
   /// Completes at the next resume, or at dispose: what waits for the
@@ -270,22 +275,31 @@ class _ActivityBinding {
   Timer? _rediscover;
   int _discoveryFailures = 0;
 
+  /// Opens that failed in the foreground, counted so the [send] calls
+  /// already waiting share that outcome rather than each discovering again.
+  /// One the app left before it answered isn't counted, even if it is back
+  /// by then: it is asked again in the foreground.
+  int _failedOpens = 0;
+
   /// Discovers once. A discovery that failed in a way that may clear by
   /// itself runs again after about 5 s, doubling to about 5 min, or sooner
   /// on the next trigger. A relay with no NIP-11 document (404, 410) counts
   /// as not offering `buzz_v1`; any other refusal, or an account signed out
   /// or denied, waits for the next trigger.
   Future<ActivityStore?> _open() => _opening ??= () async {
+    final leaves = _leaves;
     final bool advertised;
     try {
       advertised = await discover();
     } on Object catch (error) {
       debugPrint('buzz_v1 discovery failed: $error');
       _opening = null;
+      if (!_background && leaves == _leaves) _failedOpens++;
       switch (error) {
         case Nip11StatusException(statusCode: 404 || 410):
           _waitForTrigger();
           _absent = true;
+          _wakeForeground();
         case Nip11StatusException(:final statusCode)
             when statusCode != 408 && statusCode != 429 && statusCode < 500:
           _waitForTrigger();
@@ -304,6 +318,7 @@ class _ActivityBinding {
     if (_closed) return null;
     if (!advertised) {
       _absent = true;
+      _wakeForeground();
       return null;
     }
     final ({ActivityStore store, ActivityHeal heal, void Function() close})
@@ -314,6 +329,7 @@ class _ActivityBinding {
       // Discovery answered; the next trigger builds the store again.
       debugPrint('buzz_v1 activity store failed to open: $error');
       _opening = null;
+      if (!_background && leaves == _leaves) _failedOpens++;
       return null;
     }
     final (:store, :heal, :close) = opened;
@@ -364,21 +380,24 @@ class _ActivityBinding {
   Future<void> _sendTurn = Future.value();
 
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) async {
+    // Copied now: a caller may reuse its list while this call waits.
+    final owned = List.of(intents);
+    final failedOpens = _failedOpens;
     final turn = Completer<void>();
     final earlier = _sendTurn;
     _sendTurn = turn.future;
     final Future<List<IntentOutcome>> outcomes;
     try {
       await earlier;
-      final (:store, :opening) = await _storeForSend();
+      final (:store, :opening) = await _storeForSend(failedOpens);
       if (store == null) {
-        return [for (final _ in intents) IntentOutcome.unknown];
+        return [for (final _ in owned) IntentOutcome.unknown];
       }
       // Marks wait for a list read: a store opened here reads now rather
       // than at the next trigger.
       if (opening) unawaited(store.sync());
       // Queued now, in turn; the next call may go once it is.
-      outcomes = store.send(intents);
+      outcomes = store.send(owned);
     } finally {
       turn.complete();
     }
@@ -390,15 +409,24 @@ class _ActivityBinding {
   /// foreground, as every request does: a mark made in the background with
   /// no store yet is held until the resume, as is one whose discovery the
   /// app left before it answered. Null when the relay is gone or offers
-  /// nothing.
-  Future<({ActivityStore? store, bool opening})> _storeForSend() async {
+  /// nothing, or when an open failed in the foreground after the call was
+  /// made ([failedOpens] is the count it saw then): it shares that outcome.
+  Future<({ActivityStore? store, bool opening})> _storeForSend(
+    int failedOpens,
+  ) async {
     while (true) {
       while (_background && _store == null && !_closed && !_absent) {
         await (_foreground ??= Completer<void>()).future;
       }
       final opening = _store == null && _opening == null;
-      final store = _closed || _absent ? null : _store ?? await _open();
-      if (store != null || !_background || _closed || _absent) {
+      final shared = _store == null && _failedOpens != failedOpens;
+      final leaves = _leaves;
+      final store = _closed || _absent || shared
+          ? null
+          : _store ?? await _open();
+      // An open the app left while it ran is asked again in the foreground.
+      final left = _background || leaves != _leaves;
+      if (store != null || !left || _closed || _absent) {
         return (store: store, opening: opening);
       }
     }
@@ -416,7 +444,8 @@ class _ActivityBinding {
   /// asked while the refused read was out. A discovery that fails waits for
   /// the next trigger.
   /// In the background it asks nothing: [_recheck] stays set for the next
-  /// foreground [sync].
+  /// foreground [sync]. While resuming it reads nothing itself: the
+  /// resume's own read follows.
   Future<void> _recheckAccess() async {
     if (_rechecking || _closed) return;
     _rechecking = true;
@@ -432,7 +461,7 @@ class _ActivityBinding {
         if (!identical(_store, store)) continue;
         if (!advertised) {
           _goDark();
-        } else {
+        } else if (!_resuming) {
           store?.accessConfirmed();
         }
       }
@@ -546,6 +575,7 @@ class _ActivityBinding {
   /// and the next resume reads instead.
   void backgrounded() {
     _background = true;
+    _leaves++;
     _resuming = false;
     _jitter?.cancel();
     _rediscover?.cancel();

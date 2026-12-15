@@ -1144,6 +1144,14 @@ void main() {
         store.accessConfirmed();
         async.flushMicrotasks();
         expect(reads().skip(before), hasLength(1));
+
+        // An access change forgets the wait for discovery with the list.
+        refuse = Completer<void>()..complete();
+        store.sync();
+        async.flushMicrotasks();
+        expect(store.awaitingAccess, isTrue);
+        store.clear();
+        expect(store.awaitingAccess, isFalse);
       });
     });
 
