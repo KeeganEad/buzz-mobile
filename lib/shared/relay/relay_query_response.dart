@@ -13,7 +13,8 @@ typedef RelayQueryDecoder =
 
 /// Decodes a relay query response without blocking the UI isolate.
 ///
-/// Inflating, UTF-8 decoding, JSON parsing, and event parsing all run in one
+/// Inflating, UTF-8 decoding, JSON parsing, and event parsing (thread markers
+/// included) all run in one
 /// short-lived isolate, which hands the parsed events back by ownership
 /// transfer instead of copying them. A per-response isolate keeps no state to
 /// dispose and is the same shape as `parseProfileEventBatch`.
@@ -27,7 +28,9 @@ Future<List<NostrEvent>> decodeRelayQueryResponse(http.Response response) =>
 Future<List<NostrEvent>> _decodeInIsolate(
   Uint8List bytes,
   String? contentType,
-) => Isolate.run(() => parseRelayQueryEvents(bytes, contentType));
+) => Isolate.run(
+  () => parseRelayQueryEvents(bytes, contentType, withThreadReferences: true),
+);
 
 /// A relay response that went past the byte cap given for it, as received or
 /// once inflated.
@@ -40,11 +43,13 @@ class RelayResponseTooLarge extends FormatException {
 /// Throws a [FormatException] for a body that is not JSON, is not an array,
 /// or holds an element that is not a well-formed event.
 ///
-/// With [maxInflatedBytes], see [relayResponseText].
+/// With [maxInflatedBytes], see [relayResponseText]. With
+/// [withThreadReferences], see [NostrEvent.fromJson].
 List<NostrEvent> parseRelayQueryEvents(
   Uint8List bytes,
   String? contentType, {
   int? maxInflatedBytes,
+  bool withThreadReferences = false,
 }) {
   final decoded = jsonDecode(
     relayResponseText(bytes, contentType, maxInflatedBytes: maxInflatedBytes),
@@ -56,7 +61,10 @@ List<NostrEvent> parseRelayQueryEvents(
     return [
       for (final eventJson in decoded)
         if (eventJson is Map<String, dynamic>)
-          NostrEvent.fromJson(eventJson)
+          NostrEvent.fromJson(
+            eventJson,
+            withThreadReference: withThreadReferences,
+          )
         else
           throw const FormatException('relay returned malformed query event'),
     ];

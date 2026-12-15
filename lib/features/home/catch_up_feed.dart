@@ -644,7 +644,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       final messages = {...?dmInbox[c.id], for (final e in events) e.id: e};
       final groups = <String?, List<NostrEvent>>{};
       for (final e in messages.values) {
-        (groups[threadReferenceOf(e.tags).rootId] ??= []).add(e);
+        (groups[e.threadReference.rootId] ??= []).add(e);
       }
       for (final group in groups.entries) {
         final sorted = group.value
@@ -665,7 +665,7 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
           messageId: latest.id,
           messageKind: latest.kind,
           replyHeadId: latest.parentEventId ?? latest.id,
-          replyRootId: threadReferenceOf(latest.tags).rootId ?? latest.id,
+          replyRootId: latest.threadReference.rootId ?? latest.id,
           threadId: latest.parentEventId,
           section: 'DMs',
           source: source,
@@ -690,11 +690,11 @@ final catchUpFeedProvider = Provider<List<CatchUpEntry>>((ref) {
       channel: c,
       messageId: latest.id,
       messageKind: latest.kind,
-      replyHeadId: threadReferenceOf(latest.tags).parentId ?? latest.id,
-      replyRootId: threadReferenceOf(latest.tags).rootId ?? latest.id,
+      replyHeadId: latest.threadReference.parentId ?? latest.id,
+      replyRootId: latest.threadReference.rootId ?? latest.id,
       threadId: isBroadcastReply(latest.tags)
           ? null
-          : threadReferenceOf(latest.tags).parentId,
+          : latest.threadReference.parentId,
       section: 'Solo',
       source: c.name,
       title: c.name,

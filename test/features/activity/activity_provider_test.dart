@@ -724,7 +724,7 @@ void main() {
       expect(container.read(inboxItemsProvider), isEmpty);
 
       session.emit(
-        NostrEvent(
+        const NostrEvent(
           id: 'live-mention',
           pubkey: 'other_pk',
           createdAt: 1_700_000_000,
@@ -814,7 +814,7 @@ void main() {
       ]);
 
       session.emit(
-        NostrEvent(
+        const NostrEvent(
           id: 'hidden-dm-message',
           pubkey: alice,
           createdAt: 1_700_000_000,
@@ -885,7 +885,7 @@ void main() {
       await container.read(activityProvider.future);
       await Future<void>.delayed(const Duration(milliseconds: 10));
       session.emit(
-        NostrEvent(
+        const NostrEvent(
           id: 'hidden-dm-during-discovery',
           pubkey: alice,
           createdAt: 1_700_000_000,
@@ -1135,7 +1135,7 @@ void main() {
     await container.read(activityProvider.future);
     await Future<void>.delayed(const Duration(milliseconds: 10));
     session.emit(
-      NostrEvent(
+      const NostrEvent(
         id: 'hidden-dm-stale-message',
         pubkey: alice,
         createdAt: 1_700_000_000,

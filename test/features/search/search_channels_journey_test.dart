@@ -907,7 +907,7 @@ class _ReconnectingSession extends _HeldSession {
     Duration timeout = const Duration(seconds: 8),
   }) async => [
     if (filters.single.kinds.contains(39000) && filters.single.until == null)
-      NostrEvent(
+      const NostrEvent(
         id: 'meta-ops',
         pubkey: 'relay',
         createdAt: 2,

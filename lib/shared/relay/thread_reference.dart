@@ -4,9 +4,8 @@
 /// client lookup. Root-only events remain top-level; a reply without a valid
 /// root uses its parent as root.
 ///
-/// [NostrEvent] keeps its own result. Other tag lists, such as activity feed
-/// items and search hits, are read many times per row, so the result is kept
-/// per tag list, except for a short list with no marker, which
+/// Timeline and thread-summary code reads this many times per event, so the
+/// result is kept per tag list, except for a short list with no marker, which
 /// is quick to scan again. Event tags are never changed after an event is
 /// built.
 ({String? parentId, String? rootId}) parseThreadReference(
@@ -33,8 +32,8 @@ const _maxUnkeptTags = 12;
 
 final _threadReferences = Expando<({String? parentId, String? rootId})>();
 
-/// [parseThreadReference] without keeping the result, for callers that keep
-/// it themselves, such as [NostrEvent].
+/// [parseThreadReference] without keeping the result, for an event built in
+/// a worker isolate, which keeps the result itself.
 ({String? parentId, String? rootId}) readThreadReference(
   List<List<String>> tags,
 ) {
@@ -47,7 +46,7 @@ final _threadReferences = Expando<({String? parentId, String? rootId})>();
     if (tag[3] == 'reply') parentId = id.toLowerCase();
     if (tag[3] == 'root') rootId = id.toLowerCase();
   }
-  if (parentId == null) return const (parentId: null, rootId: null);
+  if (parentId == null) return (parentId: null, rootId: null);
   return (parentId: parentId, rootId: rootId ?? parentId);
 }
 

@@ -3587,7 +3587,7 @@ void main() {
       tester,
     ) async {
       final relaySession = _IdentityUpdateRelaySession()
-        ..directIdentityProfiles = [
+        ..directIdentityProfiles = const [
           NostrEvent(
             id: 'old-agent-profile',
             pubkey: 'alice',
@@ -16791,7 +16791,7 @@ void main() {
       await tester.pumpWidget(
         _buildTestable(
           messages: [
-            NostrEvent(
+            const NostrEvent(
               id: 'malformed-huddle',
               pubkey: 'alice',
               createdAt: 1000,

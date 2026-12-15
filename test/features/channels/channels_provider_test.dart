@@ -1558,7 +1558,7 @@ void main() {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, myPk)],
         metadata: [_meta(id: _channelA, name: 'general')],
-        recentMessages: [
+        recentMessages: const [
           NostrEvent(
             id: 'initial-mention',
             pubkey: 'alice',
@@ -1633,7 +1633,7 @@ void main() {
         reason: 'Alpha history cannot satisfy Bravo readiness',
       );
 
-      session.recentMessages = [
+      session.recentMessages = const [
         NostrEvent(
           id: 'bravo-mention',
           pubkey: 'alice',
@@ -1667,7 +1667,7 @@ void main() {
     final session = _FakeRelaySession(
       memberships: const [],
       metadata: [_meta(id: _channelA, name: 'community-a-open')],
-      recentMessages: [
+      recentMessages: const [
         NostrEvent(
           id: 'mention-in-a',
           pubkey: 'alice',
@@ -1728,7 +1728,7 @@ void main() {
     final session = _FakeRelaySession(
       memberships: const [],
       metadata: [_meta(id: _channelA, name: 'first-identity-open')],
-      recentMessages: [
+      recentMessages: const [
         NostrEvent(
           id: 'mention-in-a',
           pubkey: 'alice',
@@ -1896,7 +1896,7 @@ void main() {
     // Same relay, same identity. Only the refresh generation separates the
     // parked catch-up from the membership list the user is looking at, which
     // is the window the post-join membership refresh opens.
-    session.recentMessages = [
+    session.recentMessages = const [
       NostrEvent(
         id: 'mention-in-a',
         pubkey: 'alice',
@@ -1950,7 +1950,7 @@ void main() {
 
     await container.read(channelsProvider.future);
 
-    session.recentMessages = [
+    session.recentMessages = const [
       NostrEvent(
         id: 'mention-in-a',
         pubkey: 'alice',
@@ -2008,7 +2008,7 @@ void main() {
 
       await container.read(channelsProvider.future);
 
-      session.recentMessages = [
+      session.recentMessages = const [
         NostrEvent(
           id: 'mention-in-a',
           pubkey: 'alice',
@@ -2061,7 +2061,7 @@ void main() {
 
       await container.read(channelsProvider.future);
 
-      session.recentMessages = [
+      session.recentMessages = const [
         NostrEvent(
           id: 'mention-in-a',
           pubkey: 'alice',
@@ -2110,7 +2110,7 @@ void main() {
 
     await container.read(channelsProvider.future);
 
-    session.recentMessages = [
+    session.recentMessages = const [
       NostrEvent(
         id: 'mention-in-a',
         pubkey: 'alice',
@@ -2203,7 +2203,7 @@ void main() {
 
     // A live mention in community A records unread state the badges read.
     session.emit(
-      NostrEvent(
+      const NostrEvent(
         id: 'mention-in-a',
         pubkey: 'alice',
         createdAt: 50,
@@ -4038,7 +4038,7 @@ void main() {
               for (var i = count - 1; i >= 0; i--)
                 message('quiet-$i', 100 + i, mention: true, quiet: true),
               if (deleted)
-                NostrEvent(
+                const NostrEvent(
                   id: 'quiet-deletion',
                   pubkey: 'alice',
                   createdAt: 2000,
@@ -4162,7 +4162,7 @@ void main() {
           _meta(id: _channelA, name: 'general'),
           _meta(id: _channelB, name: 'direct', channelType: 'dm'),
         ],
-        recentMessages: [
+        recentMessages: const [
           NostrEvent(
             id: 'stream-message',
             pubkey: 'alice',

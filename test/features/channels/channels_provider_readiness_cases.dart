@@ -191,7 +191,7 @@ void _unreadReadinessCases() {
         await _settle();
         expect(landed, isFalse);
         session.emit(
-          NostrEvent(
+          const NostrEvent(
             id: 'retained-mention',
             pubkey: 'alice',
             createdAt: 50,

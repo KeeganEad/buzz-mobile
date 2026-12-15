@@ -129,14 +129,10 @@ class NostrEvent {
   final String content;
   final String sig;
 
-  /// Validated, lowercase thread IDs shared by timeline and Inbox navigation.
-  ///
-  /// Worked out once, when the event is built. Relay query responses build
-  /// their events in a background isolate, so a large catch-up reaches the UI
-  /// isolate with every reply's markers already read.
-  final ({String? parentId, String? rootId}) threadReference;
+  /// The thread reference read when the event was built, if it was.
+  final ({String? parentId, String? rootId})? _threadReference;
 
-  NostrEvent({
+  const NostrEvent({
     required this.id,
     required this.pubkey,
     required this.createdAt,
@@ -144,19 +140,58 @@ class NostrEvent {
     required this.tags,
     required this.content,
     required this.sig,
-  }) : threadReference = readThreadReference(tags);
+  }) : _threadReference = null;
 
-  factory NostrEvent.fromJson(Map<String, dynamic> json) {
-    return NostrEvent(
-      id: json['id'] as String,
-      pubkey: json['pubkey'] as String,
-      createdAt: json['created_at'] as int,
-      kind: json['kind'] as int,
-      tags: (json['tags'] as List<dynamic>)
-          .map((t) => (t as List<dynamic>).map((e) => e as String).toList())
-          .toList(),
-      content: json['content'] as String,
-      sig: json['sig'] as String,
+  const NostrEvent._withThreadReference({
+    required this.id,
+    required this.pubkey,
+    required this.createdAt,
+    required this.kind,
+    required this.tags,
+    required this.content,
+    required this.sig,
+    required ({String? parentId, String? rootId}) threadReference,
+  }) : _threadReference = threadReference;
+
+  /// Parses an event, and with [withThreadReference] also reads its
+  /// [threadReference] now.
+  ///
+  /// A worker isolate that hands events back to the UI isolate sets it, so
+  /// the UI isolate never parses their thread markers. Elsewhere, reading
+  /// them only when asked is cheaper.
+  factory NostrEvent.fromJson(
+    Map<String, dynamic> json, {
+    bool withThreadReference = false,
+  }) {
+    final id = json['id'] as String;
+    final pubkey = json['pubkey'] as String;
+    final createdAt = json['created_at'] as int;
+    final kind = json['kind'] as int;
+    final tags = (json['tags'] as List<dynamic>)
+        .map((t) => (t as List<dynamic>).map((e) => e as String).toList())
+        .toList();
+    final content = json['content'] as String;
+    final sig = json['sig'] as String;
+    if (!withThreadReference) {
+      return NostrEvent(
+        id: id,
+        pubkey: pubkey,
+        createdAt: createdAt,
+        kind: kind,
+        tags: tags,
+        content: content,
+        sig: sig,
+      );
+    }
+    return NostrEvent._withThreadReference(
+      id: id,
+      pubkey: pubkey,
+      createdAt: createdAt,
+      kind: kind,
+      tags: tags,
+      content: content,
+      sig: sig,
+      threadReference: readThreadReference(tags),
     );
   }
 
@@ -182,6 +217,10 @@ class NostrEvent {
 
   /// The channel/group ID from the `h` tag (NIP-29).
   String? get channelId => getTagValue('h');
+
+  /// Validated, lowercase thread IDs shared by timeline and Inbox navigation.
+  ({String? parentId, String? rootId}) get threadReference =>
+      _threadReference ?? parseThreadReference(tags);
 
   /// The parent event ID from the `e` tag.
   String? get parentEventId => threadReference.parentId;

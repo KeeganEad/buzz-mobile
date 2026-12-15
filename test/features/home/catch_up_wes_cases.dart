@@ -397,7 +397,7 @@ void _wesRegressionTests() {
     expect(find.text('See all replies'), findsOneWidget);
     relay.deliver(
       'mobile',
-      NostrEvent(
+      const NostrEvent(
         id: 'delete-opener',
         kind: EventKind.deletion,
         pubkey: author,

@@ -331,7 +331,7 @@ NostrEvent _recapEvent(CatchUpEntry item) => NostrEvent(
   sig: '',
 );
 TimelineMessage _originalMessage(NostrEvent e) {
-  final thread = parseThreadReference(e.tags);
+  final thread = e.threadReference;
   return TimelineMessage(
     rootId: thread.rootId,
     parentId: thread.parentId,

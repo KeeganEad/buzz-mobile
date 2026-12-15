@@ -332,7 +332,7 @@ class _RecordingSignedEventRelay implements SignedEventRelay {
   }) async {
     submitCount++;
     onSigned?.call(
-      NostrEvent(
+      const NostrEvent(
         id: 'signed-event',
         pubkey: '',
         createdAt: 0,
@@ -345,7 +345,7 @@ class _RecordingSignedEventRelay implements SignedEventRelay {
     if (!submitted.isCompleted) {
       submitted.complete(_SubmittedEvent(content, tags, createdAt));
     }
-    return NostrEvent(
+    return const NostrEvent(
       id: 'ack',
       pubkey: '',
       createdAt: 0,
