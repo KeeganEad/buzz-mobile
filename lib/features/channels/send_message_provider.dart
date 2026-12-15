@@ -422,8 +422,19 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
       session: ref.read(relaySessionProvider.notifier),
       nsec: config.nsec,
     ),
-    fetchMembers: (channelId) =>
-        ref.read(channelMembersProvider(channelId).future),
+    // Listened while it loads: a queued send to a conversation no page has
+    // open would otherwise see the roster disposed before it arrives.
+    fetchMembers: (channelId) async {
+      final members = ref.listen(
+        channelMembersProvider(channelId).future,
+        (_, _) {},
+      );
+      try {
+        return await members.read();
+      } finally {
+        members.close();
+      }
+    },
     readUserCache: () => ref.read(userCacheProvider),
     addLocalMessage: (channelId, event) {
       if (timeline) {
