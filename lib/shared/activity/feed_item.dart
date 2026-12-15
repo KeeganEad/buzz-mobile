@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -146,5 +148,20 @@ class LiveEditTargets extends Notifier<Set<String>> {
   @override
   Set<String> build() => const {};
 
-  void edited(Set<String> targets) => state = targets;
+  Set<String>? _pending;
+
+  /// Publishes the targets of one relay flush together.
+  void edited(Set<String> targets) {
+    final pending = _pending;
+    if (pending != null) {
+      pending.addAll(targets);
+      return;
+    }
+    _pending = {...targets};
+    scheduleMicrotask(() {
+      final flushed = _pending!;
+      _pending = null;
+      if (ref.mounted) state = flushed;
+    });
+  }
 }

@@ -887,6 +887,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (_applyUnreadDeletion(event)) {
       final targets = _deletionTargets(event);
       pruneHomeFeedTargets(_lifecycleRef, targets);
+      // Activity re-folds when a deleted edit was shown.
+      _lifecycleRef.read(liveEditTargetsProvider.notifier).edited(targets);
       _activity.forgetHeads(targets);
       state = state.whenData((channels) => List<Channel>.of(channels));
       return;

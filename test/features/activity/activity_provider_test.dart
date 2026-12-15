@@ -416,6 +416,7 @@ void main() {
 
   test('shows the latest permitted edit of a mention: without holding the '
       'feed, once late owner evidence arrives, with one read per edit burst, '
+      'when the shown edit is deleted, '
       'and through a failed read', () async {
     // An agent mentions me; its verified owner may edit the post too.
     final owner = nostr.Keys.generate();
@@ -514,8 +515,9 @@ void main() {
     // it, which shows the newest edit.
     await _waitFor(() => session.heldEditReads.isEmpty);
     final before = session.editReads;
+    late NostrEvent newest;
     for (var i = 1; i <= 10; i++) {
-      session.seed(edit(agent.public, 'Blake has it ($i).'));
+      session.seed(newest = edit(agent.public, 'Blake has it ($i).'));
       container.read(liveEditTargetsProvider.notifier).edited({mention});
       if (i == 1) await _waitFor(() => session.heldEditReads.length == 1);
     }
@@ -525,6 +527,24 @@ void main() {
     await _waitFor(() => text() == 'Blake has it (10).');
     expect(session.editReads - before, 2);
 
+    // Deleting the shown edit brings back the one before it.
+    session.seed(
+      NostrEvent(
+        id: 'd' * 64,
+        pubkey: agent.public,
+        createdAt: ++clock,
+        kind: EventKind.deletion,
+        tags: [
+          ['e', newest.id],
+        ],
+        content: '',
+        sig: '',
+      ),
+    );
+    container.read(liveEditTargetsProvider.notifier).edited({newest.id});
+    await session.releaseEditReads();
+    await _waitFor(() => text() == 'Blake has it (9).');
+
     // A failed read keeps the confirmed edit, also through a refetch.
     session
       ..holdEditReads = false
@@ -532,7 +552,21 @@ void main() {
     container.read(liveEditTargetsProvider.notifier).edited({mention});
     await container.read(activityProvider.notifier).refresh();
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(text(), 'Blake has it (10).');
+    expect(text(), 'Blake has it (9).');
+  });
+
+  test('publishes the live edit targets of one flush together', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final published = <Set<String>>[];
+    container.listen(liveEditTargetsProvider, (_, next) => published.add(next));
+    container.read(liveEditTargetsProvider.notifier)
+      ..edited({'a'})
+      ..edited({'b'});
+    await Future<void>.delayed(Duration.zero);
+    expect(published, [
+      {'a', 'b'},
+    ]);
   });
 
   test('falls back to websocket history when the HTTP batch fails', () async {

@@ -115,9 +115,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _authorityKey = null;
     _authority.clear();
     // Edits carry no `p` tag, so the addressed subscription never sees them.
+    // Targets are shown rows, or edits of them for a deletion.
     ref.listen(liveEditTargetsProvider, (_, targets) {
       final feed = state.value;
-      if (feed != null && feed.all.any((item) => targets.contains(item.id))) {
+      if (feed != null &&
+          (feed.all.any((item) => targets.contains(item.id)) ||
+              _editEvents.any((edit) => targets.contains(edit.id)))) {
         _readEdits(feed);
       }
     });
