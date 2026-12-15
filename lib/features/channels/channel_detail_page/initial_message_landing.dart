@@ -26,11 +26,13 @@ _useInitialMessageRefs(Object? messageTarget) {
 ///
 /// The jump puts the next older row's bottom edge under the header, so it
 /// needs no measuring. Near the newest end the list stops at its end, leaving
-/// the message above the composer; the oldest message, with no older row,
-/// asks for a spot far past the oldest end, where the list stops with it at
-/// the top. When every message already fits on screen, nothing moves. Pages and
-/// live posts move the target's [index], so it is re-placed until [anchor] is
-/// released. [onPlaced] runs with each placement.
+/// the message above the composer. Older than the oldest of the [itemCount]
+/// messages, a linked page always keeps the list's end slot (empty when no
+/// older history is loading or offered), so the row the list holds on to
+/// never goes away. When every message already fits between the header and
+/// the composer, nothing moves. Pages and live posts move the target's
+/// [index], so it is re-placed until [anchor] is released. [onPlaced] runs
+/// with each placement.
 _Landing _useInitialMessageLanding(
   BuildContext context, {
   required Object? target,
@@ -46,6 +48,7 @@ _Landing _useInitialMessageLanding(
   required VoidCallback onPlaced,
   required double Function() viewportHeight,
   required double Function() headerHeight,
+  required double Function() bottomInset,
   required bool headerYielded,
 }) {
   // A landscape keyboard can hide the header, leaving only the status bar.
@@ -58,9 +61,11 @@ _Landing _useInitialMessageLanding(
   bool fitsOnScreen(double height) {
     final laidOut = positions.itemPositions.value;
     final oldest = laidOut.where((p) => p.index == itemCount - 1).firstOrNull;
-    return laidOut.any((p) => p.index == 0) &&
+    final newest = laidOut.where((p) => p.index == 0).firstOrNull;
+    return newest != null &&
         oldest != null &&
-        oldest.itemTrailingEdge * height <= height - headerHeight() + 0.5;
+        (oldest.itemTrailingEdge - newest.itemLeadingEdge) * height <=
+            height - top() - bottomInset() + 0.5;
   }
 
   useEffect(() {
@@ -89,16 +94,10 @@ _Landing _useInitialMessageLanding(
           WidgetsBinding.instance.addPostFrameCallback(
             (_) => clamps.value = false,
           );
-          if (index + 1 < itemCount) {
-            controller.jumpTo(
-              index: index + 1,
-              alignment: (height - top() - _landingTopMargin) / height,
-            );
-          } else {
-            // Far past the oldest end, so the list stops with it at the top
-            // however tall it is.
-            controller.jumpTo(index: index, alignment: -100);
-          }
+          controller.jumpTo(
+            index: index + 1,
+            alignment: (height - top() - _landingTopMargin) / height,
+          );
         }
         onPlaced();
         landed.value = target;

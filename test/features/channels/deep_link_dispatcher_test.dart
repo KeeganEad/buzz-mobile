@@ -854,7 +854,7 @@ void main() {
     open('$_messageLink&id=${'f' * 64}');
     await tester.pumpAndSettle();
     expect(tester.element(find.byType(ChannelDetailPage)), same(channelPage));
-    expect(tint(), Colors.transparent);
+    expect(tint()?.a ?? 0, 0);
   });
 
   testWidgets('a link opens over a thread that took over its chat', (

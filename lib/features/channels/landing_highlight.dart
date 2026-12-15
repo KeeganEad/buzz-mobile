@@ -24,11 +24,11 @@ bool _reducesMotion(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
     View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
 
-/// A row's tint while no landing highlights it. Shared and stopped, so idle
-/// rows hold no ticker or listener.
+/// A row's tint while no landing highlights it: colorless, so it paints
+/// nothing. Shared and stopped, so idle rows hold no ticker or listener.
 @visibleForTesting
 const landingHighlightIdle = AlwaysStoppedAnimation<Decoration>(
-  BoxDecoration(color: Colors.transparent),
+  BoxDecoration(),
 );
 
 /// The message to highlight for a moment once a page lands on [messageId]
@@ -109,6 +109,8 @@ LandingHighlightState useLandingHighlight(
       disposed = true;
       routeAnimation?.removeStatusListener(handleRouteStatus);
       dismissTimer?.cancel();
+      // A retarget back to this message must not show the old tint's frame.
+      animation.value?.controller.value = 0;
     };
   }, [messageId, ready, reducedMotion, routeAnimation]);
   final created = animation.value;

@@ -508,7 +508,7 @@ void threadReplyRefreshTests() {
         final target = find.byKey(ValueKey('thread-message-${reply.id}'));
         if (diskArrivesFirst) {
           final before = _landingDecoration(tester, target);
-          expect(before.color, Colors.transparent);
+          expect(before.color?.a ?? 0, 0);
           query.completeError(Exception('offline'));
         } else {
           expect(target, findsNothing);

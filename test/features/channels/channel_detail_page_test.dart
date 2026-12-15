@@ -10753,7 +10753,7 @@ void main() {
 
       await tester.pump(landingHighlightHold + landingHighlightFadeIn);
       await tester.pumpAndSettle();
-      expect(_landingDecoration(tester, target).color, Colors.transparent);
+      expect(_landingDecoration(tester, target).color?.a ?? 0, 0);
     });
 
     // A link to one of the newest messages can't centre it: the list stops
@@ -10923,6 +10923,291 @@ void main() {
       );
     });
 
+    testWidgets('a link to the newest message from the oldest end shows it', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 10; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: i.isEven ? 'alice' : 'bob',
+                content: 'Message $i',
+                createdAt: 1000 + i * 60,
+              ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      // Scrolled to the oldest end, the newest row is only a sliver in view.
+      await tester.drag(
+        find.byKey(const ValueKey('channel-message-list')),
+        const Offset(0, 520),
+      );
+      await tester.pumpAndSettle();
+
+      final page = tester.element(find.byType(ChannelDetailPage));
+      ProviderScope.containerOf(page, listen: false)
+          .read(openChannelRoutesProvider)
+          .latest(_channelId)!
+          .messageTarget
+          .value = ChannelMessageTarget(
+        'msg9',
+        null,
+      );
+      await tester.pumpAndSettle();
+
+      final composerTop = tester
+          .getRect(find.byKey(const ValueKey('channel-composer-dock')))
+          .top;
+      expect(
+        tester.getRect(findRichText('Message 9').first).bottom,
+        lessThanOrEqualTo(composerTop),
+      );
+    });
+
+    testWidgets('a link to the oldest message survives the keyboard', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 140; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: i.isEven ? 'alice' : 'bob',
+                content: 'Message $i',
+                createdAt: 1000 + i,
+              ),
+          ],
+          initialMessageId: 'msg0',
+        ),
+      );
+      await tester.pumpAndSettle();
+      final oldest = find.byKey(const ValueKey('channel-message-group-msg0'));
+      final landedTop = tester.getRect(oldest).top;
+
+      await tester.tap(find.text('Message'));
+      await tester.pump();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+      // The reader keeps their place while the screen is shorter.
+      expect(tester.getRect(oldest).top, greaterThanOrEqualTo(0));
+      expect(
+        tester.getRect(oldest).top,
+        lessThan(
+          tester
+              .getRect(find.byKey(const ValueKey('channel-composer-dock')))
+              .top,
+        ),
+      );
+
+      tester.view.viewInsets = const FakeViewPadding();
+      await tester.pumpAndSettle();
+      expect(tester.getRect(oldest).top, moreOrLessEquals(landedTop));
+    });
+
+    testWidgets('a huge oldest message in landscape lands with its top shown', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(844, 390);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            _textMsg(
+              id: 'oldest',
+              pubkey: 'alice',
+              content: List.filled(2100, 'x').join('\n'),
+              createdAt: 1000,
+            ),
+            for (var i = 0; i < 22; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: 'bob',
+                content: 'Newer post $i',
+                createdAt: 1100 + i,
+              ),
+          ],
+          initialMessageId: 'oldest',
+        ),
+      );
+      await tester.pumpAndSettle();
+      final top = tester
+          .getRect(find.byKey(const ValueKey('channel-message-group-oldest')))
+          .top;
+      final headerBottom = tester
+          .getRect(find.byType(FrostedAppBar).first)
+          .bottom;
+      expect(top, greaterThanOrEqualTo(headerBottom - 0.5));
+      expect(top, lessThan(headerBottom + 20));
+    });
+
+    for (final change in ['loses', 'gains']) {
+      testWidgets('a linked message stays under the header when it $change '
+          'older history', (tester) async {
+        tester.view.physicalSize = const Size(400, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        NostrEvent message(String id, int createdAt) => _textMsg(
+          id: id,
+          pubkey: createdAt.isEven ? 'alice' : 'bob',
+          content: '$id\n\nMore context.',
+          createdAt: createdAt,
+        );
+        final messages = [
+          for (var i = change == 'loses' ? 0 : 1; i < 60; i++)
+            message('msg$i', 1000 + i),
+        ];
+        final notifier = _FakeMessagesNotifier(messages);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: notifier,
+            initialMessageId: 'msg1',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        notifier.setMessages([
+          if (change == 'gains')
+            for (var i = 0; i < 30; i++) message('earlier$i', 500 + i),
+          ...messages,
+          if (change == 'loses')
+            const NostrEvent(
+              id: 'delete-msg0',
+              pubkey: 'alice',
+              createdAt: 6000,
+              kind: EventKind.deletion,
+              tags: [
+                ['h', _channelId],
+                ['e', 'msg0'],
+              ],
+              content: '',
+              sig: '',
+            ),
+        ]);
+        await tester.pumpAndSettle();
+
+        final target = tester.getRect(
+          find.byKey(const ValueKey('channel-message-group-msg1')),
+        );
+        final headerBottom = tester
+            .getRect(find.byType(FrostedAppBar).first)
+            .bottom;
+        expect(target.top, greaterThanOrEqualTo(headerBottom - 0.5));
+        expect(target.top, lessThan(headerBottom + 20));
+      });
+    }
+
+    for (final oldest in [0, 1]) {
+      testWidgets('a linked msg$oldest stays put when older history fails to '
+          'load', (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final messages = _SilentOldestMessagesNotifier([
+          for (var i = 0; i < 40; i++)
+            _textMsg(
+              id: 'msg$i',
+              pubkey: i.isEven ? 'alice' : 'bob',
+              content: 'Message $i',
+              createdAt: 1000 + i * 10,
+            ),
+        ]);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            messagesNotifier: messages,
+            initialMessageId: 'msg$oldest',
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        final target = find.byKey(ValueKey('channel-message-group-msg$oldest'));
+
+        // A touch at the oldest end shows the older-history spinner, which
+        // then goes with nothing loaded.
+        await tester.drag(
+          find.byKey(const ValueKey('channel-message-list')),
+          const Offset(0, 40),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.bySemanticsLabel('Loading older messages'), findsOneWidget);
+        await tester.pump(_SilentOldestMessagesNotifier.fetchDelay);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(find.bySemanticsLabel('Loading older messages'), findsNothing);
+        final headerBottom = tester
+            .getRect(find.byType(FrostedAppBar).first)
+            .bottom;
+        expect(
+          tester.getRect(target).top,
+          inInclusiveRange(headerBottom - 0.5, headerBottom + 60),
+        );
+        await tester.pump(const Duration(seconds: 5));
+      });
+    }
+
+    testWidgets('a linked channel counts the same rows for screen readers', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final messages = [
+        for (var i = 0; i < 40; i++)
+          _textMsg(
+            id: 'msg$i',
+            pubkey: i.isEven ? 'alice' : 'bob',
+            content: 'Message $i',
+            createdAt: 1000 + i * 60,
+          ),
+      ];
+      int? rowCount() {
+        int? count;
+        bool visit(SemanticsNode node) {
+          count ??= node.getSemanticsData().scrollChildCount;
+          node.visitChildren(visit);
+          return true;
+        }
+
+        visit(
+          tester
+              .binding
+              .renderViews
+              .first
+              .owner!
+              .semanticsOwner!
+              .rootSemanticsNode!,
+        );
+        return count;
+      }
+
+      await tester.pumpWidget(_buildTestable(messages: messages));
+      await tester.pumpAndSettle();
+      final unlinked = rowCount();
+      expect(unlinked, isNotNull);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        _buildTestable(messages: messages, initialMessageId: 'msg5'),
+      );
+      await tester.pumpAndSettle();
+      expect(rowCount(), unlinked);
+      await tester.pump(landingHighlightHold);
+      await tester.pumpAndSettle();
+      semantics.dispose();
+    });
+
     testWidgets('a channel opened with no link holds no landing animation', (
       tester,
     ) async {
@@ -10991,7 +11276,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
         if (text.evaluate().isEmpty) continue;
         before = tester.element(text);
-        expect(_landingDecoration(tester, target).color, Colors.transparent);
+        expect(_landingDecoration(tester, target).color?.a ?? 0, 0);
         layer = tester.element(tintLayer.first);
       }
       expect(before, isNotNull);
@@ -11008,7 +11293,53 @@ void main() {
 
       expect(tester.element(tintLayer.first), same(layer));
       expect(tester.element(text), same(before));
-      expect(_landingDecoration(tester, target).color, Colors.transparent);
+      expect(_landingDecoration(tester, target).color?.a ?? 0, 0);
+    });
+
+    testWidgets('a link back to a tinted message fades its tint in again', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 40; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: i.isEven ? 'alice' : 'bob',
+                content: 'Message $i',
+                createdAt: 1000 + i * 60,
+              ),
+          ],
+          initialMessageId: 'msg20',
+        ),
+      );
+      final target = find.byKey(const ValueKey('channel-message-group-msg20'));
+      double tint() => target.evaluate().isEmpty
+          ? 0
+          : _landingDecoration(tester, target).color?.a ?? 0;
+      for (var frame = 0; frame < 120 && tint() < 0.239; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(tint(), closeTo(landingHighlightOpacity, 0.001));
+
+      // Off to a message that isn't loaded, then straight back.
+      final route = ProviderScope.containerOf(
+        tester.element(find.byType(ChannelDetailPage)),
+        listen: false,
+      ).read(openChannelRoutesProvider).latest(_channelId)!;
+      route.messageTarget.value = ChannelMessageTarget('missing', null);
+      await tester.pump(const Duration(milliseconds: 16));
+      route.messageTarget.value = ChannelMessageTarget('msg20', null);
+      final tints = <double>[];
+      for (var frame = 0; frame < 30; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        tints.add(tint());
+      }
+      // It fades in from nothing, with no frame of the old peak first.
+      expect(tints.firstWhere((a) => a > 0), lessThan(0.1));
+      expect(tints.last, closeTo(landingHighlightOpacity, 0.001));
+      await tester.pump(landingHighlightHold);
+      await tester.pumpAndSettle();
     });
 
     testWidgets('a linked message that arrives as the newest lands in view', (
@@ -11140,7 +11471,7 @@ void main() {
         );
 
         await tester.pump(landingHighlightHold);
-        expect(_landingDecoration(tester, target).color, Colors.transparent);
+        expect(_landingDecoration(tester, target).color?.a ?? 0, 0);
       });
     }
 
@@ -21497,7 +21828,7 @@ void main() {
         tester,
         find.byKey(const ValueKey('thread-message-target')),
       );
-      expect(transitionDecoration.color, Colors.transparent);
+      expect(transitionDecoration.color?.a ?? 0, 0);
 
       await tester.pump(threadRoute.transitionDuration);
       expect(threadRoute.animation!.status, AnimationStatus.completed);
@@ -21507,7 +21838,7 @@ void main() {
         tester,
         find.byKey(const ValueKey('thread-message-target')),
       );
-      expect(landedDecoration.color, Colors.transparent);
+      expect(landedDecoration.color?.a ?? 0, 0);
 
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pump(const Duration(milliseconds: 100));
@@ -21689,18 +22020,18 @@ void main() {
       final targetFinder = find.byKey(const ValueKey('thread-message-target'));
       expect(targetFinder, findsOneWidget);
       final retryingDecoration = _landingDecoration(tester, targetFinder);
-      expect(retryingDecoration.color, Colors.transparent);
+      expect(retryingDecoration.color?.a ?? 0, 0);
       expect(attempts, 1);
 
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pump(const Duration(milliseconds: 100));
       final stillRetryingDecoration = _landingDecoration(tester, targetFinder);
-      expect(stillRetryingDecoration.color, Colors.transparent);
+      expect(stillRetryingDecoration.color?.a ?? 0, 0);
 
       await tester.pump(const Duration(milliseconds: 2800));
       expect(attempts, 1);
       final expiredJumpDecoration = _landingDecoration(tester, targetFinder);
-      expect(expiredJumpDecoration.color, Colors.transparent);
+      expect(expiredJumpDecoration.color?.a ?? 0, 0);
 
       await tester.pump(const Duration(seconds: 30));
       // Settle the retry's microtasks without advancing the shared Latest
@@ -21769,7 +22100,7 @@ void main() {
       final targetFinder = find.byKey(const ValueKey('thread-message-target'));
       expect(targetFinder, findsOneWidget);
       final loadingDecoration = _landingDecoration(tester, targetFinder);
-      expect(loadingDecoration.color, Colors.transparent);
+      expect(loadingDecoration.color?.a ?? 0, 0);
 
       replyCompleter.completeError(Exception('thread query failed'));
       for (var i = 0; i < 8; i++) {
@@ -22224,7 +22555,7 @@ void main() {
       expect(fading.a, lessThan(initialHighlight.a));
 
       await tester.pump(landingHighlightFadeOut);
-      expect(_landingDecoration(tester, row).color, Colors.transparent);
+      expect(_landingDecoration(tester, row).color?.a ?? 0, 0);
     });
 
     testWidgets('does not replace a newer route after delayed hydration', (

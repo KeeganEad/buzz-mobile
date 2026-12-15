@@ -784,15 +784,14 @@ class _MessageList extends HookConsumerWidget {
     }, [itemScrollController]);
 
     _useInitialThreadRoute(context, ref);
-    final listItemCount =
-        displayEntries.length +
-        (isLoadingOlder.value || showLoadEarlier.value ? 1 : 0);
+    final hasLoader = isLoadingOlder.value || showLoadEarlier.value;
+    final hasEndSlot = hasLoader || initialMessageId != null;
     final landing = _useInitialMessageLanding(
       context,
       target: (messageTarget, initialMessageId, initialThreadRootId),
       messageId: initialMessageId,
       index: reversedIndexOf(initialMessageId),
-      itemCount: listItemCount,
+      itemCount: displayEntries.length,
       opensThread: initialThreadRootId != null,
       controller: itemScrollController,
       positions: itemPositionsListener,
@@ -805,6 +804,7 @@ class _MessageList extends HookConsumerWidget {
       },
       viewportHeight: () => timelineViewportHeight.value,
       headerHeight: () => headerHeight.value,
+      bottomInset: timelineBottomInset,
       headerYielded: headerYielded,
     );
 
@@ -976,9 +976,7 @@ class _MessageList extends HookConsumerWidget {
                 },
                 findItemIndex: (key) {
                   if (key == const ValueKey<int>(0)) {
-                    return isLoadingOlder.value || showLoadEarlier.value
-                        ? displayEntries.length
-                        : null;
+                    return hasEndSlot ? displayEntries.length : null;
                   }
                   final chron = key is ValueKey<String>
                       ? slotIndexById[key.value]
@@ -999,9 +997,11 @@ class _MessageList extends HookConsumerWidget {
                   ),
                   bottom: bottom,
                 ),
-                itemCount: listItemCount,
+                itemCount: displayEntries.length + (hasEndSlot ? 1 : 0),
+                semanticChildCount: displayEntries.length + (hasLoader ? 1 : 0),
                 itemBuilder: (context, index) {
                   if (index >= displayEntries.length && !isLoadingOlder.value) {
+                    if (!showLoadEarlier.value) return const SizedBox.shrink();
                     return _LoadEarlierButton(
                       onPressed: () {
                         showLoadEarlier.value = false;
