@@ -33,8 +33,12 @@ class ReadStateState {
   /// only be unknown. First-landing baselines wait for it.
   final bool loadPending;
 
-  /// Whether the newest NIP-RS snapshot read succeeded.
+  /// Whether the newest NIP-RS snapshot read succeeded and every one of the
+  /// account's own records in it decrypted and decoded.
   final bool snapshotRead;
+
+  /// Whether the relay doesn't offer NIP-RS at all.
+  final bool nipRsAbsent;
 
   /// Forced-unread contexts, each mapped to the channel it belongs to so
   /// channel tiles and badges can surface message-level forces: channels
@@ -70,6 +74,7 @@ class ReadStateState {
     this.syncUnsupported = false,
     this.loadPending = false,
     this.snapshotRead = false,
+    this.nipRsAbsent = false,
   });
 
   const ReadStateState.inert()
@@ -82,18 +87,22 @@ class ReadStateState {
       syncUnsupported = false,
       loadPending = false,
       snapshotRead = false,
+      nipRsAbsent = false,
       forcedUnreadContexts = const {},
       threadFollows = const {},
       threadFollowsIncomplete = true,
       syncError = null,
       failedClears = const {};
 
-  /// Whether NIP-RS has settled: its newest snapshot read succeeded, or the
-  /// relay refused it for the session. A failed or timed-out read and a load
-  /// still pending are not settled. A publish or capacity failure, which
+  /// Whether NIP-RS has settled: its newest snapshot loaded and decrypted,
+  /// or the relay doesn't offer NIP-RS. A failed or timed-out read, a load
+  /// still pending, a snapshot the relay can't serve (413, 503
+  /// `read_state_snapshot_unreadable`), one with an own record that doesn't
+  /// decrypt or decode, and a descriptor this client can't use are not
+  /// settled: the relay holds state this device never loaded. A publish or capacity failure, which
   /// [syncError] carries too, says nothing about the snapshot.
   bool get nipRsSettled =>
-      isReady && (syncUnsupported || (snapshotRead && !loadPending));
+      isReady && (nipRsAbsent || (snapshotRead && !loadPending));
 
   /// Channels that should surface as unread because of a forced-unread flag —
   /// either forced directly, or containing a forced message.
@@ -139,8 +148,25 @@ class ReadStateState {
       syncUnsupported: syncUnsupported,
       loadPending: loadPending,
       snapshotRead: snapshotRead,
+      nipRsAbsent: nipRsAbsent,
     );
   }
+}
+
+/// The hand-made unreads in force at one moment; see
+/// [ReadStateNotifier.hasHandMarkedUnread], which asks [covers].
+class HandMarkedUnread {
+  const HandMarkedUnread({required this.channels, required this.threads});
+
+  /// Channels with a live synced mark or a `msg:` force in any thread.
+  final Set<String> channels;
+
+  /// `(channel, root)` of each thread with a `msg:` force.
+  final Set<(String, String)> threads;
+
+  bool covers(String channelId, String? rootId) => rootId == null
+      ? channels.contains(channelId)
+      : threads.contains((channelId, rootId));
 }
 
 class ReadStateNotifier extends Notifier<ReadStateState> {
@@ -372,6 +398,22 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   Set<String> get activeChannelOverrides =>
       _manager?.activeChannelOverrides ?? const {};
 
+  /// Every hand-made unread in force now, read once: [hasHandMarkedUnread]
+  /// for many conversations without building the override set for each.
+  HandMarkedUnread handMarkedUnread() {
+    final forces = _forcedUnreadContexts.values;
+    return HandMarkedUnread(
+      channels: {
+        ...?_manager?.activeChannelOverrides,
+        for (final force in forces) force.channelId,
+      },
+      threads: {
+        for (final force in forces)
+          if (force.threadRootId case final rootId?) (force.channelId, rootId),
+      },
+    );
+  }
+
   /// Whether a hand-made unread is in force on a channel, or with
   /// [threadRootId] on that thread: a live synced channel mark (channels
   /// only), or a `msg:` force on this device in that channel (any thread of
@@ -379,17 +421,8 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   /// session-local (cleared when the notifier builds), so after a restart only
   /// the synced channel mark and Inbox marks protect a row. The heal accepts
   /// that window.
-  bool hasHandMarkedUnread(String channelId, {String? threadRootId}) {
-    if (threadRootId == null &&
-        (_manager?.activeChannelOverrides.contains(channelId) ?? false)) {
-      return true;
-    }
-    return _forcedUnreadContexts.values.any(
-      (force) =>
-          force.channelId == channelId &&
-          (threadRootId == null || force.threadRootId == threadRootId),
-    );
-  }
+  bool hasHandMarkedUnread(String channelId, {String? threadRootId}) =>
+      handMarkedUnread().covers(channelId, threadRootId);
 
   /// Record an explicit follow or unfollow; see [ReadStateManager]. Returns
   /// false when it could not be recorded.
@@ -504,6 +537,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       a.syncFailed == b.syncFailed &&
       a.loadPending == b.loadPending &&
       a.snapshotRead == b.snapshotRead &&
+      a.nipRsAbsent == b.nipRsAbsent &&
       setEquals(a.failedClears, b.failedClears);
 
   ReadStateState _stateFromManager(
@@ -531,6 +565,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       syncUnsupported: manager.remoteUnsupported,
       loadPending: manager.loadPending,
       snapshotRead: manager.snapshotRead,
+      nipRsAbsent: manager.remoteAbsent,
       failedClears: manager.failedClears,
     );
   }

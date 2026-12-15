@@ -16,9 +16,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fake_buzz_v1_relay.dart';
+import 'memory_activity_storage.dart';
 
 // A BIP-340 test vector key, not anyone's account.
 final _keys = nostr.Keys(
@@ -89,15 +89,15 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late FakeBuzzV1Relay relay;
-  late SharedPreferences prefs;
-  final key = activityStorageKey(_keys.public, _relayUrl);
+
+  /// The saved record, as each start finds it.
+  var storage = MemoryActivityStorage();
   final vectors =
       jsonDecode(File(_vectorsPath).readAsStringSync()) as Map<String, dynamic>;
 
   setUp(() async {
     debugSimulateProcessRestart();
-    SharedPreferences.setMockInitialValues({});
-    prefs = await SharedPreferences.getInstance();
+    storage = MemoryActivityStorage();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
   });
 
@@ -114,7 +114,8 @@ void main() {
     final store = ActivityStore(
       read: client.activity,
       write: client.readState,
-      storage: PrefsActivityStorage(prefs, key),
+      // Each start reads what the last one saved.
+      storage: storage = MemoryActivityStorage(storage.saved),
       gates: [gate],
       random: _Fixed(0),
     );
@@ -431,13 +432,13 @@ void main() {
     debugSimulateProcessRestart();
 
     // The next start boots from the saved list, mutes moved, not carried.
-    final saved = jsonDecode(prefs.getString(key)!) as Map;
-    expect(saved['mutesMoved'], isTrue);
-    expect(saved['carried'], isFalse);
-    expect(saved['rows'], hasLength(2));
+    final saved = storage.saved!;
+    expect([saved.mutesMoved, saved.carried], [true, false]);
+    expect(saved.rows, hasLength(2));
     relay.requests.clear();
     source.confirmed = true;
     final next = start(source);
+    await next.store.loaded;
     expect(next.store.state.rows, hasLength(2));
     await next.carryover.run();
     expect(relay.requests, isEmpty, reason: 'the list has not answered');
@@ -450,9 +451,8 @@ void main() {
   });
 
   test('a carryover saved in an earlier start lets marks go at once', () async {
-    await prefs.setString(
-      key,
-      jsonEncode({'v': 1, 'mutesMoved': true, 'carried': true}),
+    storage = MemoryActivityStorage(
+      const SavedActivity.flags(mutesMoved: true, carried: true, healed: false),
     );
     relay.put(channelRow('general', at: 1, unread: true));
     final run = start(_Source(channels: [unreadGeneral]));

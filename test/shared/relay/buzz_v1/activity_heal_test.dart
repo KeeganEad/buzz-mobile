@@ -15,7 +15,6 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fake_buzz_v1_relay.dart';
 
@@ -37,11 +36,17 @@ class _Source implements HealSource {
 
   static bool _never(String _, String? _) => false;
 
+  /// How many times the hand marks were read: once per scan.
+  int scans = 0;
+
   @override
   Map<String, int> own() => reads;
 
   @override
-  bool marked(String channelId, String? rootId) => mark(channelId, rootId);
+  HandMarks marks() {
+    scans++;
+    return mark;
+  }
 }
 
 class _Fixed implements math.Random {
@@ -63,28 +68,25 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late FakeBuzzV1Relay relay;
-  late SharedPreferences prefs;
-  final key = activityStorageKey(_keys.public, _relayUrl);
+  late _Disk disk;
   final vectors =
       jsonDecode(File(_vectorsPath).readAsStringSync()) as Map<String, dynamic>;
 
-  setUp(() async {
+  setUp(() {
     debugSimulateProcessRestart();
-    SharedPreferences.setMockInitialValues({});
-    prefs = await SharedPreferences.getInstance();
+    disk = _Disk();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
   });
 
   /// Saved as an earlier start left it: the carryover settled, not the heal.
-  Future<void> carriedEarlier() => prefs.setString(
-    key,
-    jsonEncode({'v': 1, 'carried': true, 'healed': false}),
-  );
+  Future<void> carriedEarlier() async =>
+      disk.saved = const SavedActivity.flags(carried: true, healed: false);
 
   /// One start: a store over the saved record, and its heal. Neither the
   /// store's queue nor the relay waits on NIP-RS here, so only the heal's own
   /// guards hold a write back.
   ({ActivityStore store, ActivityHeal heal}) start(
+    FakeAsync async,
     HealSource source, {
     double random = 0.5,
   }) {
@@ -97,7 +99,7 @@ void main() {
     final store = ActivityStore(
       read: client.activity,
       write: client.readState,
-      storage: PrefsActivityStorage(prefs, key),
+      storage: _DiskStorage(disk),
       random: _Fixed(0),
     );
     final heal = ActivityHeal(
@@ -109,6 +111,8 @@ void main() {
       heal.dispose();
       store.dispose();
     });
+    // The saved record loads before anything else happens.
+    async.flushMicrotasks();
     return (store: store, heal: heal);
   }
 
@@ -190,7 +194,7 @@ void main() {
                 ),
       );
       fakeAsync((async) {
-        final run = start(source);
+        final run = start(async, source);
         trigger(async, run);
         wait(async, healJitter);
         expect(sent(), vector['expect']);
@@ -209,7 +213,7 @@ void main() {
     final reads = {'general': 1005, 'news': 1005};
     fakeAsync((async) {
       // The start whose carryover settles is not the start that heals.
-      final first = start(_Source(reads));
+      final first = start(async, _Source(reads));
       trigger(async, first);
       first.store.settleCarryover();
       trigger(async, first);
@@ -226,7 +230,7 @@ void main() {
     debugSimulateProcessRestart();
     final source = _Source(reads);
     fakeAsync((async) {
-      final second = start(source);
+      final second = start(async, source);
       expect(second.store.state.rows['channel:general']!.unread, isTrue);
       unawaited(second.heal.run());
       wait(async, healJitter * 2);
@@ -245,12 +249,12 @@ void main() {
       wait(async, const Duration(milliseconds: 1));
       expect(sent(), [markThrough('news')]);
       expect(second.store.healed, isTrue);
-      expect(jsonDecode(prefs.getString(key)!), containsPair('healed', true));
+      expect(disk.saved!.healed, isTrue);
     });
 
     // Healed once, healed for good: a later start writes nothing.
     fakeAsync((async) {
-      final third = start(_Source(reads));
+      final third = start(async, _Source(reads));
       expect(third.store.healed, isTrue);
       trigger(async, third);
       wait(async, healJitter * 2);
@@ -262,23 +266,26 @@ void main() {
       'the next start', () async {
     relay.put(channelRow('general', at: 1000, unread: true));
     fakeAsync((async) {
-      final carried = start(_Source({'general': 1005}));
+      final carried = start(async, _Source({'general': 1005}));
       trigger(async, carried);
       carried.store.settleCarryover();
       // A community switched away and back, or a reconnect, builds another.
-      final again = start(_Source({'general': 1005}));
+      final again = start(async, _Source({'general': 1005}));
       expect([again.store.carried, again.store.carriedBefore], [true, false]);
       trigger(async, again);
       wait(async, healJitter * 2);
       expect(sent(), isEmpty);
 
       debugSimulateProcessRestart();
-      final next = start(_Source({'general': 1005}));
+      final next = start(async, _Source({'general': 1005}));
       expect(next.store.carriedBefore, isTrue);
       // Settling again on a start that already carried changes nothing:
       // another store built in this start still heals.
       next.store.settleCarryover();
-      expect(start(_Source({'general': 1005})).store.carriedBefore, isTrue);
+      expect(
+        start(async, _Source({'general': 1005})).store.carriedBefore,
+        isTrue,
+      );
       trigger(async, next);
       wait(async, healJitter);
       expect(sent(), [markThrough('general')]);
@@ -293,6 +300,7 @@ void main() {
       var failing = true;
       fakeAsync((async) {
         final run = start(
+          async,
           _Source(
             {'general': 1005},
             mark: (_, _) {
@@ -319,7 +327,7 @@ void main() {
     await carriedEarlier();
     relay.put(channelRow('general', at: 1000, unread: true));
     fakeAsync((async) {
-      final run = start(_Source({'general': 1005}));
+      final run = start(async, _Source({'general': 1005}));
       trigger(async, run);
       relay.queued.add(answer(['unknown']));
       wait(async, healJitter);
@@ -334,7 +342,7 @@ void main() {
     await carriedEarlier();
     relay.put(channelRow('general', at: 1000, unread: true));
     fakeAsync((async) {
-      final run = start(_Source({'general': 1005}));
+      final run = start(async, _Source({'general': 1005}));
       trigger(async, run);
       relay.queued.add(answer(['unknown']));
       wait(async, healJitter ~/ 2);
@@ -359,7 +367,7 @@ void main() {
       await carriedEarlier();
       relay.put(channelRow('general', at: 1000, unread: true));
       fakeAsync((async) {
-        final run = start(_Source({'general': 1005}));
+        final run = start(async, _Source({'general': 1005}));
         trigger(async, run);
         // The queue sends once and resends three times before giving up.
         for (var i = 0; i < 4; i++) {
@@ -384,7 +392,7 @@ void main() {
     await carriedEarlier();
     relay.put(channelRow('general', at: 1000, unread: true));
     fakeAsync((async) {
-      final run = start(_Source({'general': 1005}));
+      final run = start(async, _Source({'general': 1005}));
       trigger(async, run);
       relay.hold = Completer<void>();
       unawaited(run.store.send([ReadIntent.markThrough('general', hex('e'))]));
@@ -409,11 +417,201 @@ void main() {
       relay.put(channelRow('c$i', at: 1000, unread: true));
     }
     fakeAsync((async) {
-      final run = start(_Source({for (var i = 0; i < 230; i++) 'c$i': 1000}));
+      final run = start(
+        async,
+        _Source({for (var i = 0; i < 230; i++) 'c$i': 1000}),
+      );
       trigger(async, run);
       wait(async, healJitter);
       expect(posts(), [100, 100, 30]);
       expect(sent().map((i) => (i as Map)['type']).toSet(), {'mark_through'});
+      expect(run.store.healed, isTrue);
+    });
+  });
+
+  List<String> methods() => [
+    for (final request in relay.requests)
+      request.method == 'POST'
+          ? 'POST ${((jsonDecode(request.body) as Map)['intents'] as List).length}'
+          : 'GET',
+  ];
+
+  test(
+    'the heal goes a slice at a time: a mark made while one is out goes '
+    'before the next, and a row marked unread meanwhile is left out',
+    () async {
+      await carriedEarlier();
+      for (var i = 0; i < 150; i++) {
+        relay.put(channelRow('c$i', at: 1000, unread: true));
+      }
+      final held = <String>{};
+      fakeAsync((async) {
+        final run = start(
+          async,
+          _Source({
+            for (var i = 0; i < 150; i++) 'c$i': 1000,
+          }, mark: (channelId, _) => held.contains(channelId)),
+        );
+        trigger(async, run);
+        relay.hold = Completer<void>();
+        wait(async, healJitter);
+        expect(posts(), [100]);
+
+        unawaited(run.store.send([ReadIntent.markThrough('other', hex('f'))]));
+        held.add('c120');
+        async.flushMicrotasks();
+        relay.hold!.complete();
+        relay.hold = null;
+        wait(async, const Duration(seconds: 1));
+        expect(posts(), [100, 1, 49]);
+        expect(
+          sent()
+              .skip(101)
+              .map((i) => ((i as Map)['target'] as Map)['channel_id']),
+          isNot(contains('c120')),
+        );
+        expect(run.store.healed, isTrue);
+      });
+    },
+  );
+
+  test('one since read follows each pass of up to 900 marks, not each '
+      'request, and hand marks are read once a scan', () async {
+    await carriedEarlier();
+    for (var i = 0; i < 1000; i++) {
+      relay.put(channelRow('c$i', at: 1000, unread: true));
+    }
+    final source = _Source({for (var i = 0; i < 1000; i++) 'c$i': 1000});
+    fakeAsync((async) {
+      final run = start(async, source);
+      trigger(async, run);
+      final before = relay.requests.length;
+      source.scans = 0;
+      wait(async, healJitter);
+      expect(methods().skip(before), [
+        for (var i = 0; i < 9; i++) 'POST 100',
+        'GET',
+        'POST 100',
+        'GET',
+      ]);
+      // A scan per request, and one that found nothing left.
+      expect(source.scans, 11);
+      expect(run.store.healed, isTrue);
+    });
+  });
+
+  test('a since read held after a pass holds the next pass until it has '
+      'read', () async {
+    await carriedEarlier();
+    for (var i = 0; i < 1000; i++) {
+      relay.put(channelRow('c$i', at: 1000, unread: true));
+    }
+    final source = _Source({for (var i = 0; i < 1000; i++) 'c$i': 1000});
+    fakeAsync((async) {
+      final run = start(async, source);
+      trigger(async, run);
+      final before = relay.requests.length;
+      // The pass's 9 writes, then its since read fails.
+      relay.failAfter(9, http.Response('', 503));
+      wait(async, healJitter);
+      wait(async, const Duration(minutes: 1));
+      expect(methods().skip(before).take(11), [
+        for (var i = 0; i < 9; i++) 'POST 100',
+        'GET',
+        'GET',
+      ]);
+      expect(posts(), [for (var i = 0; i < 10; i++) 100]);
+      expect(run.store.healed, isTrue);
+    });
+  });
+
+  test('a since read still held when the heal tries again holds the next '
+      'pass until it has read', () async {
+    await carriedEarlier();
+    for (var i = 0; i < 1000; i++) {
+      relay.put(channelRow('c$i', at: 1000, unread: true));
+    }
+    final source = _Source({for (var i = 0; i < 1000; i++) 'c$i': 1000});
+    fakeAsync((async) {
+      final run = start(async, source);
+      trigger(async, run);
+      final before = relay.requests.length;
+      // The pass's 9 writes, then the relay asks for 10 minutes before its
+      // since read: past several of the heal's backoffs.
+      relay.failAfter(
+        9,
+        http.Response('', 429, headers: {'retry-after': '600'}),
+      );
+      wait(async, healJitter);
+      wait(async, const Duration(minutes: 5));
+      // Nothing more queued behind the wait.
+      expect(run.store.marksPending, isFalse);
+      expect(posts(), [for (var i = 0; i < 9; i++) 100]);
+
+      wait(async, const Duration(minutes: 15));
+      expect(methods().skip(before), [
+        for (var i = 0; i < 9; i++) 'POST 100',
+        'GET',
+        'GET',
+        'POST 100',
+        'GET',
+      ]);
+      expect(run.store.healed, isTrue);
+    });
+  });
+
+  test('a request that leaves a mark unknown ends the pass: no more '
+      'requests go until the relay has answered it', () async {
+    await carriedEarlier();
+    for (var i = 0; i < 230; i++) {
+      relay.put(channelRow('c$i', at: 1000, unread: true));
+    }
+    fakeAsync((async) {
+      final run = start(
+        async,
+        _Source({for (var i = 0; i < 230; i++) 'c$i': 1000}),
+      );
+      trigger(async, run);
+      relay.queued.add(answer([...List.filled(99, 'applied'), 'unknown']));
+      // The queue resends the unknown one three times, then gives up.
+      for (var i = 0; i < 3; i++) {
+        relay.queued.add(answer(['unknown']));
+      }
+      wait(async, healJitter ~/ 2);
+      wait(async, const Duration(milliseconds: 3500));
+      expect(posts(), [100, 1, 1, 1]);
+      expect(run.store.healed, isFalse);
+    });
+  });
+
+  test('a pass with an outcome still unknown sends only that intent again: '
+      'a muted row that applied is not resent', () async {
+    await carriedEarlier();
+    relay
+      ..put({...channelRow('quiet', at: 1000), 'state': 'muted'})
+      ..put(channelRow('general', at: 1000, unread: true))
+      ..put(channelRow('news', at: 1000, unread: true));
+    fakeAsync((async) {
+      final run = start(
+        async,
+        _Source({'quiet': 1000, 'general': 1000, 'news': 1000}),
+      );
+      trigger(async, run);
+      relay.queued.add(answer(['applied', 'applied', 'unknown']));
+      // The queue resends the unknown one three times, then gives up.
+      for (var i = 0; i < 3; i++) {
+        relay.queued.add(answer(['unknown']));
+      }
+      wait(async, healJitter ~/ 2);
+      wait(async, const Duration(milliseconds: 3500));
+      expect(posts(), [3, 1, 1, 1]);
+      expect(run.store.healed, isFalse);
+      final last = (sent().last! as Map)['target'];
+
+      // The relay still lists all three: only the unknown one goes again.
+      wait(async, const Duration(seconds: 2));
+      expect(posts(), [3, 1, 1, 1, 1]);
+      expect((sent().last! as Map)['target'], last);
       expect(run.store.healed, isTrue);
     });
   });
@@ -427,4 +625,37 @@ void main() {
     expect(backoff(30, 1), const Duration(minutes: 5));
     expect(backoff(30, 0), const Duration(seconds: 150));
   });
+}
+
+/// The saved record as the database holds it: every store built on it
+/// reads and writes the same copy, as the stores of one process share the
+/// file.
+class _Disk {
+  SavedActivity? saved;
+}
+
+class _DiskStorage implements ActivityStorage {
+  _DiskStorage(this._disk);
+
+  final _Disk _disk;
+  bool _closed = false;
+
+  @override
+  String get scope => '';
+
+  @override
+  Future<SavedActivity?> load() async => _closed ? null : _disk.saved;
+
+  @override
+  void save(SavedActivity saved, {ActivityChanges? changes}) {
+    if (!_closed) _disk.saved = saved;
+  }
+
+  @override
+  void clear() {
+    if (!_closed) _disk.saved = null;
+  }
+
+  @override
+  void close() => _closed = true;
 }

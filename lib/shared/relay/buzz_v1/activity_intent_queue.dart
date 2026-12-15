@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
 import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_client.dart' show BuzzV1Exception;
+import '../../hosted/builderlab_account.dart' show AccountFailure;
+import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 
 /// One `POST /me/read-state` of at most [activityMaxIntents] intents.
 typedef ActivityWrite =
@@ -27,10 +28,11 @@ const _maxResends = 3;
 /// where it was. Carry jobs (the one-time carryover and mute changes) have
 /// their own lane, sent ahead of every other job whenever it is open, since
 /// the relay's doc says nothing may go ahead of a `carry_unread`.
-/// An intent whose outcome is unknown is sent again with the same operands
-/// before any later one goes out, after the store's backoff, unless a later
-/// intent for the same target has settled since: sending it then would undo
-/// that one. A refusal pauses the queue until [trigger] or [gateChanged].
+/// An intent waits while an earlier one touching its scope has no known
+/// outcome, across requests and pauses, so a resend (same operands, after
+/// the store's backoff) never lands after a later mark for that scope. A
+/// refusal pauses the queue until [trigger] or [gateChanged]; a wait the
+/// relay asked for, of a read or a write, holds every request.
 class ActivityIntentQueue {
   ActivityIntentQueue({
     required ActivityWrite write,
@@ -39,7 +41,9 @@ class ActivityIntentQueue {
     required void Function() onApplied,
     required void Function() onRefused,
     required Duration Function(int failures, Object? error) retryDelay,
+    Duration Function()? relayWait,
   }) : _write = write,
+       _relayWait = relayWait ?? (() => Duration.zero),
        _isOpen = isOpen,
        _onRows = onRows,
        _onApplied = onApplied,
@@ -52,6 +56,9 @@ class ActivityIntentQueue {
   final void Function() _onApplied;
   final void Function() _onRefused;
   final Duration Function(int failures, Object? error) _retryDelay;
+
+  /// What is left of a wait the relay asked for, of a read or a write.
+  final Duration Function() _relayWait;
 
   /// In each lane, the job being sent is first, until it is done.
   final _jobs = Queue<_Job>();
@@ -70,37 +77,44 @@ class ActivityIntentQueue {
   /// The wait being slept is one the relay asked for.
   bool _sleepAsked = false;
 
+  /// An intent applied since [onApplied] last ran: it runs once nothing
+  /// more can go out, rather than after every request.
+  bool _owesRead = false;
+
   /// An intent is held, in flight, or owed a resend.
   bool get pending => _jobs.isNotEmpty || _carryJobs.isNotEmpty;
 
   /// Sends [intents], at most [activityMaxIntents] to a request, and returns
   /// each one's outcome in order, once all are known. An outcome that stays
   /// [IntentOutcome.unknown] (an answer that never names it after a few
-  /// resends, a later intent that settled its target, or the queue closed
-  /// first) is not sent again.
-  /// With [carry], the job goes in the carry lane.
+  /// resends, or the queue closed first) is not sent again.
+  ///
+  /// With [carry], the job goes in the carry lane. With [refresh] false, its
+  /// applied intents don't run [onApplied].
   Future<List<IntentOutcome>> send(
     List<ReadIntent> intents, {
     bool carry = false,
+    bool refresh = true,
   }) {
     if (_closed || intents.isEmpty) return Future.value(_unknown(intents));
-    final job = _Job(List.of(intents), carry: carry);
+    final job = _Job(List.of(intents), carry: carry, refresh: refresh);
     (carry ? _carryJobs : _jobs).add(job);
     unawaited(_pump());
     return job.done.future;
   }
 
-  /// The gate may have opened, or the relay may take writes again.
-  void gateChanged() {
-    _paused = false;
-    unawaited(_pump());
-  }
+  /// The gate may have opened: sends what it now lets out, leaving a
+  /// refusal's pause in place until [trigger]. A gate that closes and opens
+  /// again in the background is no reason to try a refused write again.
+  void gateOpened() => unawaited(_pump());
 
-  /// A start, resume, reconnect or join: sends again now, cutting short a
-  /// backoff that is only ours, but never a wait the relay asked for.
+  /// A start, resume, reconnect or join: the relay may take writes again.
+  /// Sends now, cutting short a backoff that is only ours, but never a wait
+  /// the relay asked for.
   void trigger() {
     if (!_sleepAsked) _wake();
-    gateChanged();
+    _paused = false;
+    unawaited(_pump());
   }
 
   /// Forgets every intent not yet answered: they complete as unknown and
@@ -108,6 +122,7 @@ class ActivityIntentQueue {
   void drop() {
     _epoch++;
     _paused = false;
+    _owesRead = false;
     final jobs = [..._carryJobs, ..._jobs];
     _carryJobs.clear();
     _jobs.clear();
@@ -128,6 +143,12 @@ class ActivityIntentQueue {
 
   bool _stale(int epoch) => _closed || epoch != _epoch;
 
+  void _readOwed() {
+    if (!_owesRead || _closed) return;
+    _owesRead = false;
+    _guard(_onApplied);
+  }
+
   /// A callback of the store that fails must not strand the head job.
   void _guard(void Function() callback) {
     try {
@@ -143,15 +164,18 @@ class ActivityIntentQueue {
     try {
       while (!_closed && !_paused) {
         final lane = _openLane();
-        if (lane == null) return;
+        if (lane == null) break;
         final job = lane.first;
         final step = await _run(job, _epoch);
-        if (step == _Step.paused) return;
+        // Paused: the loop's condition decides, as a gate may have opened
+        // again meanwhile.
         if (step == _Step.done) {
           lane.remove(job);
           job.finish();
         }
       }
+      // Nothing more can go out now: one read for every mark applied.
+      _readOwed();
     } finally {
       _running = false;
     }
@@ -165,53 +189,73 @@ class ActivityIntentQueue {
     return null;
   }
 
-  /// The job's intents not yet settled, a request's worth at a time.
+  /// The job's intents, a request at a time, until each is settled or given
+  /// up on. Resends are counted per intent, so one that becomes sendable
+  /// part way through starts at none. Progress (a response that settles any)
+  /// starts the resend and backoff counts again, so a batch the relay
+  /// commits a prefix of per request keeps going.
   Future<_Step> _run(_Job job, int epoch) async {
-    final todo = job.unsettled;
-    for (var start = 0; start < todo.length; start += activityMaxIntents) {
-      final end = math.min(start + activityMaxIntents, todo.length);
-      final step = await _runChunk(job, todo.sublist(start, end), epoch);
-      if (step != _Step.done) return step;
-    }
-    return _stale(epoch) ? _Step.dropped : _Step.done;
-  }
-
-  /// One request's intents, by position in [job], until each is settled or
-  /// given up on.
-  Future<_Step> _runChunk(_Job job, List<int> positions, int epoch) async {
-    var owed = positions;
     var failures = 0;
-    var resends = 0;
-    while (owed.isNotEmpty) {
+    final resends = <int, int>{};
+    while (true) {
       if (_stale(epoch)) return _Step.dropped;
+      final owed = job.sendable();
+      if (owed.isEmpty) return _Step.done;
       if (!_isOpen(carry: job.carry)) return _Step.paused;
+      final asked = _relayWait();
+      if (asked > Duration.zero) {
+        await _sleep(asked, asked: true);
+        continue;
+      }
       final attempt = await _attempt([for (final at in owed) job.intents[at]]);
       if (_stale(epoch)) return _Step.dropped;
-      final answer = attempt.answer;
       final failure = attempt.failure;
-      if (answer != null) {
-        owed = _settle(job, owed, answer);
-      } else if (failure is BuzzV1Exception &&
-          !isTransientActivityFailure(failure)) {
+      // Dropped unsent at a pause: nothing went out, so nothing counts.
+      if (failure is HostedRequestExpired) return _Step.paused;
+      if (attempt.answer case final answer? when _settle(job, owed, answer)) {
+        failures = 0;
+        resends.clear();
+      } else if (failure != null && _refusal(failure)) {
         // Access may be gone: ask the store, and wait for the next trigger.
         _paused = true;
-        _guard(_onRefused);
+        if (failure is BuzzV1Exception) _guard(_onRefused);
         return _Step.paused;
       }
-      if (owed.isEmpty) break;
+      final left = [
+        for (final at in owed)
+          if (!job.finished.contains(at)) at,
+      ];
+      if (left.isEmpty) continue;
       failures++;
       final clears = failure != null && isTransientActivityFailure(failure);
-      if (!clears && ++resends > _maxResends) {
-        job.finished.addAll(owed);
-        break;
+      if (!clears && _giveUp(job, left, resends)) {
+        // The next intent to go out starts its own backoff.
+        failures = 0;
+        continue;
       }
       await _sleep(
         _retryDelay(failures, failure),
         asked: failure != null && activityRetryAsked(failure),
       );
     }
-    return _stale(epoch) ? _Step.dropped : _Step.done;
   }
+
+  /// Counts a resend for each of [left], the intents just sent and still
+  /// unsettled, and gives up on those past the limit. Returns whether it
+  /// gave up on all of them.
+  static bool _giveUp(_Job job, List<int> left, Map<int, int> resends) {
+    for (final at in left) {
+      final count = resends[at] = (resends[at] ?? 0) + 1;
+      if (count > _maxResends) job.finished.add(at);
+    }
+    return left.every(job.finished.contains);
+  }
+
+  /// A refusal that resending won't change: the relay's, or an account
+  /// signed out or denied. A malformed answer is resent instead.
+  static bool _refusal(Object failure) =>
+      (failure is BuzzV1Exception || failure is AccountFailure) &&
+      !isTransientActivityFailure(failure);
 
   Future<({IntentResponse? answer, Object? failure})> _attempt(
     List<ReadIntent> intents,
@@ -224,32 +268,28 @@ class ActivityIntentQueue {
     }
   }
 
-  /// Records the known outcomes of [owed], applies the echoed rows, and
-  /// returns the positions still to send again.
-  List<int> _settle(_Job job, List<int> owed, IntentResponse answer) {
+  /// Records the known outcomes of [owed] and applies the echoed rows.
+  /// Returns whether any outcome became known.
+  bool _settle(_Job job, List<int> owed, IntentResponse answer) {
     _guard(() => _onRows(answer.rows));
     var applied = false;
+    var settled = false;
     for (var i = 0; i < owed.length; i++) {
       final outcome = answer.outcomes[i];
       if (outcome == IntentOutcome.unknown) continue;
       job.outcomes[owed[i]] = outcome;
       job.finished.add(owed[i]);
+      settled = true;
       applied |= outcome == IntentOutcome.applied;
     }
-    if (applied) _guard(_onApplied);
-    final again = [
-      for (final at in owed)
-        if (!job.finished.contains(at)) at,
-    ];
-    // Sent again after a later one settled, it would undo that one.
-    job.finished.addAll(again.where(job.supersededByLater));
-    return [
-      for (final at in again)
-        if (!job.finished.contains(at)) at,
-    ];
+    _owesRead |= applied && job.refresh;
+    return settled;
   }
 
+  /// Before any wait, the read owed for marks applied so far runs, so a
+  /// later mark's backoff never holds it back.
   Future<void> _sleep(Duration wait, {required bool asked}) {
+    _readOwed();
     final sleeping = Completer<void>();
     _sleeping = sleeping;
     _sleepAsked = asked;
@@ -270,8 +310,11 @@ class ActivityIntentQueue {
 enum _Step { done, paused, dropped }
 
 class _Job {
-  _Job(this.intents, {required this.carry})
+  _Job(this.intents, {required this.carry, required this.refresh})
     : outcomes = [for (final _ in intents) IntentOutcome.unknown];
+
+  /// An applied intent asks for the store's `since` read.
+  final bool refresh;
 
   final List<ReadIntent> intents;
   final bool carry;
@@ -281,44 +324,95 @@ class _Job {
   /// Positions settled or given up on: not sent again.
   final finished = <int>{};
 
-  List<int> get unsettled => [
-    for (var at = 0; at < intents.length; at++)
-      if (!finished.contains(at)) at,
-  ];
-
-  /// A later intent for the same target, of a kind that sending this one
-  /// again would undo, has a known outcome.
-  bool supersededByLater(int at) {
-    final target = intents[at];
-    final undone = _undoneBy(target.type);
-    for (var later = at + 1; later < intents.length; later++) {
-      final other = intents[later];
-      if (outcomes[later] != IntentOutcome.unknown &&
-          undone.contains(other.type) &&
-          other.channelId == target.channelId &&
-          other.rootId == target.rootId) {
-        return true;
+  /// The positions to send next, at most [activityMaxIntents] and in
+  /// order: each unsettled intent that no earlier unsettled one it doesn't
+  /// commute with shares a scope with. A conversation-wide intent shares one
+  /// with every thread in that conversation (a broadcast reply is in both),
+  /// and a thread intent with its conversation's and its own thread's. Only
+  /// reads commute: a read position moves forward only, and reading a
+  /// message twice reads it once, so a resent read can't undo a later read;
+  /// it can undo an unread, a carryover or a mute. The relay closes
+  /// carryover for the whole account at the first applied mark, so an
+  /// unsettled carry holds every later intent that isn't one.
+  List<int> sendable() {
+    final scopes = _HeldScopes();
+    final next = <int>[];
+    for (var at = 0; at < intents.length; at++) {
+      if (finished.contains(at)) continue;
+      final intent = intents[at];
+      if (!scopes.holds(intent)) {
+        next.add(at);
+        if (next.length == activityMaxIntents) break;
       }
+      scopes.add(intent);
     }
-    return false;
+    return next;
   }
-
-  /// The later kinds an intent of [type], sent again, would undo: a mark or
-  /// flag moves the position or flag a later mark or unread set; a single
-  /// read reads again a message a later unread from there unread; a state
-  /// replaces a later state. Any other later intent leaves it to resend.
-  static Set<ReadIntentType> _undoneBy(ReadIntentType type) => switch (type) {
-    ReadIntentType.markThrough ||
-    ReadIntentType.markUnread ||
-    ReadIntentType.carryUnread => const {
-      ReadIntentType.markThrough,
-      ReadIntentType.markUnread,
-    },
-    ReadIntentType.markRead => const {ReadIntentType.markUnread},
-    ReadIntentType.setState => const {ReadIntentType.setState},
-  };
 
   void finish() {
     if (!done.isCompleted) done.complete(List.unmodifiable(outcomes));
+  }
+}
+
+/// The scopes earlier unsettled intents touch, each by the kinds of intent
+/// that touched it.
+class _HeldScopes {
+  bool _carry = false;
+
+  /// Scopes by the kinds of the earlier intents in them: any kind, any but
+  /// a read, any but a carry. Reads commute with reads, and carries with
+  /// carries: neither undoes the other, so a resend of one can't.
+  final _channels = _ByKind<String>();
+  final _wholeChannels = _ByKind<String>();
+  final _threads = _ByKind<(String, String)>();
+
+  /// Whether an earlier intent [intent] doesn't commute with shares its
+  /// scope.
+  bool holds(ReadIntent intent) {
+    final carry = _isCarry(intent);
+    if (_carry && !carry) return true;
+    final channel = intent.channelId;
+    final root = intent.rootId;
+    if (root == null) return _channels.against(intent).contains(channel);
+    return _wholeChannels.against(intent).contains(channel) ||
+        _threads.against(intent).contains((channel, root));
+  }
+
+  void add(ReadIntent intent) {
+    _carry |= _isCarry(intent);
+    final channel = intent.channelId;
+    _channels.add(channel, intent);
+    final root = intent.rootId;
+    if (root == null) {
+      _wholeChannels.add(channel, intent);
+    } else {
+      _threads.add((channel, root), intent);
+    }
+  }
+}
+
+bool _isRead(ReadIntent intent) =>
+    intent.type == ReadIntentType.markThrough ||
+    intent.type == ReadIntentType.markRead;
+
+bool _isCarry(ReadIntent intent) => intent.type == ReadIntentType.carryUnread;
+
+/// One kind of scope, kept by which earlier intents touched it.
+class _ByKind<T> {
+  final _any = <T>{};
+  final _notRead = <T>{};
+  final _notCarry = <T>{};
+
+  /// The scopes whose earlier intents [intent] doesn't commute with.
+  Set<T> against(ReadIntent intent) {
+    if (_isRead(intent)) return _notRead;
+    if (_isCarry(intent)) return _notCarry;
+    return _any;
+  }
+
+  void add(T scope, ReadIntent intent) {
+    _any.add(scope);
+    if (!_isRead(intent)) _notRead.add(scope);
+    if (!_isCarry(intent)) _notCarry.add(scope);
   }
 }

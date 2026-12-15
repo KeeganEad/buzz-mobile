@@ -268,6 +268,11 @@ class ReadStateManager {
 
   final Map<String, int> _effectiveState = {};
   final Map<String, int> _localContexts = {};
+
+  /// The reads this installation's own actions advanced, a subset of
+  /// [_localContexts]: never a value carried from legacy storage or an own
+  /// slot, which builds up to v0.27.0-rc.15 filled with peers' positions.
+  final Map<String, int> _provenContexts = {};
   final List<String> _slots = [];
   List<Map<String, int>> _placement = [];
   final Map<String, Map<String, int>> _published = {};
@@ -296,6 +301,10 @@ class ReadStateManager {
   // Whether the newest snapshot read succeeded. A publish that skips its own
   // snapshot clears [syncError] only on this evidence.
   bool _lastSnapshotSucceeded = false;
+  // Whether every one of the account's own read-state and unread records in
+  // the newest successful snapshot decrypted and decoded. One that didn't
+  // holds state this device never loaded.
+  bool _snapshotComplete = true;
   // The error a failed snapshot read set: a later successful read clears
   // only this one, not a publish or capacity error.
   Object? _snapshotError;
@@ -381,6 +390,7 @@ class ReadStateManager {
   bool _publishAgain = false;
   Completer<void>? _publishCompleter;
   bool _remoteUnsupported = false;
+  bool _remoteAbsent = false;
   int _maxFetchedCreatedAt = 0;
   final Set<String> _pendingSyncedAdvances = {};
 
@@ -416,6 +426,10 @@ class ReadStateManager {
   /// Whether the relay refused read state for this session, so publishing
   /// stays off until the next manager (restart, sign-in, community switch).
   bool get remoteUnsupported => _remoteUnsupported;
+
+  /// Whether the relay doesn't offer NIP-RS at all, rather than refusing a
+  /// snapshot it holds: there is nothing on the relay to load.
+  bool get remoteAbsent => _remoteAbsent;
 
   Map<String, int> get effectiveContexts => Map.unmodifiable(_effectiveState);
 
@@ -625,9 +639,16 @@ class ReadStateManager {
     final current = _effectiveState[contextId] ?? 0;
     final local = _localContexts[contextId] ?? 0;
     final localAdvanced = publishable && unixTimestamp > local;
-    if (unixTimestamp <= current && !localAdvanced) return false;
+    // Against its own map: a local value carried from legacy storage or an
+    // own slot may already be past a read this installation now makes.
+    final provenAdvanced =
+        publishable && unixTimestamp > (_provenContexts[contextId] ?? 0);
+    if (unixTimestamp <= current && !localAdvanced && !provenAdvanced) {
+      return false;
+    }
     _effectiveState[contextId] = max(current, unixTimestamp);
     if (localAdvanced) _localContexts[contextId] = unixTimestamp;
+    if (provenAdvanced) _provenContexts[contextId] = unixTimestamp;
     return true;
   }
 
@@ -640,8 +661,11 @@ class ReadStateManager {
       final decrypt = await _crypto.prefetch(events);
       if (_disposed || !_servesThisCommunity) return false;
       final newest = _settleSnapshot(read, succeeded: true);
-      _mergeEvents(events, decrypt: decrypt);
-      if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+      final complete = _mergeEvents(events, decrypt: decrypt);
+      if (newest) {
+        _snapshotComplete = complete;
+        _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+      }
       _followsLoaded = true;
       _applySeedBaseline();
       _retryRefusedReadingClears();
@@ -686,11 +710,15 @@ class ReadStateManager {
     return true;
   }
 
-  void _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
-    if (!_servesThisCommunity) return;
+  /// Merges [events]. Returns whether each of the account's own read-state
+  /// and unread records among them decrypted and decoded.
+  bool _mergeEvents(List<NostrEvent> events, {ReadStateDecrypt? decrypt}) {
+    if (!_servesThisCommunity) return true;
     decrypt ??= _crypto.decrypt;
+    var complete = true;
     for (final event in events) {
-      if (event.pubkey.toLowerCase() == pubkey.toLowerCase()) {
+      final mine = event.pubkey.toLowerCase() == pubkey.toLowerCase();
+      if (mine) {
         if (threadFollowsSlotOf(event) case final slot?) {
           _mergeFollowEvent(event, slot, decrypt);
           continue;
@@ -702,7 +730,10 @@ class ReadStateManager {
         decrypt: decrypt,
         blobMemo: _crypto.memoBlob,
       );
-      if (decoded == null) continue;
+      if (decoded == null) {
+        complete &= !mine || !_isRecord(event);
+        continue;
+      }
       if (_isPlausibleCreatedAt(event.createdAt)) {
         _maxFetchedCreatedAt = max(_maxFetchedCreatedAt, event.createdAt);
       }
@@ -752,6 +783,7 @@ class ReadStateManager {
         }
       }
     }
+    return complete;
   }
 
   /// Whether the live subscription is open on the session's current build.
@@ -938,6 +970,14 @@ class ReadStateManager {
           _retrySnapshotUnlessPermanent(error);
           rethrow;
         }
+        final merges =
+            _servesThisCommunity &&
+            _ownsJournal &&
+            (!_disposed || allowDisposed);
+        // A snapshot from a connection that has since changed is thrown
+        // away unmerged, so it settles nothing: the gate keeps the verdict
+        // of the last snapshot that was merged, or failed.
+        if (merges) checkConnection?.call();
         final newest = _settleSnapshot(read, succeeded: true);
         if (newest) {
           // This read was the retry the backoff timer was waiting to make.
@@ -947,15 +987,18 @@ class ReadStateManager {
           if (identical(syncError, _snapshotError)) syncError = null;
           _snapshotError = null;
         }
-        if (!_servesThisCommunity ||
-            !_ownsJournal ||
-            (_disposed && !allowDisposed)) {
+        if (!merges) {
+          // Not merged here, but it still can't settle on an older
+          // snapshot's verdict.
+          if (newest) _snapshotComplete = _ownRecordsDecode(events, decrypt);
           return;
         }
-        checkConnection?.call();
         snapshot = events;
-        _mergeEvents(events, decrypt: decrypt);
-        if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+        final complete = _mergeEvents(events, decrypt: decrypt);
+        if (newest) {
+          _snapshotComplete = complete;
+          _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
+        }
         _followsLoaded = recovered = true;
         _applySeedBaseline();
         _retryRefusedReadingClears();
@@ -1009,6 +1052,9 @@ class ReadStateManager {
       }
       if (_disposed && !allowDisposed) return;
       _localContexts.removeWhere(
+        (key, value) => value < _now() - readStateHorizonSeconds,
+      );
+      _provenContexts.removeWhere(
         (key, value) => value < _now() - readStateHorizonSeconds,
       );
       _discardOverrides();
