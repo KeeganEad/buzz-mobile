@@ -178,11 +178,13 @@ class MentionScopes extends Notifier<Map<String, List<ChannelMember>>> {
   @override
   Map<String, List<ChannelMember>> build() => const {};
 
-  void set(String draftKey, List<ChannelMember> members) =>
-      state = {...state, draftKey: members};
+  // A sheet's teardown can run after the app's own scope is gone.
+  void set(String draftKey, List<ChannelMember> members) {
+    if (ref.mounted) state = {...state, draftKey: members};
+  }
 
   void clear(String draftKey) {
-    if (!state.containsKey(draftKey)) return;
+    if (!ref.mounted || !state.containsKey(draftKey)) return;
     state = {...state}..remove(draftKey);
   }
 }
