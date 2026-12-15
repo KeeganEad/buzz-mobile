@@ -425,6 +425,45 @@ void _slicedCatchUpCases() {
             ],
             afterApplied: true,
           ),
+          // The response makes the thread the reader's, and so does a reply
+          // from the reader's other device that lands after the first live
+          // replies. Those were judged before either, so they are judged
+          // again though the plan, worked out again, no longer adds the
+          // thread itself.
+          "the reader's own live reply after live replies in a thread the "
+              "response makes the reader's": (
+            act: (w) => w.relay
+              ..emit(post('live to joined', stream, 4, replyTo: joinedThread))
+              ..emit(
+                post(
+                  'live to all joined',
+                  stream,
+                  3,
+                  replyTo: joinedThread,
+                  tags: const [
+                    ['broadcast', '1'],
+                  ],
+                ),
+              )
+              ..emit(
+                post(
+                  'own live reply',
+                  stream,
+                  2,
+                  pubkey: 'me',
+                  replyTo: joinedThread,
+                ),
+              ),
+            anywhere: true,
+            changes: [
+              'chat-1 last=3 observed=',
+              '  reply to own root=$ownRoot $threadReply\n'
+                  '  live to joined root=$joinedThread $threadReply\n'
+                  '  live to all joined root=null $mentioned\n'
+                  '  reply to mine root=$mine $threadReply',
+            ],
+            afterApplied: true,
+          ),
           'a thread followed': (
             act: (w) => w.follows.choose(followed: {theirs}),
             anywhere: false,

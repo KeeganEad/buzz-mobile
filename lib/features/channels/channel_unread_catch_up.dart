@@ -477,20 +477,21 @@ extension _UnreadCatchUp on ChannelsNotifier {
           recordedAtByChannel[channelId] = quiet.createdAt;
         }
       }
-      // A live reply that landed between two slices was judged before the
-      // plan made its thread the reader's: it was dropped, or held as
-      // ordinary unread if it was also sent to the channel. Judge those
-      // again by the rules in force now, as if each had landed after the
-      // response was applied.
+      // A live reply that landed between two slices may have been judged
+      // before its thread was the reader's: it was dropped, or held as
+      // ordinary unread if it was also sent to the channel. Judge again, by
+      // the rules in force now, each one in a thread the response makes the
+      // reader's, as if it had landed after the response was applied. That
+      // is every such thread, not only those the plan adds: the reader's own
+      // live reply may have added the thread after the first one landed.
       if (liveReplies.isNotEmpty) {
-        final added = {...plan.participatedAdded, ...plan.authoredAdded};
         late final muted = _mutedChannelIds();
         late final followed = _followedRootIds();
         late final unfollowed = _unfollowedRootIds();
         for (final reply in liveReplies) {
           final channel = channelById[reply.channelId];
           if (channel == null ||
-              !added.contains(reply.threadReference.rootId) ||
+              !plan.ownThreads.contains(reply.threadReference.rootId) ||
               !_admits(
                 reply,
                 channel.id,

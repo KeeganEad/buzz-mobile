@@ -115,6 +115,12 @@ class _CatchUpPlan {
   final participatedAdded = <String>[];
   final authoredAdded = <String>[];
 
+  /// Every thread the reader's own posts in the response make the reader's,
+  /// whether or not it already was. A plan worked out again after the
+  /// reader's own live reply no longer adds that reply's thread, so what
+  /// the plan adds does not tell which live replies to judge again.
+  final ownThreads = <String>{};
+
   /// Per channel, the unread posts read: a full window can hide older ones.
   final windowSizeByChannel = <String, int>{};
 
@@ -304,6 +310,7 @@ class _CatchUpPlan {
       }
       // As [ChannelsNotifier._addSelfThreadInterest] will add them.
       final rootId = event.threadReference.rootId;
+      ownThreads.add(rootId ?? event.id);
       if (rootId != null) {
         if (_participated.contains(rootId)) continue;
         if (identical(_participated, _participatedAtStart)) {
