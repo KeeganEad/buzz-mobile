@@ -267,6 +267,12 @@ void main() {
     await tester.tap(find.text('Ada Example').last);
     await app.settle();
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    // The sheet closes at once; check the brief notice before it fades.
+    await _until(
+      app,
+      () => find.byKey(const Key('forward-destination')).evaluate().isEmpty,
+    );
+    app.expectSees(['Sending to Ada Example and Grace Example']);
     await _until(
       app,
       () => app
@@ -292,7 +298,6 @@ void main() {
     );
     expect(forwarded.content, contains('Ada Example'));
     expect(forwarded.content, endsWith('> the launch date moved'));
-    app.expectSees(['Sending to Ada Example and Grace Example']);
 
     // The relay holds it in the DM of exactly these three people.
     final dmId = forwarded.getTagValue('h');
