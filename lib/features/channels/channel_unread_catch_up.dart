@@ -195,6 +195,8 @@ extension _UnreadCatchUp on ChannelsNotifier {
     var incomplete = false;
     _settledUnreadGeneration = null;
     var catchUpChannelIds = const <String>{};
+    // The live replies that land while the plan is worked out in slices.
+    final liveReplies = <NostrEvent>[];
     try {
       // Before any read that can throw, so a failed setup marks them unknown.
       final activeChannels = [
@@ -340,6 +342,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       for (;;) {
         while (!plan.advance()) {
           paused = true;
+          _repliesSincePlan = liveReplies;
           await debugUnreadCatchUpPause();
           // Stop early once a newer refresh has started or the list is gone.
           // These checks, and the one of what the plan read, cost nothing;
@@ -474,6 +477,40 @@ extension _UnreadCatchUp on ChannelsNotifier {
           recordedAtByChannel[channelId] = quiet.createdAt;
         }
       }
+      // A live reply that landed between two slices was judged before the
+      // plan made its thread the reader's: it was dropped, or held as
+      // ordinary unread if it was also sent to the channel. Judge those
+      // again by the rules in force now, as if each had landed after the
+      // response was applied.
+      if (liveReplies.isNotEmpty) {
+        final added = {...plan.participatedAdded, ...plan.authoredAdded};
+        late final muted = _mutedChannelIds();
+        late final followed = _followedRootIds();
+        late final unfollowed = _unfollowedRootIds();
+        for (final reply in liveReplies) {
+          final channel = channelById[reply.channelId];
+          if (channel == null ||
+              !added.contains(reply.threadReference.rootId) ||
+              !_admits(
+                reply,
+                channel.id,
+                myPk,
+                muted,
+                followed,
+                unfollowed,
+                isDm: channel.isDm,
+              )) {
+            continue;
+          }
+          _observedUnreadEventsByChannel[channel.id]?.remove(reply.id);
+          if (_recordUnreadEvent(channel, reply, myPk).recorded) {
+            recordedAtByChannel[channel.id] = max(
+              recordedAtByChannel[channel.id] ?? 0,
+              reply.createdAt,
+            );
+          }
+        }
+      }
       // Republish only when this catch-up actually changed unread state. A
       // batch that recorded nothing has nothing to show, and a failed or
       // superseded batch must not repaint another refresh's list: the retired
@@ -536,6 +573,8 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _publishUnreadCatchUp(const {});
       }
     } finally {
+      // Unless a newer catch-up has started keeping its own.
+      if (identical(_repliesSincePlan, liveReplies)) _repliesSincePlan = null;
       // Optional history can terminate without data. Release this destination
       // with its retained unread state, but never settle a retired request.
       if (_lifecycleRef.mounted &&

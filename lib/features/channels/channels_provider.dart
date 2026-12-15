@@ -141,6 +141,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   int _unreadDeletionRevision = 0;
   Set<String> _participatedRootIds = {};
   Set<String> _authoredRootIds = {};
+  // Live replies since a sliced unread catch-up's first pause; null otherwise.
+  List<NostrEvent>? _repliesSincePlan;
   String? _threadInterestPubkey;
   bool _hasLoaded = false;
   bool _hasCachedSnapshot = false;
