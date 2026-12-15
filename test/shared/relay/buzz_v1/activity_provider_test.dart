@@ -426,6 +426,44 @@ void main() {
     });
   });
 
+  test(
+    'a write that applies while a refused read is out is read once '
+    'discovery says the relay still offers buzz_v1, and not before',
+    () async {
+      final container = start();
+      settled.set(true);
+      await pumpEventQueue();
+      int gets() => relay.requests.where((r) => r.method == 'GET').length;
+
+      // The resume's read is out, and refused; a mark applies meanwhile.
+      relay
+        ..hold = Completer<void>()
+        ..queued.add(http.Response('', 403));
+      discoveryHold = Completer<void>();
+      lifecycle.set(AppLifecycleState.paused);
+      await pumpEventQueue();
+      lifecycle.set(AppLifecycleState.resumed);
+      await pumpEventQueue();
+      final sent = container
+          .read(buzzV1ActivityProvider.notifier)
+          .sendReadState([ReadIntent.markThrough('general', hex('1'))]);
+      await pumpEventQueue();
+      final before = gets();
+      relay.hold!.complete();
+      relay.hold = null;
+      expect(await sent, [IntentOutcome.applied]);
+      await pumpEventQueue();
+      expect(discovered, hasLength(2));
+      expect(gets(), before);
+
+      discoveryHold!.complete();
+      discoveryHold = null;
+      await pumpEventQueue();
+      expect(gets(), before + 1);
+      expect(queries().last, startsWith('since='));
+    },
+  );
+
   test('marks held when the relay goes dark complete as unknown', () async {
     final container = start();
     await pumpEventQueue();
@@ -792,6 +830,40 @@ void main() {
     lifecycle.set(AppLifecycleState.resumed);
     await pumpEventQueue();
     expect(outcomes, [IntentOutcome.applied]);
+  });
+
+  test('marks go to the relay in the order they were made, even when the '
+      'first one\'s discovery is dropped by a background move', () async {
+    final container = start();
+    settled.set(true);
+    discoveryHold = Completer<void>();
+    advertised = HostedRequestExpired();
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    // A is made while discovery is out; B once the app has left.
+    final first = notifier.sendReadState([
+      ReadIntent.markThrough('general', hex('1')),
+    ]);
+    await pumpEventQueue();
+    lifecycle.set(AppLifecycleState.paused);
+    await pumpEventQueue();
+    final second = notifier.sendReadState([
+      ReadIntent.markThrough('general', hex('2')),
+    ]);
+    await pumpEventQueue();
+    discoveryHold!.complete();
+    discoveryHold = null;
+    await pumpEventQueue();
+    expect(relay.intents, isEmpty);
+
+    advertised = true;
+    lifecycle.set(AppLifecycleState.resumed);
+    expect(await first, [IntentOutcome.applied]);
+    expect(await second, [IntentOutcome.applied]);
+    expect(
+      [for (final i in relay.intents) (i as Map)['message_id']],
+      [hex('1'), hex('2')],
+    );
   });
 
   test('a mark held in the background for discovery completes as unknown '

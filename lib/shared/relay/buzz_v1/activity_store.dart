@@ -289,6 +289,10 @@ class ActivityStore extends ChangeNotifier {
   /// A refresh is owed.
   bool get _owed => _covered < _wanted;
 
+  /// The relay refused a read: what is still owed waits for
+  /// [accessConfirmed] or the next [sync].
+  bool _awaitingAccess = false;
+
   /// Wakes the read loop once a wait or backoff that holds an owed refresh
   /// is over.
   Timer? _wake;
@@ -539,14 +543,21 @@ class ActivityStore extends ChangeNotifier {
   void _failed(Object error) {
     final known = _list.rows.isNotEmpty || _list.marker != null;
     _status = known ? ActivityStatus.stale : ActivityStatus.empty;
-    // A refusal sets no wait, even with `Retry-After`, and settles what was
-    // owed: the next start, foreground, reconnect or join is what reads
-    // again, and access that came back is read at once.
+    // A refusal sets no wait, even with `Retry-After`, and settles only
+    // what the refused read was to cover. A refresh asked since (a write
+    // that applied while it was out) is still owed: after the relay's own
+    // refusal, once discovery says it still offers `buzz_v1`
+    // ([accessConfirmed]) or the next trigger, so a real 403 isn't asked
+    // again first; after any other (a malformed page), at once. A second
+    // refusal with nothing newer owed stops it.
     if (!isTransientActivityFailure(error)) {
       _retryAt = null;
       _failures = 0;
-      _covered = _wanted;
-      if (error is BuzzV1Exception) _onRefused?.call();
+      if (_covers > _covered) _covered = _covers;
+      if (error is BuzzV1Exception) {
+        _awaitingAccess = true;
+        _onRefused?.call();
+      }
       return;
     }
     _failures++;
@@ -650,14 +661,19 @@ class ActivityStore extends ChangeNotifier {
   }
 
   bool get _mayRead =>
-      _owed && !_closed && !_paused && _holdFor() == Duration.zero;
+      _owed &&
+      !_closed &&
+      !_paused &&
+      !_awaitingAccess &&
+      _holdFor() == Duration.zero;
 
   /// Starts the read loop when a refresh is owed and nothing holds it, or
   /// wakes it when what holds it is over. Every wake comes here: a trigger,
   /// an applied write, a wait or backoff ending, a read loop finishing.
   void _pump() {
     _wake?.cancel();
-    if (_closed || _paused || !_owed || _reading != null) return;
+    if (_closed || _paused || _awaitingAccess || !_owed) return;
+    if (_reading != null) return;
     final hold = _holdFor();
     if (hold > Duration.zero) {
       _wake = Timer(hold, _pump);
@@ -691,8 +707,17 @@ class ActivityStore extends ChangeNotifier {
     if (_closed || _paused) return Future.value();
     _wanted++;
     _retryAt = null;
+    _awaitingAccess = false;
     _pump();
     return _reading ?? Future.value();
+  }
+
+  /// Discovery after the relay refused a read says it still offers
+  /// `buzz_v1`: a refresh asked while that read was out reads now.
+  void accessConfirmed() {
+    if (!_awaitingAccess) return;
+    _awaitingAccess = false;
+    _pump();
   }
 
   /// The app went to the background: no new request starts, and nothing

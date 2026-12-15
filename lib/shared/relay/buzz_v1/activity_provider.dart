@@ -332,25 +332,51 @@ class _ActivityBinding {
     await store?.sync();
   }
 
+  /// Hands marks to the store in the order [send] was called, however long
+  /// each waits for discovery or the foreground: a later call never
+  /// overtakes an earlier one, which could reverse two marks of one
+  /// conversation.
+  Future<void> _sendTurn = Future.value();
+
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) async {
-    var opening = false;
-    ActivityStore? store;
-    // Discovery waits for the foreground, as every request does: a mark
-    // made in the background with no store yet is held until the resume,
-    // as is one whose discovery the app left before it answered.
-    do {
-      while (_background && _store == null && !_closed) {
+    final turn = Completer<void>();
+    final earlier = _sendTurn;
+    _sendTurn = turn.future;
+    final Future<List<IntentOutcome>> outcomes;
+    try {
+      await earlier;
+      final (:store, :opening) = await _storeForSend();
+      if (store == null) {
+        return [for (final _ in intents) IntentOutcome.unknown];
+      }
+      // Marks wait for a list read: a store opened here reads now rather
+      // than at the next trigger.
+      if (opening) unawaited(store.sync());
+      // Queued now, in turn; the next call may go once it is.
+      outcomes = store.send(intents);
+    } finally {
+      turn.complete();
+    }
+    return outcomes;
+  }
+
+  /// The store, opened if need be, and whether this call opened it. An
+  /// open already under way reads when it ends. Discovery waits for the
+  /// foreground, as every request does: a mark made in the background with
+  /// no store yet is held until the resume, as is one whose discovery the
+  /// app left before it answered. Null when the relay is gone or offers
+  /// nothing.
+  Future<({ActivityStore? store, bool opening})> _storeForSend() async {
+    while (true) {
+      while (_background && _store == null && !_closed && !_absent) {
         await (_foreground ??= Completer<void>()).future;
       }
-      // Opened by this call: an open already under way reads when it ends.
-      opening = _store == null && _opening == null;
-      store = _closed || _absent ? null : _store ?? await _open();
-    } while (store == null && _background && !_closed && !_absent);
-    if (store == null) return [for (final _ in intents) IntentOutcome.unknown];
-    // Marks wait for a list read: a store opened here reads now rather
-    // than at the next trigger.
-    if (opening) unawaited(store.sync());
-    return store.send(intents);
+      final opening = _store == null && _opening == null;
+      final store = _closed || _absent ? null : _store ?? await _open();
+      if (store != null || !_background || _closed || _absent) {
+        return (store: store, opening: opening);
+      }
+    }
   }
 
   void _refused() {
@@ -361,8 +387,9 @@ class _ActivityBinding {
 
   /// Discovery again after a refusal. A relay that no longer advertises
   /// `buzz_v1` is dark: the list and its saved copy go, so nothing stale
-  /// lingers. One that still does keeps its list, stale, for the next
-  /// trigger to read. A discovery that fails waits for the next trigger.
+  /// lingers. One that still does keeps its list, stale, and reads what was
+  /// asked while the refused read was out. A discovery that fails waits for
+  /// the next trigger.
   /// In the background it asks nothing: [_recheck] stays set for the next
   /// foreground [sync].
   Future<void> _recheckAccess() async {
@@ -377,7 +404,12 @@ class _ActivityBinding {
         // A refusal since discovery began may postdate its answer: ask again.
         if (seen != _refusals) continue;
         _recheck = false;
-        if (!advertised && identical(_store, store)) _goDark();
+        if (!identical(_store, store)) continue;
+        if (!advertised) {
+          _goDark();
+        } else {
+          store?.accessConfirmed();
+        }
       }
     } on Object catch (error) {
       debugPrint('buzz_v1 discovery after a refusal failed: $error');
