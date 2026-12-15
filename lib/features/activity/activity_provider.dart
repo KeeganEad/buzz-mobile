@@ -11,6 +11,8 @@ import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
 import '../../shared/channels/edit_authority.dart';
 import '../../shared/channels/message_edits.dart';
+import '../../shared/channels/saved_message_store.dart'
+    show savedRelayAuthorProvider;
 import '../../shared/profile/verified_profile_owner.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
@@ -82,6 +84,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   bool _editReading = false;
   bool _editReadAgain = false;
   HomeFeedResponse? _editFeed;
+  int _editFeedGeneration = 0;
   // Whether the next read covers every row, not only those not yet read.
   bool _editReadAll = false;
   // Rows a complete edit read has covered since the last full read.
@@ -125,13 +128,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       final editIds = {for (final edit in _editEvents) edit.id};
       bool targets(NostrEvent event, bool Function(String) known) => event.tags
           .any((tag) => tag.length >= 2 && tag[0] == 'e' && known(tag[1]));
-      final applied = [
-        for (final event in events)
-          if (event.kind == EventKind.streamMessageEdit
-              ? targets(event, _originals.containsKey)
-              : targets(event, editIds.contains))
-            event,
-      ];
+      final applied = <NostrEvent>[];
+      // In flush order, so a deletion may withdraw an edit of the same flush.
+      for (final event in events) {
+        if (event.kind == EventKind.streamMessageEdit) {
+          if (!targets(event, _originals.containsKey)) continue;
+          editIds.add(event.id);
+        } else if (!targets(event, editIds.contains)) {
+          continue;
+        }
+        applied.add(event);
+      }
       if (applied.isEmpty) return;
       _liveSinceRead.addAll(applied);
       _editEvents = _dedupe([..._editEvents, ...applied]);
@@ -146,6 +153,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       _editedContent = const {};
       _editEvents = const [];
       _editsReadFor = const {};
+      _originals = const {};
+      _editFeed = null;
     }
     _clearLiveSubscriptions();
     ref.onDispose(() {
@@ -818,6 +827,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// read (see the [liveEditsProvider] listener).
   void _readEdits(HomeFeedResponse feed, {bool all = false}) {
     _editFeed = feed;
+    _editFeedGeneration = _subscriptionGeneration;
     _editReadAll |= all;
     if (_editReading) {
       _editReadAgain = true;
@@ -830,7 +840,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           _editReadAgain = false;
           final all = _editReadAll;
           _editReadAll = false;
-          await _foldEdits(_subscriptionGeneration, _editFeed!, all: all);
+          final feed = _editFeed;
+          if (feed == null) continue;
+          await _foldEdits(_editFeedGeneration, feed, all: all);
         } while (_editReadAgain);
       } finally {
         _editReading = false;
@@ -851,6 +863,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ];
     if (originals.isEmpty) return;
     bool current() => generation == _subscriptionGeneration;
+    // A feed queued before a rebuild belongs to the previous scope.
+    if (!current()) return;
     _liveSinceRead = [];
     final session = ref.read(relaySessionProvider.notifier);
     final edits = await _queryWithWebSocketFallback(session, current: current, [
@@ -910,12 +924,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // A fetch in flight applies [_editedContent] itself.
     final current = state.value;
     if (current == null || state.isLoading) return;
+    // Untouched rows keep their identity.
+    var changed = false;
+    FeedItem refold(FeedItem item) {
+      final event = _originals[item.id];
+      final content = _editedContent[item.id] ?? event?.content;
+      if (event == null || content == item.content) return item;
+      changed = true;
+      return _feedItem(event, category: item.category);
+    }
+
     List<FeedItem> apply(List<FeedItem> items) => [
-      for (final item in items)
-        if (_originals[item.id] case final event?)
-          _feedItem(event, category: item.category)
-        else
-          item,
+      for (final item in items) refold(item),
     ];
     final next = HomeFeedResponse(
       mentions: apply(current.mentions),
@@ -924,18 +944,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       agentActivity: apply(current.agentActivity),
       complete: current.complete,
     );
-    List<String> texts(HomeFeedResponse feed) => [
-      for (final item in feed.all) item.content,
-    ];
-    if (!listEquals(texts(current), texts(next))) state = AsyncData(next);
+    if (changed) state = AsyncData(next);
   }
 
   /// The evidence cross-signer edits in [events] need, read as notifiers
   /// read it ([readEditAuthority]: no relay key lookup). Listens to the
-  /// owners' verified profiles, so one that arrives later folds again.
+  /// owners' verified profiles and the saved relay key, so evidence that
+  /// arrives later folds again.
   EditAuthority _watchAuthority(List<NostrEvent> events) {
-    final owners = editAuthorityNeeds(events).owners;
-    final key = owners.join(',');
+    final needs = editAuthorityNeeds(events);
+    final owners = needs.owners;
+    final key = '${needs.relayKey}:${owners.join(',')}';
     if (key != _authorityKey) {
       _authorityKey = key;
       for (final subscription in _authority) {
@@ -948,6 +967,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             verifiedProfileOwnerProvider(author),
             (_, _) => _applyEdits(),
           ),
+        );
+      }
+      // The saved relay key loads from disk; no live lookup is started.
+      if (needs.relayKey) {
+        _authority.add(
+          ref.listen(savedRelayAuthorProvider, (_, _) => _applyEdits()),
         );
       }
     }

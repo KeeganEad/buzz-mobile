@@ -539,6 +539,25 @@ void main() {
       ),
     );
     await _waitFor(() => text() == 'Blake has it (9).');
+    // An edit and its deletion in one flush leave the text as it was.
+    final withdrawn = edit(agent.public, 'Oops.');
+    live
+      ..received(withdrawn)
+      ..received(
+        NostrEvent(
+          id: 'f' * 64,
+          pubkey: agent.public,
+          createdAt: ++clock,
+          kind: EventKind.deletion,
+          tags: [
+            ['e', withdrawn.id],
+          ],
+          content: '',
+          sig: '',
+        ),
+      );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(text(), 'Blake has it (9).');
     expect(session.editReads, before, reason: 'live edits read no history');
 
     // A live edit during a reopen's held read outlasts that read's result.
@@ -728,8 +747,74 @@ void main() {
       await container.read(activityProvider.notifier).refresh();
       await _waitFor(() => session.editReadTargets.length > before + 1);
       expect(session.editReadTargets.last, unorderedEquals([first, second]));
+
+      // A live edit replaces only its own row.
+      List<FeedItem> rows() =>
+          container.read(activityProvider).requireValue.mentions;
+      FeedItem row(String id) => rows().singleWhere((item) => item.id == id);
+      final untouched = row(first);
+      container
+          .read(liveEditsProvider.notifier)
+          .received(
+            NostrEvent(
+              id: 'e' * 64,
+              pubkey: 'other_pk',
+              createdAt: 1_700_000_003,
+              kind: EventKind.streamMessageEdit,
+              tags: [
+                ['h', 'channel-1'],
+                ['e', second],
+              ],
+              content: 'Edited hello',
+              sig: '',
+            ),
+          );
+      await _waitFor(() => row(second).content == 'Edited hello');
+      expect(row(first), same(untouched));
     },
   );
+
+  test('a rebuild drops an edit read queued for the previous feed', () async {
+    final session = _RecordingSessionNotifier()
+      ..holdEditReads = true
+      ..seed(_mentionEvent('c' * 64, 1_700_000_001));
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(const <Channel>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final sub = container.listen(activityProvider, (_, _) {});
+    addTearDown(sub.close);
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await _waitFor(() => session.heldEditReads.length == 1);
+
+    // A live mention queues a follow-up read behind the held one.
+    session.emit(_mentionEvent('d' * 64, 1_700_000_002));
+    await _waitFor(
+      () => container.read(activityProvider).requireValue.mentions.length == 2,
+    );
+
+    // A rebuild starts while its feed fetch is still held.
+    session.mentionFetchGate = Completer<void>();
+    container.invalidate(activityProvider);
+    await _waitFor(() => session.activeMentionFetches == 1);
+    final before = session.editReads;
+    session.heldEditReads.removeAt(0).complete();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(session.editReads, before, reason: 'the queued read is dropped');
+
+    session
+      ..holdEditReads = false
+      ..mentionFetchGate!.complete();
+    await session.releaseEditReads();
+  });
 
   test('falls back to websocket history when the HTTP batch fails', () async {
     final session = _RecordingSessionNotifier()
