@@ -18,8 +18,10 @@ import '../relay_http_query_client.dart';
 import '../relay_provider.dart';
 import '../relay_session.dart' show relaySessionProvider;
 import '../relay_session_types.dart' show SessionStatus;
+import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
 import 'activity_client.dart';
+import 'activity_flags.dart';
 import 'activity_heal.dart';
 import 'activity_store.dart';
 
@@ -78,8 +80,15 @@ final buzzV1ActivityStorageProvider =
                   (root) =>
                       root == null ? null : activityStorageFile(root, key),
                 ),
-            scope: key,
           ),
+    );
+
+/// Where the one-time flags for a [activityStorageKey] are kept: the app's
+/// preferences, beside the NIP-RS journal, not the caches directory.
+final buzzV1ActivityFlagsProvider =
+    Provider<ActivityFlagStorage Function(String key)>(
+      (ref) =>
+          (key) => PrefsActivityFlagStorage(ref.read(savedPrefsProvider), key),
     );
 
 /// Jitter for reconnect waits and read backoff.
@@ -142,14 +151,14 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
             ),
           ),
         );
+        final key = activityStorageKey(pubkey, config.baseUrl);
         store = ActivityStore(
           read: client.activity,
           write: client.readState,
           gates: [settled],
           onRefused: onRefused,
-          storage: ref.read(buzzV1ActivityStorageProvider)(
-            activityStorageKey(pubkey, config.baseUrl),
-          ),
+          storage: ref.read(buzzV1ActivityStorageProvider)(key),
+          flags: ref.read(buzzV1ActivityFlagsProvider)(key),
           random: random,
         );
         final heal = ActivityHeal(

@@ -336,60 +336,6 @@ void main() {
     expect(file().existsSync(), isFalse);
   });
 
-  test('the one-time flags are saved with a list, kept by a save with '
-      'changes, and saved alone with no list', () async {
-    final storage = open()
-      ..save(
-        SavedActivity(rows: [_row('a', at: 1)], marker: '1.0', carried: true),
-      );
-    await settle(storage);
-    var loaded = (await open().load())!;
-    expect([loaded.carried, loaded.healed], [true, false]);
-
-    expect((await storage.load())!.marker, '1.0');
-    storage.save(
-      SavedActivity.keyed(
-        _UnreadableRows(),
-        marker: '2.0',
-        carried: true,
-        healed: true,
-      ),
-      changes: ActivityChanges.none,
-    );
-    await written('2.0');
-    loaded = (await open().load())!;
-    expect([loaded.carried, loaded.healed], [true, true]);
-    expect(loaded.rows.single.id, 'a');
-
-    storage
-      ..clear()
-      ..save(const SavedActivity.flags(carried: true, healed: false));
-    await settle(storage);
-    loaded = (await open().load())!;
-    expect(loaded.marker, isNull);
-    expect(loaded.rows, isEmpty);
-    expect([loaded.carried, loaded.healed], [true, false]);
-  });
-
-  test('a save with changes over flags alone writes the whole list', () async {
-    final flags = open()
-      ..save(const SavedActivity.flags(carried: true, healed: false));
-    await settle(flags);
-    final storage = open();
-    expect((await storage.load())!.marker, isNull);
-    storage.save(
-      SavedActivity(
-        rows: [_row('a', at: 1), _row('b', at: 2)],
-        marker: '2.0',
-        carried: true,
-      ),
-      changes: ActivityChanges(upserts: [_row('b', at: 2)]),
-    );
-    final loaded = (await storage.load())!;
-    expect(loaded.rows.map((row) => row.id), unorderedEquals(['a', 'b']));
-    expect(loaded.carried, isTrue);
-  });
-
   test('a database of another layout means no saved list, and the next '
       'whole save replaces it', () async {
     await file().parent.create(recursive: true);

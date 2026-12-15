@@ -10,6 +10,7 @@ import 'package:buzz/shared/hosted/hosted_relay_auth.dart'
     show HostedRequestExpired;
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_flags.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_intent_queue.dart'
     show ActivityWrite;
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
@@ -34,10 +35,12 @@ void main() {
 
   late FakeBuzzV1Relay relay;
   late MemoryActivityStorage storage;
+  late MemoryActivityFlagStorage flags;
 
   setUp(() {
     debugSimulateProcessRestart();
     storage = MemoryActivityStorage();
+    flags = MemoryActivityFlagStorage();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
   });
 
@@ -59,6 +62,7 @@ void main() {
       read: read ?? client().activity,
       write: write ?? client().readState,
       storage: storage,
+      flags: flags,
       gates: gates,
       onRefused: onRefused,
       random: random,
@@ -362,6 +366,7 @@ void main() {
       },
       write: client().readState,
       storage: storage,
+      flags: flags,
     );
     addTearDown(store.dispose);
     final a = store.sync();
@@ -387,6 +392,7 @@ void main() {
       read: freshClient.activity,
       write: freshClient.readState,
       storage: MemoryActivityStorage(),
+      flags: flags,
     );
     addTearDown(cold.dispose);
     cold.addListener(() => unawaited(cold.sync()));
@@ -516,6 +522,7 @@ void main() {
         },
         write: client().readState,
         storage: storage,
+        flags: flags,
       );
       addTearDown(store.dispose);
       await store.sync();
@@ -551,15 +558,14 @@ void main() {
     expect(store.state.rows, isEmpty);
   });
 
-  test('the carryover and heal flags load unset from an older record, are '
-      'saved with the list, and kept alone through an access change', () async {
+  test('the one-time flags are kept apart from the list: an access change, a '
+      'close and a lost list leave them', () async {
     storage = MemoryActivityStorage(SavedActivity(rows: [], marker: '1.0'));
     final older = open();
     await older.loaded;
-    expect(older.state.status, ActivityStatus.ready);
     expect(
-      [older.carriedBefore, older.carried, older.healed],
-      [false, false, false],
+      [older.flagsKnown, older.carriedBefore, older.carried, older.healed],
+      [true, false, false, false],
     );
 
     relay.put(channelRow('general', at: 1));
@@ -571,71 +577,48 @@ void main() {
       [older.carriedBefore, older.carried, older.healed],
       [false, true, true],
     );
-    expect(storage.saved!.marker, relay.marker);
-    expect([storage.saved!.carried, storage.saved!.healed], [true, true]);
+    expect(flags.flags, const ActivityFlags(carried: true, healed: true));
 
-    older.clear();
-    expect(storage.saved!.marker, isNull);
-    expect([storage.saved!.carried, storage.saved!.healed], [true, true]);
+    // As when the relay goes dark: cleared and closed in one turn.
+    older
+      ..clear()
+      ..dispose();
+    await pumpEventQueue();
+    expect(storage.saved, isNull);
+    expect(flags.flags, const ActivityFlags(carried: true, healed: true));
 
+    // The caches directory lost the list; the flags stay.
     debugSimulateProcessRestart();
-    storage = MemoryActivityStorage(storage.saved);
+    storage = MemoryActivityStorage();
     final restarted = open();
     await restarted.loaded;
     expect(restarted.state.status, ActivityStatus.empty);
     expect([restarted.carriedBefore, restarted.healed], [true, true]);
   });
 
-  test('a flag settled with no list held is saved alone', () async {
+  test('the flags are known and saved before the saved list loads, whatever '
+      'it holds', () async {
+    debugSimulateProcessRestart();
+    flags = MemoryActivityFlagStorage(const ActivityFlags(carried: true));
+    storage = _SlowLoadStorage(null);
+    final store = open();
+    expect([store.carriedBefore, store.healed], [true, false]);
+    store.settleHeal();
+    expect(flags.flags, const ActivityFlags(carried: true, healed: true));
+    (storage as _SlowLoadStorage).release();
+    await store.loaded;
+    expect(storage.saves, 0);
+    expect(flags.flags, const ActivityFlags(carried: true, healed: true));
+  });
+
+  test('flags that can\'t be read are unknown, not a first start', () async {
+    flags = MemoryActivityFlagStorage(null);
     final store = open();
     await store.loaded;
-    store.settleCarryover();
-    expect(storage.saved!.marker, isNull);
-    expect([storage.saved!.carried, storage.saved!.healed], [true, false]);
-  });
-
-  test(
-    'an access change before the saved copy loads keeps its flags',
-    () async {
-      storage = _SlowLoadStorage(
-        SavedActivity(rows: [], marker: '1.0', carried: true),
-      );
-      final store = open();
-      store.clear();
-      expect(storage.saved, isNull);
-      (storage as _SlowLoadStorage).release();
-      await store.loaded;
-      expect(storage.saved!.marker, isNull);
-      expect([storage.saved!.carried, storage.saved!.healed], [true, false]);
-      expect([store.carried, store.carriedBefore], [true, true]);
-    },
-  );
-
-  test('a flag settled before a missing saved copy loads is saved alone '
-      'once it has', () async {
-    storage = _SlowLoadStorage(null);
-    final store = open()..settleCarryover();
-    expect(storage.saves, 0);
-    (storage as _SlowLoadStorage).release();
-    await store.loaded;
-    expect(storage.saved!.marker, isNull);
-    expect([storage.saved!.carried, storage.saved!.healed], [true, false]);
-  });
-
-  test('a flag settled before the saved copy loads is merged into it, not '
-      'saved over it', () async {
-    storage = _SlowLoadStorage(
-      SavedActivity(
-        rows: [parseActivityRow(channelRow('general', at: 1))!],
-        marker: '1.0',
-      ),
+    expect(
+      [store.flagsKnown, store.carriedBefore, store.carried, store.healed],
+      [false, false, false, false],
     );
-    final store = open()..settleHeal();
-    expect(storage.saves, 0);
-    (storage as _SlowLoadStorage).release();
-    await store.loaded;
-    expect(storage.saved!.byKey.keys, ['channel:general']);
-    expect([storage.saved!.carried, storage.saved!.healed], [false, true]);
   });
 
   test('a trigger reads through a network or relay failure, never a wait the '
@@ -1304,6 +1287,7 @@ void main() {
         read: client().activity,
         write: client().readState,
         storage: storage,
+        flags: flags,
       );
       addTearDown(store.dispose);
       await store.sync();
@@ -1414,6 +1398,7 @@ void main() {
           return client().readState(intents);
         },
         storage: storage,
+        flags: flags,
       );
       addTearDown(store.dispose);
       await store.sync();
@@ -2125,6 +2110,7 @@ void main() {
             return sent;
           },
           storage: storage,
+          flags: flags,
         );
         addTearDown(store.dispose);
         store.sync();
@@ -2206,6 +2192,7 @@ void main() {
           },
           write: client().readState,
           storage: storage,
+          flags: flags,
           random: _TopRandom(),
         );
         addTearDown(store.dispose);
@@ -2515,6 +2502,7 @@ void main() {
         },
         write: client().readState,
         storage: storage,
+        flags: flags,
       );
       addTearDown(store.dispose);
       for (final terminal in [
@@ -2786,6 +2774,7 @@ void main() {
       read: client().activity,
       write: client().readState,
       storage: _FailingStorage(),
+      flags: flags,
     );
     addTearDown(store.dispose);
     relay.put(channelRow('general', at: 1));

@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_flags.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_heal.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
@@ -16,6 +17,7 @@ import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
 
 import 'fake_buzz_v1_relay.dart';
+import 'memory_activity_storage.dart';
 
 // A BIP-340 test vector key, not anyone's account.
 final _keys = nostr.Keys(
@@ -68,18 +70,20 @@ void main() {
 
   late FakeBuzzV1Relay relay;
   late _Disk disk;
+  late MemoryActivityFlagStorage steps;
   final vectors =
       jsonDecode(File(_vectorsPath).readAsStringSync()) as Map<String, dynamic>;
 
   setUp(() {
     debugSimulateProcessRestart();
     disk = _Disk();
+    steps = MemoryActivityFlagStorage();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
   });
 
   /// Saved as an earlier start left it: the carryover settled, not the heal.
   Future<void> carriedEarlier() async =>
-      disk.saved = const SavedActivity.flags(carried: true, healed: false);
+      steps.flags = const ActivityFlags(carried: true);
 
   /// One start: a store over the saved record, and its heal. Neither the
   /// store's queue nor the relay waits on NIP-RS here, so only the heal's own
@@ -99,6 +103,7 @@ void main() {
       read: client.activity,
       write: client.readState,
       storage: _DiskStorage(disk),
+      flags: steps,
       random: _Fixed(0),
     );
     final heal = ActivityHeal(
@@ -256,7 +261,7 @@ void main() {
       wait(async, const Duration(milliseconds: 1));
       expect(sent(), [markThrough('news')]);
       expect(second.store.healed, isTrue);
-      expect(disk.saved!.healed, isTrue);
+      expect(steps.flags!.healed, isTrue);
     });
 
     // Healed once, healed for good: a later start writes nothing.
@@ -646,9 +651,6 @@ class _DiskStorage implements ActivityStorage {
 
   final _Disk _disk;
   bool _closed = false;
-
-  @override
-  String get scope => '';
 
   @override
   Future<SavedActivity?> load() async => _closed ? null : _disk.saved;

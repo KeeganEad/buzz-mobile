@@ -383,7 +383,9 @@ void main() {
     'settled, from this device\'s own reads and not past its Inbox marks',
     () async {
       final key = activityStorageKey(_keys.public, 'https://relay.example.org');
-      saved[key] = const SavedActivity.flags(carried: true, healed: false);
+      // Kept in preferences, as an earlier start that carried left them.
+      final steps = 'buzz-v1-activity-steps.v1:$key';
+      await prefs.setStringList(steps, ['carried']);
       relay
         ..put(channelRow('news', at: 1, unread: true))
         ..put(channelRow('held', at: 1, unread: true))
@@ -422,7 +424,7 @@ void main() {
           {'channel_id': 'general'},
           {'channel_id': 'news'},
         ]);
-        expect(saved[key]!.healed, isTrue);
+        expect(prefs.getStringList(steps), ['carried', 'healed']);
       });
     },
   );
@@ -1478,9 +1480,6 @@ class _SharedStorage implements ActivityStorage {
   void save(SavedActivity saved, {ActivityChanges? changes}) {
     if (!_closed) _saved[_key] = saved;
   }
-
-  @override
-  String get scope => _key;
 
   @override
   void clear() {

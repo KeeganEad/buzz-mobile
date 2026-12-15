@@ -9,6 +9,7 @@ import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_client.dart';
+import 'activity_flags.dart';
 import 'activity_intent_queue.dart';
 import 'activity_storage.dart';
 
@@ -175,16 +176,10 @@ class _ActivityList {
 
   /// The list as saved, sharing its rows, or null without a marker: nothing
   /// to read `since`.
-  SavedActivity? toSaved({required bool carried, required bool healed}) {
+  SavedActivity? toSaved() {
     final marker = this.marker;
     if (marker == null) return null;
-    return SavedActivity.keyed(
-      rows,
-      marker: marker,
-      totals: totals,
-      carried: carried,
-      healed: healed,
-    );
+    return SavedActivity.keyed(rows, marker: marker, totals: totals);
   }
 }
 
@@ -226,14 +221,21 @@ class ActivityStore extends ChangeNotifier {
     required ActivityRead read,
     required ActivityWrite write,
     required ActivityStorage storage,
+    required ActivityFlagStorage flags,
     Iterable<ValueListenable<bool>> gates = const [],
     VoidCallback? onRefused,
     math.Random? random,
   }) : _read = read,
        _storage = storage,
+       _flagStorage = flags,
        _gates = List.of(gates),
        _onRefused = onRefused,
        _random = random ?? math.Random() {
+    final saved = flags.load();
+    _flagsKnown = saved != null;
+    _carried = saved?.carried ?? false;
+    _healed = saved?.healed ?? false;
+    _carriedBefore = _carried && !_carriedThisProcess.contains(flags.scope);
     loaded = _load();
     _queue = ActivityIntentQueue(
       write: (intents) {
@@ -254,6 +256,7 @@ class ActivityStore extends ChangeNotifier {
 
   final ActivityRead _read;
   final ActivityStorage _storage;
+  final ActivityFlagStorage _flagStorage;
   final List<ValueListenable<bool>> _gates;
   final VoidCallback? _onRefused;
   final math.Random _random;
@@ -333,15 +336,14 @@ class ActivityStore extends ChangeNotifier {
 
   /// The one-time carryover from NIP-RS has settled on this installation.
   /// Nothing sets it yet: the carryover is a later change. Read from the
-  /// saved copy as it loads.
+  /// flag storage as the store is made.
   bool _carried = false;
 
   /// The one-time heal has a known outcome for every mark it sent.
   bool _healed = false;
 
-  /// The saved copy has loaded, or proved missing: saves may now replace
-  /// it.
-  bool _loadDone = false;
+  /// The flags were readable: while they aren't, neither one-time step runs.
+  bool _flagsKnown = false;
 
   /// Set by [pause]: no request starts, and nothing wakes the read loop.
   bool _paused = false;
@@ -361,13 +363,18 @@ class ActivityStore extends ChangeNotifier {
   /// Bumped by [clear], so a read begun before it is dropped when it lands.
   int _epoch = 0;
 
-  /// The carryover had settled when the saved copy loaded, and in an
-  /// earlier start of the app, not this process (even by another store).
+  /// The carryover had settled when the store was made, and in an earlier
+  /// start of the app, not this process (even by another store). False
+  /// while the flags can't be read.
   bool get carriedBefore => _carriedBefore;
   bool _carriedBefore = false;
 
   bool get carried => _carried;
   bool get healed => _healed;
+
+  /// The flags were readable when the store was made: unknown flags run
+  /// neither one-time step.
+  bool get flagsKnown => _flagsKnown;
 
   /// A list read has answered since this store was made or last cleared:
   /// its rows are the relay's now, not only the saved copy.
@@ -377,7 +384,7 @@ class ActivityStore extends ChangeNotifier {
   /// [carried], which [carriedBefore] reads from the next start on.
   void settleCarryover() {
     if (_closed || _carried) return;
-    _carriedThisProcess.add(_storage.scope);
+    _carriedThisProcess.add(_flagStorage.scope);
     _setFlag(carried: true);
   }
 
@@ -389,9 +396,9 @@ class ActivityStore extends ChangeNotifier {
     if (_closed || !changes) return;
     _carried = _carried || carried;
     _healed = _healed || healed;
-    // Before the saved copy loads, a save would replace it: [_load] merges
-    // the flag in and saves it then.
-    if (_loadDone) _persist(ActivityChanges.none);
+    // Saved at once, apart from the list: a clear, a close or a list the
+    // caches directory lost leaves them.
+    _flagStorage.save(ActivityFlags(carried: _carried, healed: _healed));
   }
 
   /// A new value per change, so listeners can compare by identity.
@@ -473,26 +480,17 @@ class ActivityStore extends ChangeNotifier {
     } on Object catch (error) {
       debugPrint('buzz_v1 activity saved list failed to load: $error');
     }
-    if (_closed) return;
-    _loadDone = true;
-    final carried = saved?.carried ?? false;
-    final healed = saved?.healed ?? false;
-    _carriedBefore = carried && !_carriedThisProcess.contains(_storage.scope);
-    // A flag settled while it loaded is newer than the saved copy.
-    final flagsAhead = (_carried && !carried) || (_healed && !healed);
-    _carried = _carried || carried;
-    _healed = _healed || healed;
-    // Cleared while it loaded: the list goes, the one-time flags stay.
-    if (epoch != _epoch) return _saveFlags();
-    final marker = saved?.marker;
-    if (saved == null || marker == null) {
+    if (_closed || epoch != _epoch) return;
+    if (saved == null) {
       _status = ActivityStatus.empty;
-      if (flagsAhead) _saveFlags();
       return _emit();
     }
-    _list = _ActivityList.of(saved.byKey, totals: saved.totals, marker: marker);
+    _list = _ActivityList.of(
+      saved.byKey,
+      totals: saved.totals,
+      marker: saved.marker,
+    );
     _status = ActivityStatus.ready;
-    if (flagsAhead) _persist(ActivityChanges.none);
     _emit();
   }
 
@@ -500,17 +498,11 @@ class ActivityStore extends ChangeNotifier {
   /// null after a fill, which replaces it.
   void _persist(ActivityChanges? changes) {
     if (_closed) return;
-    final saved = _list.toSaved(carried: _carried, healed: _healed);
-    if (saved == null) return _saveFlags();
+    final saved = _list.toSaved();
+    if (saved == null) return;
     _storage.save(saved, changes: _withEchoed(changes));
     _echoed.clear();
     _savedAt = clock.now();
-  }
-
-  /// With no list to save, the flags alone.
-  void _saveFlags() {
-    if (!_carried && !_healed) return;
-    _storage.save(SavedActivity.flags(carried: _carried, healed: _healed));
   }
 
   /// [changes] plus the rows writes echoed since the last save.
@@ -840,13 +832,10 @@ class ActivityStore extends ChangeNotifier {
   /// Access changed: forget the list, saved copy included, and every mark
   /// not yet answered (they complete as unknown). A read in flight is
   /// dropped when it lands, and the next read starts from page one. Whether
-  /// the carryover and the heal ran is kept, saved too: they are already on
-  /// the relay, and running them again would carry or heal stale unread.
-  /// Only removing the community or account, which drops the saved record
-  /// (see [removeOrphanActivityLists]), runs them again once it is back.
-  /// That second carryover changes nothing on the relay, but the NIP-RS
-  /// journal is not dropped with the record, so the second heal can mark
-  /// through a row marked unread on the relay since its old reads.
+  /// the carryover and the heal ran is kept, in the flag storage: they are
+  /// already on the relay, and running them again would carry or heal stale
+  /// unread. Removing the community or account, which drops the saved list
+  /// (see [removeOrphanActivityLists]), leaves them too.
   void clear() {
     _epoch++;
     _answered = false;
@@ -859,7 +848,6 @@ class ActivityStore extends ChangeNotifier {
     _awaitingAccess = false;
     _status = ActivityStatus.empty;
     _storage.clear();
-    _saveFlags();
     _failures = 0;
     _retryAt = null;
     _wake?.cancel();
