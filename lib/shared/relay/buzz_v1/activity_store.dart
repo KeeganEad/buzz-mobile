@@ -293,6 +293,9 @@ class ActivityStore extends ChangeNotifier {
   /// [accessConfirmed] or the next [sync].
   bool _awaitingAccess = false;
 
+  @visibleForTesting
+  bool get awaitingAccess => _awaitingAccess;
+
   /// Wakes the read loop once a wait or backoff that holds an owed refresh
   /// is over.
   Timer? _wake;
@@ -750,6 +753,7 @@ class ActivityStore extends ChangeNotifier {
     _list = _ActivityList();
     _echoed.clear();
     _covered = _wanted;
+    _awaitingAccess = false;
     _status = ActivityStatus.empty;
     _storage.clear();
     _failures = 0;
