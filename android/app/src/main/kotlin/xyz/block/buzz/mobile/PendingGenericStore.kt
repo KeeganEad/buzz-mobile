@@ -35,7 +35,100 @@ internal data class PendingGeneric(
     /** This record waiting on [waiting] in place of [failedCommunityIds]. */
     private fun waitingOn(waiting: Set<String>): PendingGeneric = copy(failedCommunityIds = waiting)
 
+    /**
+     * The record once the app has been on screen and connected to
+     * [communityId], or null once it has nothing left to wait for. The app
+     * shows what is unread there, so the notification has nothing left to
+     * stand for in that community.
+     *
+     * The report changes the record and nothing else. It withholds no
+     * message from a later wake: one that reads this community notifies
+     * for what it finds there, unless the app received it while it was
+     * connected. The time of the report says nothing of which messages the
+     * app had, since one sent before it can reach the relay after it.
+     */
+    fun afterSeenInForeground(communityId: String): PendingGeneric? {
+        val waiting = failedCommunityIds - communityId
+        return if (waiting.isEmpty()) null else waitingOn(waiting)
+    }
+
     companion object {
+        /**
+         * What a wake's result does with the generic notification that
+         * stands in for [failed], the communities the wake could not read,
+         * or null when it can't say which it missed.
+         *
+         * [seenInForeground] are the communities the app reported it was on
+         * screen and connected to while the wake ran. It shows what is
+         * unread there, so the notification waits on what the wake could
+         * not read less those, and on nothing once none is left.
+         *
+         * A report during the wake can also remove the notification the
+         * wake posted before its result ([postedThisWake]), since that one
+         * names no community yet. When the result then names communities
+         * the app did not report and no notification is [showing], the wake
+         * posts it again to wait on them. Without a report a notification
+         * that is not showing was cleared by the user, and stays cleared.
+         * With one, the report is taken to be what removed it, though a
+         * tap may have, which tells the app nothing. A wake that can't say
+         * what it missed posts nothing again: that notification would wait
+         * on nothing.
+         *
+         * With no report during the wake this is what a wake does anyway:
+         * it posts the notification, or names what the one it posted waits
+         * on.
+         */
+        fun standInAfter(
+            failed: Set<String>?,
+            seenInForeground: Set<String>,
+            postedThisWake: Boolean,
+            showing: Boolean,
+        ): WakeStandIn {
+            val unread = failed?.minus(seenInForeground)
+            val step = when {
+                !failed.isNullOrEmpty() && unread.isNullOrEmpty() -> WakeStandIn.Step.SETTLE
+                !postedThisWake -> WakeStandIn.Step.POST
+                !showing && seenInForeground.isNotEmpty() && !unread.isNullOrEmpty() -> WakeStandIn.Step.POST_AGAIN
+                else -> WakeStandIn.Step.NAME
+            }
+            return WakeStandIn(step, unread)
+        }
+
+        /**
+         * What a wake's result does with the generic notification when it
+         * reports a message it lost track of. No wake can name that message
+         * or find it again, so the notification stands in for it, marked so
+         * that no wake removes it. [failed] are the communities the wake
+         * could not read, or null when it can't say which it missed.
+         *
+         * A wake that has not posted the notification ([postedThisWake]),
+         * or whose notification is still [showing], posts it with the
+         * mark, waiting on [failed].
+         *
+         * One whose notification is gone looks at why. The app's report
+         * that it was on screen and connected to a community
+         * ([seenInForeground], the ones it reported while the wake ran)
+         * removes a notification that names no community yet, and it was
+         * made before the wake knew of the lost message. The notification
+         * is then posted again, with the mark, to wait on [failed] less the
+         * communities the app reported. With no report the user cleared
+         * it, and it stays cleared.
+         *
+         * A tap removes the notification without a word to the app. With a
+         * report during the wake it is taken for the report's removal.
+         */
+        fun lostStandInAfter(
+            failed: Set<String>?,
+            seenInForeground: Set<String>,
+            postedThisWake: Boolean,
+            showing: Boolean,
+        ): LostStandIn = when {
+            !postedThisWake || showing -> LostStandIn(LostStandIn.Step.POST, failed)
+            seenInForeground.isNotEmpty() ->
+                LostStandIn(LostStandIn.Step.POST_AGAIN, failed?.minus(seenInForeground))
+            else -> LostStandIn(LostStandIn.Step.LEAVE, failed)
+        }
+
         /**
          * The record after a wake that left the notification standing, having
          * failed to read [failed]: those are what it waits on from now, in
@@ -76,6 +169,47 @@ internal data class PendingGeneric(
 }
 
 /**
+ * What a wake's result does with the generic notification that stands in
+ * for the communities it could not read (see [PendingGeneric.standInAfter]).
+ * [unread] are those communities, less the ones the app took over while the
+ * wake ran, or null when the wake can't say which it missed.
+ */
+internal data class WakeStandIn(val step: Step, val unread: Set<String>?) {
+    enum class Step {
+        /** The wake has not posted the notification: post it, waiting on [unread]. */
+        POST,
+
+        /** The wake posted it before its result: it waits on [unread] from now, when they are known. */
+        NAME,
+
+        /** The app's report removed the one the wake posted: post it again, silently, waiting on [unread]. */
+        POST_AGAIN,
+
+        /** The app took over every community the wake could not read: the wake has read the rest. */
+        SETTLE,
+    }
+}
+
+/**
+ * What a wake's result does with the generic notification when it reports
+ * a message it lost track of (see [PendingGeneric.lostStandInAfter]).
+ * [waiting] are the communities a post of it waits on, or null when the
+ * wake can't say which it missed.
+ */
+internal data class LostStandIn(val step: Step, val waiting: Set<String>?) {
+    enum class Step {
+        /** Post it, marked as standing in for a lost message, waiting on [waiting]. */
+        POST,
+
+        /** The app's report removed the one the wake posted: post it again, silently, with the mark. */
+        POST_AGAIN,
+
+        /** The user cleared the one the wake posted: post nothing. */
+        LEAVE,
+    }
+}
+
+/**
  * The record of the generic notification: when it was first posted, which
  * communities it waits on.
  *
@@ -83,7 +217,8 @@ internal data class PendingGeneric(
  * notification: a later wake runs in another. It is not backed up: it
  * describes a notification on this phone.
  *
- * Every change goes through [recordFailure], [recordWake] or [clear].
+ * Every change goes through [recordFailure], [recordWake],
+ * [recordSeenInForeground] or [clear].
  *
  * [preferences] is where the record is saved, and [now] the clock a new
  * notification's first post time is read from.
@@ -147,6 +282,15 @@ internal class PendingGenericStore(
     fun recordWake(failedCommunityIds: Set<String>?): PendingGeneric? =
         update { it.afterWake(failedCommunityIds) }
 
+    /**
+     * Records that the app has been on screen and connected to
+     * [communityId] (see [PendingGeneric.afterSeenInForeground]). Returns
+     * the record that is left, or null when there is none. With no record
+     * it writes nothing, and nothing but the record is saved.
+     */
+    fun recordSeenInForeground(communityId: String): PendingGeneric? =
+        update { it.afterSeenInForeground(communityId) }
+
     private fun update(change: (PendingGeneric) -> PendingGeneric?): PendingGeneric? = synchronized(lock) {
         val current = read() ?: return null
         val next = change(current)
@@ -175,7 +319,7 @@ internal class PendingGenericStore(
 
     // Saved with `apply()`, which changes the preferences in memory before
     // it returns and leaves the file to Android, off the caller's thread.
-    // That is the main thread for a wake's callbacks.
+    // That is the main thread for the app's report and a wake's callbacks.
     // The next read sees the record at once, and Android writes the file
     // before it lets the wake's service stop. A write that fails is not
     // reported.

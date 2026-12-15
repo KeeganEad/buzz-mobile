@@ -11,6 +11,7 @@ import '../relay/relay_session.dart';
 import 'push_bridge.dart';
 
 /// Hands the generic notification over to the app: "You have a new message."
+/// on iOS, "New activity" on Android.
 ///
 /// The platform shows that notification when a push arrives and its relay
 /// can't be reached. Once the app is in the foreground and connected to that
@@ -19,7 +20,10 @@ import 'push_bridge.dart';
 /// [reportCommunitySeenInForeground]: once per connection, and once per return
 /// to the foreground with the connection still open.
 ///
-/// iOS only: Android has no handler for the report yet.
+/// The report is all the app does, on both platforms: one call to the
+/// platform, and no request to the relay. iOS keeps the time of the report,
+/// to tell which generic notifications arrived before it. Android keeps no
+/// time, and the report withholds no message from a later wake.
 ///
 /// It reports the active community, the only one the app connects to. Nothing
 /// is reported in the background, although the connection outlives the
@@ -31,7 +35,8 @@ import 'push_bridge.dart';
 /// resumed.
 final genericNotificationHandoffProvider = Provider.autoDispose<void>((ref) {
   if (!Env.pushGatewayConfigured ||
-      defaultTargetPlatform != TargetPlatform.iOS) {
+      (defaultTargetPlatform != TargetPlatform.iOS &&
+          defaultTargetPlatform != TargetPlatform.android)) {
     return;
   }
   final communityId = ref.watch(

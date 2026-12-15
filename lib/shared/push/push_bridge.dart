@@ -260,12 +260,21 @@ Future<void> shareSelectedCommunityWithNotifications(
 ///
 /// - iOS removes the "You have a new message." notifications that waited on
 ///   that community and no other.
+/// - Android stops its "New activity" notification waiting on that
+///   community, and removes it once it waits on no other. It keeps nothing
+///   of the report for later wakes: a wake still notifies for a message
+///   there, unless the app received it while it was connected.
+///
+/// The app reads nothing from the relay for this, on either platform.
 ///
 /// Returns false when the platform did nothing because the app is not on
 /// screen. The platform decides that itself: after a launch in the
 /// background the app's own lifecycle state still reads as resumed.
 Future<bool> reportCommunitySeenInForeground(String communityId) async {
-  if (defaultTargetPlatform != TargetPlatform.iOS) return true;
+  if (defaultTargetPlatform != TargetPlatform.iOS &&
+      defaultTargetPlatform != TargetPlatform.android) {
+    return true;
+  }
   try {
     return await _channel.invokeMethod<bool>('communitySeenInForeground', {
           'communityId': communityId,

@@ -140,7 +140,9 @@ void main() {
     {'communityId': community.id},
   ];
 
-  for (final platform in [TargetPlatform.iOS]) {
+  // The hand-off is the same on both platforms: the report, and nothing
+  // before it. Each platform decides for itself what the report settles.
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     test(
       'tells ${platform.name} each time the app is on screen and '
       'connected to a community, with that one call, and never from the '
@@ -248,8 +250,6 @@ void main() {
     final cases = <String, void Function()>{
       'on a platform with no generic notification': () =>
           debugDefaultTargetPlatformOverride = TargetPlatform.macOS,
-      'on Android, which has no handler for the report yet': () =>
-          debugDefaultTargetPlatformOverride = TargetPlatform.android,
       for (final platform in [TargetPlatform.iOS, TargetPlatform.android])
         'on ${platform.name} in a build without a push gateway': () {
           debugDefaultTargetPlatformOverride = platform;

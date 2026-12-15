@@ -3,6 +3,8 @@ package xyz.block.buzz.mobile
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
@@ -13,11 +15,32 @@ import io.flutter.plugin.common.MethodChannel
  * A tap that starts the app is held until Dart asks for it, since its handler
  * isn't installed yet. A tap while the app runs is delivered at once.
  *
- * The same channel carries the age gate's purge and restore, as on iOS.
+ * The same channel carries the age gate's purge and restore, as on iOS, and
+ * Dart's report that the app is on screen with a community's relay connected
+ * (`communitySeenInForeground`), which hands the generic notification over to
+ * the app (see [WakeNotifier.seenInForeground]), and which a wake still
+ * running hears of too (see [PushWake.seenInForeground]). Dart reports on
+ * every connection and reads nothing from the relay for it. Whether there
+ * is anything to hand over for that community is decided here. A report
+ * with nothing to hand over changes nothing, and none withholds a message
+ * from a later wake.
+ *
+ * [isForeground] says whether the app is on screen. Dart can't be trusted to
+ * know: its lifecycle state reads as resumed until the platform says
+ * otherwise, as it does on iOS after a launch in the background. While the
+ * app is not on screen the report is answered with false, having done
+ * nothing, and Dart repeats it once the app is resumed.
  */
-internal class PushNotificationOpenPlugin(context: Context, messenger: BinaryMessenger) {
+internal class PushNotificationOpenPlugin(
+    context: Context,
+    messenger: BinaryMessenger,
+    private val isForeground: () -> Boolean = {
+        ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    },
+) {
     private val notifications = NotificationManagerCompat.from(context.applicationContext)
     private val pendingGeneric = PendingGenericStore(context)
+    private val wakeNotifier = WakeNotifier(context.applicationContext, pendingGeneric)
     private val channel = MethodChannel(messenger, "buzz/push")
     private var pending: Map<String, String>? = null
 
@@ -39,6 +62,27 @@ internal class PushNotificationOpenPlugin(context: Context, messenger: BinaryMes
                 "restoreAgeRestrictedNotifications" -> {
                     AgeRestriction.release()
                     result.success(null)
+                }
+                "communitySeenInForeground" -> {
+                    val communityId = (call.arguments as? Map<*, *>)?.get("communityId") as? String
+                    when {
+                        communityId.isNullOrEmpty() -> result.error(
+                            "invalid_arguments",
+                            "communitySeenInForeground requires a communityId.",
+                            null,
+                        )
+                        // Answers false, having done nothing, so Dart
+                        // reports again once the app is resumed.
+                        !isForeground() -> result.success(false)
+                        else -> {
+                            // A wake still running is told first: this can
+                            // remove the notification it posted, and its
+                            // result has yet to say what it could not read.
+                            PushWake.seenInForeground(communityId)
+                            wakeNotifier.seenInForeground(communityId)
+                            result.success(true)
+                        }
+                    }
                 }
                 else -> result.notImplemented()
             }

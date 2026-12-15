@@ -7,8 +7,9 @@ import kotlin.test.assertNull
 
 /**
  * The saved record of the generic notification, through the store: every
- * field is read back by a second store, as a new process has, and no change
- * waits for the file to be written.
+ * field is read back by a second store, as a new process has, the app's
+ * report saves nothing beside the record, and no change waits for the file
+ * to be written.
  */
 class PendingGenericStoreTest {
     private val saved = InMemoryPreferences()
@@ -20,8 +21,11 @@ class PendingGenericStoreTest {
 
     @Test
     fun theSavedRecordIsReadBackByALaterStore() {
-        // Nothing is saved.
+        // Nothing is on record, and the app's report that it is open in a
+        // community saves nothing.
         assertNull(store.read())
+        assertNull(store.recordSeenInForeground("a"))
+        assertEquals(emptySet(), savedKeys())
 
         // A notification that waits on two communities. A second store
         // reads it.
@@ -29,16 +33,17 @@ class PendingGenericStoreTest {
         assertEquals(waiting, store.recordFailure(setOf("a", "b"), newNotification = true))
         assertEquals(waiting, savedRecord())
 
-        // A wake reads one of them, and a later one reads the other:
-        // no record is left saved.
+        // A wake reads one of them, and the app is then open in the other:
+        // no record is left saved, and nothing of the app's report is
+        // kept for a later wake.
         assertEquals(setOf("b"), store.recordWake(setOf("b"))?.failedCommunityIds)
-        assertNull(store.recordWake(emptySet()))
+        assertNull(store.recordSeenInForeground("b"))
         assertNull(savedRecord())
         assertEquals(emptySet(), savedKeys())
 
         // Every change above was read back as soon as it was made, and none
         // of them held its caller until the file was written. The caller is
-        // the main thread for a wake's callbacks.
+        // the main thread for the app's report and a wake's callbacks.
         assertEquals(0, saved.writesWaitedFor)
     }
 

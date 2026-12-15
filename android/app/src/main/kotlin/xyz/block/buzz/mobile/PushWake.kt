@@ -32,6 +32,8 @@ import java.util.concurrent.TimeUnit
  * the result's messages then alert as usual. It stays, beside any named ones,
  * when the result reports a message it lost track of, and while a community
  * it is waiting on still can't be read (see [PendingGenericStore]).
+ * When the app reports during a wake, it waits again on communities the
+ * app did not report, or posts again for a lost message.
  * A watchdog ends the work at [WATCHDOG_MS] whatever Dart does, inside the
  * time FCM gives a handler, and leaves the generic notification when no
  * result came.
@@ -58,6 +60,20 @@ internal object PushWake {
 
     // Main thread only.
     private var run: Run? = null
+
+    /**
+     * The app is on screen and connected to [communityId], and is taking the
+     * generic notification over there (see [WakeNotifier.seenInForeground]).
+     * That can remove the notification a wake posted before its result. A
+     * wake still running remembers the community, and at its result waits
+     * again on what it could not read and the app did not report (see
+     * [WakeNotifier.standIn]), or posts the notification again when the
+     * result reports a lost message (see [WakeNotifier.keepGeneric]). Call
+     * it on the main thread.
+     */
+    fun seenInForeground(communityId: String) {
+        run?.seenInForeground(communityId)
+    }
 
     /**
      * Handles a wake and returns when it is handled, so the process stays
@@ -110,6 +126,9 @@ internal object PushWake {
         // A new state for each run: no earlier wake's post can silence it.
         private val generic = WakeGenericState()
         private var finished = false
+        // The communities the app reported it was on screen and connected
+        // to while this wake ran.
+        private val seenCommunityIds = mutableSetOf<String>()
         // Uptime the generic notification is scheduled for; Dart is told the
         // time left until this same instant.
         private var genericAt = 0L
@@ -123,6 +142,10 @@ internal object PushWake {
 
         private fun log(stage: String) =
             Log.i(TAG, "stage=$stage t=${SystemClock.elapsedRealtime() - startedAt}ms")
+
+        fun seenInForeground(communityId: String) {
+            seenCommunityIds += communityId
+        }
 
         fun join(latch: CountDownLatch) {
             waiting += latch
@@ -232,9 +255,11 @@ internal object PushWake {
                 // A message claimed but never returned can't be named, and no
                 // later wake finds it, so the generic notification stands in
                 // for it, beside any named ones, until the user clears it.
+                // One this wake posted and the app has since taken over is
+                // posted again for it.
                 map["unreported"] == true -> {
                     val silent = generic.shown || alerted
-                    val kept = notifier.keepGeneric(generic.shown, silent, failed)
+                    val kept = notifier.keepGeneric(generic.shown, silent, failed, seenCommunityIds)
                     if (kept.posted) generic.posted(kept.alerted)
                 }
                 notifications.isEmpty() && map["incomplete"] == true -> showGeneric(failed)
@@ -259,16 +284,15 @@ internal object PushWake {
         /**
          * [failed] are the communities the wake could not read, which the
          * generic notification then waits on, or null when the wake can't
-         * say which it missed.
+         * say which it missed. It does not wait on one the app reported
+         * while this wake ran, and is posted again when that report removed
+         * it (see [WakeNotifier.standIn]).
          */
         private fun showGeneric(failed: Set<String>? = null, silent: Boolean = false) {
-            if (generic.shown) {
-                // Posted before the result said what the wake missed.
-                if (failed != null) notifier.genericWaitsOn(failed)
-                return
-            }
+            val postedThisWake = generic.shown
             generic.posted(alerted = false)
-            generic.posted(notifier.postGeneric(silent = silent, failedCommunityIds = failed))
+            val standIn = notifier.standIn(failed, seenCommunityIds, postedThisWake, silent)
+            if (standIn.posted) generic.posted(standIn.alerted) else generic.removed()
         }
 
         /**
