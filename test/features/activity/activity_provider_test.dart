@@ -38,9 +38,27 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   // Both history transports fail while set, as when the relay is unreachable.
   bool failHistory = false;
 
-  /// Holds, or fails on both transports, the reads of message edits.
-  Completer<void>? editReadGate;
+  /// Holds each read of message edits or their deletions until released,
+  /// oldest first, or fails edit reads on both transports.
+  bool holdEditReads = false;
+  final heldEditReads = <Completer<void>>[];
   bool failEditReads = false;
+
+  /// Lets every edit read finish, also those the finished ones start.
+  Future<void> releaseEditReads() async {
+    for (var i = 0; i < 10; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      while (heldEditReads.isNotEmpty) {
+        heldEditReads.removeAt(0).complete();
+      }
+    }
+  }
+
+  /// Lets the oldest held edit read finish.
+  Future<void> releaseEditRead() async {
+    await _waitFor(() => heldEditReads.isNotEmpty);
+    heldEditReads.removeAt(0).complete();
+  }
 
   /// Fails only DM (`#h`) reads, so a refresh loads everything else.
   bool failDmHistory = false;
@@ -101,9 +119,19 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     queryFilterCounts.add(filters.length);
     if (failHistory) throw StateError('relay unavailable');
-    if (filters.any((f) => f.kinds.contains(EventKind.streamMessageEdit))) {
-      await editReadGate?.future;
-      if (failEditReads) throw StateError('edit read failed');
+    if (holdEditReads &&
+        filters.any(
+          (f) =>
+              f.kinds.contains(EventKind.streamMessageEdit) ||
+              f.kinds.contains(EventKind.deletion),
+        )) {
+      final held = Completer<void>();
+      heldEditReads.add(held);
+      await held.future;
+    }
+    if (failEditReads &&
+        filters.any((f) => f.kinds.contains(EventKind.streamMessageEdit))) {
+      throw StateError('edit read failed');
     }
     if (failDmHistory && filters.any((f) => f.tags.containsKey('#h'))) {
       throw StateError('DM read failed');
@@ -388,8 +416,9 @@ void main() {
     },
   );
 
-  test('shows the latest permitted edit of a mention without holding the '
-      'feed, and keeps it when a later read fails', () async {
+  test('shows the latest permitted edit of a mention: without holding the '
+      'feed, once late owner evidence arrives, never an older read, and '
+      'through a failed read', () async {
     // An agent mentions me; its verified owner may edit the post too.
     final owner = nostr.Keys.generate();
     final agent = nostr.Keys.generate();
@@ -430,7 +459,7 @@ void main() {
       sig: '',
     );
     final session = _RecordingSessionNotifier()
-      ..editReadGate = Completer<void>()
+      ..holdEditReads = true
       ..seed(
         NostrEvent(
           id: mention,
@@ -447,6 +476,8 @@ void main() {
       )
       ..seed(edit(owner.public, '@Blake can you take this?'))
       ..seed(edit('stranger_pk', 'Not the author'));
+    // The agent's signed profile has not been read yet.
+    final users = _FixedUserCacheNotifier({});
     final container = ProviderContainer(
       overrides: [
         relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
@@ -455,15 +486,7 @@ void main() {
         channelsProvider.overrideWith(
           () => _FixedChannelsNotifier(const <Channel>[]),
         ),
-        userCacheProvider.overrideWith(
-          () => _FixedUserCacheNotifier({
-            agent.public: UserProfile(
-              pubkey: agent.public,
-              ownerPubkey: owner.public,
-              ownerEvidence: agentProfile,
-            ),
-          }),
-        ),
+        userCacheProvider.overrideWith(() => users),
       ],
     );
     addTearDown(container.dispose);
@@ -476,22 +499,44 @@ void main() {
     // The rows publish while the edit read is still held.
     await container.read(activityProvider.future);
     expect(text(), '@Sam can you take this?');
-    session.editReadGate!.complete();
+    await session.releaseEditReads();
+    expect(text(), '@Sam can you take this?', reason: 'owner not verified');
+
+    // The owner's signed profile arrives with Activity open.
+    users.arrive(
+      UserProfile(
+        pubkey: agent.public,
+        ownerPubkey: owner.public,
+        ownerEvidence: agentProfile,
+      ),
+    );
     await _waitFor(() => text() == '@Blake can you take this?');
 
+    // Read A sees the author's first edit, then stalls on its deletions
+    // while read B sees a newer one and shows it.
+    session.seed(edit(agent.public, 'Blake has it.'));
+    container.read(liveEditTargetsProvider.notifier).edited({mention});
+    await session.releaseEditRead();
+    await _waitFor(() => session.heldEditReads.length == 1);
+    session.seed(edit(agent.public, 'Never mind, Blake has it.'));
+    container.read(liveEditTargetsProvider.notifier).edited({mention});
+    await _waitFor(() => session.heldEditReads.length == 2);
+    session.heldEditReads.removeAt(1).complete();
+    await _waitFor(() => session.heldEditReads.length == 2);
+    session.heldEditReads.removeAt(1).complete();
+    await _waitFor(() => text() == 'Never mind, Blake has it.');
+    await session.releaseEditRead();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(text(), 'Never mind, Blake has it.', reason: 'A is superseded');
+
     // A failed read keeps the confirmed edit, also through a refetch.
-    session.failEditReads = true;
+    session
+      ..holdEditReads = false
+      ..failEditReads = true;
     container.read(liveEditTargetsProvider.notifier).edited({mention});
     await container.read(activityProvider.notifier).refresh();
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(text(), '@Blake can you take this?');
-
-    // The author's own later edit wins once reads work again.
-    session
-      ..failEditReads = false
-      ..seed(edit(agent.public, 'Never mind, Blake has it.'));
-    container.read(liveEditTargetsProvider.notifier).edited({mention});
-    await _waitFor(() => text() == 'Never mind, Blake has it.');
+    expect(text(), 'Never mind, Blake has it.');
   });
 
   test('falls back to websocket history when the HTTP batch fails', () async {
@@ -2075,4 +2120,7 @@ class _FixedUserCacheNotifier extends UserCacheNotifier {
 
   @override
   Future<bool> preload(List<String> pubkeys) async => true;
+
+  void arrive(UserProfile profile) =>
+      state = {...state, profile.pubkey: profile};
 }

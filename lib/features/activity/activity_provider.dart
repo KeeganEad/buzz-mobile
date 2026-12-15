@@ -9,8 +9,12 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
-import '../channels/edit_authority.dart' show readEditAuthority;
-import '../channels/timeline_message.dart' show formatTimeline;
+import '../channels/edit_authority.dart'
+    show EditAuthority, editRelayKeyProvider;
+import '../channels/timeline_message.dart'
+    show editAuthorityNeeds, formatTimeline;
+import '../../shared/profile/user_cache_provider.dart';
+import '../../shared/profile/verified_profile_owner.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
@@ -72,7 +76,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   String? _dmResurfaceScope;
   // The last fetch's messages, and each one's latest edit confirmed so far.
   Map<String, NostrEvent> _originals = const {};
-  final _editedContent = <String, String>{};
+  Map<String, String> _editedContent = const {};
+  // The edits (and their deletions) last read for them; a failed read keeps
+  // these, so confirmed edits stay shown.
+  List<NostrEvent> _editEvents = const [];
+  // Each edit read's turn: only the newest may change [_editEvents].
+  int _editRead = 0;
+  // The evidence cross-signer edits need, listened to so evidence that
+  // arrives later shows those edits.
+  String? _authorityKey;
+  final List<ProviderSubscription<Object?>> _authority = [];
 
   @override
   Future<HomeFeedResponse> build() async {
@@ -95,6 +108,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ref.watch(channelsProvider.select(_dmChannelKey));
 
     final generation = ++_subscriptionGeneration;
+    // A rebuild drops listeners made outside build.
+    _authorityKey = null;
+    _authority.clear();
     // Edits carry no `p` tag, so the addressed subscription never sees them.
     ref.listen(liveEditTargetsProvider, (_, targets) {
       final feed = state.value;
@@ -108,7 +124,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (_dmResurfaceScope != currentScope) {
       _dmResurfaceScope = currentScope;
       _pendingDmResurfaceRetry.clear();
-      _editedContent.clear();
+      _editedContent = const {};
+      _editEvents = const [];
     }
     _clearLiveSubscriptions();
     ref.onDispose(() {
@@ -766,6 +783,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// after the rows publish, so a slow read never holds the feed; a failed
   /// read keeps the edits already confirmed.
   Future<void> _foldEdits(int generation, HomeFeedResponse feed) async {
+    final turn = ++_editRead;
     final originals = [for (final item in feed.all) ?_originals[item.id]];
     if (originals.isEmpty) return;
     final session = ref.read(relaySessionProvider.notifier);
@@ -789,10 +807,22 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
               limit: 500,
             ),
           ]);
-    if (generation != _subscriptionGeneration) return;
-    final events = [...originals, ...edits.events, ...removed.events];
-    final authority = readEditAuthority(ref.read, events);
-    final folded = {
+    // A newer read started after this one and may hold newer edits.
+    if (generation != _subscriptionGeneration || turn != _editRead) return;
+    final read = [...edits.events, ...removed.events];
+    _editEvents = edits.complete && removed.complete
+        ? read
+        : {
+            for (final event in [..._editEvents, ...read]) event.id: event,
+          }.values.toList();
+    _applyEdits();
+  }
+
+  /// Folds [_editEvents] into the rows with the evidence held now.
+  void _applyEdits() {
+    final events = [..._originals.values, ..._editEvents];
+    final authority = _watchAuthority(events);
+    _editedContent = {
       for (final message in formatTimeline(
         events,
         agentOwners: authority.owners,
@@ -800,12 +830,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ))
         if (message.edited) message.id: message.content,
     };
-    if (edits.complete && removed.complete) {
-      for (final event in originals) {
-        _editedContent.remove(event.id);
-      }
-    }
-    _editedContent.addAll(folded);
     // A fetch in flight applies [_editedContent] itself.
     final current = state.value;
     if (current == null || state.isLoading) return;
@@ -827,6 +851,38 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       for (final item in feed.all) item.content,
     ];
     if (!listEquals(texts(current), texts(next))) state = AsyncData(next);
+  }
+
+  /// The verified owners and relay key the cross-signer edits in [events]
+  /// need, as the timeline's `useEditAuthority` reads them. Listens to that
+  /// evidence, so a profile or key that arrives later folds again.
+  EditAuthority _watchAuthority(List<NostrEvent> events) {
+    final needs = editAuthorityNeeds(events);
+    final key = '${needs.relayKey}:${(needs.owners.toList()..sort()).join()}';
+    if (key != _authorityKey) {
+      _authorityKey = key;
+      for (final subscription in _authority) {
+        subscription.close();
+      }
+      _authority.clear();
+      void again(Object? _, Object? _) => _applyEdits();
+      for (final author in needs.owners) {
+        _authority.add(ref.listen(verifiedProfileOwnerProvider(author), again));
+      }
+      if (needs.relayKey) {
+        _authority.add(ref.listen(editRelayKeyProvider, again));
+      }
+      if (needs.owners.isNotEmpty) {
+        unawaited(ref.read(userCacheProvider.notifier).preload(needs.owners));
+      }
+    }
+    return (
+      owners: {
+        for (final author in needs.owners)
+          author: ?ref.read(verifiedProfileOwnerProvider(author)),
+      },
+      relayKey: needs.relayKey ? ref.read(editRelayKeyProvider) : null,
+    );
   }
 
   FeedItem _feedItem(NostrEvent event, {required String category}) {
