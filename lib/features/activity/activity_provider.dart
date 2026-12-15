@@ -9,6 +9,7 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
+import '../channels/edit_authority.dart' show readEditAuthority;
 import '../channels/timeline_message.dart' show formatTimeline;
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
@@ -69,6 +70,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   // coalescing into a suspended old-generation attempt that will never resume.
   final Map<String, _PendingResurface> _pendingDmResurfaceRetry = {};
   String? _dmResurfaceScope;
+  // The last fetch's messages, and each one's latest edit confirmed so far.
+  Map<String, NostrEvent> _originals = const {};
+  final _editedContent = <String, String>{};
 
   @override
   Future<HomeFeedResponse> build() async {
@@ -93,8 +97,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final generation = ++_subscriptionGeneration;
     // Edits carry no `p` tag, so the addressed subscription never sees them.
     ref.listen(liveEditTargetsProvider, (_, targets) {
-      if (state.value?.all.any((item) => targets.contains(item.id)) ?? false) {
-        _scheduleLiveRefresh(generation);
+      final feed = state.value;
+      if (feed != null && feed.all.any((item) => targets.contains(item.id))) {
+        unawaited(_foldEdits(generation, feed));
       }
     });
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
@@ -103,6 +108,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (_dmResurfaceScope != currentScope) {
       _dmResurfaceScope = currentScope;
       _pendingDmResurfaceRetry.clear();
+      _editedContent.clear();
     }
     _clearLiveSubscriptions();
     ref.onDispose(() {
@@ -115,6 +121,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         generation == _subscriptionGeneration) {
       unawaited(_subscribeLive(generation));
     }
+    unawaited(_foldEdits(generation, response));
     return response;
   }
 
@@ -428,6 +435,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
           state = AsyncData(next);
+          unawaited(_foldEdits(generation, next));
         } catch (error) {
           if (generation != _subscriptionGeneration) return;
           debugPrint(
@@ -547,13 +555,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ...refill.events,
     ];
 
-    // Rows show the text the thread shows: the author's latest edit.
-    final editedContent = {
-      for (final message in formatTimeline([
-        ...events,
-        ...await _readEdits(session, events),
-      ]))
-        if (message.edited) message.id: message.content,
+    _originals = {
+      for (final event in events)
+        if (EventKind.channelMessageEventKinds.contains(event.kind))
+          event.id: event,
     };
 
     bool isFromOther(NostrEvent e) =>
@@ -575,11 +580,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             categoryPriority(existing.category) <= categoryPriority(category)) {
           continue;
         }
-        byId[event.id] = _feedItem(
-          event,
-          category: category,
-          content: editedContent[event.id],
-        );
+        byId[event.id] = _feedItem(event, category: category);
       }
     }
 
@@ -761,47 +762,79 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return (events: events, complete: complete);
   }
 
-  /// The edits of the messages among [events], and the deletions of those
-  /// edits. A failed read leaves the original text.
-  Future<List<NostrEvent>> _readEdits(
-    RelaySessionNotifier session,
-    List<NostrEvent> events,
-  ) async {
-    final ids = [
-      for (final event in events)
-        if (EventKind.channelMessageEventKinds.contains(event.kind)) event.id,
-    ];
-    if (ids.isEmpty) return const [];
-    final edits = (await _queryWithWebSocketFallback(session, [
+  /// Rows show the text the thread shows: the author's latest edit. Read
+  /// after the rows publish, so a slow read never holds the feed; a failed
+  /// read keeps the edits already confirmed.
+  Future<void> _foldEdits(int generation, HomeFeedResponse feed) async {
+    final originals = [for (final item in feed.all) ?_originals[item.id]];
+    if (originals.isEmpty) return;
+    final session = ref.read(relaySessionProvider.notifier);
+    final edits = await _queryWithWebSocketFallback(session, [
       NostrFilter(
         kinds: const [EventKind.streamMessageEdit],
-        tags: {'#e': ids},
-        limit: 500,
-      ),
-    ])).events;
-    if (edits.isEmpty) return edits;
-    final removed = (await _queryWithWebSocketFallback(session, [
-      NostrFilter(
-        kinds: const [EventKind.deletion, EventKind.nip29DeleteEvent],
         tags: {
-          '#e': [for (final edit in edits) edit.id],
+          '#e': [for (final event in originals) event.id],
         },
         limit: 500,
       ),
-    ])).events;
-    return [...edits, ...removed];
+    ]);
+    final removed = edits.events.isEmpty
+        ? (events: const <NostrEvent>[], complete: true)
+        : await _queryWithWebSocketFallback(session, [
+            NostrFilter(
+              kinds: const [EventKind.deletion, EventKind.nip29DeleteEvent],
+              tags: {
+                '#e': [for (final edit in edits.events) edit.id],
+              },
+              limit: 500,
+            ),
+          ]);
+    if (generation != _subscriptionGeneration) return;
+    final events = [...originals, ...edits.events, ...removed.events];
+    final authority = readEditAuthority(ref.read, events);
+    final folded = {
+      for (final message in formatTimeline(
+        events,
+        agentOwners: authority.owners,
+        relayPubkey: authority.relayKey,
+      ))
+        if (message.edited) message.id: message.content,
+    };
+    if (edits.complete && removed.complete) {
+      for (final event in originals) {
+        _editedContent.remove(event.id);
+      }
+    }
+    _editedContent.addAll(folded);
+    // A fetch in flight applies [_editedContent] itself.
+    final current = state.value;
+    if (current == null || state.isLoading) return;
+    List<FeedItem> apply(List<FeedItem> items) => [
+      for (final item in items)
+        if (_originals[item.id] case final event?)
+          _feedItem(event, category: item.category)
+        else
+          item,
+    ];
+    final next = HomeFeedResponse(
+      mentions: apply(current.mentions),
+      needsAction: apply(current.needsAction),
+      activity: apply(current.activity),
+      agentActivity: apply(current.agentActivity),
+      complete: current.complete,
+    );
+    List<String> texts(HomeFeedResponse feed) => [
+      for (final item in feed.all) item.content,
+    ];
+    if (!listEquals(texts(current), texts(next))) state = AsyncData(next);
   }
 
-  FeedItem _feedItem(
-    NostrEvent event, {
-    required String category,
-    String? content,
-  }) {
+  FeedItem _feedItem(NostrEvent event, {required String category}) {
     return FeedItem(
       id: event.id,
       kind: event.kind,
       pubkey: event.pubkey,
-      content: content ?? event.content,
+      content: _editedContent[event.id] ?? event.content,
       createdAt: event.createdAt,
       channelId: event.channelId,
       channelName: '',

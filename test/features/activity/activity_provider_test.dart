@@ -4,6 +4,12 @@ import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:flutter/material.dart';
+import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:crypto/crypto.dart';
+import 'package:nostr/nostr.dart' as nostr;
+import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
 
@@ -32,6 +38,10 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   // Both history transports fail while set, as when the relay is unreachable.
   bool failHistory = false;
 
+  /// Holds, or fails on both transports, the reads of message edits.
+  Completer<void>? editReadGate;
+  bool failEditReads = false;
+
   /// Fails only DM (`#h`) reads, so a refresh loads everything else.
   bool failDmHistory = false;
   int mentionFetchCount = 0;
@@ -56,6 +66,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     if (failHistory) throw StateError('relay unavailable');
+    if (failEditReads && filter.kinds.contains(EventKind.streamMessageEdit)) {
+      throw StateError('edit read failed');
+    }
     final h = filter.tags['#h'];
     if (h != null && failDmHistory) throw StateError('DM read failed');
     if (h != null) dmQueries.add(h);
@@ -88,6 +101,10 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }) async {
     queryFilterCounts.add(filters.length);
     if (failHistory) throw StateError('relay unavailable');
+    if (filters.any((f) => f.kinds.contains(EventKind.streamMessageEdit))) {
+      await editReadGate?.future;
+      if (failEditReads) throw StateError('edit read failed');
+    }
     if (failDmHistory && filters.any((f) => f.tags.containsKey('#h'))) {
       throw StateError('DM read failed');
     }
@@ -371,23 +388,65 @@ void main() {
     },
   );
 
-  test('shows the latest edit of a mention, also one made later', () async {
-    final mention = 'a' * 64;
-    final session = _RecordingSessionNotifier()
-      ..seed(_mentionEvent(mention, 1_700_000_001));
-    NostrEvent edit(String id, String pubkey, int createdAt, String text) =>
-        NostrEvent(
-          id: id,
-          pubkey: pubkey,
-          createdAt: createdAt,
-          kind: EventKind.streamMessageEdit,
-          tags: [
-            ['h', 'channel-1'],
-            ['e', mention],
+  test('shows the latest permitted edit of a mention without holding the '
+      'feed, and keeps it when a later read fails', () async {
+    // An agent mentions me; its verified owner may edit the post too.
+    final owner = nostr.Keys.generate();
+    final agent = nostr.Keys.generate();
+    final digest = sha256.convert(
+      utf8.encode('nostr:agent-auth:${agent.public}:'),
+    );
+    final agentProfile = NostrEvent.fromJson(
+      signNostrEvent(
+        kind: 0,
+        content: '{"name":"Helper"}',
+        secretKey: agent.secret,
+        createdAt: 1,
+        tags: [
+          [
+            'auth',
+            owner.public,
+            '',
+            nostr.Schnorr.sign(
+              secretKey: owner.secret,
+              message: digest.toString(),
+            ),
           ],
-          content: text,
+        ],
+      ).toMap(),
+    );
+    final mention = 'a' * 64;
+    var clock = 1_700_000_001;
+    NostrEvent edit(String pubkey, String text) => NostrEvent(
+      id: '$clock'.padLeft(64, 'e'),
+      pubkey: pubkey,
+      createdAt: ++clock,
+      kind: EventKind.streamMessageEdit,
+      tags: [
+        ['h', 'channel-1'],
+        ['e', mention],
+      ],
+      content: text,
+      sig: '',
+    );
+    final session = _RecordingSessionNotifier()
+      ..editReadGate = Completer<void>()
+      ..seed(
+        NostrEvent(
+          id: mention,
+          pubkey: agent.public,
+          createdAt: clock,
+          kind: 9,
+          tags: const [
+            ['p', 'me_pk'],
+            ['h', 'channel-1'],
+          ],
+          content: '@Sam can you take this?',
           sig: '',
-        );
+        ),
+      )
+      ..seed(edit(owner.public, '@Blake can you take this?'))
+      ..seed(edit('stranger_pk', 'Not the author'));
     final container = ProviderContainer(
       overrides: [
         relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
@@ -395,6 +454,15 @@ void main() {
         relaySessionProvider.overrideWith(() => session),
         channelsProvider.overrideWith(
           () => _FixedChannelsNotifier(const <Channel>[]),
+        ),
+        userCacheProvider.overrideWith(
+          () => _FixedUserCacheNotifier({
+            agent.public: UserProfile(
+              pubkey: agent.public,
+              ownerPubkey: owner.public,
+              ownerEvidence: agentProfile,
+            ),
+          }),
         ),
       ],
     );
@@ -405,16 +473,25 @@ void main() {
     String text() =>
         container.read(activityProvider).requireValue.mentions.single.content;
 
+    // The rows publish while the edit read is still held.
     await container.read(activityProvider.future);
-    expect(text(), 'Hello from the live relay');
+    expect(text(), '@Sam can you take this?');
+    session.editReadGate!.complete();
+    await _waitFor(() => text() == '@Blake can you take this?');
 
-    // Someone else's edit is ignored; the author's latest edit wins.
-    session
-      ..seed(edit('edit-1', 'other_pk', 1_700_000_002, 'First edit'))
-      ..seed(edit('edit-2', 'other_pk', 1_700_000_003, 'Removed the mention'))
-      ..seed(edit('edit-3', 'stranger_pk', 1_700_000_004, 'Not the author'));
+    // A failed read keeps the confirmed edit, also through a refetch.
+    session.failEditReads = true;
     container.read(liveEditTargetsProvider.notifier).edited({mention});
-    await _waitFor(() => text() == 'Removed the mention');
+    await container.read(activityProvider.notifier).refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(text(), '@Blake can you take this?');
+
+    // The author's own later edit wins once reads work again.
+    session
+      ..failEditReads = false
+      ..seed(edit(agent.public, 'Never mind, Blake has it.'));
+    container.read(liveEditTargetsProvider.notifier).edited({mention});
+    await _waitFor(() => text() == 'Never mind, Blake has it.');
   });
 
   test('falls back to websocket history when the HTTP batch fails', () async {
@@ -436,8 +513,7 @@ void main() {
     await container.read(channelsProvider.future);
     final feed = await container.read(activityProvider.future);
 
-    // The batch, then the read of the mention's edits.
-    expect(session.queryFilterCounts, [3, 1]);
+    expect(session.queryFilterCounts.first, 3);
     expect(session.mentionFetchCount, 1);
     expect(feed.mentions.map((item) => item.id), ['fallback-mention']);
   });
@@ -1988,4 +2064,15 @@ class _UnfollowedRoots extends ThreadFollowsNotifier {
   @override
   ThreadFollowsState build() =>
       ThreadFollowsState(unfollowedRootIds: rootIds, incomplete: false);
+}
+
+class _FixedUserCacheNotifier extends UserCacheNotifier {
+  _FixedUserCacheNotifier(this._users);
+  final Map<String, UserProfile> _users;
+
+  @override
+  Map<String, UserProfile> build() => _users;
+
+  @override
+  Future<bool> preload(List<String> pubkeys) async => true;
 }
