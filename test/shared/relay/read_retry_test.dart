@@ -211,6 +211,10 @@ void main() {
       (RelayException(500, ''), true),
       (RelayQueryException(503, 'unavailable'), true),
       (RelayException(599, ''), true),
+      // A read over the socket ends with CLOSED and a reason: an error the
+      // relay may not repeat, or no reason it names.
+      (RelayClosedException(RelayCall.history, 'error: unavailable'), true),
+      (RelayClosedException(RelayCall.history, 'closed by relay'), true),
       // The native transport was refused the connection, or lost it.
       (_CronetFailure(7), true),
       (_CronetFailure(8), true),
@@ -286,6 +290,19 @@ void main() {
       (RelayException(404, ''), false),
       (RelayException(413, ''), false),
       (RelayException(422, ''), false),
+      // The same over the socket: a rate limit, refusals, and the relay's
+      // own deadline for the query, which the same read would meet again.
+      (
+        RelayClosedException(RelayCall.history, 'rate-limited: slow down'),
+        false,
+      ),
+      (RelayClosedException(RelayCall.history, 'restricted: no'), false),
+      (RelayClosedException(RelayCall.history, 'auth-required: sign'), false),
+      (RelayClosedException(RelayCall.history, 'invalid: bad filter'), false),
+      (
+        RelayClosedException(RelayCall.history, 'error: query timed out'),
+        false,
+      ),
       // A retired session, an insecure connection and a bad answer.
       (StateError('Relay query belongs to a retired session'), false),
       (const HandshakeException('bad certificate'), false),

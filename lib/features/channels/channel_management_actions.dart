@@ -685,7 +685,7 @@ class ChannelActions {
 
   /// User search by profile name ([RelaySessionNotifier.searchProfiles]).
   /// Text that is a public key ([typedPublicKey]) names one person: their
-  /// profile is read in place of the search, in one request.
+  /// profile is read in place of the search ([_keyOwner]).
   ///
   /// A caller whose search can be superseded passes [abort] and completes it
   /// when the answer is no longer wanted: a name search still in flight then
@@ -699,19 +699,12 @@ class ChannelActions {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
 
-    final key = typedPublicKey(trimmed);
-    final events = key == null
-        ? await _session.searchProfiles(trimmed, limit: limit, abort: abort)
-        : [
-            for (final event in await _session.queryRelay([
-              NostrFilters.profile(key),
-            ]))
-              // Only the profile asked for names a row.
-              if (event.kind == 0 && event.pubkey.toLowerCase() == key) event,
-          ];
+    if (typedPublicKey(trimmed) case final key?) return _keyOwner(key);
     final people = await _ref
         .read(verifiedProfilesProvider.notifier)
-        .searched(events);
+        .searched(
+          await _session.searchProfiles(trimmed, limit: limit, abort: abort),
+        );
     return directoryUsersFromSearch(people, alphabetize: false)
         .where(
           (user) =>
@@ -719,6 +712,31 @@ class ChannelActions {
               user.pubkey.toLowerCase() != _currentPubkey,
         )
         .toList();
+  }
+
+  /// The person a public [key] names, from their profile in the profile
+  /// cache, or nobody when the relay holds no profile for them. The viewer
+  /// is never listed, so their key reads nothing.
+  ///
+  /// The cache reads a profile it does not hold, or holds only from an
+  /// earlier session, in one request ([UserCacheNotifier.resolve]), and
+  /// keeps it. The row's name lookup (`watchIdentityNames`) then finds it
+  /// there and reads nothing, and so does the same key typed again. A read
+  /// that fails throws here, so its caller can send it again.
+  Future<List<DirectoryUser>> _keyOwner(String key) async {
+    if (key == _currentPubkey) return const [];
+    final profiles = await _ref.read(userCacheProvider.notifier).resolve([key]);
+    final profile = profiles[key];
+    if (profile == null) return const [];
+    return [
+      DirectoryUser(
+        pubkey: key,
+        displayName: profile.displayName,
+        avatarUrl: profile.avatarUrl,
+        nip05Handle: profile.nip05Handle,
+        isAgent: profile.isAgent,
+      ),
+    ];
   }
 
   Future<Channel> _refreshChannelsAndRead(String channelId) async {

@@ -9,7 +9,9 @@ import 'package:http/http.dart' as http;
 
 import '../diagnostics/diagnostic_reporter.dart' show NetworkFailure;
 import '../http/app_http_client.dart';
+import 'relay_call_error.dart';
 import 'relay_client.dart';
+import 'relay_closed_policy.dart';
 
 /// The longest wait before each quiet retry of a relay read, as on desktop
 /// (buzz-app `read-retry.ts`): the first three ceilings of session recovery.
@@ -25,6 +27,11 @@ const readRetryWindow = Duration(seconds: 10);
 /// Whether a relay read that failed with [error] can succeed when sent again
 /// with nobody acting: a connection to the relay was refused or lost, or the
 /// relay answered 408 or 500 and above.
+///
+/// A read over the socket has no status: the relay ends it with `CLOSED` and
+/// a reason. It is retried when the session would send the same request
+/// again for that reason ([RelayClosedClass.retryable]), and not after a
+/// rate limit, whose pause the session's gate owns, or a refusal.
 ///
 /// A timeout is not retried, since the read has already waited out a
 /// deadline: its own, the native transport's or the socket's. Nor is 429,
@@ -51,6 +58,9 @@ bool isRetryableRead(Object error) {
   if (error is http.RequestAbortedException) return false;
   if (error is RelayException) {
     return error.statusCode == 408 || error.statusCode >= 500;
+  }
+  if (error is RelayClosedException) {
+    return classifyRelayClosed(error.message) == RelayClosedClass.retryable;
   }
   if (error is TimeoutException) return false;
   if (isHostLookupFailure(error)) return false;

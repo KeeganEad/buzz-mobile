@@ -519,8 +519,9 @@ class SearchNotifier extends Notifier<SearchState> {
 
   /// Lists the relay's people for [query], a people text, with the cached
   /// people it did not return, best name match first ([rankSearchPeople]).
-  /// For a public key the relay reads that person's profile instead
-  /// ([ChannelActions.searchUsers]): still one request.
+  /// For a public key that person's profile is read instead, through the
+  /// profile cache ([ChannelActions.searchUsers]): at most one request, and
+  /// none when the cache holds the profile.
   ///
   /// A read the connection or the relay dropped is sent again quietly, as
   /// desktop search does ([ReadRetries]): at most three more requests, and

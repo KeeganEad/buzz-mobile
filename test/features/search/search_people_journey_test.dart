@@ -11,6 +11,7 @@ import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/features/search/search_provider.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
 import 'package:buzz/shared/me/me_sync.dart';
+import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -36,15 +37,16 @@ import '../../helpers/widget_helpers.dart';
 // who still match stay listed while the next query loads. A query of several
 // words finds a name by its words in any order. The people text is
 // the typed text without a leading "@"; a "#" asks for no people, and a
-// pasted public key reads that one person. A read the relay or the
-// connection drops is sent again quietly, up to three times, while People is
-// on screen: listed by the filter, with Search open, uncovered and the app
-// in use. A read still in flight when its answer stops being wanted is
-// aborted, and not sent again. Search opens over a home page as its own
+// pasted public key reads that one person, through the profile cache, so
+// the row's name lookup does not read them a second time. A read the relay
+// or the connection drops is sent again quietly, up to three times, while
+// People is on screen: listed by the filter, with Search open, uncovered and
+// the app in use. A read still in flight when its answer stops being wanted
+// is aborted, and not sent again. Search opens over a home page as its own
 // route, in the pane a conversation opens in, as it does in the app. The
 // page, the pane, the search notifier, the channel actions, the channel list
 // and the profile cache are real; only the relay session, the jitter of the
-// retry waits and stored state are faked.
+// retry waits and stored state are faked, and profiles are parsed in place.
 
 // The viewer's channels: a DM with Sam Rivera, a channel they share with
 // one of the relay's Sams, and one named as Desmond's name starts.
@@ -73,8 +75,12 @@ final _zed = 'c2' * 32;
 // No name the viewer types finds Pat: only their public key does.
 final _pat = 'c3' * 32;
 final _desmond = 'c4' * 32;
-// Named, by their own profile, as Pat's public key.
-final _namedAsPat = 'c5' * 32;
+// Found only by their public key too, and only on the read's second try.
+final _kit = 'c6' * 32;
+// Known to nobody: the relay refuses to read Remy's profile.
+final _remy = 'c7' * 32;
+// Named, by their own profile, as Remy's public key.
+final _namedAsRemy = 'c5' * 32;
 
 String _npub(String pubkey) =>
     nostr.Nip19.encode(prefix: nostr.Nip19Prefix.npub, data: pubkey);
@@ -163,6 +169,10 @@ void main() {
           savedPrefsProvider.overrideWithValue(prefs),
           meGroupsProvider.overrideWith((ref) => const Stream.empty()),
           peopleRetryJitterProvider.overrideWithValue(jitter),
+          // Profile parsing is real, but off the isolate fake time can't run.
+          profileEventBatchParserProvider.overrideWithValue(
+            (events) async => events.map(parseProfileEvent).toList(),
+          ),
         ],
         child: const _Home(),
       ),
@@ -784,6 +794,7 @@ void main() {
     // go at the keystroke, nothing is asked about people, and the cached Sam
     // is not listed either.
     final asked = [...session.searches];
+    final profilesRead = session.profileReads.length;
     await type('#sam');
     expectListed(const [], gone: [...sams, _verifiedSam]);
     await settle();
@@ -791,20 +802,33 @@ void main() {
     expect(session.messageSearches.last, '#sam');
     await search('@');
     expect(session.searches, asked);
-    expect(session.keyReads, isEmpty);
+    expect(session.profileReads, hasLength(profilesRead));
 
     // A pasted public key reads that one person's profile in place of the
-    // search, and lists them, though no name of theirs matches the text.
+    // search, and lists them, though no name of theirs matches the text. The
+    // read goes through the profile cache, where the row's name lookup then
+    // finds Pat: their profile is read once, not once for the row and again
+    // for its name.
+    int reads(String key) =>
+        session.profileReads.where((read) => read == key).length;
     session.profiles[_pat] = _profile(_pat, {'display_name': 'Pat Quill'});
+    session.profileReads.clear();
     await search(_npub(_pat));
     expect(_inRow(_pat, 'Pat Quill'), findsOneWidget);
-    expect(_row(_zed), findsNothing);
-    // They stay listed while the same key is read again, with its "@".
+    // Past the 50 ms the cache gathers the lookups of a frame for.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_pat), 1);
+    // They stay listed while the same key is typed again, with its "@", and
+    // the cached profile answers: nothing more is read.
     await type('@${_npub(_pat)}');
     expect(_row(_pat), findsOneWidget);
     await settle();
     expect(_row(_pat), findsOneWidget);
-    // The relay has no profile for Sam Rivera's key, but this device does.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_pat), 1);
+    // The relay has no profile for Sam Rivera's key, but this device does,
+    // and reads nothing for it.
+    final read = [...session.profileReads];
     await search(_sam.toUpperCase());
     expect(_inRow(_sam, 'Sam Rivera'), findsOneWidget);
     expect(_row(_pat), findsNothing);
@@ -814,29 +838,50 @@ void main() {
     });
     await search(viewer.public);
     expect(_row(viewer.public), findsNothing);
-    // One read per key, and no search.
-    expect(session.keyReads, [_pat, _pat, _sam, viewer.public]);
+    // No profile read for either key, and no search.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.profileReads, read);
     expect(session.searches, asked);
 
-    // Someone has named their profile as Pat's key. The start of the key
+    // A key's read the relay drops is sent again, as a dropped name search
+    // is. It goes over the socket, where the relay ends a read with CLOSED
+    // and a reason. Kit is found on the second read, 750 ms after the first,
+    // and until then the spinner stays in place of "No results".
+    session.profiles[_kit] = _profile(_kit, {'display_name': 'Kit Moss'});
+    session.closes[_kit] = 'error: database unavailable';
+    await type(_kit);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 749));
+    expect(reads(_kit), 1);
+    expect(spinner, findsOneWidget);
+    expect(noResults, findsNothing);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    expect(_inRow(_kit, 'Kit Moss'), findsOneWidget);
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(seconds: 10));
+    expect(reads(_kit), 2);
+
+    // Someone has named their profile as Remy's key. The start of the key
     // finds them, as the start of any name does. The keystroke that completes
     // the key lists only the person the key names: the other row goes at
     // once. It stays gone when the relay refuses the key's read, which keeps
-    // the rows an earlier search listed, and this device does not know Pat.
-    final keyStart = _pat.substring(0, 63);
+    // the rows an earlier search listed, and this device does not know Remy.
+    // A refused read is sent once.
+    final keyStart = _remy.substring(0, 63);
     session.answers[keyStart] = [
-      _profile(_namedAsPat, {'display_name': _pat}),
+      _profile(_namedAsRemy, {'display_name': _remy}),
     ];
     await search(keyStart);
-    expect(_inRow(_namedAsPat, _pat), findsOneWidget);
-    session.keyReadFailure = 403;
-    await type(_pat);
-    expect(_row(_namedAsPat), findsNothing);
+    expect(_inRow(_namedAsRemy, _remy), findsOneWidget);
+    session.closes[_remy] = 'restricted: not a member';
+    await type(_remy);
+    expect(_row(_namedAsRemy), findsNothing);
     await settle();
-    expect(session.keyReads.last, _pat);
-    expect(_row(_namedAsPat), findsNothing);
-    expect(find.text("No results for '$_pat'"), findsOneWidget);
-    session.keyReadFailure = null;
+    expect(_row(_namedAsRemy), findsNothing);
+    expect(find.text("No results for '$_remy'"), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
+    expect(reads(_remy), 1);
 
     // Another community has its own people. After a switch, text the last
     // community's page matches lists nobody.
@@ -853,6 +898,13 @@ void main() {
     expect(session.aborted.last, 'sam q');
     await type('sam p');
     expectListed(const [], gone: [..._sams, _sam, _verifiedSam]);
+    // The viewer's key reads nothing here either, where no profile of theirs
+    // is cached: they are never listed.
+    session.profileReads.clear();
+    await search(viewer.public);
+    expect(_row(viewer.public), findsNothing);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(session.profileReads, isEmpty);
     // Back in the first community, the profile cache starts again.
     community.switchTo('https://relay.test');
     await tester.pump();
@@ -1020,12 +1072,13 @@ class _PeopleSession extends RecipientDirectorySession {
   final messageSearches = <String>[];
 
   /// The relay's kind:0 profile for a public key, and each key one was read
-  /// for.
+  /// for, over the socket or the HTTP bridge.
   final profiles = <String, NostrEvent>{};
-  final keyReads = <String>[];
+  final profileReads = <String>[];
 
-  /// The HTTP status a read of one person's profile fails with.
-  int? keyReadFailure;
+  /// The CLOSED reason the next read of a key's profile over the socket ends
+  /// with.
+  final closes = <String, String>{};
 
   @override
   Future<List<NostrEvent>> searchProfiles(
@@ -1062,14 +1115,8 @@ class _PeopleSession extends RecipientDirectorySession {
     if (filters case [
       NostrFilter(kinds: [0], authors: [final key], search: null),
     ]) {
-      keyReads.add(key);
-      if (keyReadFailure case final status?) throw RelayException(status, '');
-      // The relay answers with what it holds; only that key's profile may
-      // name a row.
-      return Future.value([
-        ?profiles[key],
-        _profile(_zed, {'display_name': 'Zed'}),
-      ]);
+      profileReads.add(key);
+      return Future.value([?profiles[key]]);
     }
     return super.queryRelay(filters, timeout: timeout);
   }
@@ -1117,6 +1164,20 @@ class _PeopleSession extends RecipientDirectorySession {
   }) async {
     requests++;
     if (filter.search case final text?) messageSearches.add(text);
+    // The profile cache's batch read: kind:0 by author.
+    if (filter case NostrFilter(
+      kinds: [0],
+      authors: final authors?,
+      search: null,
+    )) {
+      profileReads.addAll(authors);
+      for (final key in authors) {
+        if (closes.remove(key) case final reason?) {
+          throw RelayClosedException(RelayCall.history, reason);
+        }
+      }
+      return [for (final key in authors) ?profiles[key]];
+    }
     final ids = filter.tags['#d'] ?? const <String>[];
     return [
       for (final kind in const [39000, 39002])
