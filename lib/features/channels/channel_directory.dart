@@ -188,6 +188,11 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   void ensureCurrent() {
     if (!isCurrent) throw const StaleChannelRefresh();
   }
+
+  /// What this refresh learned about own-edit records, by channel: the record
+  /// it read and its replacement, or null to drop it. Applied once its list
+  /// is installed. See [ChannelsNotifierEdits].
+  final editUpdates = <String, (_ConfirmedEdit, _ConfirmedEdit?)>{};
 }
 
 /// Whether a detached unread catch-up has been superseded, so it writes nothing.

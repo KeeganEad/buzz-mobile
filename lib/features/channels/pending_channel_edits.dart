@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
@@ -8,7 +7,7 @@ import 'channel.dart';
 import 'channels_provider.dart';
 
 /// A rename, description change, archive, unarchive or delete this client has
-/// sent and shows before the relay list reflects it (see VISION_MOBILE.md,
+/// sent and shows before the relay accepts it (see VISION_MOBILE.md,
 /// "Responsive UI").
 ///
 /// Each edit is its own object, so the write that added it removes exactly
@@ -33,14 +32,6 @@ final class PendingChannelEdit {
   final bool? archived;
   final bool deleted;
 
-  /// The relay's publish time for the channel's metadata when this edit's
-  /// write went out. Relay metadata newer than this supersedes the edit.
-  /// Only relay-signed times are compared, never the phone's clock.
-  DateTime? _baseline;
-
-  /// Whether the relay accepted the write. Until then the edit always shows.
-  bool _accepted = false;
-
   /// [channel] as this edit shows it, or null when the edit removes it.
   Channel? applyTo(Channel channel) {
     if (deleted) return null;
@@ -51,25 +42,7 @@ final class PendingChannelEdit {
     }
     return channel.copyWith(name: name, description: description);
   }
-
-  /// Whether the relay list entry [relay] (null when the list lacks the
-  /// channel) settles this edit: relay metadata published after this edit's
-  /// write went out, or, when no earlier edit for the channel is still held
-  /// ([first]), the edit's own values. A later edit's values can match the
-  /// relay only because an earlier edit hasn't shown yet (an Undo before its
-  /// archive's republish), so only the first edit checks values.
-  bool _settledBy(Channel? relay, {required bool first}) {
-    if (relay == null) return true;
-    if (_newer(relay.metadataAt, _baseline)) return true;
-    if (!first || deleted) return false;
-    if (archived case final archived?) return relay.isArchived == archived;
-    return (name == null || relay.name == name) &&
-        (description == null || relay.description == description);
-  }
 }
-
-bool _newer(DateTime? time, DateTime? than) =>
-    time != null && than != null && time.isAfter(than);
 
 /// [channel] with its pending [edits] applied in the order they were sent, or
 /// null when one of them deletes it.
@@ -90,37 +63,25 @@ Channel? applyPendingChannelEdits(
 /// value (such as a rename from another device).
 typedef ChannelDetailsDraft = ({String? name, String? description});
 
-/// Edits sent from this client that the relay list doesn't reflect yet, by
-/// channel.
+/// Edits sent from this client that the relay hasn't accepted yet, by channel.
 ///
 /// The relay-backed list in [channelsProvider] stays as the relay last
-/// reported it. Screens show it through [listedChannelsProvider], which puts
-/// these edits on top. A write that fails only removes its edit, so whatever
-/// the relay reported meanwhile (such as a rename from another device) shows
-/// instead of the value from before the edit. An accepted edit stays until
-/// the list shows its result or newer relay metadata for the channel, or the
-/// app restarts.
+/// reported it, with accepted edits laid over it until the relay's writer
+/// confirms them ([ChannelsNotifierEdits]). Screens show it through
+/// [listedChannelsProvider], which puts these edits on top. A write that
+/// fails only removes its edit, so whatever the relay reported meanwhile
+/// (such as a rename from another device) shows instead of the value from
+/// before the edit. An accepted edit moves into [channelsProvider] in the
+/// same step, so nothing flashes.
 ///
 /// Edits, their write queues and failed drafts belong to one relay and
 /// signer, and are dropped when either changes.
 class PendingChannelEdits
     extends Notifier<Map<String, List<PendingChannelEdit>>> {
-  /// Delays before each confirmation fetch while an accepted edit waits for
-  /// the list. After the last, held edits wait for a refresh that happens
-  /// anyway (reconnect, resume, live metadata).
-  @visibleForTesting
-  static const confirmationDelays = [
-    Duration(seconds: 30),
-    Duration(seconds: 60),
-    Duration(seconds: 120),
-  ];
-
   /// The latest write queued for each channel, so writes for one channel
   /// reach the relay in the order they were made (an archive, then its Undo).
   final _queues = <String, Future<void>>{};
   final _failedDrafts = <String, ChannelDetailsDraft>{};
-  Timer? _confirmation;
-  int _confirmationAttempt = 0;
   int _scope = 0;
 
   @override
@@ -130,25 +91,12 @@ class PendingChannelEdits
     _scope++;
     _queues.clear();
     _failedDrafts.clear();
-    _stopConfirming();
-    ref.onDispose(_stopConfirming);
-    ref.listen(channelsProvider, (_, next) {
-      if (next.value case final channels?) _reconcile(channels);
-    });
-    // Confirmation reads pause while disconnected; reconnecting resumes them.
-    ref.listen(relaySessionProvider.select((s) => s.status), (_, status) {
-      if (status == SessionStatus.connected &&
-          _confirmation == null &&
-          _holdsAccepted) {
-        _scheduleConfirmation();
-      }
-    });
     return const {};
   }
 
   /// Shows [edit] for [channelId] at once, then runs [write] after any earlier
   /// write for that channel has settled. A failed write removes its edit and
-  /// propagates; an accepted one keeps showing until the list reflects it.
+  /// propagates; an accepted one moves into [channelsProvider].
   Future<void> run(
     String channelId,
     PendingChannelEdit edit,
@@ -169,7 +117,6 @@ class PendingChannelEdits
               'The community or identity changed before this write was sent.',
             );
           }
-          edit._baseline = _relayChannel(channelId)?.metadataAt;
           return write();
         })
         .catchError((Object error, StackTrace stackTrace) {
@@ -191,7 +138,20 @@ class PendingChannelEdits
         if (edit.name != null || edit.description != null) {
           _failedDrafts.remove(channelId);
         }
-        _accept(edit);
+        ref
+            .read(channelsProvider.notifier)
+            .noteConfirmedEdit(
+              channelId,
+              name: edit.name,
+              description: edit.description,
+              archived: edit.archived,
+              deleted: edit.deleted,
+            );
+        _remove(channelId, edit);
+        // As before this edit was instant, the list reloads after the write.
+        // That read asks the writer for the edited channel, settling the edit
+        // above. A failure keeps it for the next read.
+        unawaited(ref.read(channelsProvider.notifier).refresh());
       },
       onError: (Object _) {
         if (scope == _scope && ref.mounted) _remove(channelId, edit);
@@ -214,94 +174,6 @@ class PendingChannelEdits
   /// The rejected save's text for [channelId], if any, handed over once.
   ChannelDetailsDraft? takeFailedDraft(String channelId) =>
       _failedDrafts.remove(channelId);
-
-  Channel? _relayChannel(String channelId) {
-    final channels = ref.read(channelsProvider).value;
-    if (channels == null) return null;
-    for (final channel in channels) {
-      if (channel.id == channelId) return channel;
-    }
-    return null;
-  }
-
-  void _accept(PendingChannelEdit edit) {
-    edit._accepted = true;
-    if (ref.read(channelsProvider).value case final channels?) {
-      _reconcile(channels);
-    }
-    if (_holdsAccepted) {
-      // A best-effort refresh; a failure keeps the edit for the next one.
-      unawaited(ref.read(channelsProvider.notifier).refresh());
-      _confirmationAttempt = 0;
-      _scheduleConfirmation();
-    }
-  }
-
-  bool get _holdsAccepted =>
-      state.values.any((edits) => edits.any((edit) => edit._accepted));
-
-  /// Drops accepted edits the relay [channels] list now reflects. An earlier
-  /// edit settled by newer metadata moves later edits' baselines up to it, so
-  /// an archive's own republish doesn't count as superseding its Undo.
-  void _reconcile(List<Channel> channels) {
-    if (state.isEmpty) return;
-    final byId = {for (final channel in channels) channel.id: channel};
-    var changed = false;
-    final next = <String, List<PendingChannelEdit>>{};
-    for (final MapEntry(key: channelId, value: edits) in state.entries) {
-      final relay = byId[channelId];
-      final kept = <PendingChannelEdit>[];
-      DateTime? settledAt;
-      for (final edit in edits) {
-        if (settledAt != null && !_newer(edit._baseline, settledAt)) {
-          edit._baseline = settledAt;
-        }
-        if (edit._accepted && edit._settledBy(relay, first: kept.isEmpty)) {
-          changed = true;
-          settledAt = relay?.metadataAt ?? settledAt;
-        } else {
-          kept.add(edit);
-        }
-      }
-      if (kept.isNotEmpty) next[channelId] = kept;
-    }
-    if (changed) state = next;
-    if (!_holdsAccepted) _stopConfirming();
-  }
-
-  void _scheduleConfirmation() {
-    _confirmation?.cancel();
-    if (_confirmationAttempt >= confirmationDelays.length) return;
-    final scope = _scope;
-    _confirmation = Timer(confirmationDelays[_confirmationAttempt++], () async {
-      if (scope != _scope || !ref.mounted || !_holdsAccepted) return;
-      if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
-        // Offline reads can't succeed, so this one doesn't count.
-        _confirmationAttempt--;
-        _confirmation = null;
-        return;
-      }
-      try {
-        // Unlike refresh, reports a refused or failed read, so a held edit
-        // isn't judged against a list that didn't reload.
-        final channels = await ref.read(channelsProvider.notifier).fetchFresh();
-        if (scope != _scope || !ref.mounted) return;
-        // A replica can still answer with older metadata, so a successful
-        // read releases only the edits it shows settled.
-        _reconcile(channels);
-      } catch (error) {
-        debugPrint('[PendingChannelEdits] confirmation fetch failed: $error');
-      }
-      if (scope == _scope && ref.mounted && _holdsAccepted) {
-        _scheduleConfirmation();
-      }
-    });
-  }
-
-  void _stopConfirming() {
-    _confirmation?.cancel();
-    _confirmation = null;
-  }
 
   void _remove(String channelId, PendingChannelEdit edit) {
     final edits = state[channelId];

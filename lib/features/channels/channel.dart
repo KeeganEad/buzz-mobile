@@ -38,11 +38,6 @@ class Channel {
   /// [ChannelData.joinsAsGuest]).
   final bool joinsAsGuest;
 
-  /// When the relay last published this channel's kind:39000 metadata, or
-  /// null when unknown (a cached or synthesized entry). Lets an accepted edit
-  /// stay shown until the list reflects it (see `PendingChannelEdits`).
-  final DateTime? metadataAt;
-
   /// Metadata watched by the detail page. Stream activity belongs to the
   /// sidebar. Keep this record in sync with the fields above.
   Record get detailPageMetadata => (
@@ -89,7 +84,6 @@ class Channel {
     this.ttlDeadline,
     this.isUnlisted = false,
     this.joinsAsGuest = false,
-    this.metadataAt,
   });
 
   factory Channel.fromJson(Map<String, dynamic> json) => Channel(
@@ -122,9 +116,6 @@ class Channel {
         : null,
     isUnlisted: json['unlisted'] as bool? ?? false,
     joinsAsGuest: json['joins_as_guest'] as bool? ?? false,
-    metadataAt: json['metadata_at'] != null
-        ? DateTime.parse(json['metadata_at'] as String)
-        : null,
   );
 
   /// Inverse of [Channel.fromJson].
@@ -149,7 +140,6 @@ class Channel {
     'ttl_deadline': ttlDeadline?.toIso8601String(),
     'unlisted': isUnlisted,
     'joins_as_guest': joinsAsGuest,
-    'metadata_at': metadataAt?.toIso8601String(),
   };
 
   bool get isEphemeral => ttlSeconds != null || ttlDeadline != null;
@@ -216,16 +206,7 @@ class Channel {
     return labels.join(', ');
   }
 
-  /// This channel with [details]' metadata, unless this entry's own metadata
-  /// is newer (the list reloaded after an edit while the details reload).
-  Channel mergeDetails(ChannelDetails details) =>
-      metadataAt != null &&
-          details.metadataAt != null &&
-          metadataAt!.isAfter(details.metadataAt!)
-      ? this
-      : _withDetails(details);
-
-  Channel _withDetails(ChannelDetails details) => Channel(
+  Channel mergeDetails(ChannelDetails details) => Channel(
     id: id,
     name: details.name,
     channelType: details.channelType,
@@ -246,7 +227,6 @@ class Channel {
     ttlDeadline: details.ttlDeadline,
     isUnlisted: isUnlisted,
     joinsAsGuest: joinsAsGuest,
-    metadataAt: details.metadataAt ?? metadataAt,
   );
 
   Channel copyWith({
@@ -282,7 +262,6 @@ class Channel {
     ttlDeadline: ttlDeadline,
     isUnlisted: isUnlisted,
     joinsAsGuest: joinsAsGuest ?? this.joinsAsGuest,
-    metadataAt: metadataAt,
   );
 }
 
@@ -305,10 +284,6 @@ class ChannelDetails {
   final int? ttlSeconds;
   final DateTime? ttlDeadline;
 
-  /// When the relay published the metadata these details came from, or null
-  /// when unknown.
-  final DateTime? metadataAt;
-
   const ChannelDetails({
     required this.id,
     required this.name,
@@ -324,7 +299,6 @@ class ChannelDetails {
     this.archivedAt,
     this.ttlSeconds,
     this.ttlDeadline,
-    this.metadataAt,
   });
 
   factory ChannelDetails.fromJson(Map<String, dynamic> json) => ChannelDetails(
@@ -363,6 +337,5 @@ class ChannelDetails {
     archivedAt: channel.archivedAt,
     ttlSeconds: channel.ttlSeconds,
     ttlDeadline: channel.ttlDeadline,
-    metadataAt: channel.metadataAt,
   );
 }

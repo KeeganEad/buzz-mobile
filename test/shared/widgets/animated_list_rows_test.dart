@@ -35,11 +35,18 @@ void main() {
   Future<void> show(WidgetTester tester, List<String> rows) =>
       tester.pumpWidget(MaterialApp(home: Scaffold(body: _Rows(rows))));
 
-  testWidgets('the first rows appear without motion', (tester) async {
-    await show(tester, const []);
+  testWidgets('the first build appears without motion, and a first row '
+      'joining a list empty from then on grows in', (tester) async {
     await show(tester, const ['a']);
     expect(_moving, findsNothing);
     expect(find.text('a'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await show(tester, const []);
+    await show(tester, const ['a']);
+    expect(_moving, findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_moving, findsNothing);
   });
 
   testWidgets('the last row leaves with motion, and coming back mid-exit '

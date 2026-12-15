@@ -43,6 +43,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
   void _forgetConfirmedMemberships() {
     _confirmedJoins.clear();
     _confirmedRemovals.clear();
+    _confirmedEdits.clear();
   }
 
   /// The current user's latest kind:39002 rosters for a list read.

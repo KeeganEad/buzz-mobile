@@ -87,8 +87,10 @@ Widget _modalApp({
   Future<ChannelCanvas>? pendingCanvas,
   List<Override>? sectionOverrides,
   String? sectionId,
+  bool listed = false,
 }) => ProviderScope(
   overrides: [
+    if (listed) channelsProvider.overrideWith(() => _ListedChannels(channel)),
     currentPubkeyProvider.overrideWith((ref) => _currentPubkey),
     channelMembersProvider(channel.id).overrideWith((ref) => loadMembers()),
     ...sectionOverrides ??
@@ -1078,6 +1080,7 @@ void main() {
     await tester.pumpWidget(
       _modalApp(
         channel: _channel(),
+        listed: true,
         loadMembers: () async => [
           ChannelMember(
             pubkey: _currentPubkey,
@@ -1656,6 +1659,19 @@ class _FakeChannelActions extends ChannelActions {
 }
 
 /// Lists the sheet's channel with whatever [latest] holds when asked.
+/// A relay list holding just [channel], which never reloads.
+class _ListedChannels extends ChannelsNotifier {
+  _ListedChannels(this.channel);
+
+  final Channel channel;
+
+  @override
+  Future<List<Channel>> build() async => [channel];
+
+  @override
+  Future<void> refresh({bool fetchDirectory = false}) async {}
+}
+
 class _KnownTimesChannels extends ChannelsNotifier {
   int? latest;
 

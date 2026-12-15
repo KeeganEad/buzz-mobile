@@ -41,6 +41,7 @@ part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
+part 'channels_provider_edits.dart';
 part 'channel_thread_follows.dart';
 part 'channel_latest_activity.dart';
 
@@ -83,8 +84,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   int _nextLiveChunkGeneration = 0;
   // Closed by the relay for capacity, so retried with backoff.
   final Set<String> _terminallyClosedLiveChunks = {};
-  // This client's own confirmed joins and removals that replicas may lag.
+  // This client's own confirmed joins, removals and edits replicas may lag.
   final Set<String> _confirmedJoins = {}, _confirmedRemovals = {};
+  final _confirmedEdits = <String, _ConfirmedEdit>{};
   // Refused for good, so left alone until the next connection.
   final Set<String> _refusedLiveChunks = {};
   String? _subscriptionRelayBaseUrl;
@@ -168,6 +170,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Ref get _lifecycleRef => ref;
   AsyncValue<List<Channel>> get _listState => state;
   set _listState(AsyncValue<List<Channel>> value) => state = value;
+
+  /// Lays this client's accepted edits over every list it holds.
+  @override
+  set state(AsyncValue<List<Channel>> value) =>
+      super.state = _withConfirmedEdits(value);
 
   /// The member snapshot already returned while loading the channel list.
   ///
@@ -363,7 +370,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           await _refreshInBackground();
         }),
       );
-      return snapshot;
+      return _applyConfirmedEdits(snapshot);
     }
 
     return _loadInitialChannels(
@@ -383,7 +390,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       fetchDirectory: fetchDirectory,
     );
     _hasLoaded = true;
-    return channels;
+    return _applyConfirmedEdits(channels);
   }
 
   Future<List<Channel>> _fetchChannels({
@@ -421,11 +428,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // send those reads together instead of one round trip after another. A
     // user with no memberships must still continue to directory discovery.
     final memberChannelIdList = memberChannelIds.toList();
-    final memberMetasRequest = memberChannelIds.isEmpty
-        ? Future.value(const <NostrEvent>[])
-        : session.fetchHistory(
-            NostrFilters.channelMetadata(memberChannelIdList),
-          );
+    final memberMetasRequest = _readMemberMetas(
+      fence,
+      session,
+      memberChannelIdList,
+    );
     final hiddenDmIdsRequest = _fetchHiddenDmIds(session, myPk);
     final huddleStartsRequest = _fetchHuddleStarts(
       session,
@@ -659,18 +666,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // Guard the provider-state write in `retryDirectory` and `build`: the
     // caller assigns whatever this returns, so the last check belongs here.
     fence.ensureCurrent();
-    if (!fetchLastMessage) {
-      // Background list reads retain live timestamps in the persisted
-      // snapshot as well as the visible list.
-      for (var i = 0; i < channels.length; i++) {
-        final previous = prevById[channels[i].id]?.lastMessageAt;
-        final fetched = channels[i].lastMessageAt;
-        if (previous != null &&
-            (fetched == null || previous.isAfter(fetched))) {
-          channels[i] = channels[i].copyWith(lastMessageAt: previous);
-        }
-      }
-    }
+    _installEditUpdates(fence);
+    // Background list reads retain live timestamps in the persisted snapshot
+    // as well as the visible list.
+    if (!fetchLastMessage) _keepNewerLastMessageTimes(channels, prevById);
     // A failed targeted batch also leaves new channels for a full read to date.
     _needsSnapshotRevalidation =
         latestEvents == null ||
@@ -866,10 +865,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ttlDeadline: data.ttlDeadline,
       isUnlisted: data.isUnlisted,
       joinsAsGuest: data.joinsAsGuest,
-      metadataAt: DateTime.fromMillisecondsSinceEpoch(
-        event.createdAt * 1000,
-        isUtc: true,
-      ),
     );
   }
 

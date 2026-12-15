@@ -56,6 +56,7 @@ part 'channels_provider_readiness_cases.dart';
 part 'channels_provider_request_path_cases.dart';
 part 'channels_provider_activity_cases.dart';
 part 'channels_provider_join_cases.dart';
+part 'channels_provider_edit_cases.dart';
 part 'channels_provider_follow_cases.dart';
 part 'channels_provider_saved_directory_cases.dart';
 part 'channels_provider_thread_interest_cases.dart';
@@ -82,6 +83,7 @@ void main() {
   _requestPathCases();
   _threadActivityCases();
   _confirmedJoinCases();
+  _confirmedEditCases();
   _threadFollowCases();
   _savedDirectoryCases();
   _savedPageCatchUpCases();

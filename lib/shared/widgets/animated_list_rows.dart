@@ -31,8 +31,6 @@ List<({T row, RowMotion motion})> useAnimatedRows<T>(
       MediaQuery.disableAnimationsOf(context) ||
       View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
   final previous = useRef<List<T>?>(null);
-  // Whether the list has shown rows yet: until then, rows appear at once.
-  final filled = useRef(false);
   final leaving = useRef(<Object, ({T row, int index})>{});
   final entering = useRef(<Object>{});
   final timers = useRef(<Object, Timer>{});
@@ -58,10 +56,10 @@ List<({T row, RowMotion motion})> useAnimatedRows<T>(
 
   final before = previous.value;
   previous.value = rows;
-  // A list filling in for the first time (after loading) appears at once. A
-  // list that empties later still animates, both its last row leaving and a
-  // row coming back.
-  if (before != null && filled.value && !identical(before, rows)) {
+  // The rows of the first build appear at once. Callers build only once their
+  // list has loaded, so a list empty from then on still animates its first
+  // row, as it does its last row leaving and a row coming back.
+  if (before != null && !identical(before, rows)) {
     final now = {for (final row in rows) ?idOf(row)};
     final was = {for (final row in before) ?idOf(row)};
     leaving.value.removeWhere((id, _) => now.contains(id));
@@ -88,8 +86,6 @@ List<({T row, RowMotion motion})> useAnimatedRows<T>(
       }
     }
   }
-
-  if (rows.isNotEmpty) filled.value = true;
 
   final shown = [
     for (final row in rows)

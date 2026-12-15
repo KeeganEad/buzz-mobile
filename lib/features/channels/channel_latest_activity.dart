@@ -6,6 +6,21 @@ part of 'channels_provider.dart';
 Future<Set<String>> Function(Set<String> Function() checks)
 debugRunActivityChecks = (checks) => Isolate.run(checks);
 
+/// Moves each of [channels] to its [previousById] entry's last-message time
+/// when that is newer, such as a time live delivery saw after the read began.
+void _keepNewerLastMessageTimes(
+  List<Channel> channels,
+  Map<String, Channel> previousById,
+) {
+  for (var i = 0; i < channels.length; i++) {
+    final previous = previousById[channels[i].id]?.lastMessageAt;
+    final fetched = channels[i].lastMessageAt;
+    if (previous != null && (fetched == null || previous.isAfter(fetched))) {
+      channels[i] = channels[i].copyWith(lastMessageAt: previous);
+    }
+  }
+}
+
 /// When anyone last posted in each channel, self-authored and muted messages
 /// included, as the list's reads and live delivery saw it. Unlike
 /// [Channel.lastMessageAt], it does not affect unread or sort state.

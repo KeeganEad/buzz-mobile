@@ -14,7 +14,6 @@ Channel _channel({
   String name = 'general',
   String description = '',
   bool archived = false,
-  int metadataAt = 100,
 }) => Channel(
   id: _id,
   name: name,
@@ -26,38 +25,17 @@ Channel _channel({
   memberCount: 1,
   isMember: true,
   archivedAt: archived ? DateTime.utc(2026, 2) : null,
-  metadataAt: DateTime.fromMillisecondsSinceEpoch(
-    metadataAt * 1000,
-    isUtc: true,
-  ),
 );
 
-/// A relay list the test moves by hand. Confirmation fetches answer with
-/// [fresh], or fail when it is null.
+/// A relay list the test moves by hand.
 class _Channels extends ChannelsNotifier {
-  List<Channel> initial = [_channel()];
-  List<Channel>? fresh;
-  int freshReads = 0;
+  int refreshes = 0;
 
   @override
-  Future<List<Channel>> build() async => initial;
-
-  void show(List<Channel> channels) => state = AsyncData(channels);
+  Future<List<Channel>> build() async => [_channel()];
 
   @override
-  Future<void> refresh({bool fetchDirectory = false}) async {}
-
-  @override
-  Future<List<Channel>> fetchFresh({
-    bool fetchDirectory = false,
-    bool fetchLastMessage = true,
-  }) async {
-    freshReads++;
-    final channels = fresh;
-    if (channels == null) throw StateError('read refused');
-    show(channels);
-    return channels;
-  }
+  Future<void> refresh({bool fetchDirectory = false}) async => refreshes++;
 }
 
 class _RelayConfig extends RelayConfigNotifier {
@@ -65,25 +43,15 @@ class _RelayConfig extends RelayConfigNotifier {
   RelayConfig build() => const RelayConfig(baseUrl: 'wss://a', nsec: null);
 }
 
-class _Session extends RelaySessionNotifier {
-  @override
-  SessionState build() => const SessionState(status: SessionStatus.connected);
-
-  void set(SessionStatus status) => state = SessionState(status: status);
-}
-
 void main() {
   late ProviderContainer container;
   late _Channels channels;
-  late _Session session;
 
   void start(FakeAsync async) {
     channels = _Channels();
-    session = _Session();
     container = ProviderContainer(
       overrides: [
         channelsProvider.overrideWith(() => channels),
-        relaySessionProvider.overrideWith(() => session),
         relayConfigProvider.overrideWith(_RelayConfig.new),
       ],
     );
@@ -99,76 +67,32 @@ void main() {
   PendingChannelEdits edits() =>
       container.read(pendingChannelEditsProvider.notifier);
 
-  test('an accepted archive stays hidden while the list still shows the '
-      'old metadata, and leaves once the relay republishes it', () {
+  test('an accepted edit moves into the relay list in the same step, and '
+      'the list reloads', () {
     fakeAsync((async) {
       start(async);
+      final shownNames = <String?>[];
+      container.listen(
+        listedChannelsProvider,
+        (_, next) => shownNames.add(
+          next.value?.where((c) => c.id == _id).firstOrNull?.name,
+        ),
+      );
+      final write = Completer<void>();
       unawaited(
         edits().run(
           _id,
-          PendingChannelEdit.archive(archived: true),
-          () async {},
+          PendingChannelEdit.details(name: 'renamed'),
+          () => write.future,
         ),
       );
-      async.flushMicrotasks();
-      // The read after the write answered from a replica that lags.
-      channels.show([_channel()]);
-      async.flushMicrotasks();
-      expect(shown()!.isArchived, isTrue);
-
-      channels.show([_channel(archived: true, metadataAt: 101)]);
+      expect(shown()!.name, 'renamed');
+      write.complete();
       async.flushMicrotasks();
       expect(container.read(pendingChannelEditsProvider), isEmpty);
-      expect(shown()!.isArchived, isTrue);
-      container.dispose();
-    });
-  });
-
-  test('newer relay metadata from another device replaces an accepted '
-      'rename', () {
-    fakeAsync((async) {
-      start(async);
-      unawaited(
-        edits().run(_id, PendingChannelEdit.details(name: 'mine'), () async {}),
-      );
-      async.flushMicrotasks();
-      expect(shown()!.name, 'mine');
-      channels.show([_channel(name: 'theirs', metadataAt: 105)]);
-      async.flushMicrotasks();
-      expect(shown()!.name, 'theirs');
-      container.dispose();
-    });
-  });
-
-  test("an archive's own republish does not release its Undo", () {
-    fakeAsync((async) {
-      start(async);
-      unawaited(
-        edits().run(
-          _id,
-          PendingChannelEdit.archive(archived: true),
-          () async {},
-        ),
-      );
-      unawaited(
-        edits().run(
-          _id,
-          PendingChannelEdit.archive(archived: false),
-          () async {},
-        ),
-      );
-      async.flushMicrotasks();
-      expect(shown()!.isArchived, isFalse);
-
-      // The archive's republish arrives before the Undo's.
-      channels.show([_channel(archived: true, metadataAt: 101)]);
-      async.flushMicrotasks();
-      expect(shown()!.isArchived, isFalse);
-
-      channels.show([_channel(metadataAt: 102)]);
-      async.flushMicrotasks();
-      expect(container.read(pendingChannelEditsProvider), isEmpty);
-      expect(shown()!.isArchived, isFalse);
+      expect(container.read(channelsProvider).value!.single.name, 'renamed');
+      expect(shownNames, everyElement('renamed'));
+      expect(channels.refreshes, 1);
       container.dispose();
     });
   });
@@ -214,62 +138,6 @@ void main() {
       archive.complete();
       async.flushMicrotasks();
       expect(order, ['archive', 'undo']);
-      container.dispose();
-    });
-  });
-
-  test('confirmation reads are capped, and a stale successful read releases '
-      'nothing', () {
-    fakeAsync((async) {
-      start(async);
-      unawaited(
-        edits().run(
-          _id,
-          PendingChannelEdit.archive(archived: true),
-          () async {},
-        ),
-      );
-      async.flushMicrotasks();
-      // Refused, then answered with the old metadata, then refused again.
-      async.elapse(const Duration(seconds: 30));
-      expect(channels.freshReads, 1);
-      channels.fresh = [_channel()];
-      async.elapse(const Duration(seconds: 60));
-      expect(channels.freshReads, 2);
-      expect(shown()!.isArchived, isTrue);
-      channels.fresh = null;
-      async.elapse(const Duration(minutes: 10));
-      expect(channels.freshReads, 3);
-      expect(shown()!.isArchived, isTrue);
-
-      // A later refresh that shows the archive settles it.
-      channels.show([_channel(archived: true, metadataAt: 101)]);
-      async.flushMicrotasks();
-      expect(container.read(pendingChannelEditsProvider), isEmpty);
-      container.dispose();
-    });
-  });
-
-  test('confirmation reads wait while offline and resume on reconnect', () {
-    fakeAsync((async) {
-      start(async);
-      unawaited(
-        edits().run(
-          _id,
-          PendingChannelEdit.archive(archived: true),
-          () async {},
-        ),
-      );
-      async.flushMicrotasks();
-      session.set(SessionStatus.disconnected);
-      async.elapse(const Duration(minutes: 10));
-      expect(channels.freshReads, 0);
-
-      session.set(SessionStatus.connected);
-      channels.fresh = [_channel(archived: true, metadataAt: 101)];
-      async.elapse(const Duration(seconds: 30));
-      expect(channels.freshReads, 1);
-      expect(container.read(pendingChannelEditsProvider), isEmpty);
       container.dispose();
     });
   });
@@ -323,7 +191,8 @@ void main() {
       async.flushMicrotasks();
       expect(queuedSent, isFalse);
       expect(shown()!.name, 'new');
-      expect(container.read(pendingChannelEditsProvider)[_id], hasLength(1));
+      // Only the new scope's write reached the list.
+      expect(channels.refreshes, 1);
       container.dispose();
     });
   });
