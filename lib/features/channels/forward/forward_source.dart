@@ -10,11 +10,11 @@ import '../timeline_message.dart';
 /// Names the author and each person the message mentions as the forwarder
 /// sees them there. Throws [ForwardProblem] when it can't be forwarded.
 ForwardPayload forwardPayloadFor(
-  WidgetRef ref, {
+  ProviderContainer container, {
   required String channelId,
   required TimelineMessage message,
 }) {
-  final names = ref.read(channelIdentityNamesProvider(channelId));
+  final names = container.read(channelIdentityNamesProvider(channelId));
   // A workflow's message is relay-signed; it is attributed to its owner.
   final owner = workflowOwner(message.tags);
   final author = owner ?? message.pubkey;

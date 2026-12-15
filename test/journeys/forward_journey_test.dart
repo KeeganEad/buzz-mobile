@@ -14,6 +14,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:nostr/nostr.dart' as nostr;
 
@@ -26,6 +27,16 @@ const _secret = '33333333-3333-4333-8333-333333333333';
 NostrEvent _forwardTo(AppJourney app, String channel) => app
     .sent(EventKind.streamMessage)
     .singleWhere((e) => e.getTagValue('h') == channel);
+
+/// The community the outbox saves under, which a journey can switch.
+final _community = NotifierProvider<_Community, String>(_Community.new);
+
+class _Community extends Notifier<String> {
+  @override
+  String build() => 'journey';
+
+  void set(String id) => state = id;
+}
 
 /// The message outbox, saved in a fresh folder as on a phone.
 List<Override> _outbox() {
@@ -54,7 +65,8 @@ List<Override> _outbox() {
     textOutboxDirectoryProvider.overrideWith((_) async => root),
     textOutboxScopeProvider.overrideWith((ref) {
       final pubkey = ref.watch(myPubkeyProvider);
-      return pubkey == null ? null : (communityId: 'journey', pubkey: pubkey);
+      final community = ref.watch(_community);
+      return pubkey == null ? null : (communityId: community, pubkey: pubkey);
     }),
   ];
 }
@@ -105,7 +117,7 @@ void main() {
       app,
       () => find.byKey(const Key('forward-destination')).evaluate().isEmpty,
     );
-    app.expectSees(['Forwarded to random']);
+    app.expectSees(['Sending to random']);
     await _until(
       app,
       () => app
@@ -227,7 +239,7 @@ void main() {
     );
     expect(forwarded.content, contains('Ada Example'));
     expect(forwarded.content, endsWith('> the launch date moved'));
-    app.expectSees(['Forwarded to Ada Example and Grace Example']);
+    app.expectSees(['Sending to Ada Example and Grace Example']);
 
     // The relay holds it in the DM of exactly these three people.
     final dmId = forwarded.getTagValue('h');
@@ -239,6 +251,67 @@ void main() {
       roster.tags.where((t) => t.first == 'p').map((t) => t[1]),
       unorderedEquals([app.relay.pubkey, ada.public, grace.public]),
     );
+    await app.quit();
+  });
+
+  testWidgets('a switch to another community while the sheet is open stops '
+      'the forward: nothing opens, sends or waits in either outbox', (
+    tester,
+  ) async {
+    final ada = nostr.Keys.generate();
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: _outbox(),
+      beforeLaunch: (app) => app.relay.seed([
+        app.relay.sign(
+          kind: 0,
+          author: ada,
+          tags: const [],
+          content: '{"name":"ada","display_name":"Ada Example"}',
+        ),
+      ]),
+    );
+    app.teammatePosts(_general, 'only for this community');
+    await app.openTab('Messages');
+    await app.tapText('general');
+    await tester.longPress(find.text('only for this community'));
+    await app.settle();
+    await app.tapText('Forward');
+    await tester.enterText(find.byKey(const Key('forward-search')), 'ada');
+    await app.settle();
+    await tester.tap(find.byKey(Key('forward-person-${ada.public}')));
+    await app.settle();
+    await tester.tap(find.byKey(const Key('forward-next')));
+    await app.settle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byKey(const Key('forward-destination'))),
+    );
+    final before = container.read(textOutboxScopeProvider)!;
+    container.read(_community.notifier).set('elsewhere');
+    await app.settle();
+    final after = container.read(textOutboxScopeProvider)!;
+
+    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await _until(app, () => app.sees('You switched communities.'));
+    expect(find.byKey(const Key('forward-destination')), findsOneWidget);
+    expect(app.sent(41010), isEmpty, reason: 'no DM is opened');
+    expect(
+      app
+          .sent(EventKind.streamMessage)
+          .where((e) => e.tags.any((t) => t.first == forwardTagName)),
+      isEmpty,
+    );
+    for (final scope in [before, after]) {
+      final saved = container.listen(
+        textOutboxMessagesProvider(scope),
+        (_, _) {},
+      );
+      await _until(app, () => saved.read().hasValue);
+      expect(saved.read().value, isEmpty);
+      saved.close();
+    }
     await app.quit();
   });
 
@@ -315,7 +388,7 @@ void main() {
       request.event.tags.where((t) => t.first == forwardTagName),
       hasLength(1),
     );
-    app.expectSees(['Forwarded to New Solo chat']);
+    app.expectSees(['Sending to New Solo chat']);
     await app.quit();
   });
 

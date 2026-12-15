@@ -206,8 +206,8 @@ Future<void> showMessageActions({
                             if (!_selectMessageAction(sheetContext)) return;
                             unawaited(
                               showForwardSheet(
-                                context,
-                                ref,
+                                pickerContext,
+                                pageContainer,
                                 channelId: channelId,
                                 message: message,
                               ),

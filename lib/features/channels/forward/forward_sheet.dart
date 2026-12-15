@@ -30,18 +30,25 @@ final forwardSenderProvider = Provider<ForwardSender Function(WidgetRef)>(
   (ref) => AppForwardSender.new,
 );
 
-/// Opens the Send to sheet for [message] and, once it is forwarded, says
-/// where it went.
+/// Opens the Send to sheet for [message] and, once it is on its way, says
+/// where it is going.
+///
+/// [context] and [container] belong to the page, not the long-pressed row:
+/// a new message can rebuild the row away while the sheet is up.
 Future<void> showForwardSheet(
   BuildContext context,
-  WidgetRef ref, {
+  ProviderContainer container, {
   required String channelId,
   required TimelineMessage message,
 }) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   final ForwardPayload payload;
   try {
-    payload = forwardPayloadFor(ref, channelId: channelId, message: message);
+    payload = forwardPayloadFor(
+      container,
+      channelId: channelId,
+      message: message,
+    );
   } on ForwardProblem catch (problem) {
     messenger?.showFeedbackSnackBar(
       SnackBar(content: Text(problem.message)),
@@ -49,10 +56,8 @@ Future<void> showForwardSheet(
     );
     return;
   }
-  final source = ref.read(channelByIdProvider(channelId));
+  final source = container.read(channelByIdProvider(channelId));
   final mediaQuery = MediaQuery.of(context);
-  // Made once, so a rebuilt sheet keeps the DM or Solo chat a first try made.
-  final sender = ref.read(forwardSenderProvider)(ref);
   final delivery = await showBuzzModalBottomSheet<ForwardDelivery>(
     context: context,
     showCloseButton: false,
@@ -70,19 +75,18 @@ Future<void> showForwardSheet(
         sourcePrivate:
             source == null || source.isPrivate || source.isDm || source.isSolo,
         draftKey: 'forward-note:${message.id}',
-        sender: sender,
       ),
     ),
   );
   if (delivery == null) return;
   messenger?.showFeedbackSnackBar(
-    SnackBar(content: Text('Forwarded to ${delivery.label}')),
+    SnackBar(content: Text('Sending to ${delivery.label}')),
     kind: ToastKind.success,
   );
 }
 
 /// Pick where to forward, then add an optional note and send. Sends through
-/// [sender], so a host other than the app supplies its own.
+/// [forwardSenderProvider], which a host other than the app replaces.
 class ForwardSheet extends HookConsumerWidget {
   const ForwardSheet({
     super.key,
@@ -90,14 +94,12 @@ class ForwardSheet extends HookConsumerWidget {
     required this.sourceChannelId,
     required this.sourcePrivate,
     required this.draftKey,
-    required this.sender,
   });
 
   final ForwardPayload payload;
   final String sourceChannelId;
   final bool sourcePrivate;
   final String draftKey;
-  final ForwardSender sender;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -107,6 +109,9 @@ class ForwardSheet extends HookConsumerWidget {
     final sending = useState(false);
     final error = useState<String?>(null);
     final me = ref.watch(myPubkeyProvider);
+    // Made once, through the sheet's own ref, so a rebuilt sheet keeps the
+    // DM or Solo chat a first try made and the community it opened in.
+    final sender = useMemoized(() => ref.read(forwardSenderProvider)(ref));
 
     // The forward's note is kept while the destination changes and dropped
     // with the sheet.

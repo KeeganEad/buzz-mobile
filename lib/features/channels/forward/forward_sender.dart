@@ -1,6 +1,8 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../shared/outbox/text_outbox_store.dart' show TextOutboxScope;
+import '../../../shared/relay/relay_session_types.dart';
 import '../channel.dart';
 import '../channel_management_provider.dart';
 import '../channels_provider.dart';
@@ -19,20 +21,30 @@ import 'forward_models.dart';
 ///
 /// One sender serves one Forward sheet. It remembers the DM it opened and
 /// the Solo chat it began for a target, so a second try after a failure
-/// finishes the first rather than making another.
+/// finishes the first rather than making another. It also keeps the
+/// community the sheet opened in, and refuses to send once the app has
+/// switched to another, so a forward never lands in the wrong community.
 class AppForwardSender implements ForwardSender {
   AppForwardSender(this._ref)
-    : _container = ProviderScope.containerOf(_ref.context, listen: false);
+    : _container = ProviderScope.containerOf(_ref.context, listen: false) {
+    _scope = _container.read(textOutboxScopeProvider);
+  }
 
-  /// The conversation's ref, which a new Solo chat is made through.
+  /// The sheet's ref, which a new Solo chat is made through.
   final WidgetRef _ref;
   final ProviderContainer _container;
+  late final TextOutboxScope? _scope;
 
   final Map<String, Channel> _opened = {};
   final Map<String, String> _soloIds = {};
 
   @override
   Future<ForwardDelivery> send(ForwardRequest request) async {
+    if (_container.read(textOutboxScopeProvider) != _scope) {
+      throw ActiveCommunityChangedError(
+        'You switched communities. Forward it again from there.',
+      );
+    }
     final target = request.target;
     final tags = request.event.tags;
     if (target is ForwardNewSoloTarget) {
@@ -49,11 +61,12 @@ class AppForwardSender implements ForwardSender {
     }
 
     final channel = await _destination(target);
-    final recipients = await _recipients(channel, request.mentionPubkeys);
+    // As on desktop, a forward addresses only the people its note mentions.
+    final recipients = request.mentionPubkeys;
     final content = request.event.content;
     if (_container.read(textOutboxSupportedProvider)) {
       await _container.read(queueConversationTextProvider)(
-        scope: _container.read(textOutboxScopeProvider),
+        scope: _scope,
         id: const Uuid().v4(),
         channelId: channel.id,
         channel: channel,
@@ -103,26 +116,5 @@ class AppForwardSender implements ForwardSender {
     }
     _opened[target.key] = channel;
     return channel;
-  }
-
-  /// The people the message addresses. A forward to a Solo chat with no
-  /// mention goes to the chat's agents, so one answers it as it would a
-  /// message typed there.
-  Future<List<String>> _recipients(
-    Channel channel,
-    List<String> mentions,
-  ) async {
-    if (mentions.isNotEmpty || !channel.isSolo) return mentions;
-    final members = await _container
-        .read(channelMembersProvider(channel.id).future)
-        .timeout(
-          const Duration(seconds: 10),
-          onTimeout: () =>
-              throw Exception('Couldn’t load this chat’s agents. Try again.'),
-        );
-    return [
-      for (final member in members)
-        if (member.isBot) member.pubkey,
-    ];
   }
 }

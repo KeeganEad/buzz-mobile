@@ -166,7 +166,7 @@ class ForwardDelivery {
 
   final String channelId;
 
-  /// What to call it in "Forwarded to {label}".
+  /// What to call it in "Sending to {label}".
   final String label;
 }
 
