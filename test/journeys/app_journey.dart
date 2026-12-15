@@ -33,11 +33,13 @@ class AppJourney {
   /// A signed-in phone whose community has [channels] (id to name), all
   /// joined and all read. Channels in [private] are private, the rest public.
   /// [beforeLaunch] runs once the channels exist and before the first launch,
-  /// to set up what the relay already holds.
+  /// to set up what the relay already holds. With [membershipAuthority] the
+  /// relay supports NIP-MA.
   static Future<AppJourney> start(
     WidgetTester tester, {
     required Map<String, String> channels,
     Set<String> private = const {},
+    bool membershipAuthority = false,
     void Function(AppJourney app)? beforeLaunch,
   }) async {
     SharedPreferences.setMockInitialValues({});
@@ -47,7 +49,7 @@ class AppJourney {
     final journey = AppJourney._(
       tester,
       await SharedPreferences.getInstance(),
-      FakeRelay(),
+      FakeRelay(membershipAuthority: membershipAuthority),
     );
     for (final MapEntry(key: id, value: name) in channels.entries) {
       journey.relay.seed([
@@ -98,8 +100,11 @@ class AppJourney {
     await settle();
     _semantics?.dispose();
     _semantics = null;
-    final next = FakeRelay(keys: relay.keys, relayKeys: relay.relayKeys)
-      ..seed(relay.stored);
+    final next = FakeRelay(
+      keys: relay.keys,
+      relayKeys: relay.relayKeys,
+      membershipAuthority: relay.membershipAuthority,
+    )..seed(relay.stored);
     relay = next;
   }
 

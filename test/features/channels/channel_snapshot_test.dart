@@ -9,6 +9,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../helpers/relay_signer_overrides.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -434,7 +435,7 @@ ProviderContainer _container(
   overrides: [
     savedPrefsProvider.overrideWithValue(prefs),
     relaySessionProvider.overrideWith(() => session),
-    relaySignerProvider.overrideWith((ref) async => 'relay'),
+    ...relaySignedBy('relay'),
     myPubkeyProvider.overrideWithValue(pubkey),
     relayConfigProvider.overrideWith(() => _Config(relay)),
   ],

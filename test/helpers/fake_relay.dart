@@ -36,11 +36,15 @@ class FakeRelay {
   /// [keys] signs the app user in as an existing identity, and [relayKeys]
   /// keeps the relay's own key, so a second relay can stand in for the same
   /// account and relay after a restart.
+  ///
+  /// With [membershipAuthority] the relay lists `buzz-membership-authority`
+  /// in NIP-11, as one that supports NIP-MA does.
   FakeRelay({
     DateTime Function()? now,
     Duration Function()? elapsed,
     nostr.Keys? keys,
     nostr.Keys? relayKeys,
+    this.membershipAuthority = false,
   }) : _now = now,
        _elapsed = elapsed,
        keys = keys ?? nostr.Keys.generate(),
@@ -54,6 +58,10 @@ class FakeRelay {
 
   /// The relay's own key (NIP-11 `self`): it signs relay-authored kinds.
   final nostr.Keys relayKeys;
+
+  /// Whether NIP-11 lists `buzz-membership-authority`. A test can change it
+  /// before the app launches.
+  bool membershipAuthority;
   final stored = <NostrEvent>[];
   final published = <NostrEvent>[];
   final reqs = <List<dynamic>>[];
@@ -102,6 +110,9 @@ class FakeRelay {
     relayConfigProvider.overrideWith(() => _FixedRelayConfig(keys.nsec)),
     authProvider.overrideWith(_SignedInAuth.new),
     relaySignerProvider.overrideWith((ref) async => relayKeys.public),
+    relayMembershipAuthoritySupportProvider.overrideWith(
+      (ref) async => membershipAuthority,
+    ),
   ];
 
   /// Answers the next REQ with a filter [match] accepts with CLOSED [message]

@@ -156,6 +156,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../helpers/message_link_finders.dart';
 import '../../helpers/thread_ids.dart';
 import '../../helpers/widget_helpers.dart';
+import '../../helpers/relay_signer_overrides.dart';
 
 part 'thread_reply_refresh_cases.dart';
 part 'channel_detail_page_test/edit_authorization_tests.dart';
@@ -335,6 +336,7 @@ Widget _buildTestable({
   Set<String> voiceAgents = const {},
   Future<Set<String>> Function()? loadChannelBotPubkeys,
   bool watchChannelMembershipUpdates = false,
+  bool relaySupportsMembershipAuthority = false,
   Future<List<AgentDirectoryEntry>> Function()? loadAgentDirectory,
   Future<Map<String, String>> Function()? loadAgentOwners,
   UserCacheNotifier? userCacheNotifier,
@@ -621,7 +623,10 @@ Widget _buildTestable({
         ),
       if (huddleHumanCountLoader != null)
         huddleHumanCountProvider.overrideWithValue(huddleHumanCountLoader),
-      relaySignerProvider.overrideWith((ref) async => _relayKey),
+      ...relaySignedBy(
+        _relayKey,
+        membershipAuthority: relaySupportsMembershipAuthority,
+      ),
       relayAuthorProvider.overrideWith(
         (ref, url) async =>
             loadRelayAuthor == null ? huddleRelayAuthor : loadRelayAuthor(url),
@@ -7111,6 +7116,7 @@ void main() {
           messages: const [],
           channel: managed,
           channelsNotifier: _FakeChannelsNotifier([managed]),
+          relaySupportsMembershipAuthority: true,
           userCacheNotifier: _FakeUserCacheNotifier({
             authority: UserProfile(pubkey: authority, displayName: 'Directory'),
           }),
@@ -7144,6 +7150,40 @@ void main() {
       expect(
         tester.widget<UserProfileSheet>(find.byType(UserProfileSheet)).pubkey,
         authority,
+      );
+    });
+
+    testWidgets('a relay without NIP-MA keeps the authority row hidden', (
+      tester,
+    ) async {
+      // The relay signs the list here whatever the metadata says.
+      final managed = Channel.fromJson({
+        ..._testChannel.toJson(),
+        'membership_authority': 'b' * 64,
+      });
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: managed,
+          channelsNotifier: _FakeChannelsNotifier([managed]),
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      await _scrollDetailsTo(tester, find.text('Leave conversation'));
+      expect(
+        find.byKey(const ValueKey('channel-details-membership-authority-row')),
+        findsNothing,
       );
     });
 

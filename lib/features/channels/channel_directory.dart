@@ -84,28 +84,35 @@ final channelDirectoryLoadStatusProvider =
       ChannelDirectoryLoadNotifier.new,
     );
 
-/// The member lists naming [pubkey] that [relay] signed. A list signed by
-/// any other key is dropped, so it can't add or remove a membership.
-Future<List<NostrEvent>> _fetchChannelMemberships(
+/// The member lists naming [pubkey] that each channel's signer signed: the
+/// relay, or the channel's membership authority (NIP-MA). A list signed by any
+/// other key is dropped, so it can't add or remove a membership.
+///
+/// This asks by `#p` across channels, so on a relay with NIP-MA it can't name
+/// the signers up front, and leaves `authors` out; the lists are then checked
+/// against each channel's relay-signed metadata ([acceptMemberLists]).
+Future<MemberLists> _fetchChannelMemberships(
   RelaySessionNotifier session,
   String pubkey, {
-  required String relay,
+  required RosterTrust trust,
   void Function()? ensureCurrent,
   bool strong = false,
-}) async => [
-  for (final event in await _fetchPaginatedChannelEvents(
+}) async => acceptMemberLists(
+  session,
+  trust,
+  await _fetchPaginatedChannelEvents(
     session,
     kind: 39002,
-    authors: [relay],
+    authors: trust.supported ? null : [trust.relay],
     tags: {
       '#p': [pubkey],
     },
     operation: 'Channel memberships',
     ensureCurrent: ensureCurrent,
     strong: strong,
-  ))
-    if (isRelayMemberList(event, relay)) event,
-];
+  ),
+  strong: strong,
+);
 
 Future<List<NostrEvent>> _fetchChannelDirectoryMetas(
   RelaySessionNotifier session, {

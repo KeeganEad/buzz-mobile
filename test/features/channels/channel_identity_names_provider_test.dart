@@ -8,6 +8,7 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import '../../helpers/relay_signer_overrides.dart';
 
 const _channelId = '11111111-1111-4111-8111-111111111111';
 final _human = 'c' * 64;
@@ -26,7 +27,7 @@ void main() {
       retry: (_, _) => null,
       overrides: [
         relaySessionProvider.overrideWith(() => session),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
         relayConfigProvider.overrideWith(_TestRelayConfigNotifier.new),
         myPubkeyProvider.overrideWith((ref) => ref.watch(_accountProvider)),
         channelsProvider.overrideWith(_EmptyChannelsNotifier.new),

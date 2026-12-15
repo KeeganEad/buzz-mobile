@@ -16,6 +16,7 @@ import 'package:buzz/shared/verified_profiles/verified_profile.dart';
 
 import '../../shared/verified_profiles/verified_profile_fixture.dart';
 import '../../helpers/fake_relay.dart';
+import '../../helpers/relay_signer_overrides.dart';
 
 /// Tests for [channelDetailsFromEvent].
 ///
@@ -520,16 +521,18 @@ void main() {
   });
 
   // NIP-MA: the 39000 names the key that signs the member list. Only a
-  // 64-character lowercase hex key counts; it survives the detail merge and
-  // the saved channel list.
-  for (final (value, expected) in <(String?, String?)>[
-    ('a' * 64, 'a' * 64),
-    (null, null),
-    ('A' * 64, null),
-    ('a' * 63, null),
-    ('npub1${'a' * 58}', null),
+  // 64-character lowercase hex key in exactly one tag counts, as for the
+  // member list's signer; it survives the detail merge and the saved
+  // channel list.
+  for (final (values, expected) in <(List<String>, String?)>[
+    (['a' * 64], 'a' * 64),
+    ([], null),
+    (['A' * 64], null),
+    (['a' * 63], null),
+    (['npub1${'a' * 58}'], null),
+    (['a' * 64, 'b' * 64], null),
   ]) {
-    test('membership_authority $value reads as $expected', () {
+    test('membership_authority $values reads as $expected', () {
       final details = channelDetailsFromEvent(
         NostrEvent(
           id: 'meta-1',
@@ -541,7 +544,7 @@ void main() {
             const ['name', 'managed'],
             const ['t', 'stream'],
             const ['public'],
-            if (value != null) ['membership_authority', value],
+            for (final value in values) ['membership_authority', value],
           ],
           content: '',
           sig: 'sig',
@@ -826,7 +829,7 @@ void main() {
         retry: (_, _) => null,
         overrides: [
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
         ],
       );
       addTearDown(container.dispose);
@@ -869,7 +872,7 @@ void main() {
         retry: (_, _) => null,
         overrides: [
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           myPubkeyProvider.overrideWithValue(keys.public),
         ],
       );
@@ -950,7 +953,7 @@ void main() {
           retry: (_, _) => null,
           overrides: [
             relaySessionProvider.overrideWith(() => session),
-            relaySignerProvider.overrideWith((ref) async => _relayKey),
+            ...relaySignedBy(_relayKey),
             myPubkeyProvider.overrideWithValue(keys.public),
           ],
         );
@@ -982,7 +985,7 @@ void main() {
         retry: (_, _) => null,
         overrides: [
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           channelMembersProvider(_channelId).overrideWith(
             (ref) async => [
               ChannelMember(
@@ -1132,7 +1135,7 @@ void main() {
         overrides: [
           relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
         ],
       );
       addTearDown(container.dispose);
@@ -1175,7 +1178,7 @@ void main() {
         retry: (_, _) => null,
         overrides: [
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
         ],
       );
       addTearDown(container.dispose);
@@ -1211,7 +1214,7 @@ void main() {
           retry: (_, _) => null,
           overrides: [
             relaySessionProvider.overrideWith(() => session),
-            relaySignerProvider.overrideWith((ref) async => _relayKey),
+            ...relaySignedBy(_relayKey),
           ],
         );
         addTearDown(container.dispose);
@@ -1253,7 +1256,7 @@ void main() {
           retry: (_, _) => null,
           overrides: [
             relaySessionProvider.overrideWith(() => session),
-            relaySignerProvider.overrideWith((ref) async => _relayKey),
+            ...relaySignedBy(_relayKey),
           ],
         );
         addTearDown(container.dispose);
@@ -1297,7 +1300,7 @@ void main() {
           retry: (_, _) => null,
           overrides: [
             relaySessionProvider.overrideWith(() => session),
-            relaySignerProvider.overrideWith((ref) async => _relayKey),
+            ...relaySignedBy(_relayKey),
           ],
         );
         addTearDown(container.dispose);

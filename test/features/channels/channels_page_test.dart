@@ -119,6 +119,7 @@ import '../../shared/community/community_storage_test.dart'
 import '../../helpers/recipient_directory_session.dart';
 import '../../helpers/thread_ids.dart';
 import '../../helpers/fake_relay.dart';
+import '../../helpers/relay_signer_overrides.dart';
 
 part 'channels_page_test/presence_tests.dart';
 part 'channels_page_test/native_creation_tests.dart';
@@ -217,7 +218,7 @@ void main() {
         }),
         appLifecycleProvider.overrideWith(() => _CommunitySettingsLifecycle()),
         savedPrefsProvider.overrideWithValue(prefs ?? emptyPrefs),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
         ...overrides,
       ],
       child: MaterialApp(

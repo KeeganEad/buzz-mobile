@@ -7,6 +7,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
+import '../../helpers/relay_signer_overrides.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -19,7 +20,7 @@ void main() {
         retry: (_, _) => null,
         overrides: [
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           myPubkeyProvider.overrideWithValue(keys.public),
         ],
       );

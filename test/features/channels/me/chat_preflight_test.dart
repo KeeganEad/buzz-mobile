@@ -18,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../helpers/relay_signer_overrides.dart';
 
 class _Channels extends ChannelsNotifier {
   @override
@@ -67,7 +68,7 @@ void main() {
           ProviderScope(
             overrides: [
               savedPrefsProvider.overrideWithValue(prefs),
-              relaySignerProvider.overrideWith((ref) async => 'relay'),
+              ...relaySignedBy('relay'),
               agentDirectoryProvider.overrideWith((ref) async => []),
               agentOwnersProvider.overrideWith((ref) async => {}),
               customEmojiListProvider.overrideWithValue([]),

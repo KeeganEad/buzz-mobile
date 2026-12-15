@@ -520,12 +520,12 @@ final channelMembersProvider = FutureProvider.autoDispose
         return const [];
       }
       final session = ref.read(relaySessionProvider.notifier);
-      final relay = await readRelaySigner(ref);
+      final signer = await readRosterSigner(ref, session, channelId);
       final events = [
         for (final event in await session.fetchHistory(
-          NostrFilters.channelMembers(channelId, relay: relay),
+          NostrFilters.channelMembers(channelId, signer: signer),
         ))
-          if (isRelayMemberList(event, relay)) event,
+          if (isMemberListSignedBy(event, signer)) event,
       ];
       if (events.isEmpty) {
         snapshotCache.write(

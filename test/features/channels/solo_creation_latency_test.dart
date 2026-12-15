@@ -6,6 +6,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
+import '../../helpers/relay_signer_overrides.dart';
 
 /// The relay's own key, which signs member lists.
 const _relayKey = 'relay';
@@ -21,7 +22,7 @@ void main() {
         retry: (_, _) => null,
         overrides: [
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           myPubkeyProvider.overrideWithValue(keys.public),
         ],
       );
@@ -78,7 +79,7 @@ void main() {
       final session = _SoloSession('another-owner')..exists = true;
       var valid = true;
       final container = ProviderContainer(
-        overrides: [relaySignerProvider.overrideWith((ref) async => _relayKey)],
+        overrides: [...relaySignedBy(_relayKey)],
       );
       addTearDown(container.dispose);
       final actions = container.read(

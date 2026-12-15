@@ -45,6 +45,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/app_list.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import '../../../helpers/relay_signer_overrides.dart';
 
 class _MenuReadState extends ReadStateNotifier {
   _MenuReadState(this.actions);
@@ -567,7 +568,7 @@ void main() {
         ProviderScope(
           overrides: [
             savedPrefsProvider.overrideWithValue(prefs),
-            relaySignerProvider.overrideWith((ref) async => 'relay'),
+            ...relaySignedBy('relay'),
             defaultAgentProvider.overrideWith((ref) => bestie.stream),
             meSyncProvider.overrideWithValue(sync),
             meGroupsProvider.overrideWith(

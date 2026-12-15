@@ -17,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../helpers/widget_helpers.dart';
+import '../../helpers/relay_signer_overrides.dart';
 
 /// The relay's own key, which signs member lists.
 const _relayKey = 'relay';
@@ -37,7 +38,7 @@ void main() {
         overrides: [
           relayConfigProvider.overrideWith(_Community.new),
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(() => channels),
           recentSearchesProvider.overrideWith(_NoRecentSearches.new),
@@ -158,7 +159,7 @@ void main() {
         overrides: [
           relayConfigProvider.overrideWith(_Community.new),
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(() => channels),
           recentSearchesProvider.overrideWith(_NoRecentSearches.new),
@@ -263,7 +264,7 @@ void main() {
         overrides: [
           relayConfigProvider.overrideWith(_Community.new),
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(() => channels),
           recentSearchesProvider.overrideWith(_NoRecentSearches.new),
@@ -499,7 +500,7 @@ void main() {
           relayConfigProvider.overrideWith(_Community.new),
           myPubkeyProvider.overrideWith((ref) => 'test'),
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(_NoMemberChannels.new),
           recentSearchesProvider.overrideWith(_NoRecentSearches.new),
@@ -584,7 +585,7 @@ void main() {
             relayConfigProvider.overrideWith(_Community.new),
             myPubkeyProvider.overrideWith((ref) => 'test'),
             relaySessionProvider.overrideWith(() => session),
-            relaySignerProvider.overrideWith((ref) async => _relayKey),
+            ...relaySignedBy(_relayKey),
             channelActionsProvider.overrideWith((ref) => actions),
             channelsProvider.overrideWith(_NoMemberChannels.new),
             recentSearchesProvider.overrideWith(_NoRecentSearches.new),
@@ -631,7 +632,7 @@ void main() {
           relayConfigProvider.overrideWith(_Community.new),
           myPubkeyProvider.overrideWith((ref) => 'test'),
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(_NoMemberChannels.new),
           openChannelDirectoryStorageProvider.overrideWithValue(saved),
@@ -686,7 +687,7 @@ void main() {
         overrides: [
           relayConfigProvider.overrideWith(_Community.new),
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
           channelActionsProvider.overrideWith((ref) => actions),
           channelsProvider.overrideWith(_NoMemberChannels.new),
           recentSearchesProvider.overrideWith(_NoRecentSearches.new),

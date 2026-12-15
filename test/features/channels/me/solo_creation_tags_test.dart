@@ -29,6 +29,7 @@ import 'package:nostr/nostr.dart' as nostr;
 import 'package:pointycastle/digests/sha256.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
+import '../../../helpers/relay_signer_overrides.dart';
 
 class _EmptyChannels extends ChannelsNotifier {
   @override
@@ -235,7 +236,7 @@ void main() {
               customEmojiListProvider.overrideWithValue([]),
               meSyncProvider.overrideWithValue(sync),
               relaySessionProvider.overrideWith(() => relay),
-              relaySignerProvider.overrideWith((ref) async => relayKeys.public),
+              ...relaySignedBy(relayKeys.public),
               // The relay's Solo record no longer holds this project.
               meGroupsProvider.overrideWith(
                 (ref) => Stream.value(

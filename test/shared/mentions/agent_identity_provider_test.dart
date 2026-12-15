@@ -7,6 +7,7 @@ import 'package:buzz/features/channels/agent_activity/working_bots_provider.dart
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import '../../helpers/relay_signer_overrides.dart';
 
 void main() {
   test('refreshes channel bot roles from live membership updates', () async {
@@ -17,7 +18,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => relaySession),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
       ],
     );
     addTearDown(container.dispose);
@@ -52,7 +53,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => relaySession),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
       ],
     );
     addTearDown(container.dispose);
@@ -89,7 +90,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => relaySession),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
       ],
     );
     addTearDown(container.dispose);
@@ -126,7 +127,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => relaySession),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
       ],
     );
     addTearDown(container.dispose);
@@ -151,7 +152,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => relaySession),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
       ],
     );
     addTearDown(container.dispose);
@@ -184,7 +185,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => relaySession),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
       ],
     );
     addTearDown(container.dispose);
@@ -225,7 +226,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => relaySession),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
       ],
     );
     addTearDown(container.dispose);
@@ -252,7 +253,7 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           relaySessionProvider.overrideWith(() => relaySession),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
         ],
       );
       addTearDown(container.dispose);
@@ -275,7 +276,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => session),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
       ],
     );
     addTearDown(container.dispose);
@@ -326,7 +327,7 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         relaySessionProvider.overrideWith(() => session),
-        relaySignerProvider.overrideWith((ref) async => _relayKey),
+        ...relaySignedBy(_relayKey),
       ],
     );
     addTearDown(container.dispose);
@@ -375,7 +376,7 @@ void main() {
       final container = ProviderContainer(
         overrides: [
           relaySessionProvider.overrideWith(() => session),
-          relaySignerProvider.overrideWith((ref) async => _relayKey),
+          ...relaySignedBy(_relayKey),
         ],
       );
       addTearDown(container.dispose);

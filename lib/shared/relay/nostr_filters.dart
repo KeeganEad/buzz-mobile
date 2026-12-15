@@ -16,13 +16,14 @@ abstract final class NostrFilters {
   static NostrFilter channelMetadata(List<String> ids) =>
       NostrFilter(kinds: [39000], tags: {'#d': ids}, limit: ids.length);
 
-  /// Members list for a single channel, signed by [relay].
+  /// Members list for a single channel, signed by [signer]: the relay, or the
+  /// channel's membership authority.
   static NostrFilter channelMembers(
     String channelId, {
-    required String relay,
+    required String signer,
   }) => NostrFilter(
     kinds: [39002],
-    authors: [relay],
+    authors: [signer],
     tags: {
       '#d': [channelId],
     },

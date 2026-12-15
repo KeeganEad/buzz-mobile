@@ -7,6 +7,7 @@ import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/huddle_agents_provider.dart';
 import 'package:buzz/features/channels/mobile_huddle_controller.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import '../../helpers/relay_signer_overrides.dart';
 
 void main() {
   test('role bot and trusted managed-agent records both make agents', () async {
@@ -259,7 +260,7 @@ ProviderContainer _container(_HuddleRelaySession relay) {
     retry: (_, _) => null,
     overrides: [
       relaySessionProvider.overrideWith(() => relay),
-      relaySignerProvider.overrideWith((ref) async => _relayKey),
+      ...relaySignedBy(_relayKey),
       myPubkeyProvider.overrideWith((ref) => ref.watch(_viewerOverride)),
     ],
   );

@@ -68,14 +68,20 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     }..removeAll(removedHere);
     // Without the relay's key, nothing here can tell a real list from a
     // forged one, so the read fails rather than purging on a guess.
-    final relay = await _fenced(fence, readRelaySigner(_lifecycleRef));
-    Future<List<NostrEvent>> read(bool strong) async => _latestChannelEvents(
-      await _fenced(
+    final trust = await _fenced(fence, readRosterTrust(_lifecycleRef));
+    // Channels the writer read had a list for from a key it couldn't rule
+    // out, because no metadata says who signs the channel's list. That list
+    // may be the real one, so none of them is purged or forgotten below.
+    var withheld = const <String>{};
+    Future<List<NostrEvent>> read(bool strong) async {
+      final read = await _fenced(
         fence,
-        _fetchChannelMemberships(session, pubkey, relay: relay, strong: strong),
-      ),
-      kind: 39002,
-    );
+        _fetchChannelMemberships(session, pubkey, trust: trust, strong: strong),
+      );
+      if (strong) withheld = read.withheld;
+      return _latestChannelEvents(read.lists, kind: 39002);
+    }
+
     Set<String> ids(List<NostrEvent> rosters) => rosters
         .map((event) => event.getTagValue('d'))
         .whereType<String>()
@@ -92,11 +98,13 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     // can turn the disappearance of a known membership into a disk purge.
     final fromWriter = await read(true);
     final confirmed = ids(fromWriter);
-    _confirmedJoins.retainAll(confirmed);
+    _confirmedJoins.retainAll({...confirmed, ...withheld});
     fence.ensureCurrent();
     if (scope != null &&
         scope == _lifecycleRef.read(savedMessageScopeProvider)) {
-      final removed = previouslyJoined.difference(confirmed);
+      final removed = previouslyJoined
+          .difference(confirmed)
+          .difference(withheld);
       if (removed.isNotEmpty) {
         final cache = _lifecycleRef.read(savedMessageStoreProvider);
         final purges = [

@@ -247,8 +247,11 @@ class ChannelDetailsPage extends HookConsumerWidget {
       resolvedChannel.id,
       previewMembers.map((member) => member.pubkey),
     );
-    // NIP-MA: the key the relay says signs this channel's member list.
-    final authority = regularChannel
+    // NIP-MA: the key the relay says signs this channel's member list. Only
+    // a relay that supports NIP-MA hands the list to it.
+    final authoritySupported =
+        ref.watch(relayMembershipAuthoritySupportProvider).value ?? false;
+    final authority = regularChannel && authoritySupported
         ? resolvedChannel.membershipAuthority
         : null;
     if (authority != null) requestLinkedProfiles(ref, {authority});

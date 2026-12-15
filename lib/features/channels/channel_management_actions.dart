@@ -162,10 +162,21 @@ class ChannelActions {
           .firstOrNull;
     }
 
-    final relay = await readRelaySigner(_ref);
+    final trust = await readRosterTrust(_ref);
     _ensureCommunityValid();
-    final metadataRequest = latest(39000);
-    final rosterRequest = latest(39002, author: relay);
+    // A relay with NIP-MA can name a membership authority in the metadata, and
+    // only the relay's metadata may: read it by the relay, then ask for the
+    // roster of whoever it names. Any other relay's two reads go together.
+    final metadataRequest = latest(
+      39000,
+      author: trust.supported ? trust.relay : null,
+    );
+    final rosterRequest = trust.supported
+        ? metadataRequest.then(
+            (metadata) =>
+                latest(39002, author: trust.signerFor(channelId, metadata)),
+          )
+        : latest(39002, author: trust.relay);
     // Future.wait rethrows the first failure unchanged.
     await Future.wait(eagerError: true, [metadataRequest, rosterRequest]);
     final metadata = await metadataRequest;
@@ -531,11 +542,11 @@ class ChannelActions {
     if (pubkey == null) {
       throw StateError('No signing identity available');
     }
-    final String relay;
+    final String signer;
     try {
-      relay = await readRelaySigner(_ref);
+      signer = await readRosterSigner(_ref, _session, channelId, strong: true);
     } catch (error) {
-      debugPrint('Join confirmation needs the relay key: $error');
+      debugPrint('Join confirmation needs the roster signer: $error');
       throw const ChannelJoinUnconfirmed();
     }
     var confirmed = false;
@@ -547,7 +558,7 @@ class ChannelActions {
         rosters = await _session.queryRelay([
           NostrFilter(
             kinds: const [39002],
-            authors: [relay],
+            authors: [signer],
             tags: {
               '#d': [channelId],
               '#p': [pubkey],
@@ -562,7 +573,7 @@ class ChannelActions {
       }
       confirmed = rosters.any(
         (event) =>
-            isRelayMemberList(event, relay) &&
+            isMemberListSignedBy(event, signer) &&
             event.getTagValue('d') == channelId,
       );
       if (confirmed) break;

@@ -46,6 +46,7 @@ import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/activity/inbox_read_state.dart';
 import 'package:nostr/nostr.dart' as nostr;
+import '../../helpers/relay_signer_overrides.dart';
 
 part 'channels_provider_live_cases.dart';
 part 'channels_provider_huddle_cases.dart';
@@ -4974,7 +4975,7 @@ ProviderContainer _buildContainer({
       if (follows != null) threadFollowsProvider.overrideWith(() => follows),
       appLifecycleProvider.overrideWith(() => _FakeAppLifecycleNotifier()),
       relaySessionProvider.overrideWith(() => session),
-      relaySignerProvider.overrideWith((ref) async => _relayKey),
+      ...relaySignedBy(_relayKey),
       // Route the pubkey through a mutable notifier so tests can switch the
       // signing identity mid-flight the way an account change does at runtime.
       myPubkeyProvider.overrideWith((ref) => ref.watch(_testPubkeyProvider)),

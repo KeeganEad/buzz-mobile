@@ -311,6 +311,20 @@ class ProfileData {
 /// A 64-character lowercase hex key.
 final _hexKey = RegExp(r'^[0-9a-f]{64}$');
 
+/// The membership authority a channel's kind:39000 names (NIP-MA): the one
+/// key that signs its kind:39002 in place of the relay. Exactly one
+/// well-formed `membership_authority` tag counts; anything else names none.
+String? metadataMembershipAuthority(NostrEvent? metadata) {
+  if (metadata == null || metadata.kind != 39000) return null;
+  final tags = [
+    for (final tag in metadata.tags)
+      if (tag.isNotEmpty && tag[0] == 'membership_authority') tag,
+  ];
+  if (tags.length != 1 || tags.single.length < 2) return null;
+  final key = tags.single[1];
+  return _hexKey.hasMatch(key) ? key : null;
+}
+
 /// Parsed kind:39000 channel metadata.
 @immutable
 class ChannelData {
@@ -451,10 +465,7 @@ class ChannelData {
       isArchived: isArchived,
       isUnlisted: event.tags.any((t) => t.isNotEmpty && t[0] == 'unlisted'),
       joinsAsGuest: joinsAsGuest,
-      membershipAuthority: switch (event.getTagValue('membership_authority')) {
-        final key? when _hexKey.hasMatch(key) => key,
-        _ => null,
-      },
+      membershipAuthority: metadataMembershipAuthority(event),
     );
   }
 }
