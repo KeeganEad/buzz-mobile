@@ -887,6 +887,7 @@ class _FakeMediaUploadService extends MediaUploadService {
   final bool failImagePreparation;
   final Uint8List? galleryBytes;
   final _gallerySelection = Completer<XFile?>();
+  Completer<void>? preparationGate;
   int uploadCount = 0;
   Uint8List? uploadedBytes;
   String? uploadedMimeType;
@@ -908,6 +909,7 @@ class _FakeMediaUploadService extends MediaUploadService {
   @override
   Future<Uint8List> prepareImageBytes(XFile image) async {
     if (failImagePreparation) throw Exception('image preparation failed');
+    await preparationGate?.future;
     return image.readAsBytes();
   }
 

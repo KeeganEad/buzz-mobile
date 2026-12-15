@@ -16,6 +16,7 @@ import 'package:buzz/features/activity/inbox_item.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/drafts/draft_attachments.dart';
 import 'package:buzz/shared/share/pending_share.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -157,6 +158,7 @@ import '../../helpers/message_link_finders.dart';
 import '../../helpers/thread_ids.dart';
 import '../../helpers/widget_helpers.dart';
 
+part 'channel_detail_page_test/thread_agent_prefill_tests.dart';
 part 'thread_reply_refresh_cases.dart';
 part 'channel_detail_page_test/edit_authorization_tests.dart';
 part 'thread_title_capsule_cases.dart';
@@ -1677,6 +1679,7 @@ void main() {
 
   _loadingReviewTests();
   threadReplyRefreshTests();
+  threadAgentPrefillTests();
   _editAuthorizationTests();
   threadTitleCapsuleTests();
   _conversationPathTests();
@@ -20341,6 +20344,71 @@ void main() {
       });
     }
 
+    testWidgets('opens links in the channel description', (tester) async {
+      final opened = <Object?>[];
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcher, (
+        call,
+      ) async {
+        opened.add(call.arguments);
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          launcher,
+          null,
+        ),
+      );
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [],
+          channel: _testChannel.copyWith(
+            description:
+                'Runbook https://example.com/runbook and [docs](https://example.org/docs)'
+                ' or [Diagram](https://example.org/diagram.png), **escalate**'
+                ' ![diagram](https://example.com/diagram.png)\n'
+                '```\none\ntwo\nthree\nfour\n```',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('dm-header-avatar')));
+      await tester.pumpAndSettle();
+
+      // One ellipsized paragraph: no fetched media, no block past 3 lines.
+      final description = find.byKey(
+        const ValueKey('channel-details-description'),
+      );
+      expect(
+        find.descendant(of: description, matching: find.byType(Image)),
+        findsNothing,
+      );
+      final paragraph = tester.widget<RichText>(
+        find.descendant(of: description, matching: find.byType(RichText)),
+      );
+      expect(paragraph.maxLines, 3);
+      expect(paragraph.overflow, TextOverflow.ellipsis);
+      final bold = <String>[];
+      paragraph.text.visitChildren((span) {
+        if (span is TextSpan && span.style?.fontWeight == FontWeight.w600) {
+          bold.add(span.text ?? '');
+        }
+        return true;
+      });
+      expect(bold, ['escalate']);
+
+      for (final (label, url) in [
+        ('https://example.com/runbook', 'https://example.com/runbook'),
+        ('docs', 'https://example.org/docs'),
+        ('Diagram', 'https://example.org/diagram.png'),
+      ]) {
+        opened.clear();
+        await tester.tapAt(linkCenter(tester, label));
+        await tester.pumpAndSettle();
+        expect(opened.toString(), contains(url));
+      }
+    });
+
     testWidgets(
       'shows a tappable channel name and portraits without a member subtitle',
       (tester) async {
@@ -21812,7 +21880,23 @@ void main() {
       final draftRow = find.byKey(
         ValueKey('draft-row-$_channelId:$threadIdRoot'),
       );
+      const photo = DraftAttachment(
+        kind: DraftAttachmentKind.image,
+        name: 'parent.png',
+        leaf: '0123456789abcdef0123456789abcdef.png',
+      );
       for (var attempt = 0; attempt < 2; attempt++) {
+        // On reopen the channel also has a saved photo. Its restoration
+        // must not block the transition to the selected thread.
+        if (attempt == 1) {
+          drafts.save(
+            key: _channelId,
+            channelId: _channelId,
+            text: 'Parent caption',
+            attachments: const [photo],
+          );
+          await tester.pumpAndSettle();
+        }
         await tester.tap(draftRow);
         await tester.pumpAndSettle();
         expect(
@@ -21827,6 +21911,7 @@ void main() {
         expect(find.byType(ThreadDetailPage), findsNothing);
         expect(draftRow, findsOneWidget);
       }
+      expect(drafts.draftFor(_channelId)?.attachments, [photo]);
       expect(tester.takeException(), isNull);
     });
 

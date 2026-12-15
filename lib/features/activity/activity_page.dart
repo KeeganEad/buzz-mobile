@@ -138,12 +138,16 @@ class ActivityPage extends HookConsumerWidget {
     final readState = ref.watch(readStateProvider);
     final localState = ref.watch(inboxLocalStateProvider);
     final drafts = ref.watch(composeDraftsProvider);
-    final allItems = ref.watch(inboxItemsProvider);
+    // Keep loaded rows on refresh, but a new community can inherit the
+    // old feed while loading. Its channel list already owns its own rows.
+    final relay = ref.watch(relayConfigProvider);
+    final loadedFor = useRef<RelayConfig?>(null);
+    if (feedAsync.asData != null) loadedFor.value = relay;
+    final hasLoaded = loadedFor.value == relay;
+    final allItems = ref.watch(
+      hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
+    );
     final myPk = ref.watch(myPubkeyProvider);
-
-    // Cache the last non-empty feed so the UI doesn't flash on rebuild.
-    final hasLoadedOnce = useRef(false);
-    if (feedAsync.hasValue) hasLoadedOnce.value = true;
 
     final channels = channelsAsync.asData?.value ?? const <Channel>[];
     final channelById = {for (final c in channels) c.id: c};
@@ -458,7 +462,11 @@ class ActivityPage extends HookConsumerWidget {
       }
       openConversation(
         context,
-        ConversationTarget(channel: channel, threadRootId: draft.threadHeadId),
+        ConversationTarget(
+          channel: channel,
+          threadRootId: draft.threadHeadId,
+          focusComposer: channel.isForum && draft.threadHeadId != null,
+        ),
         selectionId: 'draft:${draft.channelId}:${draft.threadHeadId}',
       );
     }
@@ -500,7 +508,7 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = _RemindersList(onOpen: openReminder);
     } else if (filter.value == InboxFilter.drafts) {
       bodySliver = _DraftsList(
-        drafts: drafts,
+        drafts: drafts.where((d) => !d.recovered).toList(),
         channelById: channelById,
         myPubkey: myPk,
         onOpen: openDraft,
@@ -509,7 +517,7 @@ class ActivityPage extends HookConsumerWidget {
       );
     } else if (feedAsync.hasError && allItems.isEmpty) {
       bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
-    } else if (!hasLoadedOnce.value && allItems.isEmpty) {
+    } else if (!hasLoaded && allItems.isEmpty) {
       bodySliver = const _LoadingSkeleton();
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(

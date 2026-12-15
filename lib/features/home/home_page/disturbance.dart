@@ -88,3 +88,34 @@ bool _mayDisturb(
   }
   return true;
 }
+
+ConversationPaneController _useConversationPane(List<Object?> keys) {
+  final pane = useMemoized(ConversationPaneController.new, keys);
+  useEffect(() => pane.dispose, [pane]);
+  return useListenable(pane);
+}
+
+// Dispose Home cards and both chat stacks together before the new relay
+// can see their listeners. The Messages list owns the picker and stays up.
+ValueNotifier<bool> _useCommunityHandoff(WidgetRef ref) {
+  final retiring = useState(false);
+  final context = useContext();
+  useEffect(
+    () => ref.read(communityTransitionProvider).beforeActivation(() async {
+      retiring.value = true;
+      // Hidden apps get no vsync. Ask Flutter for a warm-up frame so the
+      // outgoing listeners still unmount before the relay changes. The
+      // timer covers the app going into the background during the wait.
+      final binding = WidgetsBinding.instance;
+      final fallback = Timer(
+        binding.framesEnabled ? const Duration(seconds: 1) : Duration.zero,
+        binding.scheduleWarmUpFrame,
+      );
+      await binding.endOfFrame;
+      fallback.cancel();
+      if (context.mounted) retiring.value = false;
+    }),
+    const [],
+  );
+  return retiring;
+}

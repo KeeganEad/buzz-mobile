@@ -18,16 +18,22 @@ sealed class PreviewPiece {
   const PreviewPiece();
 }
 
+/// Inline emphasis a [PreviewText] keeps when links are kept.
+enum PreviewEmphasis { bold, italic, strikethrough, underline }
+
 final class PreviewText extends PreviewPiece {
   final String text;
-  const PreviewText(this.text);
+  final PreviewEmphasis? emphasis;
+  const PreviewText(this.text, [this.emphasis]);
 
   @override
-  bool operator ==(Object other) => other is PreviewText && other.text == text;
+  bool operator ==(Object other) =>
+      other is PreviewText && other.text == text && other.emphasis == emphasis;
   @override
-  int get hashCode => text.hashCode;
+  int get hashCode => Object.hash(text, emphasis);
   @override
-  String toString() => 'PreviewText($text)';
+  String toString() =>
+      emphasis == null ? 'PreviewText($text)' : 'PreviewText($text, $emphasis)';
 }
 
 final class PreviewMention extends PreviewPiece {
@@ -81,6 +87,32 @@ final class PreviewChannel extends PreviewPiece {
   String toString() => 'PreviewChannel($name)';
 }
 
+/// A link drawn as its [label], kept only when [messagePreviewPieces] is
+/// asked for links.
+final class PreviewLink extends PreviewPiece {
+  final String label;
+  final String url;
+
+  /// A message permalink whose label the preview widget resolves instead.
+  final MessageDeepLink? message;
+
+  /// Emphasis wrapping the whole link, such as a struck-out link.
+  final PreviewEmphasis? emphasis;
+  const PreviewLink(this.label, this.url, [this.message, this.emphasis]);
+
+  @override
+  bool operator ==(Object other) =>
+      other is PreviewLink &&
+      other.label == label &&
+      other.url == url &&
+      other.message == message &&
+      other.emphasis == emphasis;
+  @override
+  int get hashCode => Object.hash(label, url, message, emphasis);
+  @override
+  String toString() => 'PreviewLink($label, $url)';
+}
+
 /// A message permalink whose display name is resolved by the preview widget.
 final class PreviewMessageLink extends PreviewPiece {
   const PreviewMessageLink(this.link);
@@ -111,7 +143,9 @@ final class PreviewMedia extends PreviewPiece {
 ///
 /// [mentionBindings] and [channelNames] are keyed by lowercase name,
 /// [customEmoji] maps a lowercase shortcode to its image URL, and
-/// [imetaByUrl] is keyed by normalized URL.
+/// [imetaByUrl] is keyed by normalized URL. With [links], links other than
+/// embeds and identity links are [PreviewLink]s instead of their label's text,
+/// and outermost emphasis keeps its [PreviewEmphasis].
 List<PreviewPiece> messagePreviewPieces(
   String content, {
   required int maxLines,
@@ -121,8 +155,10 @@ List<PreviewPiece> messagePreviewPieces(
   Map<String, String> customEmoji = const {},
   Map<String, String> channelNames = const {},
   Map<String, ImetaEntry> imetaByUrl = const {},
+  bool links = false,
 }) {
   final builder = _PreviewBuilder(
+    links: links,
     mentionBindings: mentionBindings,
     mentionNames: mentionNames,
     mentionLabels: mentionLabels,
@@ -130,18 +166,72 @@ List<PreviewPiece> messagePreviewPieces(
     channelNames: channelNames,
     imetaByUrl: imetaByUrl,
   );
-  var first = true;
+  var index = 0;
   for (final line in _keptLines(content, maxLines)) {
-    if (!first) builder.text('\n');
-    first = false;
-    if (line.code) {
+    if (index > 0) builder.text('\n');
+    // The line past maxLines only forces the ellipsis and is never drawn,
+    // so a short marker stands in for it, loading nothing and reading
+    // nothing extra to screen readers.
+    if (index == maxLines) {
+      builder.text('…');
+    } else if (line.code) {
       builder.text(line.text);
     } else {
       builder.line(line.text);
     }
+    index++;
   }
   return builder.pieces;
 }
+
+/// Where to cut [source] for a links-mode preview of about [limit] UTF-16
+/// units, at most [_maxLinkedCutExtension].
+///
+/// The cut goes at the last whitespace within [_maxCutBacktrack] units
+/// before [limit]. Without one there, a Markdown or bare link that crosses
+/// [limit] and ends within [_maxLinkedCutExtension] units is kept whole, so
+/// a short label behind a long destination stays tappable. Otherwise the
+/// cut is at [limit], moved before any link it would split, since a link
+/// cut in two would show raw Markdown or open a truncated address. The cut
+/// never splits a surrogate pair, and each search stays within the text
+/// before [limit], plus one try of the link found there.
+int previewCutNear(String source, int limit) {
+  var hard = limit;
+  if (_isHighSurrogate(source.codeUnitAt(hard - 1))) hard--;
+  final head = source.substring(0, hard);
+  final space = head.lastIndexOf(_space);
+  if (space >= limit - _maxCutBacktrack) {
+    // A link label can hold whitespace too.
+    final open = _unfinishedLink.firstMatch(head.substring(0, space));
+    final link = open == null ? null : _link.matchAsPrefix(source, open.start);
+    if (link == null || link.end <= space) return space;
+    return link.end <= _maxLinkedCutExtension ? link.end : link.start;
+  }
+  final open = _unfinishedLink.firstMatch(head);
+  final link = open == null ? null : _link.matchAsPrefix(source, open.start);
+  final bare = link == null ? _bareLinkTail.firstMatch(head) : null;
+  // A `[` that opens no link may sit inside a bare link's address.
+  if (bare != null && (open == null || bare.start < open.start)) {
+    final end = _bareLink.matchAsPrefix(source, bare.start)!.end;
+    return end <= _maxLinkedCutExtension ? end : bare.start;
+  }
+  if (open != null) {
+    return link != null && link.end <= _maxLinkedCutExtension
+        ? link.end
+        : open.start;
+  }
+  return hard;
+}
+
+const _maxCutBacktrack = 100;
+const _maxLinkedCutExtension = 1200;
+
+// The start of a Markdown link that the end of the text cuts off: in its
+// label, at its `](`, or in its destination.
+final _unfinishedLink = RegExp(r'!?\[[^\[\]]*(?:\](?:\(<?[^)\s>]*)?)?$');
+final _bareLink = RegExp(r'(?:https?|buzz)://\S*');
+final _bareLinkTail = RegExp(r'(?:https?|buzz)://\S*$');
+final _space = RegExp(r'\s');
 
 /// The leading part of [content] that [messagePreviewPieces] reads for a
 /// [maxLines] preview, so whole-message preprocessing such as link
@@ -156,18 +246,15 @@ String messagePreviewSource(String content, {required int maxLines}) {
 
 /// The keys of the identity links a [maxLines] preview of [content] draws,
 /// read as the preview reads them (outside code, within its source limit),
-/// so a row resolves and loads only names it shows. The preview reads one
-/// line past [maxLines] to know it overflows; that line is never drawn.
+/// so a row resolves and loads only names it shows.
 Set<String> messagePreviewIdentityKeys(
   String content, {
   required int maxLines,
 }) => maxLines > 0 && content.contains('nostr:npub1')
     ? {
         for (final piece in messagePreviewPieces(
-          normalizeBareLinks(
-            messagePreviewSource(content, maxLines: maxLines - 1),
-          ),
-          maxLines: maxLines - 1,
+          normalizeBareLinks(messagePreviewSource(content, maxLines: maxLines)),
+          maxLines: maxLines,
         ))
           if (piece is PreviewMention) piece.pubkey,
       }
@@ -298,6 +385,15 @@ final _emphasis = [
   RegExp(r'~~(?=\S)(.+?)(?<=\S)~~'),
   RegExp(r'<u>(.+?)</u>', caseSensitive: false),
 ];
+const _emphasisDelimiters = [(2, 2), (2, 2), (1, 1), (1, 1), (2, 2), (3, 4)];
+const _emphasisKinds = [
+  PreviewEmphasis.bold,
+  PreviewEmphasis.bold,
+  PreviewEmphasis.italic,
+  PreviewEmphasis.italic,
+  PreviewEmphasis.strikethrough,
+  PreviewEmphasis.underline,
+];
 
 /// Unwraps emphasis in [shielded] text.
 String _unwrapEmphasis(String shielded) {
@@ -323,6 +419,8 @@ class _PreviewBuilder {
   final Map<String, String> customEmoji;
   final Map<String, String> channelNames;
   final Map<String, ImetaEntry> imetaByUrl;
+  final bool links;
+  PreviewEmphasis? _style;
   late final RegExp _channel = channelTokenPattern(channelNames.keys);
   final pieces = <PreviewPiece>[];
 
@@ -333,15 +431,16 @@ class _PreviewBuilder {
     required this.customEmoji,
     required this.channelNames,
     required this.imetaByUrl,
+    required this.links,
   });
 
   void text(String text) {
     if (text.isEmpty) return;
     final last = pieces.isEmpty ? null : pieces.last;
-    if (last is PreviewText) {
-      pieces[pieces.length - 1] = PreviewText(last.text + text);
+    if (last is PreviewText && last.emphasis == _style) {
+      pieces[pieces.length - 1] = PreviewText(last.text + text, _style);
     } else {
-      pieces.add(PreviewText(text));
+      pieces.add(PreviewText(text, _style));
     }
   }
 
@@ -407,8 +506,48 @@ class _PreviewBuilder {
     return end;
   }
 
+  /// With [links], each outermost emphasis run keeps its style, even across
+  /// links inside it; emphasis nested inside it is unwrapped.
   void _inline(String text) {
     final source = shieldMarkdownEscapes(text);
+    if (!links) return _linked(source);
+    // Match emphasis with each link masked out, so delimiters inside a URL
+    // or label can't open or close a run around it.
+    final masked = source.replaceAllMapped(
+      _link,
+      (m) => '\uE000' * (m.end - m.start),
+    );
+    // Each pattern's next match from `start`, rescanned only once passed.
+    final next = <Match?>[
+      for (final pattern in _emphasis) pattern.firstMatch(masked),
+    ];
+    var start = 0;
+    while (true) {
+      int? first;
+      for (final (index, pattern) in _emphasis.indexed) {
+        if (next[index] case final match? when match.start < start) {
+          next[index] = pattern.allMatches(masked, start).firstOrNull;
+        }
+        final match = next[index];
+        if (match != null &&
+            (first == null || match.start < next[first]!.start)) {
+          first = index;
+        }
+      }
+      if (first == null) break;
+      final match = next[first]!;
+      final (open, close) = _emphasisDelimiters[first];
+      _linked(source.substring(start, match.start));
+      _style = _emphasisKinds[first];
+      _linked(source.substring(match.start + open, match.end - close));
+      _style = null;
+      start = match.end;
+    }
+    _linked(source.substring(start));
+  }
+
+  /// Shielded [source] with its links.
+  void _linked(String source) {
     var start = 0;
     for (final match in _link.allMatches(source)) {
       _tokens(_unwrapEmphasis(source.substring(start, match.start)));
@@ -420,7 +559,8 @@ class _PreviewBuilder {
       final kind =
           classifyMediaUrl(url, imeta: imeta) ??
           (isImage ? MessageMediaKind.image : null);
-      if (kind != null) {
+      // Kept links stay links unless they embed.
+      if (kind != null && (isImage || !links)) {
         add(PreviewMedia(kind));
         continue;
       }
@@ -430,10 +570,8 @@ class _PreviewBuilder {
         continue;
       }
       final uri = Uri.tryParse(url);
-      final deepLink = uri?.scheme == 'buzz'
-          ? parseBuzzDeepLink(uri!) ?? parseEntityDeepLink(uri)
-          : null;
-      if (deepLink is ChannelDeepLink) {
+      final deepLink = uri?.scheme == 'buzz' ? _buzzLink(uri!) : null;
+      if (deepLink is ChannelDeepLink && !links) {
         add(PreviewChannel(buzzChannelLabel(deepLink.channelId, _channelName)));
         continue;
       }
@@ -441,18 +579,57 @@ class _PreviewBuilder {
       if (deepLink is MessageDeepLink &&
           (shown == url ||
               _unwrapEmphasis(shieldMarkdownEscapes(shown)) == url)) {
-        add(PreviewMessageLink(deepLink));
+        add(
+          links
+              ? PreviewLink(url, url, deepLink, _style)
+              : PreviewMessageLink(deepLink),
+        );
         continue;
       }
       // As in the thread view, a link showing its own URL shows a short label.
       final short = shown == url ? buzzLinkLabel(deepLink, _channelName) : null;
-      if (short != null) {
-        this.text(short);
-        continue;
+      // Only targets the thread view can open get a tap.
+      final tappable =
+          links &&
+          switch (deepLink) {
+            ChannelDeepLink() || MessageDeepLink() || InviteDeepLink() => true,
+            null => uri?.scheme == 'http' || uri?.scheme == 'https',
+            _ => false,
+          };
+      if (tappable) {
+        add(
+          PreviewLink(
+            short ??
+                (shown == url
+                    ? url
+                    : unshieldMarkdownEscapes(
+                        _unwrapEmphasis(shieldMarkdownEscapes(shown)),
+                      )),
+            url,
+            null,
+            _style,
+          ),
+        );
+      } else if (short != null && !links) {
+        text(short);
+      } else if (links && shown == url) {
+        text(url);
+      } else {
+        _tokens(_unwrapEmphasis(shieldMarkdownEscapes(shown)));
+        // A link with no tap keeps its destination readable.
+        if (links && shown != url) text(' ($url)');
       }
-      _tokens(_unwrapEmphasis(shieldMarkdownEscapes(shown)));
     }
     _tokens(_unwrapEmphasis(source.substring(start)));
+  }
+
+  /// The Buzz destination of [uri], or null when it has none or is malformed.
+  static BuzzDeepLink? _buzzLink(Uri uri) {
+    try {
+      return parseBuzzDeepLink(uri) ?? parseEntityDeepLink(uri);
+    } on FormatException {
+      return null;
+    }
   }
 
   String? _channelName(String channelId) {

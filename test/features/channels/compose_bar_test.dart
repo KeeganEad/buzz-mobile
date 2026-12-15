@@ -38,7 +38,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
-import 'package:buzz/features/channels/open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
@@ -55,6 +55,7 @@ import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/mentions/mention_candidates_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
+import 'package:buzz/features/channels/text_outbox_delivery.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/photo_library.dart';
 import 'package:buzz/features/channels/voice_note_play_pause_icon.dart';
@@ -69,6 +70,8 @@ import 'package:buzz/shared/mentions/mention_bindings.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/share/pending_share.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/shared/drafts/draft_attachments.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
@@ -84,6 +87,7 @@ part 'compose_bar_test/voice_note_preview_tests.dart';
 part 'compose_bar_test/mixed_gallery_tests.dart';
 part 'compose_bar_test/solo_draft_tests.dart';
 part 'compose_bar_test/durable_mention_tests.dart';
+part 'compose_bar_test/draft_attachment_tests.dart';
 part 'compose_bar_test/agent_prefill_tests.dart';
 part 'compose_bar_test/share_delivery_tests.dart';
 part 'compose_bar_test/mention_chip_tests.dart';
@@ -272,6 +276,7 @@ Widget _buildComposeBar({
   List<OwnedAgentDirectoryEntry>? ownedAgents,
   bool ownedAgentsUnknown = false,
   List<TimelineMessage>? prefillScopeMessages,
+  bool prefillWholeLevel = false,
   List<Override> overrides = const [],
   Widget Function(Widget page)? wrapPage,
 }) {
@@ -295,6 +300,7 @@ Widget _buildComposeBar({
               onFocusRestorerChanged: onFocusRestorerChanged,
               onFocusRequested: onFocusRequested,
               prefillScopeMessages: prefillScopeMessages,
+              prefillWholeLevel: prefillWholeLevel,
               onSend: onSend,
               onQueueText: onQueueText,
             );
@@ -816,6 +822,7 @@ void main() {
   soloDraftTests();
   exactMentionTests();
   durableMentionTests();
+  draftAttachmentTests();
   agentPrefillTests();
   shareDeliveryTests();
   mentionChipTests();
@@ -4405,6 +4412,27 @@ void main() {
     testWidgets('opening the native attachment popover keeps composer focus', (
       tester,
     ) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method != 'create') return null;
+        if (call.arguments case {
+          'viewType': 'buzz/navigation_glass',
+          'id': final int id,
+        }) {
+          final channel = MethodChannel('buzz/navigation_glass/$id');
+          messenger.setMockMethodCallHandler(channel, (_) async => null);
+          addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
       final previousPlatform = debugDefaultTargetPlatformOverride;
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       var presentCalls = 0;
@@ -4446,6 +4474,75 @@ void main() {
 
         expect(presentCalls, 1);
         expect(textField.focusNode?.hasFocus, isTrue);
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ComposeBar)),
+        );
+        final drafts = container.read(composeDraftsProvider.notifier);
+        expect(drafts.cameraOpen('channel-1'), isTrue);
+        await _sendNativeAttachmentPopoverCall(tester, 'dismissed');
+        await tester.pumpAndSettle();
+        expect(drafts.cameraOpen('channel-1'), isFalse);
+        await _tapComposerControl(tester, 'Attachments', index: 0);
+        await tester.pumpAndSettle();
+        expect(presentCalls, 2);
+        expect(drafts.cameraOpen('channel-1'), isTrue);
+        final dir = Directory.systemTemp.createTempSync('camera-cap-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final capture = File('${dir.path}/shot.png')
+          ..writeAsBytesSync(_pngBytes);
+        var captured = false;
+        unawaited(
+          _sendNativeAttachmentPopoverCall(
+            tester,
+            'cameraCaptured',
+            capture.path,
+          ).then((_) => captured = true),
+        );
+        await _pumpUntilUpload(tester, () => captured);
+        expect(capture.existsSync(), isFalse);
+        await _sendNativeAttachmentPopoverCall(tester, 'dismissed');
+        await tester.pumpAndSettle();
+        expect(drafts.cameraOpen('channel-1'), isFalse);
+        final staged = drafts.draftFor('channel-1')!.attachments.single;
+        expect(staged.temporary, isNotNull);
+        expect(File(staged.temporary!.path).readAsBytesSync(), _pngBytes);
+        drafts.save(
+          key: 'channel-1',
+          channelId: 'channel-1',
+          text: 'Hello',
+          attachments: List.filled(32, staged),
+        );
+        await tester.pumpAndSettle();
+        await _tapComposerControl(tester, 'Attachments', index: 0);
+        await tester.pumpAndSettle();
+        expect(presentCalls, 2);
+        expect(find.textContaining('Attachment limit'), findsOneWidget);
+        drafts.remove('channel-1');
+        await _pumpUntilUpload(
+          tester,
+          () => !File(staged.temporary!.path).existsSync(),
+        );
+        drafts.save(
+          key: 'channel-1',
+          channelId: 'channel-1',
+          text: '',
+          attachments: const [
+            DraftAttachment(
+              kind: DraftAttachmentKind.voiceNote,
+              name: 'voice.m4a',
+            ),
+          ],
+        );
+        await tester.pumpAndSettle();
+        await _tapComposerControl(tester, 'Attachments', index: 0);
+        await tester.pumpAndSettle();
+        expect(presentCalls, 2);
+        expect(
+          find.text('A voice note must be the only attachment.'),
+          findsOneWidget,
+        );
+        expect(drafts.cameraOpen('channel-1'), isFalse);
       } finally {
         await _sendNativeAttachmentPopoverCall(tester, 'dismissed');
         await tester.pumpWidget(const SizedBox.shrink());
@@ -6533,7 +6630,7 @@ void main() {
                 expect(busy, isTrue);
                 sentContent = content;
                 sentMediaTags = mediaTags;
-                await delivery.future;
+                if (!delivery.isCompleted) await delivery.future;
               },
         ),
       );
@@ -6574,7 +6671,16 @@ void main() {
       delivery.completeError(Exception('First send failed'));
       await tester.pumpAndSettle();
       expect(busy, isFalse);
-      expect(find.byTooltip('Remove attachment'), findsOneWidget);
+      expect(find.byTooltip('Remove attachment'), findsNothing);
+      expect(find.text('Not sent'), findsOneWidget);
+      expect(uploadedBytes, _pngBytes);
+      uploadedBytes = null;
+      sentContent = null;
+      await tester.tap(find.text('Retry'));
+      await _pumpUntilUpload(tester, () => sentContent != null);
+      await tester.pumpAndSettle();
+      expect(find.text('Not sent'), findsNothing);
+      expect(busy, isFalse);
       expect(uploadedBytes, _pngBytes);
       expect(uploadedMimeType, 'image/png');
       expect(sentContent, '\n![image](https://relay.example/media/pasted.png)');
@@ -7003,8 +7109,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('upload failed'), findsOneWidget);
-      expect(find.text('Keep this draft'), findsOneWidget);
-      expect(find.byTooltip('Remove attachment'), findsOneWidget);
+      expect(find.textContaining('Keep this draft'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
     });
 
     testWidgets('toasts an upload error the keyboard leaves no room for', (
@@ -7100,7 +7206,8 @@ void main() {
         find.textContaining('ClientException: Connection reset'),
         findsOneWidget,
       );
-      expect(find.text('Keep this draft'), findsOneWidget);
+      expect(find.textContaining('Keep this draft'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
     });
 
     for (final statusCode in [
@@ -8740,80 +8847,6 @@ void main() {
       );
       expect(find.text('extra.txt'), findsNothing);
     });
-
-    testWidgets(
-      'starting a voice note prevents a failed upload from restoring its draft',
-      (tester) async {
-        final uploadService = _FakeVoiceNoteUploadService()
-          ..pendingVoiceNoteUpload = Completer<BlobDescriptor>();
-        final recorders = [
-          _FakeVoiceNoteRecorder(path: '/tmp/first-voice-note.m4a'),
-          _FakeVoiceNoteRecorder(path: '/tmp/second-voice-note.m4a'),
-        ];
-        await tester.pumpWidget(
-          _buildComposeBar(
-            uploadService: uploadService,
-            voiceNoteRecorderFactory: () => recorders.removeAt(0),
-            voiceNotePlayerFactory: _FakeVoiceNotePlayer.new,
-            onSend: (_, _, {mediaTags = const <List<String>>[]}) async {},
-          ),
-        );
-
-        await _openAttachmentMenu(tester);
-        await tester.tap(find.text('Voice note'));
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey('voice-note-recorder-stop')),
-        );
-        await tester.pumpAndSettle();
-        final sendButton = find
-            .ancestor(
-              of: find.byIcon(BuzzIcons.arrowUp),
-              matching: find.byType(IconButton),
-            )
-            .hitTestable();
-        await tester.tap(sendButton);
-        await tester.pump();
-        expect(
-          uploadService.uploadedRecording?.file.path,
-          '/tmp/first-voice-note.m4a',
-        );
-
-        await _openAttachmentMenu(tester);
-        await tester.tap(find.text('Voice note'));
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey('voice-note-recorder')),
-          findsOneWidget,
-        );
-
-        uploadService.pendingVoiceNoteUpload!.completeError(
-          Exception('upload failed'),
-        );
-        await tester.pumpAndSettle();
-
-        expect(
-          find.byKey(const ValueKey('voice-note-recorder')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(
-            const ValueKey('voice-note-attachment:/tmp/first-voice-note.m4a'),
-          ),
-          findsNothing,
-        );
-        await tester.tap(
-          find.byKey(const ValueKey('voice-note-recorder-stop')),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(
-            const ValueKey('voice-note-attachment:/tmp/second-voice-note.m4a'),
-          ),
-          findsOneWidget,
-        );
-      },
-    );
 
     testWidgets('covering the route cancels its active voice-note recorder', (
       tester,

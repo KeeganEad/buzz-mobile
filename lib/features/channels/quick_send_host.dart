@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/community/community_provider.dart';
 import '../../shared/me/default_agent.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/drafts/compose_drafts_provider.dart';
@@ -76,14 +77,14 @@ class QuickSendHost extends HookConsumerWidget {
 Future<Map<String, String?>> _bestie(WidgetRef ref) async {
   // Captured first: a switch during the awaits must not pair this
   // community's scope with another's Bestie.
-  final scope = _scope(ref);
+  final scope = await _confirmedScope(ref);
   final bestie = await ref
       .read(defaultAgentProvider.future)
       .timeout(const Duration(seconds: 10));
   if (bestie == null) {
     throw const _QuickSendRefused('Choose a Bestie in Buzz first.');
   }
-  _ensureScope(ref, scope);
+  await _confirmedScope(ref, scope);
   return {'pubkey': bestie, 'scope': scope};
 }
 
@@ -91,11 +92,30 @@ Future<Map<String, String?>> _bestie(WidgetRef ref) async {
 String _scope(WidgetRef ref) =>
     '${ref.read(relayConfigProvider).baseUrl} ${ref.read(myPubkeyProvider)}';
 
-/// Refuses a send whose Bestie was looked up in another account or community.
-void _ensureScope(WidgetRef ref, String scope) {
-  if (_scope(ref) != scope) {
-    throw const _QuickSendRefused('Buzz switched communities. Try again.');
+const _switched = _QuickSendRefused('Buzz switched communities. Try again.');
+
+/// Storage may already select a different community while the previous
+/// relay and Bestie are still cached. Allow a short same-account reload.
+Future<String> _confirmedScope(WidgetRef ref, [String? expected]) async {
+  if (ref.read(activeCommunityProvider).isLoading) {
+    try {
+      await ref
+          .read(activeCommunityProvider.future)
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      throw _switched;
+    }
   }
+  final selection = ref.read(activeCommunityProvider);
+  final active = selection.asData?.value;
+  if (selection.isLoading || active == null || active.nsec == null) {
+    throw _switched;
+  }
+  final selected = RelayConfig(baseUrl: active.relayUrl, nsec: active.nsec);
+  if (!ref.read(relayConfigProvider).isSameCommunity(selected)) throw _switched;
+  final current = _scope(ref);
+  if (expected != null && expected != current) throw _switched;
+  return current;
 }
 
 /// Posts [content] in the direct conversation with [bestie].
@@ -108,7 +128,7 @@ Future<void> _quickSend(
   String bestie,
   String scope,
 ) async {
-  _ensureScope(ref, scope);
+  await _confirmedScope(ref, scope);
   // Bound to this community: each refuses to act after a switch.
   final actions = ref.read(channelActionsProvider);
   final send = ref.read(sendMessageProvider);
@@ -135,24 +155,28 @@ Future<void> _quickSend(
           "Buzz couldn't reach your community, so your message wasn't saved.",
         );
       }
-      _ensureScope(ref, scope);
+      if (_scope(ref) != scope) throw _switched;
       _keepDraft(drafts, dm, content);
       throw const _QuickSendRefused(
         "Buzz couldn't reach your community. Your message is a draft in "
         'your Bestie DM.',
       );
     }
-    _ensureScope(ref, scope);
-    try {
-      dm ??= await actions.openDm(pubkeys: [bestie], waitForChannelList: false);
-    } catch (failure) {
-      debugPrint('Quick send lookup failed: $failure');
-      throw const _QuickSendRefused(
-        "Buzz couldn't open your Bestie DM, so your message wasn't saved.",
-      );
+    if (dm == null) {
+      await _confirmedScope(ref, scope);
+      try {
+        dm = await actions.openDm(pubkeys: [bestie], waitForChannelList: false);
+      } catch (failure) {
+        debugPrint('Quick send lookup failed: $failure');
+        throw const _QuickSendRefused(
+          "Buzz couldn't open your Bestie DM, so your message wasn't saved.",
+        );
+      }
     }
     for (var attempt = 1; ; attempt++) {
       try {
+        // Once the DM is known, a blocked attempt also needs draft recovery.
+        await _confirmedScope(ref, scope);
         await send(channelId: dm.id, content: content, channel: dm);
         return;
       } catch (failure) {
@@ -163,10 +187,10 @@ Future<void> _quickSend(
         if (limited && attempt < 3) continue;
         debugPrint('Quick send failed: $failure');
         // A switch mid-send means this account's drafts are no longer here.
-        _ensureScope(ref, scope);
+        if (_scope(ref) != scope) throw _switched;
         _keepDraft(drafts, dm, content);
         throw _QuickSendRefused(
-          limited
+          limited || failure is _QuickSendRefused
               ? "Buzz couldn't send that yet. Your message is a draft in your "
                     'Bestie DM.'
               : "Buzz isn't sure that sent. Check your Bestie DM before "

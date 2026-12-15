@@ -162,7 +162,7 @@ class _ComposeBarLayout extends HookWidget {
   ) {
     final hasDraft = controller.text.isNotEmpty;
     final hasVoiceNoteAttachment = attachments.any(
-      (attachment) => attachment.kind == _PendingAttachmentKind.voiceNote,
+      (attachment) => attachment.kind == DraftAttachmentKind.voiceNote,
     );
     final contentKey = ValueKey(
       hasVoiceNoteAttachment
@@ -663,7 +663,7 @@ class _ComposerEditingContent extends HookWidget {
             SizedBox(
               width:
                   attachmentStrip!.attachments.first.kind ==
-                      _PendingAttachmentKind.voiceNote
+                      DraftAttachmentKind.voiceNote
                   ? 96
                   : attachmentStrip!.attachments.length > 1
                   ? 104

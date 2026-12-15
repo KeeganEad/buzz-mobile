@@ -9,6 +9,8 @@ class ComposerSendOrigin {
   static final _zoneKey = Object();
 
   static final _draftKey = Object();
+  static final _mediaKey = Object();
+  static String? get mediaFingerprint => Zone.current[_mediaKey] as String?;
   static ({String text, List<Map<String, dynamic>> bindings, String wireText})?
   get draft =>
       Zone.current[_draftKey]
@@ -21,10 +23,12 @@ class ComposerSendOrigin {
     String text,
     List<Map<String, dynamic>> bindings,
     String wireText,
-    Future<void> Function() send,
-  ) => runZoned(
+    Future<void> Function() send, {
+    String? mediaFingerprint,
+  }) => runZoned(
     send,
     zoneValues: {
+      _mediaKey: mediaFingerprint,
       _draftKey: (text: text, bindings: bindings, wireText: wireText),
     },
   );

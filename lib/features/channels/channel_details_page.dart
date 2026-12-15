@@ -839,6 +839,15 @@ class ChannelDetailsPage extends HookConsumerWidget {
               : _channelDetailsIcon(resolvedChannel),
           nameKey: heroNameKey,
           displayName: displayName,
+          onChannelTap: (channelId) => unawaited(
+            openChannelLink(
+              context: context,
+              ref: ref,
+              channelId: channelId,
+              // Only Details opened from a chat sits over that chat.
+              currentChannelId: inSheet ? '' : resolvedChannel.id,
+            ),
+          ),
           avatar: counterpart == null
               ? null
               : AvatarImage(

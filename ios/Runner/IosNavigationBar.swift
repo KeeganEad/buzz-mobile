@@ -864,6 +864,10 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     measuredCategory = category
     var metrics: [String: Any] = ["compactHeight": compact]
     if large { metrics["expandedHeight"] = expandedBarHeight }
+    // Whether UIKit can draw a soft scroll edge at all. Before iOS 26 Flutter
+    // fades content under see-through headers itself. Per-OS, not per-bar:
+    // every bar shares the metrics Flutter receives.
+    if #available(iOS 26.0, *) { metrics["systemScrollEdge"] = true }
     self.metrics = metrics
     // The first measurement may reveal a zero-height Duo control row.
     // Reconcile its reserved title space on the next native layout pass.

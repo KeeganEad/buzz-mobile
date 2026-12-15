@@ -254,9 +254,11 @@ private func dotted(_ icon: UIImage, color: UIColor, rotated: Bool = false) -> U
   }.withRenderingMode(.alwaysOriginal)
 }
 
-/// The selected icon for a Home tab; Activity and Agents have no filled variant yet.
+/// Filled artwork for the selected tab.
 private func homeTabFilledImage(_ name: String) -> UIImage? {
   switch name {
+  case "activity": return UIImage(named: "tabler-bell-filled")
+  case "agents": return NativeTabler.image("agent.fill", size: 24)
   case "home": return UIImage(named: "tabler-home-filled")
   case "messages": return UIImage(named: "tabler-message-circle-filled")
   default: return nil

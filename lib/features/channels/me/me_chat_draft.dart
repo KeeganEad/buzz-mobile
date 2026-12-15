@@ -137,6 +137,24 @@ class _MeChatDraft extends HookConsumerWidget {
               : saved.initialMessage?.content,
           initialMediaTags: mediaTags,
         );
+        // Retry bypasses ComposeBar. Retire only the draft captured in the
+        // encrypted creation journal, even if another draft has since opened.
+        if (saved?.mediaFingerprint case final fingerprint?) {
+          if (context.mounted && !sync.disposed) {
+            final drafts = ref.read(composeDraftsProvider.notifier);
+            final cleaned = await drafts.retireSoloDraft(fingerprint);
+            if (!cleaned && context.mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Message sent. The draft may still appear in New chat.',
+                  ),
+                ),
+                kind: ToastKind.error,
+              );
+            }
+          }
+        }
         // The first message is a top-level send in the new Solo chat.
         donate(
           channelId: result.id,
@@ -265,6 +283,7 @@ class _MeChatDraft extends HookConsumerWidget {
               if (!scopeChanged && pending.value == null)
                 ComposeBar(
                   channelId: composerKey,
+                  soloDestination: jsonEncode([selected, project.value]),
                   onFocusRestorerChanged: focusOnOpen,
                   interactionLocked: workspace.busy,
                   hintText: 'Message $name',

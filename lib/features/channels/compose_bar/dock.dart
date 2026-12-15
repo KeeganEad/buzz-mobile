@@ -143,52 +143,60 @@ class _ComposerDockFrame extends HookWidget {
           child: Align(
             heightFactor: 1,
             alignment: Alignment.bottomCenter,
-            child: AnimatedBuilder(
-              animation: Listenable.merge([
-                expansionAnimation,
-                widthTransition,
-                draftWidth,
-              ]),
-              child: child,
-              builder: (context, child) {
-                final widthProgress = math.max(
-                  expansionAnimation.value.clamp(0.0, 1.0),
-                  widthTransition.value,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final restingInset = closedComposerExtraInset(
+                  constraints.maxWidth,
                 );
-                final expansionProgress = expansionAnimation.value.clamp(
-                  0.0,
-                  1.0,
-                );
-                final compactPositionProgress = 1 - expansionProgress;
-                final draftProgress = Curves.easeOutCubic.transform(
-                  draftWidth.value,
-                );
-                return Transform.translate(
-                  key: const ValueKey('composer-position-transition'),
-                  offset: Offset(
-                    0,
-                    compactVerticalOffset * compactPositionProgress,
-                  ),
-                  child: Padding(
-                    key: const ValueKey('composer-recording-outer-gutter'),
-                    padding: EdgeInsets.symmetric(
-                      horizontal: forceFullWidth
-                          ? recordingGutterDelta * compactPositionProgress
-                          : closedComposerExtraInset *
-                                (1 - draftProgress) *
-                                (defaultTargetPlatform == TargetPlatform.android
-                                    ? 1 - widthProgress
-                                    : compactPositionProgress),
-                    ),
-                    child: FractionallySizedBox(
-                      key: const ValueKey('composer-width-transition'),
-                      widthFactor:
-                          collapsedComposerWidthFactor +
-                          (1 - collapsedComposerWidthFactor) *
-                              math.max(widthProgress, draftProgress),
-                      child: child,
-                    ),
-                  ),
+                return AnimatedBuilder(
+                  animation: Listenable.merge([
+                    expansionAnimation,
+                    widthTransition,
+                    draftWidth,
+                  ]),
+                  child: child,
+                  builder: (context, child) {
+                    final widthProgress = math.max(
+                      expansionAnimation.value.clamp(0.0, 1.0),
+                      widthTransition.value,
+                    );
+                    final expansionProgress = expansionAnimation.value.clamp(
+                      0.0,
+                      1.0,
+                    );
+                    final compactPositionProgress = 1 - expansionProgress;
+                    final draftProgress = Curves.easeOutCubic.transform(
+                      draftWidth.value,
+                    );
+                    return Transform.translate(
+                      key: const ValueKey('composer-position-transition'),
+                      offset: Offset(
+                        0,
+                        compactVerticalOffset * compactPositionProgress,
+                      ),
+                      child: Padding(
+                        key: const ValueKey('composer-recording-outer-gutter'),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: forceFullWidth
+                              ? recordingGutterDelta * compactPositionProgress
+                              : restingInset *
+                                    (1 - draftProgress) *
+                                    (defaultTargetPlatform ==
+                                            TargetPlatform.android
+                                        ? 1 - widthProgress
+                                        : compactPositionProgress),
+                        ),
+                        child: FractionallySizedBox(
+                          key: const ValueKey('composer-width-transition'),
+                          widthFactor:
+                              collapsedComposerWidthFactor +
+                              (1 - collapsedComposerWidthFactor) *
+                                  math.max(widthProgress, draftProgress),
+                          child: child,
+                        ),
+                      ),
+                    );
+                  },
                 );
               },
             ),

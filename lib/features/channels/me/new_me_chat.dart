@@ -139,6 +139,9 @@ Future<Channel> _createMeChat(
     assistant,
     project: project,
     initialMessage: initialMessage,
+    mediaFingerprint: pending == null
+        ? ComposerSendOrigin.mediaFingerprint
+        : pending.mediaFingerprint,
   );
   await intent.save(sync);
   final actions = ref.read(channelActionsProvider);
