@@ -28,21 +28,73 @@ void main() {
     await app.settle();
     app.expectSees(['can you take the launch plan?']);
 
+    NostrEvent edit(NostrEvent message, String content) => app.relay.sign(
+      kind: EventKind.streamMessageEdit,
+      content: content,
+      createdAt: ++clock,
+      author: avery,
+      tags: [
+        ['h', _general],
+        ['e', message.id],
+      ],
+    );
+    final firstEdit = edit(ping, 'never mind, Blake has the launch plan');
+    app.relay.deliver(firstEdit);
+    await app.settle();
+    app.expectSees(['never mind, Blake has the launch plan']);
+    expect(app.sees('can you take the launch plan?'), isFalse);
+
+    // Deleting the edit brings the original back.
     app.relay.deliver(
       app.relay.sign(
-        kind: EventKind.streamMessageEdit,
-        content: 'never mind, Blake has the launch plan',
+        kind: EventKind.deletion,
+        content: '',
         createdAt: ++clock,
         author: avery,
         tags: [
           ['h', _general],
-          ['e', ping.id],
+          ['e', firstEdit.id],
         ],
       ),
     );
     await app.settle();
+    app.expectSees(['can you take the launch plan?']);
+    app.relay.deliver(edit(ping, 'never mind, Blake has the launch plan'));
+    await app.settle();
     app.expectSees(['never mind, Blake has the launch plan']);
-    expect(app.sees('can you take the launch plan?'), isFalse);
+
+    // With Activity closed, a new mention and its edit cost no edit reads;
+    // the row reads its edit once Activity opens.
+    int editReads(String id) =>
+        [
+          ...app.relay.queries.expand((filters) => filters),
+          for (final req in app.relay.reqs)
+            ...req.skip(2).whereType<Map<String, dynamic>>(),
+        ].where((filter) {
+          final kinds = filter['kinds'] as List?;
+          final targets = filter['#e'] as List?;
+          return (kinds?.contains(EventKind.streamMessageEdit) ?? false) &&
+              (targets?.contains(id) ?? false);
+        }).length;
+    await app.openTab('Messages');
+    final later = app.relay.sign(
+      kind: EventKind.streamMessage,
+      content: 'please review the budget',
+      createdAt: ++clock,
+      author: avery,
+      tags: [
+        ['h', _general],
+        ['p', app.relay.pubkey],
+      ],
+    );
+    app.relay.deliver(later);
+    await app.settle();
+    app.relay.seed([edit(later, 'budget is done, thanks')]);
+    await app.settle();
+    expect(editReads(later.id), 0);
+    await app.openTab('Activity');
+    expect(editReads(later.id), 1);
+    app.expectSees(['budget is done, thanks']);
 
     await app.quit();
     await app.launch();

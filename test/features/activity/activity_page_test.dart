@@ -28,6 +28,7 @@ import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
+import 'package:buzz/shared/channels/message_aux.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/reminders/reminder_service.dart' as reminder;
 import 'package:buzz/shared/profile/user_cache_provider.dart';
@@ -389,6 +390,91 @@ void main() {
 
     expect(find.byType(Container), findsWidgets);
     expect(find.text('Hey check this out'), findsNothing);
+  });
+
+  testWidgets('a row shows its message\'s latest edit, read only while '
+      'Activity shows', (tester) async {
+    const alice =
+        'a11ce00000000000000000000000000000000000000000000000000000000000';
+    FeedItem mention(String id, String content, int at) => FeedItem(
+      id: id,
+      kind: EventKind.streamMessage,
+      pubkey: alice,
+      content: content,
+      createdAt: at,
+      channelId: 'ch1',
+      channelName: 'general',
+      tags: const [],
+      category: 'mention',
+    );
+    NostrEvent edit(String target, String content) => NostrEvent(
+      id: target.replaceRange(0, 1, 'e'),
+      pubkey: alice,
+      createdAt: now,
+      kind: EventKind.streamMessageEdit,
+      tags: [
+        ['h', 'ch1'],
+        ['e', target],
+      ],
+      content: content,
+      sig: '',
+    );
+    final first = mention('a' * 64, 'Can you take this?', now - 60);
+    final second = mention('b' * 64, 'Please review the plan', now - 30);
+    final edits = {
+      first.id: [edit(first.id, 'Never mind, done')],
+      second.id: [edit(second.id, 'Plan is approved')],
+    };
+    final reads = <String>[];
+    final shown = ValueNotifier(true);
+    final activity = _SettableActivityNotifier(
+      HomeFeedResponse(
+        mentions: [first],
+        needsAction: const [],
+        activity: const [],
+        agentActivity: const [],
+      ),
+    );
+    final page = await buildTestable(
+      activityNotifier: () => activity,
+      overrides: [
+        messageAuxProvider.overrideWith((ref, target) {
+          reads.add(target.messageId);
+          return edits[target.messageId] ?? const [];
+        }),
+      ],
+    );
+    await tester.pumpWidget(
+      ValueListenableBuilder(
+        valueListenable: shown,
+        builder: (_, visible, child) =>
+            Visibility(visible: visible, maintainState: true, child: child!),
+        child: page,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Never mind, done'), findsOneWidget);
+    expect(find.text('Can you take this?'), findsNothing);
+
+    // A hidden Activity reads nothing for a new row.
+    shown.value = false;
+    await tester.pump();
+    activity.set(
+      HomeFeedResponse(
+        mentions: [second, first],
+        needsAction: const [],
+        activity: const [],
+        agentActivity: const [],
+      ),
+    );
+    await tester.pump();
+    expect(reads, isNot(contains(second.id)));
+
+    shown.value = true;
+    await tester.pumpAndSettle();
+    expect(reads, contains(second.id));
+    expect(find.text('Plan is approved'), findsOneWidget);
+    expect(find.text('Please review the plan'), findsNothing);
   });
 
   testWidgets('shows empty state when feed is empty', (tester) async {
@@ -2164,6 +2250,12 @@ class _FakeActivityNotifier extends ActivityNotifier {
 
   @override
   Future<HomeFeedResponse> build() async => _feed;
+}
+
+class _SettableActivityNotifier extends _FakeActivityNotifier {
+  _SettableActivityNotifier(super._feed);
+
+  void set(HomeFeedResponse feed) => state = AsyncData(feed);
 }
 
 class _PendingActivityNotifier extends ActivityNotifier {

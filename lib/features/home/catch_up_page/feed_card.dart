@@ -81,7 +81,7 @@ class _FeedCard extends HookConsumerWidget {
         onAdded: (emoji) {
           if (cached || !context.mounted) return;
           ref.invalidate(
-            catchUpReactionHistoryProvider((
+            messageAuxHistoryProvider((
               channelId: channelId,
               messageId: message.id,
             )),
@@ -244,7 +244,7 @@ class _FeedCard extends HookConsumerWidget {
           : ref.watch(
               (openOnStack
                   ? channelThreadPreviewAuxProvider
-                  : catchUpMessageAuxProvider)((
+                  : messageAuxProvider)((
                 channelId: channelId,
                 messageId: event.id,
               )),

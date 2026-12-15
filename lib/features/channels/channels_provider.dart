@@ -7,7 +7,6 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import '../../shared/activity/feed_item.dart' show liveEditsProvider;
 import '../../shared/crypto/event_signing.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/channels/channel_list_snapshot.dart';
@@ -887,8 +886,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (_applyUnreadDeletion(event)) {
       final targets = _deletionTargets(event);
       pruneHomeFeedTargets(_lifecycleRef, targets);
-      // Activity drops a deleted edit it shows.
-      _lifecycleRef.read(liveEditsProvider.notifier).received(event);
       _activity.forgetHeads(targets);
       state = state.whenData((channels) => List<Channel>.of(channels));
       return;

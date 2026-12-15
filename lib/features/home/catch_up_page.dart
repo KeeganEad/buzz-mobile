@@ -59,6 +59,7 @@ import '../../shared/theme/buzz_icons.dart';
 import '../channels/open_conversation.dart';
 import '../channels/typing_avatar_cluster.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
+import '../../shared/channels/message_aux.dart';
 import 'catch_up_feed.dart';
 import '../channels/date_formatters.dart';
 import '../../shared/widgets/message_author_meta.dart';

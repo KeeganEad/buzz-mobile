@@ -46,30 +46,30 @@ void _reviewRegressionTests() {
     ];
     final mounted = [
       for (final t in targets.take(2))
-        container.listen(catchUpReactionHistoryProvider(t), (_, _) {}),
+        container.listen(messageAuxHistoryProvider(t), (_, _) {}),
     ];
     await Future.wait(
       targets
           .take(2)
-          .map((t) => container.read(catchUpReactionHistoryProvider(t).future)),
+          .map((t) => container.read(messageAuxHistoryProvider(t).future)),
     );
     expect(
       relay.queries.length,
       2,
     ); // Channel-scoped aux and unscoped deletions.
     expect(relay.queries.first.single.tags['#e'], ['message-0', 'message-1']);
-    container.listen(catchUpReactionHistoryProvider(targets.last), (_, _) {});
-    await container.read(catchUpReactionHistoryProvider(targets.last).future);
+    container.listen(messageAuxHistoryProvider(targets.last), (_, _) {});
+    await container.read(messageAuxHistoryProvider(targets.last).future);
     for (final subscription in mounted) {
       subscription.close();
     }
     await container.pump();
-    await container.read(catchUpReactionHistoryProvider(targets.first).future);
+    await container.read(messageAuxHistoryProvider(targets.first).future);
     relay.setStatus(SessionStatus.reconnecting);
     await container.pump();
     relay.setStatus(SessionStatus.connected);
     await container.pump();
-    await container.read(catchUpReactionHistoryProvider(targets.last).future);
+    await container.read(messageAuxHistoryProvider(targets.last).future);
     expect(relay.queries.length, 4);
     expect(relay.queries.last.single.tags['#e'], ['message-2']);
   });
@@ -125,14 +125,14 @@ void _reviewRegressionTests() {
         overrides: [
           myPubkeyProvider.overrideWithValue('me'),
           relaySessionProvider.overrideWith(() => relay),
-          homeAuxObserverProvider.overrideWithValue(relay.observe),
+          messageAuxObserverProvider.overrideWithValue(relay.observe),
         ],
       );
       addTearDown(container.dispose);
       const target = (channelId: 'room', messageId: 'message');
       final provider = catchUpReactionsProvider(target);
       final subscription = container.listen(provider, (_, _) {});
-      await container.read(catchUpReactionHistoryProvider(target).future);
+      await container.read(messageAuxHistoryProvider(target).future);
       NostrEvent event(String id, String target, int kind) => NostrEvent(
         id: id,
         pubkey: 'alice',

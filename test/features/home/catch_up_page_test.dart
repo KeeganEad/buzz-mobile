@@ -35,6 +35,7 @@ import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/shared/channels/message_aux.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -142,7 +143,7 @@ Future<void> _openHome(
   String mentionBody = 'Which frame?',
   int openerKind = 9,
   bool relayParents = false,
-  List<CatchUpReactionTarget>? auxLoads,
+  List<MessageAuxTarget>? auxLoads,
   bool iosMetricsHost = false,
   ChannelWindowThreadSummary? cachedSummary,
 }) async {
@@ -185,9 +186,9 @@ Future<void> _openHome(
         if (relay == null && liveReady != null)
           relaySessionProvider.overrideWith(_ConnectingRelay.new),
         if (relay != null)
-          homeAuxObserverProvider.overrideWithValue(relay.observe),
+          messageAuxObserverProvider.overrideWithValue(relay.observe),
         if (!relayParents)
-          catchUpReactionHistoryProvider.overrideWith((ref, channelId) async {
+          messageAuxHistoryProvider.overrideWith((ref, channelId) async {
             auxLoads?.add(channelId);
             return [
               ...history,
@@ -1053,7 +1054,7 @@ void main() {
       _ReactionRelay? session,
       Widget page = const CatchUpPage(),
       HomeFeedSnapshotStorage? storage,
-      List<CatchUpReactionTarget>? auxLoads,
+      List<MessageAuxTarget>? auxLoads,
       bool preload = true,
       bool relayParents = false,
     }) async {
@@ -1491,7 +1492,7 @@ void main() {
         version: 0,
       ),
     );
-    final auxLoads = <CatchUpReactionTarget>[];
+    final auxLoads = <MessageAuxTarget>[];
     await openSaved(
       a,
       reads: localReads,

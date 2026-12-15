@@ -12,6 +12,48 @@ const _inboxRowPadding = EdgeInsets.symmetric(
   vertical: Grid.twelve,
 );
 
+const _editableKinds = {EventKind.streamMessage, EventKind.streamMessageV2};
+
+/// The text of [item] after its latest permitted edit. Like Home's cards,
+/// only rows the list builds read their edits, so a closed Activity reads
+/// none.
+String _useEditedContent(WidgetRef ref, FeedItem item) {
+  final channelId = item.channelId;
+  final aux = channelId != null && _editableKinds.contains(item.kind)
+      ? ref.watch(
+          messageAuxProvider((channelId: channelId, messageId: item.id)),
+        )
+      : const <NostrEvent>[];
+  final events = useMemoized(
+    () => aux.any((e) => e.kind == EventKind.streamMessageEdit)
+        ? [
+            NostrEvent(
+              id: item.id,
+              pubkey: item.pubkey,
+              createdAt: item.createdAt,
+              kind: item.kind,
+              tags: item.tags,
+              content: item.content,
+              sig: '',
+            ),
+            ...aux,
+          ]
+        : const <NostrEvent>[],
+    [aux, item],
+  );
+  final authority = useEditAuthority(ref, events);
+  final edit = events.isEmpty
+      ? null
+      : latestMessageEdits(
+          events,
+          deletedEventIds(events),
+          agentOwners: authority.owners,
+          relayPubkey: authority.relayKey,
+        )[item.id.toLowerCase()];
+  final edited = edit?.content.trim() ?? '';
+  return edited.isEmpty ? item.displayContent : edited;
+}
+
 class _InboxRow extends HookConsumerWidget {
   final InboxItem item;
   final Channel? channel;
@@ -38,11 +80,12 @@ class _InboxRow extends HookConsumerWidget {
     final today = useToday();
     final senderPubkey = item.item.pubkey.toLowerCase();
     final mentionPubkeys = mentionedPubkeysFromTags(item.item.tags);
+    final content = _useEditedContent(ref, item.item);
     // Identity links name their own keys: resolve those for display only.
     // Only links in the two-line preview render, so only those resolve.
     final linkedPubkeys = useMemoized(
-      () => messagePreviewIdentityKeys(item.item.displayContent, maxLines: 2),
-      [item.item.displayContent],
+      () => messagePreviewIdentityKeys(content, maxLines: 2),
+      [content],
     );
     final relevantPubkeys = {senderPubkey, ...mentionPubkeys, ...linkedPubkeys};
     final profiles = <String, UserProfile?>{
@@ -224,7 +267,7 @@ class _InboxRow extends HookConsumerWidget {
                       const SizedBox(height: Grid.half),
                       // Message preview.
                       MessagePreview(
-                        content: item.item.displayContent,
+                        content: content,
                         mentionNames: mentionNames,
                         mentionLabels: contextualLabels,
                         agentMentionPubkeys: agentMentionPubkeys,

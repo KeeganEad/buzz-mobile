@@ -9,11 +9,6 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
-import '../../shared/channels/edit_authority.dart';
-import '../../shared/channels/message_edits.dart';
-import '../../shared/channels/saved_message_store.dart'
-    show savedRelayAuthorProvider;
-import '../../shared/profile/verified_profile_owner.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
@@ -73,30 +68,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   // coalescing into a suspended old-generation attempt that will never resume.
   final Map<String, _PendingResurface> _pendingDmResurfaceRetry = {};
   String? _dmResurfaceScope;
-  // The last fetch's messages, and each one's latest edit confirmed so far.
-  Map<String, NostrEvent> _originals = const {};
-  Map<String, String> _editedContent = const {};
-  // The edits (and their deletions) last read for them; a failed read keeps
-  // these, so confirmed edits stay shown.
-  List<NostrEvent> _editEvents = const [];
-  // One edit read at a time; triggers during it run one more read after it,
-  // for the newest feed.
-  bool _editReading = false;
-  bool _editReadAgain = false;
-  HomeFeedResponse? _editFeed;
-  int _editFeedGeneration = 0;
-  // Whether the next read covers every row, not only those not yet read.
-  bool _editReadAll = false;
-  // Rows a complete edit read has covered since the last full read.
-  Set<String> _editsReadFor = const {};
-  bool _refreshReadsAllEdits = false;
-  // Live edits and deletions applied while the current read runs, kept when
-  // its result replaces [_editEvents].
-  List<NostrEvent> _liveSinceRead = [];
-  // The evidence cross-signer edits need, listened to so evidence that
-  // arrives later shows those edits.
-  String? _authorityKey;
-  final List<ProviderSubscription<Object?>> _authority = [];
 
   @override
   Future<HomeFeedResponse> build() async {
@@ -119,42 +90,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ref.watch(channelsProvider.select(_dmChannelKey));
 
     final generation = ++_subscriptionGeneration;
-    // A rebuild drops listeners made outside build.
-    _authorityKey = null;
-    _authority.clear();
-    // Edits carry no `p` tag, so the addressed subscription never sees them;
-    // the channel list hands over the edits and deletions it receives.
-    ref.listen(liveEditsProvider, (_, events) {
-      final editIds = {for (final edit in _editEvents) edit.id};
-      bool targets(NostrEvent event, bool Function(String) known) => event.tags
-          .any((tag) => tag.length >= 2 && tag[0] == 'e' && known(tag[1]));
-      final applied = <NostrEvent>[];
-      // In flush order, so a deletion may withdraw an edit of the same flush.
-      for (final event in events) {
-        if (event.kind == EventKind.streamMessageEdit) {
-          if (!targets(event, _originals.containsKey)) continue;
-          editIds.add(event.id);
-        } else if (!targets(event, editIds.contains)) {
-          continue;
-        }
-        applied.add(event);
-      }
-      if (applied.isEmpty) return;
-      _liveSinceRead.addAll(applied);
-      _editEvents = _dedupe([..._editEvents, ...applied]);
-      _applyEdits();
-    });
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
     final currentScope =
         '${ref.read(relayConfigProvider).baseUrl}\u0000$currentPubkey';
     if (_dmResurfaceScope != currentScope) {
       _dmResurfaceScope = currentScope;
       _pendingDmResurfaceRetry.clear();
-      _editedContent = const {};
-      _editEvents = const [];
-      _editsReadFor = const {};
-      _originals = const {};
-      _editFeed = null;
     }
     _clearLiveSubscriptions();
     ref.onDispose(() {
@@ -163,11 +104,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     });
 
     final response = await _fetch();
-    if (generation != _subscriptionGeneration) return response;
-    if (sessionState.status == SessionStatus.connected) {
+    if (sessionState.status == SessionStatus.connected &&
+        generation == _subscriptionGeneration) {
       unawaited(_subscribeLive(generation));
     }
-    _readEdits(response, all: true);
     return response;
   }
 
@@ -481,8 +421,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
           state = AsyncData(next);
-          _readEdits(next, all: _refreshReadsAllEdits);
-          _refreshReadsAllEdits = false;
         } catch (error) {
           if (generation != _subscriptionGeneration) return;
           debugPrint(
@@ -535,7 +473,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   Future<HomeFeedResponse> _fetch() async {
-    final generation = _subscriptionGeneration;
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null) {
       return HomeFeedResponse(
@@ -602,15 +539,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         if (!isQuietAgentMessage(event.tags)) event,
       ...refill.events,
     ];
-
-    // A newer build owns the lookup once this one is superseded.
-    if (generation == _subscriptionGeneration) {
-      _originals = {
-        for (final event in events)
-          if (EventKind.channelMessageEventKinds.contains(event.kind))
-            event.id: event,
-      };
-    }
 
     bool isFromOther(NostrEvent e) =>
         e.pubkey.toLowerCase() != myPk.toLowerCase();
@@ -778,9 +706,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   Future<({List<NostrEvent> events, bool complete})>
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
-    List<NostrFilter> filters, {
-    bool Function()? current,
-  }) async {
+    List<NostrFilter> filters,
+  ) async {
     try {
       return (events: await session.queryRelay(filters), complete: true);
     } catch (error) {
@@ -788,10 +715,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         '[ActivityNotifier] batched history query failed; '
         'using bounded websocket fallback: $error',
       );
-    }
-    // A superseded caller skips the fallback reads.
-    if (current?.call() == false) {
-      return (events: const <NostrEvent>[], complete: false);
     }
 
     const fallbackConcurrency = 4;
@@ -818,173 +741,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return (events: events, complete: complete);
   }
 
-  /// Rows show the text the thread shows: the author's latest edit. Read
-  /// after the rows publish, so a slow read never holds the feed; a failed
-  /// read keeps the edits already confirmed.
-  ///
-  /// Open, reconnect and pull-to-refresh ([all]) read every row; a refresh
-  /// for a live event reads only rows no earlier read covered. Live edits and deletions are applied without a
-  /// read (see the [liveEditsProvider] listener).
-  void _readEdits(HomeFeedResponse feed, {bool all = false}) {
-    _editFeed = feed;
-    _editFeedGeneration = _subscriptionGeneration;
-    _editReadAll |= all;
-    if (_editReading) {
-      _editReadAgain = true;
-      return;
-    }
-    _editReading = true;
-    unawaited(() async {
-      try {
-        do {
-          _editReadAgain = false;
-          final all = _editReadAll;
-          _editReadAll = false;
-          final feed = _editFeed;
-          if (feed == null) continue;
-          await _foldEdits(_editFeedGeneration, feed, all: all);
-        } while (_editReadAgain);
-      } finally {
-        _editReading = false;
-      }
-    }());
-  }
-
-  static const _editReadLimit = 500;
-
-  Future<void> _foldEdits(
-    int generation,
-    HomeFeedResponse feed, {
-    required bool all,
-  }) async {
-    final originals = [
-      for (final item in feed.all)
-        if (all || !_editsReadFor.contains(item.id)) ?_originals[item.id],
-    ];
-    if (originals.isEmpty) return;
-    bool current() => generation == _subscriptionGeneration;
-    // A feed queued before a rebuild belongs to the previous scope.
-    if (!current()) return;
-    _liveSinceRead = [];
-    final session = ref.read(relaySessionProvider.notifier);
-    final edits = await _queryWithWebSocketFallback(session, current: current, [
-      NostrFilter(
-        kinds: const [EventKind.streamMessageEdit],
-        tags: {
-          '#e': [for (final event in originals) event.id],
-        },
-        limit: _editReadLimit,
-      ),
-    ]);
-    if (!current()) return;
-    final removed = edits.events.isEmpty
-        ? (events: const <NostrEvent>[], complete: true)
-        : await _queryWithWebSocketFallback(session, current: current, [
-            NostrFilter(
-              kinds: const [EventKind.deletion, EventKind.nip29DeleteEvent],
-              tags: {
-                '#e': [for (final edit in edits.events) edit.id],
-              },
-              limit: _editReadLimit,
-            ),
-          ]);
-    if (!current()) return;
-    final read = [...edits.events, ...removed.events];
-    // A full page may have left out some row's edits: keep those known.
-    final whole =
-        edits.complete &&
-        removed.complete &&
-        edits.events.length < _editReadLimit &&
-        removed.events.length < _editReadLimit;
-    final ids = {for (final event in originals) event.id};
-    if (whole) _editsReadFor = all ? ids : {..._editsReadFor, ...ids};
-    _editEvents = _dedupe(
-      whole && all ? [...read, ..._liveSinceRead] : [..._editEvents, ...read],
-    );
-    _applyEdits();
-  }
-
-  static List<NostrEvent> _dedupe(List<NostrEvent> events) =>
-      {for (final event in events) event.id: event}.values.toList();
-
-  /// Folds [_editEvents] into the rows with the evidence held now.
-  void _applyEdits() {
-    if (_editEvents.isEmpty && _editedContent.isEmpty) return;
-    final events = [..._originals.values, ..._editEvents];
-    final authority = _watchAuthority(events);
-    _editedContent = {
-      for (final MapEntry(:key, :value) in latestMessageEdits(
-        events,
-        deletedEventIds(events),
-        agentOwners: authority.owners,
-        relayPubkey: authority.relayKey,
-      ).entries)
-        key: value.content,
-    };
-    // A fetch in flight applies [_editedContent] itself.
-    final current = state.value;
-    if (current == null || state.isLoading) return;
-    // Untouched rows keep their identity.
-    var changed = false;
-    FeedItem refold(FeedItem item) {
-      final event = _originals[item.id];
-      final content = _editedContent[item.id] ?? event?.content;
-      if (event == null || content == item.content) return item;
-      changed = true;
-      return _feedItem(event, category: item.category);
-    }
-
-    List<FeedItem> apply(List<FeedItem> items) => [
-      for (final item in items) refold(item),
-    ];
-    final next = HomeFeedResponse(
-      mentions: apply(current.mentions),
-      needsAction: apply(current.needsAction),
-      activity: apply(current.activity),
-      agentActivity: apply(current.agentActivity),
-      complete: current.complete,
-    );
-    if (changed) state = AsyncData(next);
-  }
-
-  /// The evidence cross-signer edits in [events] need, read as notifiers
-  /// read it ([readEditAuthority]: no relay key lookup). Listens to the
-  /// owners' verified profiles and the saved relay key, so evidence that
-  /// arrives later folds again.
-  EditAuthority _watchAuthority(List<NostrEvent> events) {
-    final needs = editAuthorityNeeds(events);
-    final owners = needs.owners;
-    final key = '${needs.relayKey}:${owners.join(',')}';
-    if (key != _authorityKey) {
-      _authorityKey = key;
-      for (final subscription in _authority) {
-        subscription.close();
-      }
-      _authority.clear();
-      for (final author in owners) {
-        _authority.add(
-          ref.listen(
-            verifiedProfileOwnerProvider(author),
-            (_, _) => _applyEdits(),
-          ),
-        );
-      }
-      // The saved relay key loads from disk; no live lookup is started.
-      if (needs.relayKey) {
-        _authority.add(
-          ref.listen(savedRelayAuthorProvider, (_, _) => _applyEdits()),
-        );
-      }
-    }
-    return readEditAuthority(ref.read, events);
-  }
-
   FeedItem _feedItem(NostrEvent event, {required String category}) {
     return FeedItem(
       id: event.id,
       kind: event.kind,
       pubkey: event.pubkey,
-      content: _editedContent[event.id] ?? event.content,
+      content: event.content,
       createdAt: event.createdAt,
       channelId: event.channelId,
       channelName: '',
@@ -994,8 +756,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   Future<void> refresh() async {
-    // A pull-to-refresh also retries every row's edits.
-    _refreshReadsAllEdits = true;
     await _queueRefresh(_subscriptionGeneration);
   }
 }
