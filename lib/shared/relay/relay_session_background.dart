@@ -15,7 +15,7 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
         _now().difference(backgroundedAt) >=
             RelaySessionNotifier._backgroundGraceDuration;
     // Keep a socket held open for background work: an OK may still come.
-    final heldOpen = _backgroundWorkHolds > 0 && _socketConnected;
+    final heldOpen = _socketKeepingHolds > 0 && _socketConnected;
     if ((heldOpen || !backgroundedLongEnoughToRequireReconnect) &&
         status == SessionStatus.connected) {
       return;
@@ -45,7 +45,8 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
   /// at once.
   ///
   /// A hold that doesn't [keepSocket] keeps the socket only for its work,
-  /// as a background refresh does: reaching [maxHold] disconnects at once.
+  /// as a background refresh does: an open replaces the socket as after any
+  /// long absence, and reaching [maxHold] disconnects at once.
   ///
   /// A grace disconnect already waiting on its before-pause callbacks checks
   /// for holds before it disconnects, so it can't cut off work that started
@@ -55,6 +56,7 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
     bool keepSocket,
   ) {
     _backgroundWorkHolds++;
+    if (keepSocket) _socketKeepingHolds++;
     var released = false;
     late final Timer limit;
     void release({bool disconnect = false}) {
@@ -62,6 +64,7 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
       released = true;
       limit.cancel();
       _backgroundWorkHolds--;
+      if (keepSocket) _socketKeepingHolds--;
       if (_backgroundWorkHolds > 0 || _backgroundedAt == null || _paused) {
         return;
       }

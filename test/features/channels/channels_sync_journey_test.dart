@@ -1176,8 +1176,9 @@ void main() {
         );
 
         // Opening Buzz while the refresh's reconnect read waits on its
-        // membership query ends the run, and the open reads the list once
-        // over the authenticated socket.
+        // membership query ends the run. The open drops the refresh's
+        // connection and reads the list once over a new one, as after any
+        // long absence. A slow batch on that read is not retired by another.
         leave();
         async.elapse(const Duration(minutes: 3));
         now = now.add(const Duration(minutes: 3));
@@ -1193,15 +1194,36 @@ void main() {
         connectWait();
         expect(grantReadHeld, isTrue);
         final socketsBeforeOpen = relay.sockets.length;
-        final readsBeforeOpen = membershipReads();
+        final readsBeforeSlowOpen = membershipReads();
+        var openBatchHeld = false;
+        final openBatch = relay.holdQuery(
+          match: (f) {
+            final latest =
+                f.containsKey('#h') &&
+                f['limit'] == 20 &&
+                f['since'] == null &&
+                f['until'] == null;
+            if (openBatchHeld || !latest) return false;
+            return openBatchHeld = true;
+          },
+        );
         open();
         connectWait();
         expect(outcome, BackgroundRefreshOutcome.opened);
-        expect(relay.sockets, hasLength(socketsBeforeOpen));
-        expect(membershipReads(), readsBeforeOpen + 1);
-        expect(names(), contains('sixth'));
+        expect(relay.sockets, hasLength(socketsBeforeOpen + 1));
+        expect(openBatchHeld, isTrue);
+        expect(membershipReads(), readsBeforeSlowOpen + 1);
         grantRead.complete();
         settle();
+        async.elapse(const Duration(seconds: 7));
+        openBatch.complete();
+        connectWait();
+        expect(
+          membershipReads(),
+          readsBeforeSlowOpen + 1,
+          reason: 'A third read retired the open\'s',
+        );
+        expect(names(), contains('sixth'));
 
         // Quick Send reopens the socket in the background and, opening the
         // DM, starts a full read of the list. A refresh on that socket joins
