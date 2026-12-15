@@ -587,8 +587,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }) => _holdForBackgroundWork(maxHold, keepSocket);
 
   /// See [_RelaySessionBackgroundWork._connectForBackgroundWork].
-  Future<bool> connectForBackgroundWork({required Duration timeout}) =>
-      _connectForBackgroundWork(timeout, state.status, ref);
+  Future<bool> connectForBackgroundWork({
+    required Duration timeout,
+    void Function()? onConnect,
+  }) => _connectForBackgroundWork(timeout, state.status, ref, onConnect);
 
   /// Called by the app lifecycle provider when the app returns to foreground.
   void onAppResumed() => _resumeFromBackground(state.status, ref);

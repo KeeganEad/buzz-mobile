@@ -298,7 +298,12 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
   bool get _freshReadRunning =>
       _freshRead != null && _freshReadConnection == _connections;
 
-  Future<void> _refreshInBackground({bool queueIfBusy = false}) async {
+  /// With [forRun], or on the connection a background run's own connect
+  /// opened, the read is that run's. See [_BackgroundRunReads].
+  Future<void> _refreshInBackground({
+    bool queueIfBusy = false,
+    bool forRun = false,
+  }) async {
     if (_lifecycleRef.read(relaySessionProvider).status !=
         SessionStatus.connected) {
       return;
@@ -310,14 +315,17 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
       if (queueIfBusy) _backgroundRefreshQueued = true;
       return;
     }
+    final run = _refreshCoordinator.backgroundRun;
+    if (run.connection == connection) {
+      run.connection = null;
+      forRun = true;
+    }
     final generation = _buildGeneration;
     _backgroundRefreshConnection = connection;
+    Future<void> read() =>
+        _needsSnapshotRevalidation ? refresh() : _readListInBackground();
     try {
-      if (_needsSnapshotRevalidation) {
-        await refresh();
-      } else {
-        await _readListInBackground();
-      }
+      await (forRun ? run.start(read) : read());
     } finally {
       // A retired read leaves the in-flight state to the newer connection's.
       if (generation == _buildGeneration &&
@@ -616,12 +624,24 @@ extension ChannelsNotifierBackgroundWork on ChannelsNotifier {
   /// before connecting, for [settleListForBackgroundWork].
   int get connections => _connections;
 
-  /// Retires the background list read in flight, as when background work
-  /// that started it is cut off. A fetchFresh read that background work only
-  /// joined keeps running.
-  void retireBackgroundRead() {
-    if (_backgroundRefreshConnection == null || _freshReadRunning) return;
-    _refreshCoordinator.retireInFlight();
+  /// Starts telling the list read a background run starts, and the unread
+  /// catch-up that read starts, apart from reads the app starts itself.
+  void beginBackgroundRun() => _refreshCoordinator.backgroundRun.begin();
+
+  /// Notes that the run's connect is opening a connection, so the list read
+  /// that connection starts is the run's.
+  void noteBackgroundRunConnecting() =>
+      _refreshCoordinator.backgroundRun.connection = _connections + 1;
+
+  /// Ends the run. With [retire], as when the run is cut off, its own list
+  /// read and the unread catch-up it started stop if still current. A read
+  /// the run only joined keeps running.
+  void endBackgroundRun({required bool retire}) {
+    final run = _refreshCoordinator.backgroundRun;
+    if (retire && run.fence?.isCurrent == true) {
+      _refreshCoordinator.retireInFlight();
+    }
+    run.end();
   }
 
   /// Reads the list once over a socket that stayed open since background work
@@ -648,13 +668,64 @@ extension ChannelsNotifierBackgroundWork on ChannelsNotifier {
     }
     if (_connections <= connectionsBefore && !_freshReadRunning) {
       _channelListChanges++;
-      unawaited(_refreshInBackground(queueIfBusy: true));
+      unawaited(_refreshInBackground(queueIfBusy: true, forRun: true));
     }
     while (_backgroundRefreshConnection != null || _freshReadRunning) {
       await _listReadEnded.future;
       if (stopped() || !ref.mounted) return false;
     }
     return _listCurrent;
+  }
+}
+
+/// The list read a background run started: the one
+/// [ChannelsNotifierBackgroundWork.settleListForBackgroundWork] starts, or the
+/// read of a connection the run's own connect opened, including the full read
+/// it makes to revalidate the list. A fetchFresh read the run joined is not
+/// the run's, nor is the read of a connection something else was opening.
+///
+/// The read is marked by its fence, which its unread catch-up shares, so a
+/// cut-off run can stop both without stopping a read the app started.
+class _BackgroundRunReads {
+  static const _zoneKey = #backgroundRunRead;
+
+  // Set while a run is live and hasn't begun its read. Its read runs in a
+  // zone holding it, so the fence that read begins can be told apart from one
+  // another read begins meanwhile.
+  Object? _token;
+
+  /// The connection the run's own connect is opening.
+  int? connection;
+
+  /// The fence of the run's read.
+  _ChannelRefreshFence? fence;
+
+  void begin() {
+    _token = Object();
+    connection = null;
+    fence = null;
+  }
+
+  void end() {
+    _token = null;
+    connection = null;
+    fence = null;
+  }
+
+  /// Runs [read] as the run's read.
+  Future<void> start(Future<void> Function() read) {
+    final token = _token;
+    if (token == null) return read();
+    return runZoned(read, zoneValues: {_zoneKey: token});
+  }
+
+  /// Marks [fence] when the run's read begins it.
+  void claim(_ChannelRefreshFence fence) {
+    final token = _token;
+    if (token == null || !identical(Zone.current[_zoneKey], token)) return;
+    _token = null;
+    fence.forBackgroundRun = true;
+    this.fence = fence;
   }
 }
 

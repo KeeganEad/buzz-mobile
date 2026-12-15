@@ -91,12 +91,14 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
   }
 
   /// Connects for background work and waits up to [timeout] until the session
-  /// can publish. Returns whether it can. Hold the session with
+  /// can publish. Returns whether it can, and calls [onConnect] when it opens
+  /// the connection itself. Hold the session with
   /// [_holdForBackgroundWork] first, or the grace period may disconnect it.
   Future<bool> _connectForBackgroundWork(
     Duration timeout,
     SessionStatus status,
     Ref ref,
+    void Function()? onConnect,
   ) async {
     if (_socketConnected) return true;
     if (_paused ||
@@ -106,6 +108,7 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
       _endNetworkReconnect();
       _reconnectTimer?.cancel();
       _reconnectDelayMs = RelaySessionNotifier._baseReconnectDelayMs;
+      onConnect?.call();
       unawaited(_connect(ref.read(relayConfigProvider)));
     }
     var timedOut = false;

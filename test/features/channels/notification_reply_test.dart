@@ -567,8 +567,11 @@ class _Session extends RelaySessionNotifier {
   SessionState build() =>
       const SessionState(status: SessionStatus.disconnected);
   @override
-  Future<bool> connectForBackgroundWork({required Duration timeout}) async {
-    await onConnect?.call();
+  Future<bool> connectForBackgroundWork({
+    required Duration timeout,
+    void Function()? onConnect,
+  }) async {
+    await this.onConnect?.call();
     return reachable;
   }
 }

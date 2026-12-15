@@ -169,6 +169,9 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
 
   _ChannelRefreshFence(this._coordinator, this.scope, this._generation);
 
+  /// Whether a background run started this read. See [_BackgroundRunReads].
+  bool forBackgroundRun = false;
+
   /// Whether the refresh still owns the active scope and generation.
   bool get isCurrent =>
       _coordinator.isMounted() &&
@@ -419,6 +422,9 @@ class _ChannelRefreshCoordinator {
 
   int _generation = 0;
 
+  /// The list read a background run started, if any.
+  final backgroundRun = _BackgroundRunReads();
+
   /// Generation of the most recently issued or retired request.
   int get generation => _generation;
 
@@ -496,6 +502,7 @@ class _ChannelRefreshCoordinator {
     final scope = currentScope();
     final generation = ++_generation;
     final fence = _ChannelRefreshFence(this, scope, generation);
+    backgroundRun.claim(fence);
     // Acquire ownership synchronously, but let the provider finish building
     // before changing another provider's directory status.
     await Future<void>.value();

@@ -1571,6 +1571,148 @@ void main() {
       );
     });
   });
+
+  test('a background refresh cut off while it revalidates a restored list '
+      'stops that read with the run', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        tags: [
+          ['d', _channel],
+          ['p', relay.pubkey],
+        ],
+      ),
+      relay.sign(
+        kind: 39000,
+        tags: [
+          ['d', _channel],
+          ['name', 'general'],
+          ['t', 'stream'],
+          ['public'],
+        ],
+      ),
+    ]);
+    // Buzz loaded the list in an earlier process.
+    final storage = ChannelListSnapshotStorage(prefs);
+    await storage.write(
+      storage.capture(relay.pubkey, 'https://relay.test'),
+      ChannelListSnapshot(
+        channels: [
+          Channel(
+            id: _channel,
+            name: 'general',
+            channelType: 'stream',
+            visibility: 'open',
+            description: '',
+            createdBy: relay.pubkey,
+            createdAt: DateTime.utc(2026),
+            memberCount: 1,
+            isMember: true,
+          ).toJson(),
+        ],
+        hiddenDmIds: {},
+      ),
+    );
+    fakeAsync((async) {
+      void lifecycle(AppLifecycleState state) =>
+          binding.handleAppLifecycleStateChanged(state);
+      bool isMembershipRead(Map<String, dynamic> f) =>
+          f.containsKey('#p') &&
+          f['kinds'].contains(39002) &&
+          f['until'] == null;
+      Iterable<Map<String, dynamic>> queried() =>
+          relay.queries.expand((filters) => filters);
+      int membershipReads() => queried().where(isMembershipRead).length;
+      int membershipPages() => queried()
+          .where(
+            (f) =>
+                f.containsKey('#p') &&
+                f['kinds'].contains(39002) &&
+                f['until'] != null,
+          )
+          .length;
+      int metadataReqs() => relay.reqs
+          .where(
+            (m) => m
+                .skip(2)
+                .any(
+                  (f) =>
+                      ((f as Map<String, dynamic>)['kinds'] as List?)?.contains(
+                        39000,
+                      ) ==
+                      true,
+                ),
+          )
+          .length;
+      // The first revalidation of the restored list fails, so it still needs
+      // one.
+      relay.failQuery(isMembershipRead);
+      final container = ProviderContainer(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+          ageSignalProvider.overrideWith(_AgeSignal.new),
+          activeCommunityProvider.overrideWith((ref) async => null),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      final background = container.read(backgroundRefreshRunProvider);
+      async.elapse(const Duration(milliseconds: 50));
+      expect(membershipReads(), 1);
+      expect(container.read(channelsProvider.notifier).hasList, isTrue);
+
+      // Left before the retry. The refresh's own connect revalidates the list
+      // with a full read, and its deadline comes with that read still out.
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.paused);
+      addTearDown(() => lifecycle(AppLifecycleState.resumed));
+      async.elapse(const Duration(minutes: 3));
+      var revalidationHeld = false;
+      final revalidation = relay.holdQuery(
+        match: (f) {
+          if (revalidationHeld || !isMembershipRead(f)) return false;
+          return revalidationHeld = true;
+        },
+      );
+      BackgroundRefreshOutcome? outcome;
+      unawaited(
+        background
+            .run(elapsed: const Duration(seconds: 24))
+            .then((value) => outcome = value),
+      );
+      async.elapse(const Duration(milliseconds: 250));
+      expect(revalidationHeld, isTrue);
+      async.elapse(const Duration(seconds: 1));
+      expect(outcome, BackgroundRefreshOutcome.deadline);
+      expect(
+        container.read(relaySessionProvider).status,
+        isNot(SessionStatus.connected),
+      );
+
+      // The cut-off read stops with the run: its answer, in while Buzz is
+      // still in the background, asks for no further page and leaves no
+      // metadata request for the next connection.
+      final pagesBefore = membershipPages();
+      revalidation.complete();
+      async.elapse(const Duration(milliseconds: 50));
+      expect(membershipPages(), pagesBefore);
+      final socketsBefore = relay.sockets.length;
+      final readsBefore = membershipReads();
+      final metadataBefore = metadataReqs();
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.resumed);
+      async.elapse(const Duration(milliseconds: 250));
+      expect(relay.sockets, hasLength(socketsBefore + 1));
+      expect(membershipReads(), readsBefore + 1);
+      expect(metadataReqs(), metadataBefore + 1);
+    });
+  });
 }
 
 class _AgeSignal extends AgeSignalNotifier {

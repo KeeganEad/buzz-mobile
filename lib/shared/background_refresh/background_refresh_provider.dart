@@ -34,12 +34,12 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       final session = ref.read(relaySessionProvider.notifier);
       final release = session.holdForBackgroundWork(maxHold, keepSocket: false);
       return ({disconnect = false}) {
-        // What the cut-off run's list read would still send has no one
+        // What a cut-off run's own list read would still send has no one
         // waiting for it, so it stops with the run.
-        if (disconnect &&
-            session.backgrounded &&
-            ref.exists(channelsProvider)) {
-          ref.read(channelsProvider.notifier).retireBackgroundRead();
+        if (ref.exists(channelsProvider)) {
+          ref
+              .read(channelsProvider.notifier)
+              .endBackgroundRun(retire: disconnect && session.backgrounded);
         }
         release(disconnect: disconnect);
       };
@@ -62,10 +62,15 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       return ref.read(ageSignalProvider) != AgeSignalState.restricted;
     },
     connect: (timeout) {
-      connectionsBefore = ref.read(channelsProvider.notifier).connections;
+      final channels = ref.read(channelsProvider.notifier);
+      connectionsBefore = channels.connections;
+      channels.beginBackgroundRun();
       return ref
           .read(relaySessionProvider.notifier)
-          .connectForBackgroundWork(timeout: timeout);
+          .connectForBackgroundWork(
+            timeout: timeout,
+            onConnect: channels.noteBackgroundRunConnecting,
+          );
     },
     refresh: (stopped) => _refreshList(ref, connectionsBefore, stopped),
   );
