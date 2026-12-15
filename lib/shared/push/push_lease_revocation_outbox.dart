@@ -17,6 +17,7 @@ import '../hosted/hosted_relay_auth.dart';
 import '../relay/relay_provider.dart';
 import '../relay/signed_event_relay.dart';
 import 'dev_push_lease.dart';
+import 'ios_push_lifecycle.dart';
 import 'push_bridge.dart';
 
 const _maxSafeJsonInteger = 9007199254740991;
@@ -46,6 +47,10 @@ class BuzzPushLeaseRevocationRecord {
   final String nsec;
   final String installationId;
 
+  /// Native iOS lifecycle that authorized this exact address; absent in legacy
+  /// records and on Android. A queue entry never establishes ownership.
+  final String? pushLifecycleEpoch;
+
   /// Generation reserved for the next relay attempt.
   final int generation;
 
@@ -60,6 +65,7 @@ class BuzzPushLeaseRevocationRecord {
     required this.memberPubkey,
     required this.nsec,
     required this.installationId,
+    this.pushLifecycleEpoch,
     required this.generation,
     required this.expiresAt,
     required this.attemptCount,
@@ -88,6 +94,11 @@ class BuzzPushLeaseRevocationRecord {
         'Push revocation installation id must be exact lowercase hex.',
       );
     }
+    if (pushLifecycleEpoch != null && pushLifecycleEpoch!.isEmpty) {
+      throw const FormatException(
+        'Push revocation lifecycle epoch is invalid.',
+      );
+    }
     if (generation <= 0 || generation > _maxSafeJsonInteger) {
       throw const FormatException('Push revocation generation is invalid.');
     }
@@ -111,6 +122,7 @@ class BuzzPushLeaseRevocationRecord {
     memberPubkey: memberPubkey,
     nsec: nsec,
     installationId: installationId,
+    pushLifecycleEpoch: pushLifecycleEpoch,
     generation: generation ?? this.generation,
     expiresAt: expiresAt ?? this.expiresAt,
     attemptCount: attemptCount ?? this.attemptCount,
@@ -124,6 +136,7 @@ class BuzzPushLeaseRevocationRecord {
     'memberPubkey': memberPubkey,
     'nsec': nsec,
     'installationId': installationId,
+    if (pushLifecycleEpoch != null) 'pushLifecycleEpoch': pushLifecycleEpoch,
     'generation': generation,
     'expiresAt': expiresAt,
     'attemptCount': attemptCount,
@@ -143,7 +156,8 @@ class BuzzPushLeaseRevocationRecord {
       'attemptCount',
       'nextAttemptAt',
     };
-    if (json.keys.toSet().difference(keys).isNotEmpty ||
+    final allowedKeys = {...keys, 'pushLifecycleEpoch'};
+    if (json.keys.toSet().difference(allowedKeys).isNotEmpty ||
         keys.difference(json.keys.toSet()).isNotEmpty ||
         json['version'] != 1 ||
         json['relayUrl'] is! String ||
@@ -151,6 +165,8 @@ class BuzzPushLeaseRevocationRecord {
         json['memberPubkey'] is! String ||
         json['nsec'] is! String ||
         json['installationId'] is! String ||
+        (json.containsKey('pushLifecycleEpoch') &&
+            json['pushLifecycleEpoch'] is! String) ||
         json['generation'] is! int ||
         (json['expiresAt'] != null && json['expiresAt'] is! int) ||
         json['attemptCount'] is! int ||
@@ -163,6 +179,7 @@ class BuzzPushLeaseRevocationRecord {
       memberPubkey: json['memberPubkey'] as String,
       nsec: json['nsec'] as String,
       installationId: json['installationId'] as String,
+      pushLifecycleEpoch: json['pushLifecycleEpoch'] as String?,
       generation: json['generation'] as int,
       expiresAt: json['expiresAt'] as int?,
       attemptCount: json['attemptCount'] as int,
@@ -171,8 +188,18 @@ class BuzzPushLeaseRevocationRecord {
   }
 }
 
+/// iOS writes use a separate device-only document. The portable v1 queue is
+/// still read in full, including legacy null-expiry records, and moved only
+/// after a replacement has been durably read back. Epoch checks, not the queue
+/// (nor its storage accessibility), decide authority. Denied entries remain as
+/// local evidence; they are never silently expired or adopted by this store.
 class BuzzPushLeaseRevocationStorage {
   static const _key = 'buzz_push_lease_revocations_v1';
+  static const _iosKey = 'buzz_ios_push_lease_revocations_v1';
+  static const _iosOptions = IOSOptions(
+    accessibility: KeychainAccessibility.first_unlock_this_device,
+    synchronizable: false,
+  );
 
   final FlutterSecureStorage _secure;
 
@@ -180,7 +207,23 @@ class BuzzPushLeaseRevocationStorage {
     : _secure = secure ?? communitySecureStorage;
 
   Future<List<BuzzPushLeaseRevocationRecord>> loadAll() async {
-    final raw = await _secure.read(key: _key);
+    final legacy = _decode(await _secure.read(key: _key));
+    if (!_isIos) return legacy;
+    final local = _decode(
+      await _secure.read(key: _iosKey, iOptions: _iosOptions),
+    );
+    // Validate both documents before merging. A crash between writing the
+    // device-only snapshot and deleting v1 must retain the newer reservation,
+    // without losing unrelated legacy evidence. No publication occurs until
+    // that reservation (including the v1 deletion) has completed successfully.
+    final merged = {for (final record in legacy) _recordKey(record): record};
+    for (final record in local) {
+      merged[_recordKey(record)] = record;
+    }
+    return merged.values.toList();
+  }
+
+  List<BuzzPushLeaseRevocationRecord> _decode(String? raw) {
     if (raw == null) return <BuzzPushLeaseRevocationRecord>[];
     final decoded = jsonDecode(raw);
     if (decoded is! List<dynamic>) {
@@ -192,24 +235,34 @@ class BuzzPushLeaseRevocationStorage {
           Map<String, dynamic>.from(value as Map),
         ),
     ];
-    final addresses = records.map((record) => record.leaseAddress).toSet();
-    if (addresses.length != records.length) {
+    _validateUnique(records);
+    return records;
+  }
+
+  void _validateUnique(List<BuzzPushLeaseRevocationRecord> records) {
+    if (records.map(_recordKey).toSet().length != records.length) {
       throw const FormatException(
         'Push revocation outbox contains duplicate lease addresses.',
       );
     }
-    return records;
   }
 
   Future<void> replaceAll(
     Iterable<BuzzPushLeaseRevocationRecord> records,
   ) async {
     final values = records.toList();
-    final addresses = values.map((record) => record.leaseAddress).toSet();
-    if (addresses.length != values.length) {
-      throw const FormatException(
-        'Push revocation outbox contains duplicate lease addresses.',
-      );
+    _validateUnique(values);
+    if (_isIos) {
+      // Even an empty list must replace v1 atomically before deleting it.
+      final encoded = jsonEncode([
+        for (final record in values) record.toJson(),
+      ]);
+      await _secure.write(key: _iosKey, value: encoded, iOptions: _iosOptions);
+      if (await _secure.read(key: _iosKey, iOptions: _iosOptions) != encoded) {
+        throw StateError('Push revocation queue write was not durable.');
+      }
+      await _secure.delete(key: _key);
+      return;
     }
     if (values.isEmpty) {
       await _secure.delete(key: _key);
@@ -220,6 +273,25 @@ class BuzzPushLeaseRevocationStorage {
       value: jsonEncode([for (final record in values) record.toJson()]),
     );
   }
+}
+
+bool get _isIos => defaultTargetPlatform == TargetPlatform.iOS;
+
+String _recordKey(BuzzPushLeaseRevocationRecord record) => _isIos
+    ? jsonEncode([record.leaseAddress, record.pushLifecycleEpoch])
+    : record.leaseAddress;
+
+Future<void> _authorizeRecord(
+  BuzzPushLeaseRevocationRecord record,
+  IosPushLifecycle lifecycle,
+) async {
+  if (!_isIos) return;
+  await lifecycle.authorizeAddress(
+    record.memberPubkey,
+    record.relayOrigin,
+    record.installationId,
+    expectedEpoch: record.pushLifecycleEpoch,
+  );
 }
 
 /// A durable, single-flight retry coordinator for removed-community leases.
@@ -236,15 +308,20 @@ class BuzzPushLeaseRevocationOutbox {
     BuzzPushLeaseRevocationJitter? jitter,
     this.reportError = reportPushLeaseCleanupError,
     BuzzPushLeaseRevocationWakeScheduler? scheduleWake,
-  }) : jitter = jitter ?? Random.secure().nextDouble,
+    IosPushLifecycle? lifecycle,
+  }) : lifecycle = lifecycle ?? iosPushLifecycle,
+       jitter = jitter ?? Random.secure().nextDouble,
        scheduleWake = scheduleWake ?? _scheduleTimer;
 
+  final IosPushLifecycle lifecycle;
   final BuzzPushLeaseRevocationStorage storage;
   final BuzzPushLeaseRevocationPublisher publisher;
   final BuzzPushLeaseRevocationClock now;
   final BuzzPushLeaseRevocationJitter jitter;
   final BuzzPushLeaseRevocationErrorReporter reportError;
   final BuzzPushLeaseRevocationWakeScheduler scheduleWake;
+
+  final Set<String> _quarantined = {};
 
   Future<void> _storageTail = Future.value();
   Future<void>? _drain;
@@ -266,7 +343,7 @@ class BuzzPushLeaseRevocationOutbox {
     await _serialize(() async {
       final records = await storage.loadAll();
       final index = records.indexWhere(
-        (candidate) => candidate.leaseAddress == record.leaseAddress,
+        (candidate) => _recordKey(candidate) == _recordKey(record),
       );
       if (index >= 0) {
         if (record.generation <= records[index].generation) return;
@@ -283,12 +360,26 @@ class BuzzPushLeaseRevocationOutbox {
     Community community, {
     Future<List<BuzzPushEndpointGrant>> Function()? readGrants,
   }) async {
+    // Removal only journals the caller's snapshot. In particular, never prepare
+    // an iOS lifecycle here: first adoption needs all communities, and native
+    // continuity resolution must not hold up local removal. The worker checks
+    // the saved epoch AND address before reserving or publishing any cleanup.
     final state = community.pushSubscriptionState;
     final highestGeneration =
         state.generationCursor ?? state.acceptedGeneration;
-    if (highestGeneration == null ||
-        (!community.pushNotificationsEnabled &&
-            state.pendingTombstoneGeneration == null)) {
+    if (highestGeneration == null) return false;
+    if (_isIos && community.pushLeaseInstallationId == null) {
+      reportError(
+        StateError(
+          'Push cleanup is uncertain: no saved installation address; '
+          'notifications may continue.',
+        ),
+        StackTrace.current,
+      );
+      return false;
+    }
+    if (!community.pushNotificationsEnabled &&
+        state.pendingTombstoneGeneration == null) {
       return false;
     }
     final nsec = community.nsec;
@@ -301,7 +392,11 @@ class BuzzPushLeaseRevocationOutbox {
     final memberPubkey = community.pubkey ?? derivePublicKeyHex(decoded.data);
     final relayUrl = canonicalBuzzPushRelayHttpUrl(community.relayUrl);
     final relayOrigin = canonicalBuzzPushRelayOrigin(relayUrl);
-    final grants = await (readGrants ?? readBuzzPushEndpointGrants)();
+    // Native grants are neither necessary nor safe to discover during iOS
+    // removal. Unknown expiry is retained conservatively, including on restart.
+    final grants = _isIos
+        ? const <BuzzPushEndpointGrant>[]
+        : await (readGrants ?? readBuzzPushEndpointGrants)();
     final matching = grants
         .where((grant) => grant.relayOrigin == relayOrigin)
         .toList();
@@ -325,6 +420,7 @@ class BuzzPushLeaseRevocationOutbox {
         nsec: nsec,
         installationId:
             community.pushLeaseInstallationId ?? grant!.installationId,
+        pushLifecycleEpoch: community.pushLifecycleEpoch,
         generation: highestGeneration + 2,
         expiresAt: grant?.expiresAt,
         attemptCount: 0,
@@ -341,10 +437,19 @@ class BuzzPushLeaseRevocationOutbox {
     await trigger();
   }
 
-  Future<void> trigger() {
+  Future<void> trigger() => _trigger(retryQuarantined: true);
+
+  Future<void> _trigger({required bool retryQuarantined}) {
     if (_disposed) return Future.value();
     final active = _drain;
     if (active != null) return active;
+    // Invalidate pending scheduler reads before clearing quarantine. Otherwise
+    // a previous drain's read can install a zero-delay wake while this drain
+    // is still resolving authority.
+    _wakeGeneration++;
+    _cancelWake?.call();
+    _cancelWake = null;
+    if (retryQuarantined) _quarantined.clear();
     final drain = _drainDue();
     _drain = drain;
     void finish() {
@@ -361,28 +466,39 @@ class BuzzPushLeaseRevocationOutbox {
       final record = await _reserveNextDueAttempt();
       if (record == null) return;
       try {
+        await _authorizeRecord(record, lifecycle);
         await publisher(record);
         await _removeAccepted(record);
-        pushLeaseCleanupError.value = null;
+        if (_quarantined.isEmpty) pushLeaseCleanupError.value = null;
       } catch (error, stackTrace) {
+        if (_isIos && error is IosPushLifecycleException) {
+          _quarantined.add(_recordKey(record));
+        }
         reportError(error, stackTrace);
       }
     }
   }
 
-  Future<BuzzPushLeaseRevocationRecord?> _reserveNextDueAttempt() => _serialize(
-    () async {
-      final currentSeconds = now().millisecondsSinceEpoch ~/ 1000;
+  Future<BuzzPushLeaseRevocationRecord?> _reserveNextDueAttempt() async {
+    final currentSeconds = now().millisecondsSinceEpoch ~/ 1000;
+    final snapshot = await _serialize(storage.loadAll);
+    // Native authority may suspend indefinitely. It must never own the local
+    // journal lock: community removal still needs to append durable evidence.
+    final (retained, active) = await _partition(snapshot, currentSeconds);
+    return _serialize(() async {
       final records = await storage.loadAll();
-      final active = records
-          .where(
-            (record) =>
-                record.expiresAt == null || record.expiresAt! > currentSeconds,
-          )
-          .toList();
+      final current = _mergePartition(records, snapshot, retained);
+      final currentByKey = {
+        for (final record in current) _recordKey(record): record,
+      };
       final due =
           active
-              .where((record) => record.nextAttemptAt <= currentSeconds)
+              .where(
+                (record) =>
+                    record.nextAttemptAt <= currentSeconds &&
+                    currentByKey[_recordKey(record)] != null &&
+                    _sameRecord(currentByKey[_recordKey(record)]!, record),
+              )
               .toList()
             ..sort((left, right) {
               final schedule = left.nextAttemptAt.compareTo(
@@ -393,8 +509,8 @@ class BuzzPushLeaseRevocationOutbox {
                   : left.leaseAddress.compareTo(right.leaseAddress);
             });
       if (due.isEmpty) {
-        if (active.length != records.length) {
-          await storage.replaceAll(active);
+        if (current.length != records.length) {
+          await storage.replaceAll(current);
         }
         return null;
       }
@@ -407,17 +523,72 @@ class BuzzPushLeaseRevocationOutbox {
         attemptCount: record.attemptCount + 1,
         nextAttemptAt: currentSeconds + _retryDelaySeconds(record.attemptCount),
       );
-      final index = active.indexWhere(
-        (candidate) => candidate.leaseAddress == record.leaseAddress,
+      final index = current.indexWhere(
+        (candidate) => _recordKey(candidate) == _recordKey(record),
       );
       if (index < 0) {
         throw StateError('Reserved push revocation record disappeared.');
       }
-      active[index] = reserved;
-      await storage.replaceAll(active);
+      current[index] = reserved;
+      await storage.replaceAll(current);
       return record;
-    },
-  );
+    });
+  }
+
+  bool _sameRecord(
+    BuzzPushLeaseRevocationRecord left,
+    BuzzPushLeaseRevocationRecord right,
+  ) => jsonEncode(left.toJson()) == jsonEncode(right.toJson());
+
+  // Apply expiry only to unchanged snapshot entries, preserving appends and
+  // newer reservations made while authority was being checked.
+  List<BuzzPushLeaseRevocationRecord> _mergePartition(
+    List<BuzzPushLeaseRevocationRecord> current,
+    List<BuzzPushLeaseRevocationRecord> snapshot,
+    List<BuzzPushLeaseRevocationRecord> retained,
+  ) {
+    final retainedKeys = retained.map(_recordKey).toSet();
+    final expired = {
+      for (final record in snapshot)
+        if (!retainedKeys.contains(_recordKey(record)))
+          _recordKey(record): record,
+    };
+    return [
+      for (final record in current)
+        if (expired[_recordKey(record)] == null ||
+            !_sameRecord(record, expired[_recordKey(record)]!))
+          record,
+    ];
+  }
+
+  /// Unauthorized records are evidence, not runnable work (even if expired).
+  /// Retry authority on the next explicit trigger/restart, never in a timer
+  /// loop. A transient native/storage failure is also fail-closed for this run.
+  Future<
+    (List<BuzzPushLeaseRevocationRecord>, List<BuzzPushLeaseRevocationRecord>)
+  >
+  _partition(List<BuzzPushLeaseRevocationRecord> records, int seconds) async {
+    final retained = <BuzzPushLeaseRevocationRecord>[];
+    final active = <BuzzPushLeaseRevocationRecord>[];
+    for (final record in records) {
+      final key = _recordKey(record);
+      if (!_quarantined.contains(key)) {
+        try {
+          await _authorizeRecord(record, lifecycle);
+        } catch (error, stackTrace) {
+          _quarantined.add(key);
+          reportError(error, stackTrace);
+        }
+      }
+      if (_quarantined.contains(key)) {
+        retained.add(record);
+      } else if (record.expiresAt == null || record.expiresAt! > seconds) {
+        retained.add(record);
+        active.add(record);
+      }
+    }
+    return (retained, active);
+  }
 
   int _retryDelaySeconds(int priorAttempts) {
     final exponent = min(priorAttempts, 20);
@@ -435,31 +606,28 @@ class BuzzPushLeaseRevocationOutbox {
         final records = await storage.loadAll();
         records.removeWhere(
           (record) =>
-              record.leaseAddress == attempted.leaseAddress &&
+              _recordKey(record) == _recordKey(attempted) &&
               record.generation == attempted.generation + 1,
         );
         await storage.replaceAll(records);
       });
 
   void _scheduleNextWake() {
-    if (!_started || _disposed) return;
+    // Enqueue is local and must not schedule an unresolved snapshot while a
+    // drain is checking it. The drain schedules its merged result on completion.
+    if (!_started || _disposed || _drain != null) return;
     final generation = ++_wakeGeneration;
     _cancelWake?.call();
     _cancelWake = null;
     unawaited(
-      _serialize(() async {
+      (() async {
         final currentSeconds = now().millisecondsSinceEpoch ~/ 1000;
-        final records = await storage.loadAll();
+        final records = await _serialize(storage.loadAll);
+        // Scheduling is local too. Only an executing drain may resolve native
+        // authority or expire entries; enqueue must never start that work.
         final active = records
-            .where(
-              (record) =>
-                  record.expiresAt == null ||
-                  record.expiresAt! > currentSeconds,
-            )
+            .where((record) => !_quarantined.contains(_recordKey(record)))
             .toList();
-        if (active.length != records.length) {
-          await storage.replaceAll(active);
-        }
         if (active.isEmpty || generation != _wakeGeneration || _disposed) {
           return;
         }
@@ -475,8 +643,12 @@ class BuzzPushLeaseRevocationOutbox {
         _cancelWake = scheduleWake(delay, () {
           if (generation != _wakeGeneration || _disposed) return;
           _cancelWake = null;
-          unawaited(trigger());
+          // New local records get one authority check, but an automatic retry
+          // must not reopen evidence quarantined by an earlier drain.
+          unawaited(_trigger(retryQuarantined: false));
         });
+      })().catchError((Object error, StackTrace stackTrace) {
+        reportError(error, stackTrace);
       }),
     );
   }
@@ -536,7 +708,10 @@ Future<void> publishBuzzPushLeaseRevocation(
   BuzzPushLeaseRevocationRecord record, {
   required HostedRelayAuth relayAuth,
   DiagnosticReporter diagnostics = const NoopDiagnosticReporter(),
+  IosPushLifecycle? lifecycle,
 }) async {
+  final authority = lifecycle ?? iosPushLifecycle;
+  await _authorizeRecord(record, authority);
   final descriptor = await fetchBuzzPushLeaseDescriptor(record.relayUrl);
   if (descriptor.origin != record.relayOrigin) {
     throw StateError('Relay push origin changed while revocation was pending.');
@@ -551,23 +726,27 @@ Future<void> publishBuzzPushLeaseRevocation(
     generation: record.generation,
     nsec: record.nsec,
     memberPubkey: record.memberPubkey,
-    submit:
-        ({required kind, required content, required tags, createdAt}) async =>
-            submitSignedEventOnce(
-              wsUrl: wsUrl,
-              // A hosted relay refuses the socket upgrade without an assertion.
-              headers: await relayAuth.headers(
-                RelayConfig(baseUrl: record.relayUrl, nsec: record.nsec),
-                background: true,
-                fresh: true,
-              ),
-              nsec: record.nsec,
-              kind: kind,
-              content: content,
-              tags: tags,
-              createdAt: createdAt,
-              diagnostics: diagnostics,
-            ),
+    submit: ({required kind, required content, required tags, createdAt}) async {
+      // Both discovery and hosted authentication can suspend while native
+      // continuity changes. Check the exact epoch/address after those awaits,
+      // immediately before the network publication.
+      final headers = await relayAuth.headers(
+        RelayConfig(baseUrl: record.relayUrl, nsec: record.nsec),
+        background: true,
+        fresh: true,
+      );
+      await _authorizeRecord(record, authority);
+      return submitSignedEventOnce(
+        wsUrl: wsUrl,
+        headers: headers,
+        nsec: record.nsec,
+        kind: kind,
+        content: content,
+        tags: tags,
+        createdAt: createdAt,
+        diagnostics: diagnostics,
+      );
+    },
   );
 }
 

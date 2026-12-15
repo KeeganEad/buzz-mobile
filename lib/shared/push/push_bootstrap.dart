@@ -15,6 +15,7 @@ import '../relay/signed_event_relay.dart';
 import 'android_push_keystore.dart';
 import 'dev_push_lease.dart';
 import 'foreground_shown_recorder.dart';
+import 'ios_push_lifecycle.dart';
 import 'push_bridge.dart';
 import 'push_lease_revocation_outbox.dart';
 import 'push_relay_capability_provider.dart';
@@ -54,8 +55,20 @@ class BuzzPushAttemptGate {
     return true;
   }
 
-  void failed(String attempt, {required VoidCallback retry}) {
+  void failed(
+    String attempt, {
+    required VoidCallback retry,
+    bool terminal = false,
+  }) {
     if (_attempt != attempt) return;
+    if (terminal) {
+      // Keep the attempt latched: rebuilding or reconnecting must not enroll
+      // again. Only changed inputs or an explicit retry get a different key.
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      _endFailureStreak();
+      return;
+    }
     if (_failingAttempt != attempt) {
       _failingAttempt = attempt;
       _consecutiveFailures = 0;
@@ -168,18 +181,25 @@ class BuzzPushRegistrationBootstrap extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
+    final iosRetry = useValueListenable(iosPushRetry);
+    final key = defaultTargetPlatform == TargetPlatform.iOS
+        ? '$attemptKey|$iosRetry'
+        : attemptKey;
     final attemptGate = useMemoized(BuzzPushAttemptGate.new);
     final retry = useState(0);
     useEffect(() => attemptGate.dispose, const []);
     useEffect(() {
-      if (!shouldRegister || !attemptGate.tryBegin(attemptKey)) return null;
+      if (!shouldRegister || !attemptGate.tryBegin(key)) return null;
       unawaited(() async {
         try {
           await startRegistration();
-          attemptGate.succeeded(attemptKey);
+          attemptGate.succeeded(key);
         } catch (error, stack) {
           attemptGate.failed(
-            attemptKey,
+            key,
+            terminal:
+                defaultTargetPlatform == TargetPlatform.iOS &&
+                reportIosPushSetupFailure(error),
             retry: () {
               if (context.mounted) retry.value += 1;
             },
@@ -189,7 +209,7 @@ class BuzzPushRegistrationBootstrap extends HookWidget {
         }
       }());
       return null;
-    }, [shouldRegister, attemptKey, retry.value]);
+    }, [shouldRegister, key, retry.value]);
     return child;
   }
 }
@@ -326,6 +346,7 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final iosRetry = useValueListenable(iosPushRetry);
     useListenable(apnsDeviceToken);
     useListenable(fcmDeviceToken);
     final publicationAttempt = useMemoized(BuzzPushAttemptGate.new);
@@ -500,7 +521,9 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
           descriptor: activeDescriptor,
           subscriptions: state.desired,
         );
-        final attempt = '${enablementEpoch.value}|$publicationKey';
+        final attempt =
+            '${enablementEpoch.value}|$publicationKey'
+            '${defaultTargetPlatform == TargetPlatform.iOS ? '|$iosRetry' : ''}';
         if (!publicationAttempt.tryBegin(attempt)) return null;
         final relay = SignedEventRelay(
           session: ref.read(relaySessionProvider.notifier),
@@ -520,6 +543,9 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
               // waited. Nothing was published, and the opt-out already ran.
               publicationAttempt.complete(attempt);
               return;
+            }
+            if (defaultTargetPlatform == TargetPlatform.iOS) {
+              iosPushFailureReason.value = null;
             }
             final renewInMilliseconds =
                 grant.expiresAt * 1000 -
@@ -541,7 +567,17 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
               if (context.mounted) publicationRetry.value += 1;
             }
 
-            if (error is AndroidPushAttestationUnavailable) {
+            final terminal =
+                defaultTargetPlatform == TargetPlatform.iOS &&
+                reportIosPushSetupFailure(error);
+            if (defaultTargetPlatform == TargetPlatform.iOS &&
+                error is! BuzzPushChannelGrammarException) {
+              publicationAttempt.failed(
+                attempt,
+                terminal: terminal,
+                retry: retry,
+              );
+            } else if (error is AndroidPushAttestationUnavailable) {
               // Only a different boot state or gateway configuration changes
               // this, so look again rarely rather than backing off briefly.
               publicationAttempt.retryAfter(
@@ -576,6 +612,7 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
         descriptor,
         token,
         publicationRetry.value,
+        iosRetry,
       ],
     );
 
@@ -606,6 +643,17 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     String memberPubkey,
     SignedEventRelay relay,
   ) async {
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      final stored = await ref
+          .read(communityStorageProvider)
+          .loadPersistedMemberships();
+      final prepared = await iosPushLifecycle.prepareAll([
+        ...stored,
+        community,
+      ]);
+      community = prepared.last;
+      await iosPushLifecycle.authorizeCommunity(community);
+    }
     final state = community.pushSubscriptionState;
     final desired = state.desired;
     final descriptor = await ref.read(buzzPushDescriptorFetcherProvider)(
@@ -615,8 +663,17 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     // The opt-out's revocation may already have run while the descriptor was
     // fetched or enrollment waited its turn, so enrolling or publishing now
     // would create authority nothing revokes. Asked again before each step.
-    bool stillWanted() => (ref.read(communityListProvider).value ?? const [])
-        .any((c) => c.id == community.id && c.pushNotificationsEnabled);
+    bool stillWanted() =>
+        (ref.read(communityListProvider).value ?? const []).any(
+          (c) =>
+              c.id == community.id &&
+              c.pushNotificationsEnabled &&
+              (defaultTargetPlatform != TargetPlatform.iOS ||
+                  c.pushLifecycleEpoch == null ||
+                  (c.pushLifecycleEpoch == community.pushLifecycleEpoch &&
+                      c.pushLeaseInstallationId ==
+                          community.pushLeaseInstallationId)),
+        );
     final grant = await enrollBuzzPush(
       config.wsUrl,
       Env.pushGatewayUrl,
@@ -645,9 +702,11 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     // the opaque grant remains reusable until its own authority changes.
     final notifier = ref.read(communityListProvider.notifier);
     await publishBuzzPushLeaseRecoverably(
-      reserveGeneration: () =>
-          notifier.reservePushLeaseGeneration(community.id),
-      publish: (leaseGeneration) => publishBuzzDevPushLeaseThroughRelay(
+      reserveGeneration: () => notifier.reservePushLeaseGeneration(
+        community.id,
+        expected: community,
+      ),
+      publish: (leaseGeneration) => publishBuzzDevPushLease(
         grant: grant,
         leaseInstallationId: community.pushLeaseInstallationId,
         leaseGeneration: leaseGeneration,
@@ -655,12 +714,25 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
         nsec: config.nsec!,
         memberPubkey: memberPubkey,
         subscriptions: desired,
-        relay: relay,
+        submit: ({required kind, required content, required tags, createdAt}) =>
+            relay.submit(
+              kind: kind,
+              content: content,
+              tags: tags,
+              createdAt: createdAt,
+              mayPublish: () async {
+                if (defaultTargetPlatform == TargetPlatform.iOS) {
+                  await iosPushLifecycle.authorizeCommunity(community);
+                }
+                return stillWanted();
+              },
+            ),
       ),
       markAccepted: (leaseGeneration) => notifier.markPushLeaseAccepted(
         community.id,
         subscriptions: desired,
         generation: leaseGeneration,
+        expected: community,
       ),
     );
     return grant;

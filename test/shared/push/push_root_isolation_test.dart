@@ -188,7 +188,7 @@ void main() {
         secure: FakeSecureStorage(),
       );
       final storage = CommunityStorage(secure: FakeSecureStorage());
-      final removals = [for (var i = 0; i < 2; i++) _removableCommunity(i)];
+      final removals = [for (var i = 0; i < 3; i++) _removableCommunity(i)];
       for (final removal in removals) {
         await storage.save(removal);
       }
@@ -197,6 +197,13 @@ void main() {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         nativePush,
         (call) async {
+          if (call.method == 'resolvePushLifecycle') {
+            return {
+              'epoch': 'native-test-epoch',
+              'adoptLegacy': true,
+              'installationIds': {'wss://relay.example': '0' * 32},
+            };
+          }
           if (call.method != 'endpointGrants') return null;
           return [
             {
@@ -285,20 +292,26 @@ void main() {
         tester.element(find.byType(SettingsPage)),
       );
       final communities = container.read(communityListProvider.notifier);
-      // A removal attempted while initialization is broken caches a failed
-      // callback provider. Recovery must refresh it as well as the worker.
-      await expectLater(
-        communities.removeCommunity(removals.first.id),
-        throwsA(
-          predicate(
-            (error) =>
-                error.toString().contains('injected push dependency failure'),
-          ),
-        ),
+      // A failed callback provider must warn without holding credentials
+      // hostage on iOS. Recovery must refresh it as well as the worker, but
+      // cannot retroactively claim remote cleanup for this local removal.
+      await communities.removeCommunity(removals.first.id);
+      await tester.pump();
+      expect(
+        (await storage.loadPersistedMemberships()).map((value) => value.id),
+        isNot(contains(removals.first.id)),
       );
       expect(
-        (await storage.loadAll()).map((value) => value.id),
-        contains(removals.first.id),
+        pushLeaseCleanupError.value,
+        contains('injected push dependency failure'),
+      );
+      expect(published, isEmpty);
+      expect(await journal.loadAll(), isEmpty);
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(find.text('Notification setup failed'), findsOneWidget);
+      expect(
+        tester.state<NavigatorState>(find.byType(Navigator).first),
+        same(navigator),
       );
       // Exhaust automatic retries. Persistent failures stay visible, but stop
       // waking forever. Manual recovery remains available after exhaustion.
@@ -320,9 +333,12 @@ void main() {
         tester.state<NavigatorState>(find.byType(Navigator).first),
         same(navigator),
       );
-      await communities.removeCommunity(removals.first.id);
+      // Establish native ownership through the real push mutation path before
+      // asking the recovered worker to publish cleanup for a different member.
+      await communities.reservePushLeaseGeneration(removals[1].id);
+      await communities.removeCommunity(removals[1].id);
       await tester.pump();
-      expect(published, [removals.first.pushLeaseInstallationId]);
+      expect(published, [removals[1].pushLeaseInstallationId]);
       expect(await journal.loadAll(), isEmpty);
 
       // Community removal has now cached this worker's callbacks. Retrying an
@@ -331,10 +347,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Core app'));
       await tester.pumpAndSettle();
+      await communities.reservePushLeaseGeneration(removals.last.id);
       await communities.removeCommunity(removals.last.id);
       await tester.pump();
       expect(published, [
-        for (final removal in removals) removal.pushLeaseInstallationId,
+        for (final removal in removals.skip(1)) removal.pushLeaseInstallationId,
       ]);
       expect(await journal.loadAll(), isEmpty);
       expect(tester.takeException(), isNull);

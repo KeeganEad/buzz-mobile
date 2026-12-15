@@ -1,16 +1,128 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:buzz/shared/push/dev_push_lease.dart';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/push/push_bootstrap.dart';
+import 'package:buzz/shared/push/push_bridge.dart';
+import 'package:buzz/shared/relay/relay_socket.dart';
 import 'package:buzz/shared/push/push_subscription.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 
 void main() {
+  testWidgets('structured iOS refusals stop, transient failures back off', (
+    tester,
+  ) async {
+    final cases = <(Object, bool)>[
+      for (final status in [400, 401, 403, 404, 409, 422, 499])
+        (
+          PlatformException(
+            code: 'push_gateway_rejected',
+            message: 'private-response-body',
+            details: {'status': status, 'body': 'private-response-body'},
+          ),
+          true,
+        ),
+      for (final status in [408, 429, 500, 503])
+        (
+          PlatformException(
+            code: 'push_gateway_rejected',
+            details: {'status': status},
+          ),
+          false,
+        ),
+      (PlatformException(code: 'push_gateway_rejected'), false),
+      (
+        PlatformException(
+          code: 'push_gateway_rejected',
+          details: {'status': '409'},
+        ),
+        false,
+      ),
+      (PlatformException(code: 'dev_enrollment_failed'), false),
+      (MissingPluginException('private-response-body'), false),
+      (TimeoutException('private-response-body'), false),
+      (
+        const RelayEventRejectedException('restricted: lease quota exceeded'),
+        true,
+      ),
+      (
+        const RelayEventRejectedException('invalid: private-response-body'),
+        true,
+      ),
+      (
+        const RelayEventRejectedException(
+          'rate-limited: private-response-body',
+        ),
+        false,
+      ),
+    ];
+    for (final (error, terminal) in cases) {
+      final failure = buzzIosPushFailure(error);
+      expect(failure.terminal, terminal, reason: '$error');
+      expect(failure.reason, isNot(contains('private-response-body')));
+      expect(failure.reason, isNot(contains('quota')));
+      final gate = BuzzPushAttemptGate(jitter: () => 1);
+      var retries = 0;
+      expect(gate.tryBegin('same-token'), isTrue);
+      gate.failed(
+        'same-token',
+        terminal: failure.terminal,
+        retry: () => retries++,
+      );
+      await tester.pump(const Duration(days: 1));
+      expect(retries, terminal ? 0 : 1, reason: '$error');
+      expect(gate.tryBegin('same-token'), !terminal, reason: '$error');
+      expect(gate.tryBegin('corrected-token'), isTrue);
+      gate.dispose();
+    }
+  });
+
+  testWidgets('terminal iOS setup stays visible until explicit retry', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      iosPushFailureReason.value = null;
+      iosPushRetry.value = 0;
+    });
+    var registrations = 0;
+    Widget bootstrap() => BuzzPushRegistrationBootstrap(
+      shouldRegister: true,
+      attemptKey: 'same-community|same-token',
+      startRegistration: () async {
+        registrations++;
+        if (registrations == 1) {
+          throw PlatformException(
+            code: 'push_gateway_rejected',
+            details: {'status': 409},
+          );
+        }
+      },
+      child: const SizedBox(),
+    );
+    await tester.pumpWidget(bootstrap());
+    await tester.pump();
+    expect(registrations, 1);
+    expect(iosPushFailureReason.value, contains('Existing gateway authority'));
+    await tester.pump(const Duration(days: 2));
+    await tester.pumpWidget(bootstrap());
+    expect(registrations, 1);
+    retryIosPushSetup();
+    expect(iosPushFailureReason.value, isNull);
+    await tester.pump();
+    await tester.pump();
+    expect(registrations, 2);
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   group('push baseline', () {
     final now = DateTime.utc(2026, 11, 15, 12);
     late Directory directory;

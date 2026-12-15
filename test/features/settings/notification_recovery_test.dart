@@ -6,12 +6,15 @@ import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/community/community_storage.dart';
 import 'package:buzz/shared/push/dev_push_lease.dart';
+import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/shared/push/push_relay_capability_provider.dart';
 import 'package:buzz/shared/push/push_subscription.dart';
 import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -21,6 +24,31 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../shared/community/community_storage_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const pushChannel = MethodChannel('buzz/push');
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+    iosPushFailureReason.value = null;
+    iosPushRetry.value = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pushChannel, (call) async {
+          if (call.method == 'resolvePushLifecycle') {
+            return {
+              'epoch': 'notification-recovery-epoch',
+              'adoptLegacy': true,
+              'installationIds': {'wss://relay.example': 'a' * 32},
+            };
+          }
+          return null;
+        });
+  });
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(pushChannel, null);
+    FlutterSecureStorage.setMockInitialValues({});
+    iosPushFailureReason.value = null;
+    iosPushRetry.value = 0;
+  });
   for (final outcome in ['loading', 'absent', 'error', 'large text']) {
     final setup = outcome == 'large text'
         ? 'at a large text size'
@@ -73,6 +101,7 @@ void main() {
       final snapshots = <List<Community>>[];
       final tombstones = <int?>[];
       var relayAvailable = false;
+      var capabilityReads = 0;
       Completer<void>? hung;
       // A new ProviderScope over the same storage is a process restart.
       Future<void> launch() => tester.pumpWidget(
@@ -97,6 +126,7 @@ void main() {
               if (!relayAvailable) throw StateError('relay unavailable');
             }),
             currentRelayPushDescriptorProvider.overrideWith((ref) {
+              capabilityReads++;
               if (outcome == 'loading') return pending.future;
               if (outcome == 'error') throw StateError('discovery failed');
               return Future.value(null);
@@ -212,6 +242,52 @@ void main() {
       expect(stored.pushNotificationsEnabled, isFalse);
       expect(stored.pushSubscriptionState.pendingTombstoneGeneration, isNull);
       expect(find.text('Notifications'), findsNothing);
+
+      // Push failure arrives after Settings is mounted and its notification
+      // section is hidden. The real classifier must not expose backend text.
+      final settings = tester.element(find.byType(SettingsPage));
+      final route = ModalRoute.of(settings);
+      final activeId = await storage.loadActiveId();
+      expect(
+        reportIosPushSetupFailure(
+          PlatformException(
+            code: 'push_gateway_rejected',
+            message: 'private backend diagnostic',
+            details: {'status': 409, 'body': 'private backend response'},
+          ),
+        ),
+        isTrue,
+      );
+      await tester.pumpAndSettle();
+      const retryTitle = 'Retry notification setup';
+      const safeReason =
+          'Push could not recover this installation. Existing gateway '
+          'authority must expire before this phone can enroll.';
+      expect(find.text(retryTitle), findsOneWidget);
+      expect(find.text(safeReason), findsOneWidget);
+      expect(find.textContaining('private backend'), findsNothing);
+      final retry = find.byKey(const ValueKey('ios-push-setup-retry'));
+      await tester.ensureVisible(retry);
+      await tester.pumpAndSettle();
+      final retryNode = tester.getSemantics(retry);
+      expect(retryNode.label, contains(retryTitle));
+      expect(retryNode.flagsCollection.isButton, isTrue);
+      expect(
+        retryNode.getSemanticsData().hasAction(SemanticsAction.tap),
+        isTrue,
+      );
+      final priorRetry = iosPushRetry.value;
+      final priorReads = capabilityReads;
+      tester.semantics.tap(find.semantics.byLabel(retryNode.label));
+      await tester.pumpAndSettle();
+      expect(iosPushFailureReason.value, isNull);
+      expect(iosPushRetry.value, priorRetry + 1);
+      expect(capabilityReads, priorReads + 1);
+      expect(find.text(retryTitle), findsNothing);
+      expect(tester.element(find.byType(SettingsPage)), same(settings));
+      expect(ModalRoute.of(settings), same(route));
+      expect(route!.isCurrent, isTrue);
+      expect(await storage.loadActiveId(), activeId);
       expect(tester.takeException(), isNull);
       semantics.dispose();
       debugDefaultTargetPlatformOverride = null;

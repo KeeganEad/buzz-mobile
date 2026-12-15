@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:developer' as developer;
 
 import '../outbox/text_outbox_store.dart';
@@ -23,8 +24,9 @@ class AuthState {
   const AuthState({required this.status, this.community});
 }
 
-/// Restores the active community without making connectivity load-bearing.
-/// The relay session owns connection recovery after startup.
+/// Restores the active community without making connectivity or device-local
+/// push availability load-bearing. The relay session owns connection recovery;
+/// snapshot maintenance runs independently after portable credentials load.
 class AuthNotifier extends AsyncNotifier<AuthState> {
   @override
   Future<AuthState> build() async {
@@ -35,7 +37,7 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
     final communities = await storage.loadAll();
     if (communities.isEmpty) {
       _reconcileOutbox(storage);
-      await syncCommunitySnapshot(ref, communities);
+      unawaited(syncCommunitySnapshot(ref, communities));
       return const AuthState(status: AuthStatus.unauthenticated);
     }
 
@@ -56,7 +58,7 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
             home.load(home.capture(pubkey, active.relayUrl)).ignore();
           }
         }
-        await syncCommunitySnapshot(ref, communities);
+        unawaited(syncCommunitySnapshot(ref, communities));
         return AuthState(status: AuthStatus.authenticated, community: active);
       }
 
@@ -69,7 +71,7 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
 
     await storage.clearActiveId();
     _reconcileOutbox(storage);
-    await syncCommunitySnapshot(ref, communities);
+    unawaited(syncCommunitySnapshot(ref, communities));
     return const AuthState(status: AuthStatus.unauthenticated);
   }
 
@@ -136,7 +138,7 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
             .setMember(pubkeyFromNsec(community.nsec));
       }
       sync?.trigger();
-      await syncStoredCommunitySnapshot(ref);
+      unawaited(syncStoredCommunitySnapshot(ref));
 
       // Invalidate community providers so other consumers pick up the new data.
       ref.invalidate(communityListProvider);

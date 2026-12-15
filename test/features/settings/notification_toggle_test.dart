@@ -35,6 +35,16 @@ import '../../shared/community/community_storage_test.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+    iosPushFailureReason.value = null;
+    iosPushRetry.value = 0;
+  });
+  tearDown(() {
+    FlutterSecureStorage.setMockInitialValues({});
+    iosPushFailureReason.value = null;
+    iosPushRetry.value = 0;
+  });
   setUpAll(() async {
     final fonts = FontLoader('Inter')
       ..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'));
@@ -99,6 +109,13 @@ void main() {
       messenger.setMockMethodCallHandler(
         nativePush,
         (call) async => switch (call.method) {
+          'resolvePushLifecycle' => {
+            'epoch': 'notification-toggle-epoch',
+            'adoptLegacy': true,
+            'installationIds': {
+              'wss://relay.example': grant['installationId']!,
+            },
+          },
           'enrollPush' => grant,
           'endpointGrants' => [grant],
           'startRegistration' ||
@@ -118,7 +135,6 @@ void main() {
               data: '1' * 64,
             ),
             pushNotificationsEnabled: true,
-            pushLeaseInstallationId: 'd' * 32,
             pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
               desired: subscriptions,
             ).withAccepted(subscriptions: subscriptions, generation: 7),
@@ -225,8 +241,9 @@ void main() {
         reason:
             '${container.read(activeCommunityProvider)} / ${container.read(communityListProvider)}',
       );
-      expect(session.leases.single['active'], isTrue);
-      // Capability discovery plus the active publication.
+      // Adopting the overlay must not trigger a second enrollment/publication.
+      expect(session.leases.map((lease) => lease['active']), [true]);
+      expect(session.leases.map((lease) => lease['generation']), [8]);
       expect(discoveries, 2);
       expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
       expect(
@@ -422,6 +439,13 @@ void main() {
       messenger.setMockMethodCallHandler(
         nativePush,
         (call) async => switch (call.method) {
+          'resolvePushLifecycle' => {
+            'epoch': 'notification-toggle-epoch',
+            'adoptLegacy': true,
+            'installationIds': {
+              'wss://relay.example': grant['installationId']!,
+            },
+          },
           'enrollPush' => throw PlatformException(
             code: 'gateway_response_invalid',
           ),

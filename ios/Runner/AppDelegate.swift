@@ -22,7 +22,13 @@ import os.log
   private let pushNavigationBuffer = BuzzPushNavigationBuffer()
   private var apnsDeviceToken: Data?
   private lazy var endpointGrantStore = BuzzPushEndpointGrantKeychainStore(
-    accessGroup: Bundle.main.object(forInfoDictionaryKey: "BuzzKeychainAccessGroup") as? String
+    accessGroup: pushKeychainAccessGroup,
+    snapshotContainerURL: appGroupIdentifier.flatMap {
+      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+    }
+  )
+  private lazy var pushLifecycle = BuzzPushLifecycle(
+    store: endpointGrantStore, accessGroup: pushKeychainAccessGroup
   )
   private var enrollmentTask: Task<Void, Never>?
   private lazy var notificationReplyBridge = BuzzNotificationReplyBridge(
@@ -36,7 +42,8 @@ import os.log
   private lazy var pushSnapshotBridge = BuzzPushSnapshotBridge(
     appGroupIdentifier: appGroupIdentifier,
     endpointGrantStore: endpointGrantStore,
-    keychainAccessGroup: pushKeychainAccessGroup
+    keychainAccessGroup: pushKeychainAccessGroup,
+    lifecycle: pushLifecycle
   )
   private var communityKeyboardChannel: FlutterMethodChannel?
   private var communityKeyboardObserver: NSObjectProtocol?
@@ -796,26 +803,48 @@ import os.log
       startPushRegistration(result: result)
     case "takePendingNotificationResponse":
       result(pushNavigationBuffer.take()?.flutterArguments)
+    case "resolvePushLifecycle":
+      Task {
+        do {
+          let state = try await pushLifecycle.resolve()
+          result([
+            "epoch": state.epoch,
+            "adoptLegacy": state.adoptLegacy,
+            "installationIds": state.installationIds,
+          ])
+        } catch {
+          result(FlutterError(code: "push_lifecycle_unavailable",
+            message: "Push installation ownership could not be verified.",
+            details: error.localizedDescription))
+        }
+      }
     case "endpointGrants":
-      do {
-        guard let arguments = call.arguments as? [String: Any],
-          let gatewayText = arguments["gatewayUrl"] as? String,
-          let gatewayURL = URL(string: gatewayText)
-        else { throw BuzzDevPushEnrollmentError.invalidGatewayURL }
-        let driver = try BuzzDevPushEnrollmentDriver(
-          gatewayBaseURL: gatewayURL,
-          store: endpointGrantStore,
-          appAttestKeychainAccessGroup: pushKeychainAccessGroup
-        )
-        result(try driver.endpointGrants().map(\.flutterArguments))
-      } catch {
-        result(
-          FlutterError(
-            code: "endpoint_grant_read_failed",
-            message: "Unable to read persisted push endpoint grants.",
-            details: error.localizedDescription
+      Task {
+        do {
+          guard let arguments = call.arguments as? [String: Any],
+            let gatewayText = arguments["gatewayUrl"] as? String,
+            let gatewayURL = URL(string: gatewayText)
+          else { throw BuzzDevPushEnrollmentError.invalidGatewayURL }
+          let driver = try BuzzDevPushEnrollmentDriver(
+            gatewayBaseURL: gatewayURL,
+            store: endpointGrantStore,
+            appAttestKeychainAccessGroup: pushKeychainAccessGroup
           )
-        )
+          let records = try await pushLifecycle.withVerifiedLifecycle { state in
+            guard arguments["pushLifecycleEpoch"] as? String == state.epoch else {
+              throw BuzzPushLifecycleError.staleEpoch
+            }
+            return try driver.endpointGrants()
+          }
+          result(records.map(\.flutterArguments))
+        } catch BuzzPushLifecycleError.staleEpoch {
+          result(FlutterError(code: "push_lifecycle_changed",
+            message: "Resolve push lifecycle again before using endpoint grants.", details: nil))
+        } catch {
+          result(FlutterError(code: "endpoint_grant_read_failed",
+            message: "Unable to read verified push endpoint grants.",
+            details: error.localizedDescription))
+        }
       }
     case "enrollPush":
       handleDevPushEnrollment(call, result: result)
@@ -899,14 +928,32 @@ import os.log
           forInfoDictionaryKey: "BuzzKeychainAccessGroup"
         ) as? String
       )
+      let lifecycle = pushLifecycle
       enrollmentTask = Task { [weak self] in
         defer { self?.enrollmentTask = nil }
         do {
-          let record = try await driver.enroll(
-            deviceToken: deviceToken,
-            relayURL: relayURL
-          )
+          guard let expectedEpoch = arguments["pushLifecycleEpoch"] as? String else {
+            throw BuzzPushLifecycleError.staleEpoch
+          }
+          let record = try await lifecycle.enroll(expectedEpoch: expectedEpoch) {
+            try await driver.enroll(deviceToken: deviceToken, relayURL: relayURL)
+          }
           await MainActor.run { result(record.flutterArguments) }
+        } catch BuzzPushLifecycleError.staleEpoch {
+          await MainActor.run {
+            result(FlutterError(code: "push_lifecycle_changed",
+              message: "Resolve push lifecycle again before enrolling push.", details: nil))
+          }
+        } catch BuzzDevPushEnrollmentError.unexpectedStatus(_, _, let status, _)
+          where (400..<500).contains(status) && status != 408 && status != 429
+        {
+          // Only a status crosses this boundary: gateway bodies can contain
+          // sensitive authority. Refusals require user action, not churn.
+          await MainActor.run {
+            result(FlutterError(code: "push_gateway_rejected",
+              message: "The push gateway refused enrollment.",
+              details: ["status": status]))
+          }
         } catch BuzzDevPushEnrollmentError.invalidGatewayResponse(let route) {
           // Its own code, with no text from the reply, so Dart can report
           // contract drift without parsing messages. The details are only the

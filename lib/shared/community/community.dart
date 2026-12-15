@@ -66,6 +66,9 @@ class Community {
   /// installation id so their already-published lease remains addressable.
   final String? pushLeaseInstallationId;
 
+  /// Runtime proof supplied by the iOS overlay; never portable JSON authority.
+  final String? pushLifecycleEpoch;
+
   /// Whether invite-created starter channels still need to be recovered.
   final bool starterSetupIncomplete;
   final DateTime addedAt;
@@ -83,6 +86,7 @@ class Community {
     this.pushNotificationsEnabled = _defaultPushNotificationsEnabled,
     this.pushSubscriptionState = const BuzzPushLeaseSubscriptionState.desired(),
     this.pushLeaseInstallationId,
+    this.pushLifecycleEpoch,
     this.starterSetupIncomplete = false,
     required this.addedAt,
   }) : _name = name;
@@ -121,6 +125,7 @@ class Community {
     bool? pushNotificationsEnabled,
     BuzzPushLeaseSubscriptionState? pushSubscriptionState,
     Object? pushLeaseInstallationId = _sentinel,
+    String? pushLifecycleEpoch,
     bool? starterSetupIncomplete,
   }) {
     return Community(
@@ -142,6 +147,7 @@ class Community {
           pushNotificationsEnabled ?? this.pushNotificationsEnabled,
       pushSubscriptionState:
           pushSubscriptionState ?? this.pushSubscriptionState,
+      pushLifecycleEpoch: pushLifecycleEpoch ?? this.pushLifecycleEpoch,
       pushLeaseInstallationId: pushLeaseInstallationId == _sentinel
           ? this.pushLeaseInstallationId
           : pushLeaseInstallationId as String?,

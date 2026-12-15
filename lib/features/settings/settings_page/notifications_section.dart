@@ -1,5 +1,12 @@
 part of '../settings_page.dart';
 
+final _iosPushFailureReasonProvider = Provider.autoDispose<String?>((ref) {
+  void changed() => ref.invalidateSelf();
+  iosPushFailureReason.addListener(changed);
+  ref.onDispose(() => iosPushFailureReason.removeListener(changed));
+  return iosPushFailureReason.value;
+});
+
 bool _notificationsVisible(WidgetRef ref) {
   if (defaultTargetPlatform != TargetPlatform.iOS &&
       defaultTargetPlatform != TargetPlatform.android) {
@@ -18,7 +25,11 @@ bool _notificationsVisible(WidgetRef ref) {
   }
   final setup = ref.watch(buzzPushSetupStatusProvider);
   final capability = ref.watch(currentRelayPushDescriptorProvider);
-  return (!capability.isLoading &&
+  final iosFailure = defaultTargetPlatform == TargetPlatform.iOS
+      ? ref.watch(_iosPushFailureReasonProvider)
+      : null;
+  return iosFailure != null ||
+      (!capability.isLoading &&
           !capability.hasError &&
           capability.value != null) ||
       community.pushNotificationsEnabled ||
@@ -44,6 +55,9 @@ class _NotificationsSection extends ConsumerWidget {
             .firstOrNull ??
         active;
     final setup = ref.watch(buzzPushSetupStatusProvider);
+    final iosFailure = defaultTargetPlatform == TargetPlatform.iOS
+        ? ref.watch(_iosPushFailureReasonProvider)
+        : null;
     final capability = ref.watch(currentRelayPushDescriptorProvider);
     final hasCapability =
         !capability.isLoading &&
@@ -100,6 +114,21 @@ class _NotificationsSection extends ConsumerWidget {
     return AppListCard(
       verticalPadding: Grid.twelve,
       children: [
+        if (iosFailure != null)
+          Semantics(
+            button: true,
+            child: AppListRow(
+              key: const ValueKey('ios-push-setup-retry'),
+              title: 'Retry notification setup',
+              // The bridge classifies failures into safe, actionable copy;
+              // never show native error messages or gateway response bodies.
+              subtitle: iosFailure,
+              onTap: () {
+                retryIosPushSetup();
+                retryBuzzPushSetup(ref);
+              },
+            ),
+          ),
         if (setup.hasError)
           AppListRow(
             key: const ValueKey('push-setup-retry'),

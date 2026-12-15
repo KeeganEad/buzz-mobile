@@ -9,6 +9,7 @@ final class BuzzPushSnapshotBridge {
   private let endpointGrantStore: BuzzPushEndpointGrantKeychainStore
   private let interactionDeletionDeadline: BuzzInteractionDeletionDeadline
   private let keychainAccessGroup: String?
+  private let lifecycle: BuzzPushLifecycle
   // Flutter awaits every call here, and the age-gate restore runs during app
   // launch, when this process is busiest. At utility QoS these replies were the
   // lowest-priority work in the process and stalled for over 10 s on saturated
@@ -28,6 +29,7 @@ final class BuzzPushSnapshotBridge {
     appGroupIdentifier: String?,
     endpointGrantStore: BuzzPushEndpointGrantKeychainStore,
     keychainAccessGroup: String?,
+    lifecycle: BuzzPushLifecycle? = nil,
     containerURL: (() -> URL?)? = nil,
     interactionDeletionDeadline: BuzzInteractionDeletionDeadline =
       BuzzInteractionDeletionDeadline(
@@ -43,13 +45,18 @@ final class BuzzPushSnapshotBridge {
         }
       )
   ) {
-    self.containerURL = containerURL ?? {
-      guard let appGroupIdentifier else { return nil }
-      return FileManager.default.containerURL(
-        forSecurityApplicationGroupIdentifier: appGroupIdentifier)
-    }
+    self.containerURL =
+      containerURL ?? {
+        guard let appGroupIdentifier else { return nil }
+        return FileManager.default.containerURL(
+          forSecurityApplicationGroupIdentifier: appGroupIdentifier)
+      }
     self.endpointGrantStore = endpointGrantStore
     self.keychainAccessGroup = keychainAccessGroup
+    self.lifecycle =
+      lifecycle
+      ?? BuzzPushLifecycle(
+        store: endpointGrantStore, accessGroup: keychainAccessGroup)
     self.interactionDeletionDeadline = interactionDeletionDeadline
   }
 
@@ -61,11 +68,14 @@ final class BuzzPushSnapshotBridge {
         BuzzInteractionCleanupRetry(
           containerURL: containerURL(), deletion: interactionDeletionDeadline
         ).retryPending { error in
-          Self.complete(result, value: error.map {
-            FlutterError(code: "interaction_cleanup_retry_failed",
-              message: "Unable to finish pending interaction cleanup.",
-              details: $0.localizedDescription)
-          })
+          Self.complete(
+            result,
+            value: error.map {
+              FlutterError(
+                code: "interaction_cleanup_retry_failed",
+                message: "Unable to finish pending interaction cleanup.",
+                details: $0.localizedDescription)
+            })
         }
       }
       return true
@@ -81,6 +91,8 @@ final class BuzzPushSnapshotBridge {
       return false
     }
     switch section {
+    case "signingKeys":
+      syncSigningKeys(arguments, result: result)
     case "communities":
       syncCommunities(arguments, result: result)
     case "organizationSession":
@@ -228,12 +240,50 @@ final class BuzzPushSnapshotBridge {
     }
   }
 
+  /// Maintains ordinary signing credentials without probing push ownership or
+  /// changing notification policies. Dart can await this before lifecycle work.
+  private func syncSigningKeys(
+    _ arguments: [String: Any],
+    result: @escaping FlutterResult
+  ) {
+    guard let signingKeys = arguments["signingKeys"] as? [String: String],
+      signingKeys.count <= BuzzPushPresentationCacheStore.maximumCommunities
+    else {
+      result(
+        FlutterError(
+          code: "invalid_arguments",
+          message: "Expected bounded signing keys.",
+          details: nil
+        )
+      )
+      return
+    }
+    queue.async { [self] in
+      do {
+        try BuzzPushKeychain.replace(
+          signingKeys: signingKeys,
+          accessGroup: keychainAccessGroup)
+        Self.complete(result, value: nil)
+      } catch {
+        Self.complete(
+          result,
+          value: FlutterError(
+            code: "snapshot_sync_failed",
+            message: "Unable to share community signing keys.",
+            details: error.localizedDescription
+          )
+        )
+      }
+    }
+  }
+
   private func syncCommunities(
     _ arguments: [String: Any],
     result: @escaping FlutterResult
   ) {
     guard let communities = arguments["communities"] as? [[String: Any]],
       let signingKeys = arguments["signingKeys"] as? [String: String],
+      signingKeys.count <= BuzzPushPresentationCacheStore.maximumCommunities,
       communities.count <= BuzzPushPresentationCacheStore.maximumCommunities
     else {
       result(
@@ -245,48 +295,65 @@ final class BuzzPushSnapshotBridge {
       )
       return
     }
+    // Key maintenance must not depend on App Attest or push authority. It is
+    // used for ordinary signing as well as notifications.
     queue.async { [weak self] in
+      guard let self else {
+        Self.complete(result, value: nil)
+        return
+      }
       do {
-        guard let self else {
-          Self.complete(result, value: nil)
-          return
-        }
-        guard let store else {
-          Self.complete(result, value: nil)
-          return
-        }
-        // Relay-metadata enrichment is optional presentation state. A damaged
-        // grant cache must not block the core NSE snapshot and key update.
-        let grants = (try? endpointGrantStore.records()) ?? []
-        let enriched = communities.map { community -> [String: Any] in
-          var community = community
-          guard let relayURL = community["relayUrl"] as? String,
-            let relayMetadataPubkey = Self.relayMetadataPubkey(
-              relayURL: relayURL,
-              grants: grants
-            )
-          else { return community }
-          community["relayMetadataPubkey"] = relayMetadataPubkey
-          return community
-        }
-        let data = try JSONSerialization.data(withJSONObject: enriched, options: [.sortedKeys])
-        let decoded = try JSONDecoder().decode([PushLeaseCommunity].self, from: data)
-        // Ordinary snapshot maintenance never changes age access.
-        try store.replaceCommunities(decoded)
         try BuzzPushKeychain.replace(
           signingKeys: signingKeys,
-          accessGroup: self.keychainAccessGroup
-        )
-        Self.complete(result, value: nil)
+          accessGroup: keychainAccessGroup)
       } catch {
         Self.complete(
           result,
           value: FlutterError(
             code: "snapshot_sync_failed",
-            message: "Unable to sync push community state.",
-            details: error.localizedDescription
-          )
+            message: "Unable to share community signing keys.", details: error.localizedDescription)
         )
+        return
+      }
+      let snapshotStore = self.store
+      Task { [self] in
+        do {
+          try await self.lifecycle.withVerifiedLifecycle(onUnavailable: {
+            try? snapshotStore?.replaceCommunities([])
+          }) { [self] state in
+            guard arguments["pushLifecycleEpoch"] as? String == state.epoch else {
+              throw NSError(
+                domain: "BuzzPushLifecycle", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Push policy belongs to an unverified epoch."]
+              )
+            }
+            // Enrichment cannot bypass the authority gate, even on first
+            // headless startup. All writes complete before releasing the gate.
+            let grants = try self.endpointGrantStore.records()
+            let enriched = communities.map { community -> [String: Any] in
+              var community = community
+              if let relayURL = community["relayUrl"] as? String,
+                let key = Self.relayMetadataPubkey(relayURL: relayURL, grants: grants)
+              {
+                community["relayMetadataPubkey"] = key
+              }
+              return community
+            }
+            let data = try JSONSerialization.data(withJSONObject: enriched, options: [.sortedKeys])
+            let decoded = try JSONDecoder().decode([PushLeaseCommunity].self, from: data)
+            try snapshotStore?.replaceCommunities(decoded)
+          }
+          Self.complete(result, value: nil)
+        } catch {
+          // Do not continue exporting previously accepted policies when local
+          // ownership is unavailable. Credentials and membership remain usable.
+          Self.complete(
+            result,
+            value: FlutterError(
+              code: "push_lifecycle_unavailable",
+              message: "Push policy export awaits verified installation ownership.",
+              details: error.localizedDescription))
+        }
       }
     }
   }

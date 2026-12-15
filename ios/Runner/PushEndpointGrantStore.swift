@@ -10,9 +10,11 @@ final class BuzzPushEndpointGrantKeychainStore: BuzzPushEndpointGrantStore {
   private static let pendingAccount = "pending-buzz-push-v1"
 
   private let accessGroup: String?
+  private let snapshotContainerURL: URL?
 
-  init(accessGroup: String?) {
+  init(accessGroup: String?, snapshotContainerURL: URL? = nil) {
     self.accessGroup = accessGroup
+    self.snapshotContainerURL = snapshotContainerURL
   }
 
   func records() throws -> [BuzzPushEndpointGrantRecord] {
@@ -152,5 +154,49 @@ extension BuzzPushEndpointGrantRecord {
       "expiresAt": expiresAt,
     ]
     return arguments
+  }
+}
+
+extension BuzzPushEndpointGrantKeychainStore: BuzzPushLifecycleStoring {
+  func lifecycleState() throws -> BuzzPushLifecycleState? {
+    var query = baseQuery(account: "lifecycle-buzz-push-v1")
+    query[kSecReturnData as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess, let data = result as? Data else {
+      throw keychainError(status, operation: "read lifecycle")
+    }
+    let state = try JSONDecoder().decode(BuzzPushLifecycleState.self, from: data)
+    guard UUID(uuidString: state.epoch) != nil,
+      state.anchorKeyID == nil || state.anchorKeyID?.isEmpty == false,
+      !state.adoptLegacy || state.anchorKeyID != nil,
+      state.anchorKeyID == nil || !state.resetPending
+    else {
+      throw NSError(
+        domain: "BuzzPushLifecycle", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "Stored push lifecycle is invalid."])
+    }
+    return state
+  }
+
+  func saveLifecycleState(_ state: BuzzPushLifecycleState) throws {
+    try replaceValue(state, account: "lifecycle-buzz-push-v1")
+  }
+
+  func legacyLifecycleGrants() throws -> [BuzzPushEndpointGrantRecord] {
+    try records()
+  }
+
+  func resetLifecycleAuthority() throws {
+    // resetPending is committed first. Partial writes are retried under the
+    // same epoch before grants or enrollment journals can be used again.
+    if let snapshotContainerURL {
+      try BuzzPushPresentationCacheStore(containerURL: snapshotContainerURL)
+        .replaceCommunities([])
+    }
+    try replaceValue([BuzzPushEndpointGrantRecord](), account: Self.recordsAccount)
+    try replaceValue([BuzzPushPendingEnrollmentRecord](), account: Self.pendingAccount)
   }
 }

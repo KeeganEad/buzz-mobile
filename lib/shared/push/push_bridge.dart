@@ -5,12 +5,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../community/community.dart';
+import '../community/community_storage.dart';
 import '../deeplink/deep_link.dart';
 import '../diagnostics/diagnostic_reporter.dart';
 import '../relay/relay_provider.dart';
+import '../relay/relay_call_error.dart';
+import '../relay/relay_socket.dart';
 import 'android_push_authority.dart';
 import 'android_push_gateway.dart';
 import 'android_push_keystore.dart';
+import 'ios_push_lifecycle.dart';
 import 'push_lease_revocation_outbox.dart' show canonicalBuzzPushRelayOrigin;
 import 'push_snapshot.dart';
 
@@ -39,6 +43,58 @@ final fcmRegistrationError = ValueNotifier<String?>(null);
 /// Firebase, no FCM token), or null. The app works without push; settings
 /// shows the reason.
 final pushUnavailableReason = ValueNotifier<String?>(null);
+
+/// Sanitized iOS setup failure shown with an explicit Retry action. Kept
+/// separate from Android's static hardware/configuration unavailability.
+final iosPushFailureReason = ValueNotifier<String?>(null);
+final iosPushRetry = ValueNotifier<int>(0);
+
+void retryIosPushSetup() {
+  iosPushFailureReason.value = null;
+  iosPushRetry.value++;
+}
+
+/// Records a safe user-facing failure and returns whether automatic retries
+/// must stop until inputs change or the user explicitly retries.
+bool reportIosPushSetupFailure(Object error) {
+  final failure = buzzIosPushFailure(error);
+  iosPushFailureReason.value = failure.reason;
+  return failure.terminal;
+}
+
+/// Classify only structured refusals, never native error text or response
+/// bodies. Unknown native failures remain transient for older embeddings.
+@visibleForTesting
+({bool terminal, String reason}) buzzIosPushFailure(Object error) {
+  if (error is PlatformException && error.code == 'push_gateway_rejected') {
+    final details = error.details;
+    final status = details is Map ? details['status'] : null;
+    if (status is int &&
+        status >= 400 &&
+        status < 500 &&
+        status != 408 &&
+        status != 429) {
+      return (
+        terminal: true,
+        reason: status == 409
+            ? 'Push could not recover this installation. Existing gateway authority must expire before this phone can enroll.'
+            : 'The push gateway refused this phone’s enrollment. Push setup cannot finish until the refusal is resolved.',
+      );
+    }
+  }
+  if (error is RelayEventRejectedException &&
+      error.reason != RelayReason.rateLimited) {
+    return (
+      terminal: true,
+      reason:
+          'The relay refused this phone’s push lease. Existing leases may need to expire or be removed before setup can finish.',
+    );
+  }
+  return (
+    terminal: false,
+    reason: 'Push setup could not finish. Check your connection and try again.',
+  );
+}
 
 final pushEndpointGrants = ValueNotifier<List<BuzzPushEndpointGrant>>([]);
 final pushEndpointGrantError = ValueNotifier<String?>(null);
@@ -398,9 +454,12 @@ Future<List<BuzzPushEndpointGrant>> readBuzzPushEndpointGrants() async {
           _grantOf(grant),
       ];
     } else {
+      final lifecycle = await iosPushLifecycle.resolve();
       final raw = await _channel.invokeListMethod<dynamic>('endpointGrants', {
         'gatewayUrl': Env.pushGatewayUrl,
+        'pushLifecycleEpoch': lifecycle.epoch,
       });
+      await _requireIosPushEpoch(lifecycle.epoch);
       grants = [
         for (final value in raw ?? const [])
           BuzzPushEndpointGrant.fromMap(value as Map<dynamic, dynamic>),
@@ -410,8 +469,18 @@ Future<List<BuzzPushEndpointGrant>> readBuzzPushEndpointGrants() async {
     pushEndpointGrantError.value = null;
     return grants;
   } catch (error) {
+    // A previous success is not authority after a failed native read.
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      pushEndpointGrants.value = const [];
+    }
     pushEndpointGrantError.value = error.toString();
     rethrow;
+  }
+}
+
+Future<void> _requireIosPushEpoch(String expected) async {
+  if ((await iosPushLifecycle.resolve()).epoch != expected) {
+    throw const IosPushLifecycleException('Push lifecycle changed in flight.');
   }
 }
 
@@ -448,6 +517,7 @@ Future<BuzzPushEndpointGrant?> enrollBuzzPush(
   DiagnosticReporter diagnostics = const NoopDiagnosticReporter(),
 }) async {
   final BuzzPushEndpointGrant grant;
+  String? enrollmentEpoch;
   if (defaultTargetPlatform == TargetPlatform.android) {
     final token = fcmDeviceToken.value;
     if (token == null || relayPubkey == null || desiredRelays == null) {
@@ -481,30 +551,39 @@ Future<BuzzPushEndpointGrant?> enrollBuzzPush(
     grant = _grantOf(enrolled);
     pushUnavailableReason.value = null;
   } else {
-    if (!stillWanted()) return null;
-    final Map<dynamic, dynamic>? raw;
     try {
-      raw = await _channel.invokeMapMethod<dynamic, dynamic>('enrollPush', {
-        'relayUrl': relayUrl,
-        'gatewayUrl': gatewayUrl,
-      });
-    } on PlatformException catch (error, stackTrace) {
-      // The gateway is called from native code. It has its own code for a
-      // reply the app cannot read; every other failure (offline, refused,
-      // expired, server errors) is routine and not reported.
-      if (error.code == _gatewayResponseInvalid) {
-        diagnostics.reportError(
-          error,
-          stackTrace,
-          operation: DiagnosticOperation.pushGatewayResponse,
-        );
+      if (!stillWanted()) return null;
+      enrollmentEpoch = (await iosPushLifecycle.resolve()).epoch;
+      if (!stillWanted()) return null;
+      final Map<dynamic, dynamic>? raw;
+      try {
+        raw = await _channel.invokeMapMethod<dynamic, dynamic>('enrollPush', {
+          'relayUrl': relayUrl,
+          'gatewayUrl': gatewayUrl,
+          'pushLifecycleEpoch': enrollmentEpoch,
+        });
+      } on PlatformException catch (error, stackTrace) {
+        // The gateway is called from native code. It has its own code for a
+        // reply the app cannot read; every other failure (offline, refused,
+        // expired, server errors) is routine and not reported.
+        if (error.code == _gatewayResponseInvalid) {
+          diagnostics.reportError(
+            error,
+            stackTrace,
+            operation: DiagnosticOperation.pushGatewayResponse,
+          );
+        }
+        rethrow;
       }
+      await _requireIosPushEpoch(enrollmentEpoch);
+      if (raw == null) {
+        throw StateError('Native push enrollment returned no grant.');
+      }
+      grant = BuzzPushEndpointGrant.fromMap(raw);
+    } catch (error) {
+      reportIosPushSetupFailure(error);
       rethrow;
     }
-    if (raw == null) {
-      throw StateError('Native push enrollment returned no grant.');
-    }
-    grant = BuzzPushEndpointGrant.fromMap(raw);
   }
   await readBuzzPushEndpointGrants();
   if (communitiesForSnapshotRefresh != null) {
@@ -514,6 +593,12 @@ Future<BuzzPushEndpointGrant?> enrollBuzzPush(
     } catch (error, stackTrace) {
       reportPushCommunitySnapshotError(error, stackTrace);
     }
+  }
+  if (enrollmentEpoch != null) {
+    await _requireIosPushEpoch(enrollmentEpoch);
+  }
+  if (defaultTargetPlatform == TargetPlatform.iOS) {
+    iosPushFailureReason.value = null;
   }
   return grant;
 }
@@ -557,14 +642,71 @@ Future<void> registerBuzzPushCommunitySnapshot(
   List<Community> communities,
 ) async {
   if (defaultTargetPlatform != TargetPlatform.iOS) return;
+  // Signing keys are portable membership credentials, not push authority.
+  // Maintain them even when native continuity or the local overlay is locked.
+  bool exported(Community community) =>
+      community.pushNotificationsEnabled ||
+      community.pushSubscriptionState.pendingTombstoneGeneration != null;
+  final signingKeys = <String, String>{};
+  for (final community in communities) {
+    final nsec = community.nsec;
+    if (nsec == null || nsec.isEmpty) continue;
+    try {
+      final decoded = nostr.Nip19.decode(payload: nsec);
+      if (decoded.prefix != nostr.Nip19Prefix.nsec ||
+          decoded.data.length != 64) {
+        continue;
+      }
+      signingKeys[community.id] = decoded.data;
+    } catch (_) {
+      // Native storage is fail-closed; malformed keys are never exported.
+    }
+  }
+
+  await _channel.invokeMethod<void>('syncPushSnapshot', {
+    'section': 'signingKeys',
+    'signingKeys': signingKeys,
+  });
+
+  final List<BuzzPushCommunitySnapshot> snapshots;
+  final String epoch;
   try {
-    // An unconfirmed opt-out stays in: until the relay confirms it,
-    // notifications may still arrive, and the extension must resolve them.
-    bool exported(Community community) =>
-        community.pushNotificationsEnabled ||
-        community.pushSubscriptionState.pendingTombstoneGeneration != null;
-    final snapshots = [
-      for (final community in communities)
+    var prepared = communities;
+    if (communities.any((community) => community.pushLifecycleEpoch == null)) {
+      // First adoption must include hidden memberships too. Normal startup
+      // already loads these, but direct snapshot callers must be safe as well.
+      final persisted = await CommunityStorage().loadPersistedMemberships();
+      final all = await iosPushLifecycle.prepareAll([
+        ...persisted,
+        ...communities,
+      ]);
+      prepared = [
+        for (var index = 0; index < communities.length; index++)
+          communities[index].pushLifecycleEpoch == null
+              ? all[persisted.length + index]
+              : communities[index],
+      ];
+    }
+    final authorized = <Community>[];
+    for (final community in prepared) {
+      try {
+        await iosPushLifecycle.authorizeCommunity(community);
+        authorized.add(community);
+      } on IosPushLifecycleQuarantined catch (error, stackTrace) {
+        // Legacy cleanup cannot prove local ownership. Keep its credentials
+        // and evidence, but do not suppress policies for healthy memberships.
+        reportPushLeaseCleanupError(error, stackTrace);
+      }
+    }
+    epoch = (await iosPushLifecycle.resolve()).epoch;
+    if (prepared.any((community) => community.pushLifecycleEpoch != epoch)) {
+      throw const IosPushLifecycleException(
+        'Push lifecycle changed in flight.',
+      );
+    }
+    // An unconfirmed opt-out stays in until the relay confirms it.
+    snapshots = [
+      for (final community in authorized)
         if (exported(community))
           BuzzPushCommunitySnapshot(
             id: community.id,
@@ -574,30 +716,24 @@ Future<void> registerBuzzPushCommunitySnapshot(
             subscriptions: community.pushSubscriptionState.authoritative,
           ),
     ];
-    final signingKeys = <String, String>{};
-    for (final community in communities) {
-      if (!exported(community)) continue;
-      final nsec = community.nsec;
-      if (nsec == null || nsec.isEmpty) continue;
-      try {
-        final decoded = nostr.Nip19.decode(payload: nsec);
-        if (decoded.prefix != nostr.Nip19Prefix.nsec ||
-            decoded.data.length != 64) {
-          continue;
-        }
-        signingKeys[community.id] = decoded.data;
-      } catch (_) {
-        // Native storage is fail-closed; malformed keys are never exported.
-      }
+  } catch (error, stackTrace) {
+    try {
+      await _channel.invokeMethod<void>('syncPushSnapshot', {
+        'section': 'communities',
+        'communities': <Object?>[],
+        'signingKeys': signingKeys,
+      });
+    } catch (_) {
+      // Preserve the original authority failure, not a maintenance failure.
     }
-    await _channel.invokeMethod<void>('syncPushSnapshot', {
-      'section': 'communities',
-      'communities': [for (final snapshot in snapshots) snapshot.toJson()],
-      'signingKeys': signingKeys,
-    });
-  } on MissingPluginException {
-    // Flutter tests and non-Runner embeddings do not install the native bridge.
+    Error.throwWithStackTrace(error, stackTrace);
   }
+  await _channel.invokeMethod<void>('syncPushSnapshot', {
+    'section': 'communities',
+    'communities': [for (final snapshot in snapshots) snapshot.toJson()],
+    'signingKeys': signingKeys,
+    'pushLifecycleEpoch': epoch,
+  });
 }
 
 /// Shares the organization account session with the iOS notification

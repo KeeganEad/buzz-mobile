@@ -1,5 +1,11 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
+import '../push/ios_push_lifecycle.dart';
+import '../push/push_lease_revocation_outbox.dart'
+    show canonicalBuzzPushRelayOrigin;
+
 import 'package:crypto/crypto.dart';
 import 'package:uuid/uuid.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -51,7 +57,11 @@ class CommunityStorage {
   Future<List<Community>> loadAll() async =>
       (await loadPersistedMemberships()).where(_visible).toList();
 
-  /// Saved memberships, including ones hidden by this build.
+  /// Portable memberships, including ones hidden by this build.
+  ///
+  /// Loading credentials never waits for device-local push authority. Push
+  /// callers must prepare all persisted memberships through the lifecycle gate
+  /// before using any portable lease state.
   Future<List<Community>> loadPersistedMemberships() async =>
       (await _loadStored()).where((c) => !c.accountSyncRemoved).toList();
 
@@ -172,7 +182,61 @@ class CommunityStorage {
     }
   });
 
-  Future<void> save(Community community) => _pendingInvites.run(() async {
+  /// Saves portable membership edits without consulting push authority.
+  Future<void> save(Community community) =>
+      _pendingInvites.run(() => _saveCommunity(community));
+
+  /// Persists an authorized push mutation before portable state can expose it.
+  ///
+  /// Keep native probing outside the membership queue: a locked or unavailable
+  /// push subsystem must not hold up unrelated credential edits.
+  Future<void> savePush(Community community) async {
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      await save(community);
+      return;
+    }
+
+    Community requireMembership(List<Community> all) {
+      final current = all.where((c) => c.id == community.id).firstOrNull;
+      if (current == null ||
+          current.nsec != community.nsec ||
+          current.pubkey != community.pubkey ||
+          canonicalBuzzPushRelayOrigin(current.relayUrl) !=
+              canonicalBuzzPushRelayOrigin(community.relayUrl)) {
+        throw StateError('The push community changed during the operation.');
+      }
+      return current;
+    }
+
+    final expected = await _pendingInvites.run(
+      () async => requireMembership(await loadAll()),
+    );
+    final updated = await iosPushLifecycle.update(
+      community,
+      community.pushSubscriptionState,
+    );
+    await _pendingInvites.run(() async {
+      final all = await loadAll();
+      final current = requireMembership(all);
+      // A portable preference edit made while native authority was unavailable
+      // wins over this older request. Never reinsert a removed/replaced identity.
+      if (current.pushNotificationsEnabled !=
+          expected.pushNotificationsEnabled) {
+        throw StateError('The push preference changed during the operation.');
+      }
+      final index = all.indexWhere((c) => c.id == community.id);
+      // The overlay owns only push state/address. Merge onto the latest portable
+      // membership so renames, account-sync metadata and other edits survive.
+      all[index] = current.copyWith(
+        pushNotificationsEnabled: community.pushNotificationsEnabled,
+        pushSubscriptionState: updated.pushSubscriptionState,
+        pushLeaseInstallationId: updated.pushLeaseInstallationId,
+      );
+      await _saveList(all);
+    });
+  }
+
+  Future<void> _saveCommunity(Community community) async {
     final all = await loadAll();
     final index = all.indexWhere((w) => w.id == community.id);
     if (index >= 0) {
@@ -181,7 +245,7 @@ class CommunityStorage {
       all.add(community);
     }
     await _saveList(all);
-  });
+  }
 
   /// Replaces the complete stored community list in one secure-storage write.
   Future<void> saveAll(List<Community> communities) =>

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
@@ -6,10 +7,14 @@ import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/hosted/hosted_environment.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
+import 'package:buzz/shared/push/ios_push_lifecycle.dart';
+import 'package:buzz/shared/push/push_subscription.dart';
 import 'package:buzz/shared/relay/relay_provider.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:nostr/nostr.dart' as nostr;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 const _channel = MethodChannel('buzz/push');
@@ -18,11 +23,15 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
     apnsDeviceToken.value = null;
     apnsRegistrationError.value = null;
+    iosPushFailureReason.value = null;
+    iosPushRetry.value = 0;
     pushEndpointGrants.value = const [];
     pushEndpointGrantError.value = null;
     pushCommunitySnapshotError.value = null;
+    pushLeaseCleanupError.value = null;
     pendingPushNotificationLink.value = null;
     installBuzzPushMethodHandler();
   });
@@ -30,6 +39,7 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, null);
+    FlutterSecureStorage.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = null;
   });
 
@@ -88,8 +98,12 @@ void main() {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'resolvePushLifecycle') return _lifecycleMap();
       expect(call.method, 'endpointGrants');
-      expect(call.arguments, {'gatewayUrl': Env.pushGatewayUrl});
+      expect(call.arguments, {
+        'gatewayUrl': Env.pushGatewayUrl,
+        'pushLifecycleEpoch': 'epoch-one',
+      });
       return [_grantMap('opaque-grant')];
     });
 
@@ -119,6 +133,7 @@ void main() {
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(_channel, (call) async {
         methods.add(call.method);
+        if (call.method == 'resolvePushLifecycle') return _lifecycleMap();
         if (call.method == 'enrollPush') {
           enrollmentArguments.add(call.arguments);
           return _grantMap('new-grant');
@@ -127,7 +142,9 @@ void main() {
           return [_grantMap('new-grant')];
         }
         if (call.method == 'syncPushSnapshot') {
-          snapshotArguments.add(call.arguments);
+          if ((call.arguments as Map)['section'] == 'communities') {
+            snapshotArguments.add(call.arguments);
+          }
           return null;
         }
         fail('Unexpected method ${call.method}');
@@ -158,18 +175,34 @@ void main() {
         {
           'relayUrl': 'wss://relay.example/',
           'gatewayUrl': 'https://gateway-one.example/',
+          'pushLifecycleEpoch': 'epoch-one',
         },
         {
           'relayUrl': 'wss://relay.example/',
           'gatewayUrl': 'https://gateway-two.example/',
+          'pushLifecycleEpoch': 'epoch-one',
         },
       ]);
       expect(methods, [
+        'resolvePushLifecycle',
         'enrollPush',
+        'resolvePushLifecycle',
+        'resolvePushLifecycle',
         'endpointGrants',
+        'resolvePushLifecycle',
+        'resolvePushLifecycle',
+        'resolvePushLifecycle',
         'enrollPush',
+        'resolvePushLifecycle',
+        'resolvePushLifecycle',
         'endpointGrants',
+        'resolvePushLifecycle',
         'syncPushSnapshot',
+        'resolvePushLifecycle',
+        'resolvePushLifecycle',
+        'resolvePushLifecycle',
+        'syncPushSnapshot',
+        'resolvePushLifecycle',
       ]);
       expect(snapshotArguments, [
         {
@@ -184,11 +217,333 @@ void main() {
             },
           ],
           'signingKeys': <String, String>{},
+          'pushLifecycleEpoch': 'epoch-one',
         },
       ]);
       expect(pushEndpointGrants.value.single.endpointGrant, 'new-grant');
     },
   );
+
+  test(
+    'native lifecycle failure never replays grants or starts enrollment',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final methods = <String>[];
+      Object? failure;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            methods.add(call.method);
+            if (call.method == 'resolvePushLifecycle') {
+              if (failure != null) throw failure;
+              return _lifecycleMap();
+            }
+            if (call.method == 'endpointGrants') {
+              return [_grantMap('old-grant')];
+            }
+            fail('Unexpected method ${call.method}');
+          });
+      await readBuzzPushEndpointGrants();
+      expect(pushEndpointGrants.value.single.endpointGrant, 'old-grant');
+
+      for (final error in [
+        PlatformException(code: 'keychain_unavailable'),
+        MissingPluginException('lifecycle unavailable'),
+      ]) {
+        failure = error;
+        methods.clear();
+        await expectLater(readBuzzPushEndpointGrants(), throwsA(anything));
+        expect(pushEndpointGrants.value, isEmpty);
+        expect(pushEndpointGrantError.value, isNotNull);
+        await expectLater(
+          enrollBuzzPush('wss://relay.example/', 'https://gateway.example/'),
+          throwsA(anything),
+        );
+        expect(methods, ['resolvePushLifecycle', 'resolvePushLifecycle']);
+        expect(iosPushFailureReason.value, buzzIosPushFailure(error).reason);
+      }
+    },
+  );
+
+  test('an epoch change during native work never exposes its grant', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final methods = <String>[];
+    for (final operation in ['endpointGrants', 'enrollPush']) {
+      var epoch = 'epoch-one';
+      methods.clear();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            methods.add(call.method);
+            if (call.method == 'resolvePushLifecycle') {
+              return _lifecycleMap(epoch: epoch);
+            }
+            expect(call.method, operation);
+            expect((call.arguments as Map)['pushLifecycleEpoch'], 'epoch-one');
+            // Native has awaited enrollment / storage while continuity changes.
+            epoch = 'epoch-two';
+            return operation == 'endpointGrants'
+                ? [_grantMap('stale-grant')]
+                : _grantMap('stale-grant');
+          });
+      await expectLater(
+        operation == 'endpointGrants'
+            ? readBuzzPushEndpointGrants()
+            : enrollBuzzPush(
+                'wss://relay.example/',
+                'https://gateway.example/',
+              ),
+        throwsA(isA<IosPushLifecycleException>()),
+      );
+      expect(pushEndpointGrants.value, isEmpty);
+      expect(methods, [
+        'resolvePushLifecycle',
+        operation,
+        'resolvePushLifecycle',
+      ]);
+    }
+  });
+
+  test(
+    'unavailable startup suppresses policy but maintains signing keys',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final community = _snapshotCommunity('visible');
+      final shared = <Object?>[];
+      final methods = <String>[];
+      for (final missingPlugin in [false, true]) {
+        for (final maintenanceFails in [false, true]) {
+          methods.clear();
+          shared.clear();
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(_channel, (call) async {
+                methods.add(call.method);
+                if (call.method == 'resolvePushLifecycle') {
+                  if (missingPlugin) {
+                    throw MissingPluginException('unavailable');
+                  }
+                  throw PlatformException(code: 'keychain_unavailable');
+                }
+                expect(call.method, 'syncPushSnapshot');
+                shared.add(call.arguments);
+                if (maintenanceFails &&
+                    (call.arguments as Map)['section'] == 'communities') {
+                  throw PlatformException(code: 'maintenance');
+                }
+                return null;
+              });
+          await expectLater(
+            registerBuzzPushCommunitySnapshot([community]),
+            throwsA(
+              missingPlugin
+                  ? isA<MissingPluginException>()
+                  : isA<PlatformException>().having(
+                      (error) => error.code,
+                      'code',
+                      'keychain_unavailable',
+                    ),
+            ),
+          );
+          expect(shared, [
+            {
+              'section': 'signingKeys',
+              'signingKeys': {'visible': '1' * 64},
+            },
+            {
+              'section': 'communities',
+              'communities': <Object?>[],
+              'signingKeys': {'visible': '1' * 64},
+            },
+          ]);
+          expect(methods.last, 'syncPushSnapshot');
+          expect(methods, [
+            'syncPushSnapshot',
+            'resolvePushLifecycle',
+            'syncPushSnapshot',
+          ]);
+        }
+      }
+    },
+  );
+
+  test('snapshot prepares hidden memberships before partial legacy adoption '
+      'and never trusts a portable policy over the overlay', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final visible = _snapshotCommunity('visible');
+    final hidden = _snapshotCommunity('hidden');
+    FlutterSecureStorage.setMockInitialValues({
+      'buzz_communities': jsonEncode([visible.toJson(), hidden.toJson()]),
+    });
+    final shared = <Map<dynamic, dynamic>>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, (call) async {
+          if (call.method == 'resolvePushLifecycle') return _lifecycleMap();
+          expect(call.method, 'syncPushSnapshot');
+          if ((call.arguments as Map)['section'] == 'communities') {
+            shared.add(call.arguments as Map);
+          }
+          return null;
+        });
+
+    await registerBuzzPushCommunitySnapshot([visible]);
+    final preparedHidden = await iosPushLifecycle.prepare(hidden);
+    expect(
+      preparedHidden.pushLeaseInstallationId,
+      hidden.pushLeaseInstallationId,
+    );
+    expect(preparedHidden.pushSubscriptionState.acceptedGeneration, 7);
+    expect(shared.single['pushLifecycleEpoch'], 'epoch-one');
+    final firstPolicy =
+        ((shared.single['communities'] as List).single as Map)['policies'];
+    expect(firstPolicy, isNotEmpty);
+
+    await registerBuzzPushCommunitySnapshot([
+      visible.copyWith(
+        pushSubscriptionState: const BuzzPushLeaseSubscriptionState.desired(),
+        pushLeaseInstallationId: 'f' * 32,
+      ),
+    ]);
+    expect(
+      ((shared.last['communities'] as List).single as Map)['policies'],
+      firstPolicy,
+    );
+
+    // A runtime object from an old epoch is rejected, not silently re-prepared.
+    await expectLater(
+      registerBuzzPushCommunitySnapshot([
+        visible,
+        preparedHidden.copyWith(pushLifecycleEpoch: 'old-epoch'),
+      ]),
+      throwsA(isA<IosPushLifecycleException>()),
+    );
+    expect(shared.last['communities'], isEmpty);
+    expect(shared.last.containsKey('pushLifecycleEpoch'), isFalse);
+  });
+
+  test('quarantined legacy opt-outs preserve healthy policies and every key '
+      'without authorizing old cleanup', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final healthy = _snapshotCommunity('visible');
+    final baseline = _snapshotCommunity('pending');
+    final optedOut = _snapshotCommunity(
+      'disabled',
+    ).copyWith(pushNotificationsEnabled: false);
+    for (final cursorOnly in [false, true]) {
+      final pending = baseline.copyWith(
+        pushNotificationsEnabled: false,
+        pushSubscriptionState: cursorOnly
+            ? baseline.pushSubscriptionState.withReservedGeneration(10)
+            : baseline.pushSubscriptionState.withPendingTombstone(10),
+      );
+      final communities = [healthy, pending, optedOut];
+      FlutterSecureStorage.setMockInitialValues({
+        'buzz_communities': jsonEncode([
+          for (final community in communities) community.toJson(),
+        ]),
+      });
+      pushLeaseCleanupError.value = null;
+      final shared = <Map<dynamic, dynamic>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            if (call.method == 'resolvePushLifecycle') return _lifecycleMap();
+            // Neither enrollment nor a cleanup request may escape this path.
+            expect(call.method, 'syncPushSnapshot');
+            shared.add(call.arguments as Map);
+            return null;
+          });
+
+      await registerBuzzPushCommunitySnapshot(communities);
+
+      final keys = {
+        for (final community in communities) community.id: '1' * 64,
+      };
+      expect(shared.first, {'section': 'signingKeys', 'signingKeys': keys});
+      final policy = shared.where((call) => call['section'] == 'communities');
+      expect(policy, hasLength(1));
+      expect(policy.single['pushLifecycleEpoch'], 'epoch-one');
+      expect(policy.single['signingKeys'], keys);
+      final exported = (policy.single['communities'] as List).cast<Map>();
+      expect(exported.map((community) => community['id']), ['visible']);
+      expect(exported.single['policies'], isNotEmpty);
+      expect(pushLeaseCleanupError.value, contains('Pre-overlay cleanup'));
+      expect(pushCommunitySnapshotError.value, isNull);
+
+      final quarantined = await iosPushLifecycle.quarantined();
+      expect(quarantined, hasLength(1));
+      expect(
+        quarantined.single.state.toJson(),
+        Community.fromJson(pending.toJson()).pushSubscriptionState.toJson(),
+      );
+      final prepared = await iosPushLifecycle.prepare(pending);
+      await expectLater(
+        iosPushLifecycle.authorizeAddress(
+          prepared.pubkey!,
+          prepared.relayUrl,
+          prepared.pushLeaseInstallationId!,
+          expectedEpoch: prepared.pushLifecycleEpoch,
+        ),
+        throwsA(isA<IosPushLifecycleQuarantined>()),
+      );
+    }
+  });
+
+  test('native, storage and stale-epoch failures are not mistaken for '
+      'individual quarantine', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final healthy = _snapshotCommunity('visible');
+    final baseline = _snapshotCommunity('pending');
+    final pending = baseline.copyWith(
+      pushNotificationsEnabled: false,
+      pushSubscriptionState: baseline.pushSubscriptionState
+          .withPendingTombstone(10),
+    );
+    for (final failure in ['native', 'storage', 'epoch']) {
+      FlutterSecureStorage.setMockInitialValues({});
+      var failing = false;
+      var resolutions = 0;
+      final shared = <Map<dynamic, dynamic>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            if (call.method == 'resolvePushLifecycle') {
+              if (failing && ++resolutions == 2) {
+                switch (failure) {
+                  case 'native':
+                    throw PlatformException(code: 'keychain_unavailable');
+                  case 'storage':
+                    await const FlutterSecureStorage().write(
+                      key: SecureIosPushLifecycleStore.storageKey,
+                      value: '{',
+                    );
+                  case 'epoch':
+                    return _lifecycleMap(epoch: 'epoch-two');
+                }
+              }
+              return _lifecycleMap();
+            }
+            expect(call.method, 'syncPushSnapshot');
+            shared.add(call.arguments as Map);
+            return null;
+          });
+      final prepared = await iosPushLifecycle.prepareAll([pending, healthy]);
+      failing = true;
+
+      await expectLater(
+        registerBuzzPushCommunitySnapshot(prepared),
+        throwsA(switch (failure) {
+          'native' => isA<PlatformException>(),
+          'storage' => isA<FormatException>(),
+          _ => isA<IosPushLifecycleException>(),
+        }),
+      );
+
+      expect(shared.first, {
+        'section': 'signingKeys',
+        'signingKeys': {'visible': '1' * 64, 'pending': '1' * 64},
+      });
+      final policies = shared.where((call) => call['section'] == 'communities');
+      expect(policies, hasLength(1));
+      expect(policies.single['communities'], isEmpty);
+      expect(policies.single.containsKey('pushLifecycleEpoch'), isFalse);
+    }
+  });
 
   test('a community that opted out enrolls nothing', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -209,11 +564,76 @@ void main() {
     expect(methods, isEmpty);
   });
 
+  test(
+    'iOS enrollment exposes sanitized refusals and clears on success',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final reporter = _RecordingDiagnostics();
+      Object? failure;
+      var calls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            if (call.method == 'resolvePushLifecycle') return _lifecycleMap();
+            if (call.method == 'enrollPush') {
+              calls++;
+              if (failure != null) throw failure;
+              return _grantMap('new-grant');
+            }
+            if (call.method == 'endpointGrants') {
+              return [_grantMap('new-grant')];
+            }
+            fail('Unexpected method ${call.method}');
+          });
+      pushUnavailableReason.value = 'Android reason unchanged';
+      addTearDown(() => pushUnavailableReason.value = null);
+      for (final error in [
+        PlatformException(
+          code: 'push_gateway_rejected',
+          message: 'private-response-body',
+          details: {'status': 409, 'body': 'private-response-body'},
+        ),
+        PlatformException(
+          code: 'push_gateway_rejected',
+          details: {'status': 403},
+        ),
+        PlatformException(code: 'dev_enrollment_failed'),
+      ]) {
+        failure = error;
+        await expectLater(
+          enrollBuzzPush(
+            'wss://relay.example/',
+            'https://gateway.example/',
+            diagnostics: reporter,
+          ),
+          throwsA(isA<PlatformException>()),
+        );
+        expect(iosPushFailureReason.value, buzzIosPushFailure(error).reason);
+        expect(
+          iosPushFailureReason.value,
+          isNot(contains('private-response-body')),
+        );
+        expect(pushUnavailableReason.value, 'Android reason unchanged');
+      }
+      expect(calls, 3);
+      expect(reporter.operations, isEmpty);
+      final retry = iosPushRetry.value;
+      retryIosPushSetup();
+      expect(iosPushFailureReason.value, isNull);
+      expect(iosPushRetry.value, retry + 1);
+      iosPushFailureReason.value = 'Previous failure';
+      failure = null;
+      await enrollBuzzPush('wss://relay.example/', 'https://gateway.example/');
+      expect(iosPushFailureReason.value, isNull);
+      expect(calls, 4);
+    },
+  );
+
   test('a gateway reply the app cannot read is reported and still fails '
       'enrollment', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
+          if (call.method == 'resolvePushLifecycle') return _lifecycleMap();
           throw PlatformException(code: 'gateway_response_invalid');
         });
     final reporter = _RecordingDiagnostics();
@@ -241,6 +661,7 @@ void main() {
     ]) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(_channel, (call) async {
+            if (call.method == 'resolvePushLifecycle') return _lifecycleMap();
             throw PlatformException(code: code);
           });
       await expectLater(
@@ -516,6 +937,32 @@ void main() {
     },
   );
 }
+
+Community _snapshotCommunity(String id) {
+  final subscriptions = buildDesiredBuzzPushSubscriptions(myPubkey: 'd' * 64);
+  return Community(
+    id: id,
+    name: id,
+    relayUrl: 'wss://relay.example/',
+    pubkey: 'd' * 64,
+    nsec: nostr.Nip19.encode(prefix: nostr.Nip19Prefix.nsec, data: '1' * 64),
+    pushNotificationsEnabled: true,
+    pushLeaseInstallationId: (id == 'visible' ? 'a' : 'b') * 32,
+    pushSubscriptionState: BuzzPushLeaseSubscriptionState.accepted(
+      desired: subscriptions,
+      acceptedSubscriptions: subscriptions,
+      acceptedGeneration: 7,
+      generationCursor: 7,
+    ),
+    addedAt: DateTime.fromMillisecondsSinceEpoch(0),
+  );
+}
+
+Map<String, Object> _lifecycleMap({String epoch = 'epoch-one'}) => {
+  'epoch': epoch,
+  'adoptLegacy': true,
+  'installationIds': <String, String>{},
+};
 
 Map<String, Object> _grantMap(String endpointGrant) => {
   'relayOrigin': 'wss://relay.example',

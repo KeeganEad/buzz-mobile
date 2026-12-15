@@ -8,7 +8,8 @@ import 'dart:developer' as developer;
 import 'dart:math';
 
 import 'package:buzz/shared/crypto/event_signing.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, visibleForTesting;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
@@ -21,6 +22,7 @@ import '../profile/profile_snapshot.dart';
 import '../outbox/text_outbox_store.dart';
 import '../push/dev_push_lease.dart';
 import '../push/foreground_shown_recorder.dart';
+import '../push/ios_push_lifecycle.dart';
 import '../push/push_bridge.dart';
 import '../push/push_lease_revocation_outbox.dart';
 import '../push/push_subscription.dart';
@@ -33,6 +35,8 @@ import '../relay/relay_provider.dart'
     show RelayConfig, pubkeyFromNsec, relayConfigProvider;
 import 'community.dart';
 import 'community_storage.dart';
+
+part 'community_provider/push_lease.dart';
 
 final class CommunityTransitionCoordinator {
   final Map<Object, Future<void> Function()> _callbacks = {};
@@ -47,9 +51,7 @@ final class CommunityTransitionCoordinator {
 
   /// Runs a complete community mutation after every earlier mutation finishes.
   ///
-  /// Cleanup alone is intentionally memoized by [run], but callers that also
-  /// mutate credentials or the active community must queue the whole operation
-  /// here so they cannot race after sharing the same cleanup future.
+  /// Queue credential/active-community edits too; sharing cleanup is not enough.
   Future<void> runExclusive(Future<void> Function() operation) {
     final result = _operationTail.then((_) => operation());
     _operationTail = result.then<void>(
@@ -96,295 +98,6 @@ final communityTransitionProvider = Provider<CommunityTransitionCoordinator>(
 final communityStorageProvider = Provider<CommunityStorage>((ref) {
   return CommunityStorage(diagnostics: ref.read(diagnosticReporterProvider));
 });
-
-typedef CommunitySnapshotWriter =
-    Future<void> Function(List<Community> communities);
-
-/// Exports persisted communities to the notification service extension.
-final communitySnapshotWriterProvider = Provider<CommunitySnapshotWriter>((
-  ref,
-) {
-  return registerBuzzPushCommunitySnapshot;
-});
-
-final _communitySnapshotSyncProvider = Provider<_CommunitySnapshotSync>((ref) {
-  return _CommunitySnapshotSync(ref.read(communitySnapshotWriterProvider));
-});
-
-/// Publishes a community's inactive push lease. With a [deadline], the
-/// attempt fails once it passes, and an EVENT not yet sent by then never is.
-typedef CommunityPushLeaseDeactivator =
-    Future<void> Function(
-      Community community, {
-      int? generation,
-      DateTime? deadline,
-    });
-
-final communityPushLeaseDeactivatorProvider =
-    Provider<CommunityPushLeaseDeactivator>((ref) {
-      return (community, {generation, deadline}) =>
-          _deactivateCommunityPushLease(
-            community,
-            generation: generation,
-            deadline: deadline,
-            relayAuth: ref.read(hostedRelayAuthProvider),
-            diagnostics: ref.read(diagnosticReporterProvider),
-          );
-    });
-
-/// Reads the push lease the active community's relay holds for this
-/// installation, or null when it holds none. Throws when the relay doesn't
-/// answer, or when the active community changes while the read is out.
-typedef CommunityPushLeaseReader =
-    Future<BuzzPushLeaseState?> Function(Community community);
-
-final communityPushLeaseReaderProvider = Provider<CommunityPushLeaseReader>((
-  ref,
-) {
-  return (community) => readCommunityPushLease(
-    community,
-    query: ref.read(relaySessionProvider.notifier).queryRelay,
-    currentRelay: () => ref.read(relayConfigProvider),
-  );
-});
-
-typedef CommunityPushLeaseRevocationEnqueuer =
-    Future<bool> Function(Community community);
-
-final communityPushLeaseRevocationEnqueuerProvider =
-    Provider<CommunityPushLeaseRevocationEnqueuer>((ref) {
-      return ref.watch(buzzPushLeaseRevocationOutboxProvider).enqueueCommunity;
-    });
-
-typedef CommunityPushLeaseRevocationTrigger = Future<void> Function();
-
-final communityPushLeaseRevocationTriggerProvider =
-    Provider<CommunityPushLeaseRevocationTrigger>((ref) {
-      return ref.watch(buzzPushLeaseRevocationOutboxProvider).trigger;
-    });
-
-/// The relay key, member and installation a community's push lease is for.
-typedef _PushLeaseTarget = ({
-  BuzzPushLeaseDescriptor descriptor,
-  String nsec,
-  String memberPubkey,
-  String installationId,
-});
-
-Future<_PushLeaseTarget> _pushLeaseTarget(
-  Community community, {
-  DateTime? deadline,
-}) async {
-  final nsec = community.nsec;
-  if (nsec == null || nsec.isEmpty) {
-    throw StateError('Push lease requires community signing key.');
-  }
-  final decoded = nostr.Nip19.decode(payload: nsec);
-  final memberPubkey = community.pubkey ?? derivePublicKeyHex(decoded.data);
-  final descriptor = await fetchBuzzPushLeaseDescriptor(
-    canonicalBuzzPushRelayHttpUrl(community.relayUrl),
-    timeout: _within(deadline, const Duration(seconds: 8)),
-  );
-  _checkDeadline(deadline);
-  // A gateway change leaves no grant for the relay, but the lease the relay
-  // holds is still addressed by the id the community saved.
-  var installationId = community.pushLeaseInstallationId;
-  if (installationId == null) {
-    final matchingGrant = (await readBuzzPushEndpointGrants())
-        .where(
-          (grant) =>
-              grant.relayOrigin ==
-              canonicalBuzzPushRelayOrigin(community.relayUrl),
-        )
-        .firstOrNull;
-    _checkDeadline(deadline);
-    if (matchingGrant == null) {
-      throw StateError('No endpoint grant exists for the push lease.');
-    }
-    installationId = matchingGrant.installationId;
-  }
-  return (
-    descriptor: descriptor,
-    nsec: nsec,
-    memberPubkey: memberPubkey,
-    installationId: installationId,
-  );
-}
-
-/// [limit], or less when [deadline] comes sooner.
-Duration _within(DateTime? deadline, Duration limit) {
-  if (deadline == null) return limit;
-  final remaining = deadline.difference(DateTime.now());
-  if (remaining.isNegative) return Duration.zero;
-  return remaining < limit ? remaining : limit;
-}
-
-void _checkDeadline(DateTime? deadline) {
-  if (deadline != null && !DateTime.now().isBefore(deadline)) {
-    throw TimeoutException('The push opt-out ran out of time');
-  }
-}
-
-/// Reads [community]'s push lease through [query], which sends to whichever
-/// relay [currentRelay] names when it runs. Throws when that relay or key is
-/// no longer [community]'s: a switch while the read waits would otherwise
-/// settle one community from another's relay.
-@visibleForTesting
-Future<BuzzPushLeaseState?> readCommunityPushLease(
-  Community community, {
-  required Future<List<NostrEvent>> Function(List<NostrFilter> filters) query,
-  required RelayConfig Function() currentRelay,
-}) async {
-  final expected = RelayConfig(baseUrl: community.relayUrl).baseUrl;
-  void checkStillCurrent() {
-    final relay = currentRelay();
-    if (relay.baseUrl != expected || relay.nsec != community.nsec) {
-      throw StateError('The active community changed during the lease read.');
-    }
-  }
-
-  final target = await _pushLeaseTarget(community);
-  checkStillCurrent();
-  final events = await query([
-    NostrFilter(
-      kinds: const [buzzPushLeaseKind],
-      authors: [target.memberPubkey],
-      tags: {
-        '#d': [target.installationId],
-      },
-      limit: 1,
-      // A replica can lag the write that replaced the lease.
-      extensions: const {'consistency': 'strong'},
-    ),
-  ]);
-  checkStillCurrent();
-  final event = events.firstOrNull;
-  if (event == null) return null;
-  return decryptBuzzPushLease(
-    event: event,
-    descriptor: target.descriptor,
-    nsec: target.nsec,
-  );
-}
-
-Future<void> _deactivateCommunityPushLease(
-  Community community, {
-  int? generation,
-  DateTime? deadline,
-  required HostedRelayAuth relayAuth,
-  required DiagnosticReporter diagnostics,
-}) async {
-  final state = community.pushSubscriptionState;
-  final acceptedGeneration = state.acceptedGeneration;
-  if (acceptedGeneration == null && generation == null) {
-    return;
-  }
-  final (:descriptor, :nsec, :memberPubkey, :installationId) =
-      await _pushLeaseTarget(community, deadline: deadline);
-  final uri = Uri.parse(community.relayUrl);
-  final httpScheme = switch (uri.scheme) {
-    'wss' => 'https',
-    'ws' => 'http',
-    _ => uri.scheme,
-  };
-  final wsScheme = httpScheme == 'https' ? 'wss' : 'ws';
-  final wsUrl = uri.replace(scheme: wsScheme).toString();
-  // The community being removed may not be the active session, so ask for its
-  // own assertion: a hosted relay refuses the socket upgrade without one.
-  final relayConfig = RelayConfig(
-    baseUrl: uri.replace(scheme: httpScheme).toString(),
-    nsec: nsec,
-  );
-  // Skip over the one renewal generation that could already be in flight
-  // when removal begins. Strict relay monotonicity then makes any stale
-  // active publication lose to this tombstone.
-  final tombstoneGeneration =
-      generation ?? (state.generationCursor ?? acceptedGeneration!) + 2;
-  await publishBuzzPushLeaseTombstone(
-    descriptor: descriptor,
-    installationId: installationId,
-    generation: tombstoneGeneration,
-    nsec: nsec,
-    memberPubkey: memberPubkey,
-    submit:
-        ({required kind, required content, required tags, createdAt}) async {
-          final headers = await relayAuth.headers(
-            relayConfig,
-            background: true,
-            fresh: true,
-          );
-          _checkDeadline(deadline);
-          return submitSignedEventOnce(
-            wsUrl: wsUrl,
-            headers: headers,
-            nsec: nsec,
-            kind: kind,
-            content: content,
-            tags: tags,
-            createdAt: createdAt,
-            deadline: deadline,
-            diagnostics: diagnostics,
-          );
-        },
-  );
-  pushLeaseCleanupError.value = null;
-}
-
-class _CommunitySnapshotSync {
-  _CommunitySnapshotSync(this._writer);
-
-  final CommunitySnapshotWriter _writer;
-  String? _lastSuccessfulSnapshot;
-  Future<void> _mutationTail = Future.value();
-
-  Future<void> _serializeMutation(Future<void> Function() operation) {
-    final result = _mutationTail.then((_) => operation());
-    _mutationTail = result.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
-    return result;
-  }
-
-  Future<void> write(List<Community> communities) =>
-      _serializeMutation(() => _write(communities));
-
-  Future<void> _write(List<Community> communities) async {
-    final effectiveCommunities = communities;
-    final contentFingerprint = effectiveCommunities
-        .map(
-          (community) => [
-            community.id,
-            community.name,
-            community.relayUrl,
-            community.pubkey,
-            community.nsec,
-            community.pushNotificationsEnabled,
-            buzzPushSubscriptionStateFingerprint(
-              community.pushSubscriptionState,
-            ),
-          ].join('\u0000'),
-        )
-        .join('\u0001');
-    if (contentFingerprint == _lastSuccessfulSnapshot) return;
-    await _writer(effectiveCommunities);
-    _lastSuccessfulSnapshot = contentFingerprint;
-  }
-}
-
-Future<void> syncCommunitySnapshot(Ref ref, List<Community> communities) async {
-  try {
-    await ref.read(_communitySnapshotSyncProvider).write(communities);
-    pushCommunitySnapshotError.value = null;
-  } catch (error, stackTrace) {
-    reportPushCommunitySnapshotError(error, stackTrace);
-  }
-}
-
-Future<void> syncStoredCommunitySnapshot(Ref ref) async {
-  final communities = await ref.read(communityStorageProvider).loadAll();
-  await syncCommunitySnapshot(ref, communities);
-}
 
 /// How long an opt-out may stay pending, counted from the tap, before it
 /// fails (docs/mobile-push-suppression.md, rule 29).
@@ -444,7 +157,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     final communities = await storage.loadAll();
     unawaited(_removeOrphanChannelListSnapshots(communities));
     unawaited(_removeOrphanMediaCaches(fallback: communities));
-    await syncCommunitySnapshot(ref, communities);
+    unawaited(syncCommunitySnapshot(ref, communities));
     return communities;
   }
 
@@ -479,11 +192,17 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       if (removedIndex >= 0) {
         await _removeChannelListSnapshot(current[removedIndex]);
         // Persist every remote-cleanup dependency before erasing credentials.
-        // This local transaction is the only removal prerequisite. Relay I/O
-        // starts after the community and NSE snapshot have been removed.
-        revocationJournaled = await ref.read(
-          communityPushLeaseRevocationEnqueuerProvider,
-        )(current[removedIndex]);
+        // iOS cleanup uncertainty must not prevent ordinary local removal;
+        // its outbox retains unverified authority without native enrollment.
+        // Other platforms still require durable cleanup before deleting keys.
+        try {
+          revocationJournaled = await ref.read(
+            communityPushLeaseRevocationEnqueuerProvider,
+          )(current[removedIndex]);
+        } catch (error, stackTrace) {
+          if (!_usesIosPushLifecycle) rethrow;
+          reportPushLeaseCleanupError(error, stackTrace);
+        }
       }
       // A durable revocation commits this removal to its confirmed account.
       // Finish local deletion even if the account changed during journaling;
@@ -520,7 +239,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       ref.read(knownCommunitySyncProvider)?.trigger();
 
       await _removeOrphanChannelListSnapshots(updatedList);
-      await syncCommunitySnapshot(ref, updatedList);
+      unawaited(syncCommunitySnapshot(ref, updatedList));
 
       // If we removed the active community, switch to another or sign out.
       if (activeId == id) {
@@ -689,12 +408,86 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     });
   }
 
+  /// Refresh only push fields; portable records cannot confer iOS authority.
+  Future<List<Community>> _preparePushCommunities(
+    String id, {
+    Community? expected,
+  }) async {
+    final current =
+        state.value ?? await ref.read(communityStorageProvider).loadAll();
+    final index = current.indexWhere((community) => community.id == id);
+    if (index < 0) return current;
+    if (!_usesIosPushLifecycle) {
+      if (state.value == null) state = AsyncData(current);
+      return current;
+    }
+    if (expected != null) {
+      if (expected.id != id) throw StateError('The push community changed.');
+      // An already-fenced operation must never acquire a replacement epoch.
+      if (expected.pushLifecycleEpoch != null) {
+        await _authorizePushCommunity(expected);
+      }
+    }
+    final stored = await ref
+        .read(communityStorageProvider)
+        .loadPersistedMemberships();
+    final preparedAll = await iosPushLifecycle.prepareAll([
+      ...stored,
+      ...current,
+      ?expected,
+    ]);
+    final prepared = preparedAll[stored.length + index];
+    if (expected != null) {
+      // First adoption must see hidden memberships too, before any individual
+      // expected snapshot can create the lifecycle document.
+      if (expected.pushLifecycleEpoch == null) expected = preparedAll.last;
+      await _authorizePushCommunity(expected);
+      if (!_samePushAddress(expected, prepared)) {
+        throw StateError('The push installation changed during the operation.');
+      }
+    }
+    final latest = state.value ?? current;
+    final latestIndex = latest.indexWhere((community) => community.id == id);
+    if (latestIndex < 0 ||
+        !_samePushAddress(latest[latestIndex], current[index])) {
+      throw StateError('The push community changed during preparation.');
+    }
+    final refreshed = latest[latestIndex].copyWith(
+      pushLifecycleEpoch: prepared.pushLifecycleEpoch,
+      pushLeaseInstallationId: prepared.pushLeaseInstallationId,
+      pushSubscriptionState: prepared.pushSubscriptionState,
+    );
+    final updated = [...latest]..[latestIndex] = refreshed;
+    state = AsyncData(updated);
+    await _checkPushCommunity(refreshed);
+    return state.value!;
+  }
+
+  Future<void> _checkPushCommunity(Community expected) async {
+    await _authorizePushCommunity(expected);
+    final current = state.value?.where((c) => c.id == expected.id).firstOrNull;
+    if (current == null || !_samePushAddress(current, expected)) {
+      throw StateError('The push community changed during the operation.');
+    }
+  }
+
+  Future<void> _savePushCommunity(Community updated) async {
+    await _checkPushCommunity(updated);
+    await ref.read(communityStorageProvider).savePush(updated);
+    await _checkPushCommunity(updated);
+    final current = state.value!;
+    final index = current.indexWhere((community) => community.id == updated.id);
+    final updatedList = [...current]..[index] = updated;
+    state = AsyncData(updatedList);
+    await syncCommunitySnapshot(ref, updatedList);
+    await _checkPushCommunity(updated);
+  }
+
   Future<void> updateDesiredPushSubscriptions(
     String id,
     List<BuzzPushSubscription> desired,
   ) => _serializePushMutation(() async {
-    final storage = ref.read(communityStorageProvider);
-    final current = state.value ?? await storage.loadAll();
+    final current = await _preparePushCommunities(id);
     final index = current.indexWhere((community) => community.id == id);
     if (index < 0) return;
 
@@ -710,16 +503,12 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         desired,
       ),
     );
-    await storage.save(updated);
-    final updatedList = [...current]..[index] = updated;
-    state = AsyncData(updatedList);
-    await syncCommunitySnapshot(ref, updatedList);
+    await _savePushCommunity(updated);
   });
 
-  Future<int> reservePushLeaseGeneration(String id) {
+  Future<int> reservePushLeaseGeneration(String id, {Community? expected}) {
     return _serializePushMutation(() async {
-      final storage = ref.read(communityStorageProvider);
-      final current = state.value ?? await storage.loadAll();
+      final current = await _preparePushCommunities(id, expected: expected);
       final index = current.indexWhere((community) => community.id == id);
       if (index < 0) throw StateError('Push community is unavailable.');
 
@@ -736,10 +525,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         pushSubscriptionState: community.pushSubscriptionState
             .withReservedGeneration(generation),
       );
-      await storage.save(updated);
-      final updatedList = [...current]..[index] = updated;
-      state = AsyncData(updatedList);
-      await syncCommunitySnapshot(ref, updatedList);
+      await _savePushCommunity(updated);
       return generation;
     });
   }
@@ -748,9 +534,9 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     String id, {
     required List<BuzzPushSubscription> subscriptions,
     required int generation,
+    Community? expected,
   }) => _serializePushMutation(() async {
-    final storage = ref.read(communityStorageProvider);
-    final current = state.value ?? await storage.loadAll();
+    final current = await _preparePushCommunities(id, expected: expected);
     final index = current.indexWhere((community) => community.id == id);
     if (index < 0) return false;
 
@@ -772,10 +558,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         generation: generation,
       ),
     );
-    await storage.save(updated);
-    final updatedList = [...current]..[index] = updated;
-    state = AsyncData(updatedList);
-    await syncCommunitySnapshot(ref, updatedList);
+    await _savePushCommunity(updated);
     return true;
   });
 
@@ -792,31 +575,44 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     // Set before the opt-out is saved, so Settings shows it pending from the
     // first frame where push is off.
     statuses.set(id, PushOptOutStatus.turningOff);
-    var journaled = false;
     try {
-      journaled = await _setPushNotificationsEnabled(id, enabled: false);
-    } finally {
-      if (!journaled) statuses.clear(id);
-    }
-    if (journaled) {
-      await _publishOptOut(id, deadline: deadline, advanceGeneration: false);
+      final pending = await _setPushNotificationsEnabled(id, enabled: false);
+      if (pending == null) {
+        statuses.clear(id);
+      } else {
+        await _publishOptOut(
+          id,
+          expected: pending,
+          deadline: deadline,
+          advanceGeneration: false,
+        );
+      }
+    } catch (error, stackTrace) {
+      reportPushLeaseCleanupError(error, stackTrace);
+      statuses.set(id, PushOptOutStatus.failed);
     }
   }
 
-  /// Saves the switch. Returns whether an opt-out tombstone is now pending.
-  Future<bool> _setPushNotificationsEnabled(
+  /// Saves the switch and returns the pending opt-out's fenced community.
+  Future<Community?> _setPushNotificationsEnabled(
     String id, {
     required bool enabled,
   }) async {
-    var shouldDeactivate = false;
+    Community? pendingCommunity;
     await _serializePushMutation(() async {
-      final storage = ref.read(communityStorageProvider);
-      final current = state.value ?? await storage.loadAll();
+      final current = await _preparePushCommunities(id);
       final index = current.indexWhere((community) => community.id == id);
       if (index < 0) return;
 
       final community = current[index];
-      if (community.pushNotificationsEnabled == enabled) return;
+      if (community.pushNotificationsEnabled == enabled) {
+        if (!enabled &&
+            community.pushSubscriptionState.pendingTombstoneGeneration !=
+                null) {
+          pendingCommunity = community;
+        }
+        return;
+      }
       var pushState = community.pushSubscriptionState;
       if (!enabled &&
           (pushState.acceptedGeneration != null ||
@@ -839,38 +635,49 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         pushNotificationsEnabled: enabled,
         pushSubscriptionState: pushState,
       );
-      await storage.save(updated);
-      final updatedList = [...current]..[index] = updated;
-      state = AsyncData(updatedList);
-      await syncCommunitySnapshot(ref, updatedList);
-      shouldDeactivate =
-          !enabled && pushState.pendingTombstoneGeneration != null;
+      await _savePushCommunity(updated);
+      if (!enabled && pushState.pendingTombstoneGeneration != null) {
+        pendingCommunity = updated;
+      }
     });
-    return shouldDeactivate;
+    return pendingCommunity;
   }
 
   /// Makes one explicit attempt to finish a failed opt-out, for the user's
   /// Retry. Nothing retries an opt-out on its own.
   Future<void> retryPushOptOut(String id) async {
-    final community = (state.value ?? const <Community>[])
-        .where((community) => community.id == id)
-        .firstOrNull;
-    if (community == null) return;
-    // A failure the relay never saw restored push on; turn it off afresh.
-    if (community.pushNotificationsEnabled) {
-      return setPushNotificationsEnabled(id, false);
-    }
     final statuses = ref.read(pushOptOutStatusProvider.notifier);
     if (statuses.isTurningOff(id)) return;
     final deadline = DateTime.now().add(pushOptOutTimeout);
-    statuses.set(id, PushOptOutStatus.turningOff);
-    await _publishOptOut(id, deadline: deadline, advanceGeneration: true);
+    try {
+      final prepared = await _serializePushMutation(
+        () => _preparePushCommunities(id),
+      );
+      final community = prepared
+          .where((community) => community.id == id)
+          .firstOrNull;
+      if (community == null || statuses.isTurningOff(id)) return;
+      if (community.pushNotificationsEnabled) {
+        return await setPushNotificationsEnabled(id, false);
+      }
+      statuses.set(id, PushOptOutStatus.turningOff);
+      await _publishOptOut(
+        id,
+        expected: community,
+        deadline: deadline,
+        advanceGeneration: true,
+      );
+    } catch (error, stackTrace) {
+      reportPushLeaseCleanupError(error, stackTrace);
+      statuses.set(id, PushOptOutStatus.failed);
+    }
   }
 
   /// Publishes the saved opt-out tombstone and records how it ended. A
   /// failure is never retried automatically.
   Future<void> _publishOptOut(
     String id, {
+    required Community expected,
     required DateTime deadline,
     required bool advanceGeneration,
   }) async {
@@ -879,6 +686,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     try {
       accepted = await _publishPendingTombstone(
         id,
+        expected: expected,
         deadline: deadline,
         advanceGeneration: advanceGeneration,
       );
@@ -887,12 +695,15 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       try {
         await _settleFailedOptOut(
           id,
+          expected: expected,
           // A Retry only runs on an opt-out an earlier attempt left pending,
           // which that attempt's relay may hold. Its own failure, even before
           // sending, can't show the relay never received an opt-out.
           maybeReceived:
               advanceGeneration || error is SignedEventUnacknowledged,
         );
+      } catch (settleError, settleStack) {
+        reportPushLeaseCleanupError(settleError, settleStack);
       } finally {
         statuses.set(id, PushOptOutStatus.failed);
       }
@@ -900,7 +711,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     }
     if (accepted != null) {
       try {
-        await _markPushLeaseTombstoneAccepted(id, accepted);
+        await _markPushLeaseTombstoneAccepted(id, accepted, expected: expected);
       } catch (error, stackTrace) {
         // The relay accepted the tombstone; only recording that failed. The
         // opt-out stays pending, never reversed, until a lease read settles it.
@@ -917,19 +728,17 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
   /// the relay accepted, which the caller records, or null when no opt-out
   /// was pending.
   ///
-  /// A retry advances the generation before network I/O. That makes an
-  /// ambiguous relay-commit/local-save failure idempotent in effect: the next
-  /// inactive replacement wins even if the prior tombstone already committed.
+  /// Retrying reserves a higher generation before I/O, even after ambiguity.
   Future<int?> _publishPendingTombstone(
     String id, {
+    required Community expected,
     required DateTime deadline,
     required bool advanceGeneration,
   }) async {
     Community? pendingCommunity;
     int? pendingGeneration;
     await _serializePushMutation(() async {
-      final storage = ref.read(communityStorageProvider);
-      final current = state.value ?? await storage.loadAll();
+      final current = await _preparePushCommunities(id, expected: expected);
       final index = current.indexWhere((community) => community.id == id);
       if (index < 0) return;
       final community = current[index];
@@ -942,10 +751,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       }
       final updated = community.copyWith(pushSubscriptionState: pushState);
       if (!identical(pushState, community.pushSubscriptionState)) {
-        await storage.save(updated);
-        final updatedList = [...current]..[index] = updated;
-        state = AsyncData(updatedList);
-        await syncCommunitySnapshot(ref, updatedList);
+        await _savePushCommunity(updated);
       }
       pendingCommunity = updated;
       pendingGeneration = pushState.pendingTombstoneGeneration;
@@ -953,9 +759,8 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     final community = pendingCommunity;
     final generation = pendingGeneration;
     if (community == null || generation == null) return null;
-    // The deactivator honors the deadline itself and says whether the relay
-    // could have seen the tombstone. This backstop only catches a step that
-    // hangs past it, and can't tell, so it keeps the opt-out unconfirmed.
+    // The backstop cannot know if the relay saw this; keep a timeout unconfirmed.
+    await _checkPushCommunity(community);
     await ref
         .read(communityPushLeaseDeactivatorProvider)(
           community,
@@ -968,39 +773,34 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
             TimeoutException('The push opt-out ran out of time'),
           ),
         );
+    await _checkPushCommunity(community);
     return generation;
   }
 
-  /// Shows the relay's last confirmed setting after a failed opt-out.
-  ///
-  /// When the relay never received the tombstone and its confirmed lease is
-  /// active, push is on again for real. Otherwise the relay may already be off
-  /// ([maybeReceived]), or its confirmed state is off, so the pending
-  /// tombstone stays: nothing republishes an active lease until a lease read
-  /// ([reconcilePushOptOut]) settles it.
-  Future<void> _settleFailedOptOut(String id, {required bool maybeReceived}) =>
-      _serializePushMutation(() async {
-        if (maybeReceived) return;
-        final storage = ref.read(communityStorageProvider);
-        final current = state.value ?? await storage.loadAll();
-        final index = current.indexWhere((community) => community.id == id);
-        if (index < 0) return;
-        final community = current[index];
-        final pushState = community.pushSubscriptionState;
-        if (community.pushNotificationsEnabled ||
-            pushState.pendingTombstoneGeneration == null ||
-            pushState.accepted == null) {
-          return;
-        }
-        final updated = community.copyWith(
-          pushNotificationsEnabled: true,
-          pushSubscriptionState: pushState.withoutPendingTombstone(),
-        );
-        await storage.save(updated);
-        final updatedList = [...current]..[index] = updated;
-        state = AsyncData(updatedList);
-        await syncCommunitySnapshot(ref, updatedList);
-      });
+  /// Restore a confirmed active lease only if the failed opt-out was never sent.
+  /// Ambiguous attempts stay pending until [reconcilePushOptOut] reads the relay.
+  Future<void> _settleFailedOptOut(
+    String id, {
+    required Community expected,
+    required bool maybeReceived,
+  }) => _serializePushMutation(() async {
+    if (maybeReceived) return;
+    final current = await _preparePushCommunities(id, expected: expected);
+    final index = current.indexWhere((community) => community.id == id);
+    if (index < 0) return;
+    final community = current[index];
+    final pushState = community.pushSubscriptionState;
+    if (community.pushNotificationsEnabled ||
+        pushState.pendingTombstoneGeneration == null ||
+        pushState.accepted == null) {
+      return;
+    }
+    final updated = community.copyWith(
+      pushNotificationsEnabled: true,
+      pushSubscriptionState: pushState.withoutPendingTombstone(),
+    );
+    await _savePushCommunity(updated);
+  });
 
   /// Settles an unconfirmed opt-out from the lease the relay actually holds,
   /// on the next successful sync. An inactive lease, or none, confirms push
@@ -1013,42 +813,43 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         community != null &&
         !community.pushNotificationsEnabled &&
         community.pushSubscriptionState.pendingTombstoneGeneration != null;
-    final community = (state.value ?? const <Community>[])
+    if (statuses.isTurningOff(id)) return;
+    final prepared = await _serializePushMutation(
+      () => _preparePushCommunities(id),
+    );
+    final community = prepared
         .where((community) => community.id == id)
         .firstOrNull;
     if (statuses.isTurningOff(id) || !unsettled(community)) return;
     final generation =
         community!.pushSubscriptionState.pendingTombstoneGeneration;
     final lease = await ref.read(communityPushLeaseReaderProvider)(community);
+    await _checkPushCommunity(community);
     final active = lease?.active ?? false;
     final settled = await _serializePushMutation(() async {
       // A Retry may have started while the read was out. Even once it has
       // ended, the read predates its tombstone, so it can't settle it.
       if (statuses.isTurningOff(id)) return false;
-      final storage = ref.read(communityStorageProvider);
-      final current = state.value ?? await storage.loadAll();
+      final current = await _preparePushCommunities(id, expected: community);
       final index = current.indexWhere((community) => community.id == id);
       if (index < 0 || !unsettled(current[index])) return false;
       if (current[index].pushSubscriptionState.pendingTombstoneGeneration !=
           generation) {
         return false;
       }
-      final community = current[index];
-      final pushState = community.pushSubscriptionState;
+      final latest = current[index];
+      final pushState = latest.pushSubscriptionState;
       final updated = active
-          ? community.copyWith(
+          ? latest.copyWith(
               pushNotificationsEnabled: true,
               pushSubscriptionState: pushState.withoutPendingTombstone(),
             )
-          : community.copyWith(
+          : latest.copyWith(
               pushSubscriptionState: pushState.withAcceptedTombstone(
                 pushState.pendingTombstoneGeneration!,
               ),
             );
-      await storage.save(updated);
-      final updatedList = [...current]..[index] = updated;
-      state = AsyncData(updatedList);
-      await syncCommunitySnapshot(ref, updatedList);
+      await _savePushCommunity(updated);
       return true;
     });
     if (!settled) return;
@@ -1059,22 +860,22 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     }
   }
 
-  Future<void> _markPushLeaseTombstoneAccepted(String id, int generation) =>
-      _serializePushMutation(() async {
-        final storage = ref.read(communityStorageProvider);
-        final current = state.value ?? await storage.loadAll();
-        final index = current.indexWhere((community) => community.id == id);
-        if (index < 0) return;
-        final community = current[index];
-        final updatedState = community.pushSubscriptionState
-            .withAcceptedTombstone(generation);
-        if (identical(updatedState, community.pushSubscriptionState)) return;
-        final updated = community.copyWith(pushSubscriptionState: updatedState);
-        await storage.save(updated);
-        final updatedList = [...current]..[index] = updated;
-        state = AsyncData(updatedList);
-        await syncCommunitySnapshot(ref, updatedList);
-      });
+  Future<void> _markPushLeaseTombstoneAccepted(
+    String id,
+    int generation, {
+    required Community expected,
+  }) => _serializePushMutation(() async {
+    final current = await _preparePushCommunities(id, expected: expected);
+    final index = current.indexWhere((community) => community.id == id);
+    if (index < 0) return;
+    final community = current[index];
+    final updatedState = community.pushSubscriptionState.withAcceptedTombstone(
+      generation,
+    );
+    if (identical(updatedState, community.pushSubscriptionState)) return;
+    final updated = community.copyWith(pushSubscriptionState: updatedState);
+    await _savePushCommunity(updated);
+  });
 }
 
 final communityListProvider =

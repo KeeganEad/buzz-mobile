@@ -337,12 +337,15 @@ void main() {
       nsec: nostr.Keys.generate().nsec,
     );
     await storage.save(existing);
-    final snapshots = <List<Community>>[];
+    final exported = Completer<List<Community>>();
     final container = ProviderContainer(
       overrides: [
         communityStorageProvider.overrideWithValue(storage),
         communitySnapshotWriterProvider.overrideWithValue((communities) async {
-          snapshots.add(List.of(communities));
+          if (communities.any((community) => community.id == added.id) &&
+              !exported.isCompleted) {
+            exported.complete(List.of(communities));
+          }
         }),
       ],
     );
@@ -352,7 +355,7 @@ void main() {
         .read(authProvider.notifier)
         .authenticateWithCommunity(added);
 
-    expect(snapshots.last.map((community) => community.id), {
+    expect((await exported.future).map((community) => community.id), {
       existing.id,
       added.id,
     });
@@ -440,6 +443,7 @@ void main() {
 
       expect(auth.status, AuthStatus.authenticated);
       expect(auth.community?.id, community.id);
+      await Future<void>(() {});
       expect(pushCommunitySnapshotError.value, contains('save_failed'));
     },
   );
