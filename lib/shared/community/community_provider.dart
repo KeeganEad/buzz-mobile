@@ -37,6 +37,7 @@ import 'community.dart';
 import 'community_storage.dart';
 
 part 'community_provider/push_lease.dart';
+part 'community_provider/push_toggle.dart';
 
 final class CommunityTransitionCoordinator {
   final Map<Object, Future<void> Function()> _callbacks = {};
@@ -103,10 +104,6 @@ final communityStorageProvider = Provider<CommunityStorage>((ref) {
 /// fails (docs/mobile-push-suppression.md, rule 29).
 const pushOptOutTimeout = Duration(seconds: 10);
 
-/// Lets the deactivator's own deadline, which knows whether the tombstone was
-/// sent, fire before the backstop.
-const _pushOptOutBackstopGrace = Duration(milliseconds: 500);
-
 /// Where an opt-out started in this app run stands.
 enum PushOptOutStatus {
   /// Its tombstone is being published. Settings shows it pending.
@@ -141,9 +138,16 @@ final pushOptOutStatusProvider =
 
 class CommunityListNotifier extends AsyncNotifier<List<Community>> {
   Future<void> _pushMutationTail = Future.value();
+  final Map<String, _PushToggleAttempt> _pushToggleAttempts = {};
 
-  Future<T> _serializePushMutation<T>(Future<T> Function() operation) {
-    final result = _pushMutationTail.then((_) => operation());
+  Future<T> _serializePushMutation<T>(
+    Future<T> Function() operation, {
+    void Function()? checkCurrent,
+  }) {
+    final result = _pushMutationTail.then((_) {
+      checkCurrent?.call();
+      return operation();
+    });
     _pushMutationTail = result.then<void>(
       (_) {},
       onError: (Object _, StackTrace _) {},
@@ -153,6 +157,13 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
 
   @override
   Future<List<Community>> build() async {
+    ref.onDispose(() {
+      for (final attempt in _pushToggleAttempts.values) {
+        attempt.cancel();
+      }
+      // Keep ownership until each bounded caller settles its independent
+      // status. Clearing here strands surviving Settings in turningOff.
+    });
     final storage = ref.read(communityStorageProvider);
     final communities = await storage.loadAll();
     unawaited(_removeOrphanChannelListSnapshots(communities));
@@ -412,9 +423,12 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
   Future<List<Community>> _preparePushCommunities(
     String id, {
     Community? expected,
+    void Function()? checkCurrent,
   }) async {
+    checkCurrent?.call();
     final current =
         state.value ?? await ref.read(communityStorageProvider).loadAll();
+    checkCurrent?.call();
     final index = current.indexWhere((community) => community.id == id);
     if (index < 0) return current;
     if (!_usesIosPushLifecycle) {
@@ -425,23 +439,27 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       if (expected.id != id) throw StateError('The push community changed.');
       // An already-fenced operation must never acquire a replacement epoch.
       if (expected.pushLifecycleEpoch != null) {
-        await _authorizePushCommunity(expected);
+        await _authorizePushCommunity(expected, checkCurrent: checkCurrent);
+        checkCurrent?.call();
       }
     }
     final stored = await ref
         .read(communityStorageProvider)
         .loadPersistedMemberships();
+    checkCurrent?.call();
     final preparedAll = await iosPushLifecycle.prepareAll([
       ...stored,
       ...current,
       ?expected,
-    ]);
+    ], checkCurrent: checkCurrent);
+    checkCurrent?.call();
     final prepared = preparedAll[stored.length + index];
     if (expected != null) {
       // First adoption must see hidden memberships too, before any individual
       // expected snapshot can create the lifecycle document.
       if (expected.pushLifecycleEpoch == null) expected = preparedAll.last;
-      await _authorizePushCommunity(expected);
+      await _authorizePushCommunity(expected, checkCurrent: checkCurrent);
+      checkCurrent?.call();
       if (!_samePushAddress(expected, prepared)) {
         throw StateError('The push installation changed during the operation.');
       }
@@ -458,29 +476,47 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       pushSubscriptionState: prepared.pushSubscriptionState,
     );
     final updated = [...latest]..[latestIndex] = refreshed;
+    checkCurrent?.call();
     state = AsyncData(updated);
-    await _checkPushCommunity(refreshed);
+    await _checkPushCommunity(refreshed, checkCurrent: checkCurrent);
+    checkCurrent?.call();
     return state.value!;
   }
 
-  Future<void> _checkPushCommunity(Community expected) async {
-    await _authorizePushCommunity(expected);
+  Future<void> _checkPushCommunity(
+    Community expected, {
+    void Function()? checkCurrent,
+  }) async {
+    checkCurrent?.call();
+    await _authorizePushCommunity(expected, checkCurrent: checkCurrent);
+    checkCurrent?.call();
     final current = state.value?.where((c) => c.id == expected.id).firstOrNull;
     if (current == null || !_samePushAddress(current, expected)) {
       throw StateError('The push community changed during the operation.');
     }
   }
 
-  Future<void> _savePushCommunity(Community updated) async {
-    await _checkPushCommunity(updated);
-    await ref.read(communityStorageProvider).savePush(updated);
-    await _checkPushCommunity(updated);
+  Future<void> _savePushCommunity(
+    Community updated, {
+    void Function()? checkCurrent,
+  }) async {
+    checkCurrent?.call();
+    await _checkPushCommunity(updated, checkCurrent: checkCurrent);
+    checkCurrent?.call();
+    await ref
+        .read(communityStorageProvider)
+        .savePush(updated, checkCurrent: checkCurrent);
+    checkCurrent?.call();
+    await _checkPushCommunity(updated, checkCurrent: checkCurrent);
+    checkCurrent?.call();
     final current = state.value!;
     final index = current.indexWhere((community) => community.id == updated.id);
     final updatedList = [...current]..[index] = updated;
     state = AsyncData(updatedList);
-    await syncCommunitySnapshot(ref, updatedList);
-    await _checkPushCommunity(updated);
+    await syncCommunitySnapshot(ref, updatedList, checkCurrent: checkCurrent);
+    checkCurrent?.call();
+    await _checkPushCommunity(updated, checkCurrent: checkCurrent);
+    checkCurrent?.call();
   }
 
   Future<void> updateDesiredPushSubscriptions(
@@ -563,33 +599,66 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
   });
 
   Future<void> setPushNotificationsEnabled(String id, bool enabled) async {
+    if (!enabled) return _runPushOptOut(id, retry: false);
+    _pushToggleAttempts.remove(id)?.cancel();
+    ref.read(pushOptOutStatusProvider.notifier).clear(id);
+    await _setPushNotificationsEnabled(id, enabled: true);
+  }
+
+  /// One budget covers queueing, native preparation, persistence, snapshot,
+  /// relay acknowledgement and the final accepted-state save. Timeout fences
+  /// the continuation; it does not merely stop awaiting it.
+  Future<void> _runPushOptOut(String id, {required bool retry}) async {
     final statuses = ref.read(pushOptOutStatusProvider.notifier);
-    if (enabled) {
-      statuses.clear(id);
-      await _setPushNotificationsEnabled(id, enabled: true);
-      return;
-    }
     if (statuses.isTurningOff(id)) return;
-    // The deadline runs from the tap, across every step of the attempt.
-    final deadline = DateTime.now().add(pushOptOutTimeout);
-    // Set before the opt-out is saved, so Settings shows it pending from the
-    // first frame where push is off.
+    final attempt = _PushToggleAttempt();
+    _pushToggleAttempts.remove(id)?.cancel();
+    _pushToggleAttempts[id] = attempt;
     statuses.set(id, PushOptOutStatus.turningOff);
-    try {
-      final pending = await _setPushNotificationsEnabled(id, enabled: false);
+    Future<void> run() async {
+      final before = state.value?.where((c) => c.id == id).firstOrNull;
+      final advanceGeneration =
+          retry &&
+          before != null &&
+          !before.pushNotificationsEnabled &&
+          before.pushSubscriptionState.pendingTombstoneGeneration != null;
+      final pending = await _setPushNotificationsEnabled(
+        id,
+        enabled: false,
+        checkCurrent: attempt.check,
+      );
+      attempt.check();
       if (pending == null) {
         statuses.clear(id);
-      } else {
-        await _publishOptOut(
-          id,
-          expected: pending,
-          deadline: deadline,
-          advanceGeneration: false,
-        );
+        return;
       }
+      await _publishOptOut(
+        id,
+        expected: pending,
+        deadline: attempt.deadline,
+        advanceGeneration: advanceGeneration,
+        checkCurrent: attempt.check,
+      );
+    }
+
+    try {
+      await run().timeout(
+        pushOptOutTimeout,
+        onTimeout: () {
+          attempt.cancel();
+          throw TimeoutException('The push opt-out ran out of time');
+        },
+      );
     } catch (error, stackTrace) {
-      reportPushLeaseCleanupError(error, stackTrace);
-      statuses.set(id, PushOptOutStatus.failed);
+      if (identical(_pushToggleAttempts[id], attempt)) {
+        reportPushLeaseCleanupError(error, stackTrace);
+        statuses.set(id, PushOptOutStatus.failed);
+      }
+    } finally {
+      attempt.cancel();
+      if (identical(_pushToggleAttempts[id], attempt)) {
+        _pushToggleAttempts.remove(id);
+      }
     }
   }
 
@@ -597,10 +666,15 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
   Future<Community?> _setPushNotificationsEnabled(
     String id, {
     required bool enabled,
+    void Function()? checkCurrent,
   }) async {
     Community? pendingCommunity;
     await _serializePushMutation(() async {
-      final current = await _preparePushCommunities(id);
+      final current = await _preparePushCommunities(
+        id,
+        checkCurrent: checkCurrent,
+      );
+      checkCurrent?.call();
       final index = current.indexWhere((community) => community.id == id);
       if (index < 0) return;
 
@@ -635,43 +709,19 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         pushNotificationsEnabled: enabled,
         pushSubscriptionState: pushState,
       );
-      await _savePushCommunity(updated);
+      await _savePushCommunity(updated, checkCurrent: checkCurrent);
+      checkCurrent?.call();
       if (!enabled && pushState.pendingTombstoneGeneration != null) {
         pendingCommunity = updated;
       }
-    });
+    }, checkCurrent: checkCurrent);
+    checkCurrent?.call();
     return pendingCommunity;
   }
 
   /// Makes one explicit attempt to finish a failed opt-out, for the user's
   /// Retry. Nothing retries an opt-out on its own.
-  Future<void> retryPushOptOut(String id) async {
-    final statuses = ref.read(pushOptOutStatusProvider.notifier);
-    if (statuses.isTurningOff(id)) return;
-    final deadline = DateTime.now().add(pushOptOutTimeout);
-    try {
-      final prepared = await _serializePushMutation(
-        () => _preparePushCommunities(id),
-      );
-      final community = prepared
-          .where((community) => community.id == id)
-          .firstOrNull;
-      if (community == null || statuses.isTurningOff(id)) return;
-      if (community.pushNotificationsEnabled) {
-        return await setPushNotificationsEnabled(id, false);
-      }
-      statuses.set(id, PushOptOutStatus.turningOff);
-      await _publishOptOut(
-        id,
-        expected: community,
-        deadline: deadline,
-        advanceGeneration: true,
-      );
-    } catch (error, stackTrace) {
-      reportPushLeaseCleanupError(error, stackTrace);
-      statuses.set(id, PushOptOutStatus.failed);
-    }
-  }
+  Future<void> retryPushOptOut(String id) => _runPushOptOut(id, retry: true);
 
   /// Publishes the saved opt-out tombstone and records how it ended. A
   /// failure is never retried automatically.
@@ -680,6 +730,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     required Community expected,
     required DateTime deadline,
     required bool advanceGeneration,
+    void Function()? checkCurrent,
   }) async {
     final statuses = ref.read(pushOptOutStatusProvider.notifier);
     final int? accepted;
@@ -689,8 +740,11 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         expected: expected,
         deadline: deadline,
         advanceGeneration: advanceGeneration,
+        checkCurrent: checkCurrent,
       );
+      checkCurrent?.call();
     } catch (error, stackTrace) {
+      checkCurrent?.call();
       reportPushLeaseCleanupError(error, stackTrace);
       try {
         await _settleFailedOptOut(
@@ -701,18 +755,27 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
           // sending, can't show the relay never received an opt-out.
           maybeReceived:
               advanceGeneration || error is SignedEventUnacknowledged,
+          checkCurrent: checkCurrent,
         );
       } catch (settleError, settleStack) {
         reportPushLeaseCleanupError(settleError, settleStack);
       } finally {
+        checkCurrent?.call();
         statuses.set(id, PushOptOutStatus.failed);
       }
       return;
     }
     if (accepted != null) {
       try {
-        await _markPushLeaseTombstoneAccepted(id, accepted, expected: expected);
+        await _markPushLeaseTombstoneAccepted(
+          id,
+          accepted,
+          expected: expected,
+          checkCurrent: checkCurrent,
+        );
+        checkCurrent?.call();
       } catch (error, stackTrace) {
+        checkCurrent?.call();
         // The relay accepted the tombstone; only recording that failed. The
         // opt-out stays pending, never reversed, until a lease read settles it.
         reportPushLeaseCleanupError(error, stackTrace);
@@ -720,6 +783,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         return;
       }
     }
+    checkCurrent?.call();
     pushLeaseCleanupError.value = null;
     statuses.clear(id);
   }
@@ -734,11 +798,17 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     required Community expected,
     required DateTime deadline,
     required bool advanceGeneration,
+    void Function()? checkCurrent,
   }) async {
     Community? pendingCommunity;
     int? pendingGeneration;
     await _serializePushMutation(() async {
-      final current = await _preparePushCommunities(id, expected: expected);
+      final current = await _preparePushCommunities(
+        id,
+        expected: expected,
+        checkCurrent: checkCurrent,
+      );
+      checkCurrent?.call();
       final index = current.indexWhere((community) => community.id == id);
       if (index < 0) return;
       final community = current[index];
@@ -751,29 +821,28 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       }
       final updated = community.copyWith(pushSubscriptionState: pushState);
       if (!identical(pushState, community.pushSubscriptionState)) {
-        await _savePushCommunity(updated);
+        await _savePushCommunity(updated, checkCurrent: checkCurrent);
+        checkCurrent?.call();
       }
       pendingCommunity = updated;
       pendingGeneration = pushState.pendingTombstoneGeneration;
-    });
+    }, checkCurrent: checkCurrent);
+    checkCurrent?.call();
     final community = pendingCommunity;
     final generation = pendingGeneration;
     if (community == null || generation == null) return null;
-    // The backstop cannot know if the relay saw this; keep a timeout unconfirmed.
-    await _checkPushCommunity(community);
-    await ref
-        .read(communityPushLeaseDeactivatorProvider)(
-          community,
-          generation: generation,
-          deadline: deadline,
-        )
-        .timeout(
-          _within(deadline, pushOptOutTimeout) + _pushOptOutBackstopGrace,
-          onTimeout: () => throw SignedEventUnacknowledged(
-            TimeoutException('The push opt-out ran out of time'),
-          ),
-        );
-    await _checkPushCommunity(community);
+    // The tap-to-result timeout cannot know whether the relay saw this;
+    // a timed-out attempt keeps its pending guard until reconciliation.
+    await _checkPushCommunity(community, checkCurrent: checkCurrent);
+    checkCurrent?.call();
+    await ref.read(communityPushLeaseDeactivatorProvider)(
+      community,
+      generation: generation,
+      deadline: deadline,
+      checkCurrent: checkCurrent,
+    );
+    await _checkPushCommunity(community, checkCurrent: checkCurrent);
+    checkCurrent?.call();
     return generation;
   }
 
@@ -783,9 +852,15 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     String id, {
     required Community expected,
     required bool maybeReceived,
+    void Function()? checkCurrent,
   }) => _serializePushMutation(() async {
     if (maybeReceived) return;
-    final current = await _preparePushCommunities(id, expected: expected);
+    final current = await _preparePushCommunities(
+      id,
+      expected: expected,
+      checkCurrent: checkCurrent,
+    );
+    checkCurrent?.call();
     final index = current.indexWhere((community) => community.id == id);
     if (index < 0) return;
     final community = current[index];
@@ -799,8 +874,33 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       pushNotificationsEnabled: true,
       pushSubscriptionState: pushState.withoutPendingTombstone(),
     );
-    await _savePushCommunity(updated);
-  });
+    await _savePushCommunity(updated, checkCurrent: checkCurrent);
+    checkCurrent?.call();
+  }, checkCurrent: checkCurrent);
+
+  Future<void> _markPushLeaseTombstoneAccepted(
+    String id,
+    int generation, {
+    required Community expected,
+    void Function()? checkCurrent,
+  }) => _serializePushMutation(() async {
+    final current = await _preparePushCommunities(
+      id,
+      expected: expected,
+      checkCurrent: checkCurrent,
+    );
+    checkCurrent?.call();
+    final index = current.indexWhere((community) => community.id == id);
+    if (index < 0) return;
+    final community = current[index];
+    final updatedState = community.pushSubscriptionState.withAcceptedTombstone(
+      generation,
+    );
+    if (identical(updatedState, community.pushSubscriptionState)) return;
+    final updated = community.copyWith(pushSubscriptionState: updatedState);
+    await _savePushCommunity(updated, checkCurrent: checkCurrent);
+    checkCurrent?.call();
+  }, checkCurrent: checkCurrent);
 
   /// Settles an unconfirmed opt-out from the lease the relay actually holds,
   /// on the next successful sync. An inactive lease, or none, confirms push
@@ -859,23 +959,6 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       statuses.clear(id);
     }
   }
-
-  Future<void> _markPushLeaseTombstoneAccepted(
-    String id,
-    int generation, {
-    required Community expected,
-  }) => _serializePushMutation(() async {
-    final current = await _preparePushCommunities(id, expected: expected);
-    final index = current.indexWhere((community) => community.id == id);
-    if (index < 0) return;
-    final community = current[index];
-    final updatedState = community.pushSubscriptionState.withAcceptedTombstone(
-      generation,
-    );
-    if (identical(updatedState, community.pushSubscriptionState)) return;
-    final updated = community.copyWith(pushSubscriptionState: updatedState);
-    await _savePushCommunity(updated);
-  });
 }
 
 final communityListProvider =

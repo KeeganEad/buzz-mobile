@@ -193,6 +193,7 @@ void main() {
                 community, {
                 generation,
                 deadline,
+                checkCurrent,
               }) async {
                 if (!relayAccepts) throw StateError('relay rejected');
               }),

@@ -66,6 +66,106 @@ struct BuzzPushLifecycleTests {
       ? ["a-invalid-old", "attested-anchor"] : ["attested-anchor"]))
   }
 
+  @Test(arguments: [false, true])
+  func `Historical relay aliases match Dart origins on adoption and saved map recovery`(
+    saved: Bool
+  ) async throws {
+    let store = LifecycleMemoryStore()
+    // These are also canonicalBuzzPushRelayOrigin vectors: default ports are
+    // removed after HTTP and WebSocket schemes are mapped; other ports remain.
+    let vectors: [(String, String)] = [
+      ("wss://RELAY.example:443", "wss://relay.example"),
+      ("https://relay.example/", "wss://relay.example"),
+      ("ws://plain.example:80/", "ws://plain.example"),
+      ("http://PLAIN.example", "ws://plain.example"),
+      ("https://secure.example:443", "wss://secure.example"),
+      ("http://insecure.example:80", "ws://insecure.example"),
+      ("wss://other.example:80", "wss://other.example:80"),
+      ("https://other.example:8443/", "wss://other.example:8443"),
+      ("http://other.example:443", "ws://other.example:443"),
+      ("wss://[::1]:443/", "wss://[::1]"),
+      ("ws://[::1]:8080", "ws://[::1]:8080"),
+    ]
+    var expected: [String: String] = [:]
+    for (index, vector) in vectors.enumerated() {
+      let id = String(format: "%032x", index + 1)
+      store.grants.append(grant(
+        key: "anchor", relay: vector.0, installationID: id,
+        generation: Int64(vectors.count - index)))
+      expected[vector.1] = id
+    }
+    let records = store.grants
+    let epoch = UUID().uuidString
+    if saved {
+      // Round-trip the exact malformed document the old native code saved.
+      let malformed = BuzzPushLifecycleState(
+        epoch: epoch, anchorKeyID: "anchor", adoptLegacy: true,
+        installationIds: Dictionary(uniqueKeysWithValues: records.map {
+          ($0.relayOrigin, $0.installationId)
+        }), resetPending: false)
+      store.state = try JSONDecoder().decode(
+        BuzzPushLifecycleState.self, from: JSONEncoder().encode(malformed))
+      // Mutable grants must not expand the frozen authority map during repair.
+      store.grants.append(grant(key: "anchor", relay: "wss://new.example"))
+      store.grants.append(grant(
+        key: "anchor", relay: records[1].relayOrigin, installationID: "not-frozen"))
+      let unavailable = BuzzPushLifecycle(store: store) { _ in throw DCError(.serverUnavailable) }
+      await #expect(throws: DCError.self) { try await unavailable.resolve() }
+      #expect(store.state == malformed)
+      store.failSave = true
+      let failedRepair = BuzzPushLifecycle(store: store) { _ in }
+      await #expect(throws: LifecycleFailure.self) { try await failedRepair.resolve() }
+      #expect(store.state == malformed)
+      store.failSave = false
+    }
+    let lifecycle = BuzzPushLifecycle(store: store) { key in #expect(key == "anchor") }
+    let repaired = try await lifecycle.resolve()
+    #expect(repaired.installationIds == expected)
+    #expect(repaired.adoptLegacy)
+    #expect(repaired.anchorKeyID == "anchor")
+    #expect(!repaired.resetPending)
+    if saved { #expect(repaired.epoch == epoch) }
+    #expect(store.state == repaired)
+    #expect(store.resets == 0)
+    // Later grant changes cannot rewrite the now-canonical frozen map.
+    store.grants = [grant(key: "anchor", installationID: String(repeating: "f", count: 32))]
+    let restarted = BuzzPushLifecycle(store: store) { _ in }
+    #expect(try await restarted.resolve() == repaired)
+  }
+
+  @Test func `Saved aliases without conflicts recover without reading mutable grants`() async throws {
+    let store = LifecycleMemoryStore()
+    let id = String(repeating: "a", count: 32)
+    store.state = BuzzPushLifecycleState(
+      epoch: UUID().uuidString, anchorKeyID: "anchor", adoptLegacy: true,
+      installationIds: ["wss://relay.example:443": id, "wss://relay.example": id],
+      resetPending: false)
+    store.failGrantsRead = true
+    let lifecycle = BuzzPushLifecycle(store: store) { _ in }
+    #expect(try await lifecycle.resolve().installationIds == ["wss://relay.example": id])
+    #expect(store.resets == 0)
+  }
+
+  @Test func `Ambiguous or invalid saved origins never authorize new addresses or reset`() async throws {
+    for ids in [
+      ["wss://relay.example:443": "first", "wss://relay.example": "second"],
+      ["wss://relay.example/private": "first"],
+      ["wss://user@relay.example": "first"],
+    ] {
+      let store = LifecycleMemoryStore()
+      let malformed = BuzzPushLifecycleState(
+        epoch: UUID().uuidString, anchorKeyID: "anchor", adoptLegacy: true,
+        installationIds: ids, resetPending: false)
+      store.state = malformed
+      // A newer grant not in the frozen map cannot become repair authority.
+      store.grants = [grant(key: "anchor", installationID: "not-frozen")]
+      let lifecycle = BuzzPushLifecycle(store: store) { _ in }
+      await #expect(throws: BuzzPushLifecycleError.self) { try await lifecycle.resolve() }
+      #expect(store.state == malformed)
+      #expect(store.resets == 0)
+    }
+  }
+
   @Test func `Lost established anchor rotates once and reset retries keep the committed epoch`()
     async throws
   {

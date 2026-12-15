@@ -11,12 +11,15 @@ import '../diagnostics/diagnostic_reporter.dart';
 import '../relay/relay_provider.dart';
 import '../relay/relay_call_error.dart';
 import '../relay/relay_socket.dart';
+import '../storage/serial_queue.dart';
 import 'android_push_authority.dart';
 import 'android_push_gateway.dart';
 import 'android_push_keystore.dart';
 import 'ios_push_lifecycle.dart';
 import 'push_lease_revocation_outbox.dart' show canonicalBuzzPushRelayOrigin;
 import 'push_snapshot.dart';
+
+part 'push_snapshot_bridge.dart';
 
 const _channel = MethodChannel('buzz/push');
 
@@ -490,6 +493,8 @@ bool _wanted() => true;
 ///
 /// The rewrite propagates NIP-11 `self` rotations even when the opaque grant
 /// and accepted relay lease remain reusable and their generations do not move.
+/// If another membership snapshot is exported while enrollment is in flight,
+/// that newer snapshot wins over [communitiesForSnapshotRefresh].
 ///
 /// On Android the grant comes from the Dart-side [AndroidPushAuthority], which
 /// needs the relay's push key [relayPubkey] and metadata key
@@ -516,6 +521,7 @@ Future<BuzzPushEndpointGrant?> enrollBuzzPush(
   bool Function() stillWanted = _wanted,
   DiagnosticReporter diagnostics = const NoopDiagnosticReporter(),
 }) async {
+  final snapshotRevision = _pushSnapshotSync.revision;
   final BuzzPushEndpointGrant grant;
   String? enrollmentEpoch;
   if (defaultTargetPlatform == TargetPlatform.android) {
@@ -586,7 +592,11 @@ Future<BuzzPushEndpointGrant?> enrollBuzzPush(
     }
   }
   await readBuzzPushEndpointGrants();
-  if (communitiesForSnapshotRefresh != null) {
+  // Enrollment may outlive removal, sign-out, or a join. Only refresh its
+  // captured list if no newer membership export has started. The grant remains
+  // useful independently; skipping stale enrichment must not discard it.
+  if (communitiesForSnapshotRefresh != null &&
+      snapshotRevision == _pushSnapshotSync.revision) {
     try {
       await registerBuzzPushCommunitySnapshot(communitiesForSnapshotRefresh);
       pushCommunitySnapshotError.value = null;
@@ -636,104 +646,6 @@ Future<void> restoreAgeRestrictedBuzzNotifications() async {
 Future<void> purgeAgeRestrictedBuzzNotifications() async {
   if (!_ageRestrictionPlatform) return;
   await _channel.invokeMethod<void>('purgeAgeRestrictedNotifications');
-}
-
-Future<void> registerBuzzPushCommunitySnapshot(
-  List<Community> communities,
-) async {
-  if (defaultTargetPlatform != TargetPlatform.iOS) return;
-  // Signing keys are portable membership credentials, not push authority.
-  // Maintain them even when native continuity or the local overlay is locked.
-  bool exported(Community community) =>
-      community.pushNotificationsEnabled ||
-      community.pushSubscriptionState.pendingTombstoneGeneration != null;
-  final signingKeys = <String, String>{};
-  for (final community in communities) {
-    final nsec = community.nsec;
-    if (nsec == null || nsec.isEmpty) continue;
-    try {
-      final decoded = nostr.Nip19.decode(payload: nsec);
-      if (decoded.prefix != nostr.Nip19Prefix.nsec ||
-          decoded.data.length != 64) {
-        continue;
-      }
-      signingKeys[community.id] = decoded.data;
-    } catch (_) {
-      // Native storage is fail-closed; malformed keys are never exported.
-    }
-  }
-
-  await _channel.invokeMethod<void>('syncPushSnapshot', {
-    'section': 'signingKeys',
-    'signingKeys': signingKeys,
-  });
-
-  final List<BuzzPushCommunitySnapshot> snapshots;
-  final String epoch;
-  try {
-    var prepared = communities;
-    if (communities.any((community) => community.pushLifecycleEpoch == null)) {
-      // First adoption must include hidden memberships too. Normal startup
-      // already loads these, but direct snapshot callers must be safe as well.
-      final persisted = await CommunityStorage().loadPersistedMemberships();
-      final all = await iosPushLifecycle.prepareAll([
-        ...persisted,
-        ...communities,
-      ]);
-      prepared = [
-        for (var index = 0; index < communities.length; index++)
-          communities[index].pushLifecycleEpoch == null
-              ? all[persisted.length + index]
-              : communities[index],
-      ];
-    }
-    final authorized = <Community>[];
-    for (final community in prepared) {
-      try {
-        await iosPushLifecycle.authorizeCommunity(community);
-        authorized.add(community);
-      } on IosPushLifecycleQuarantined catch (error, stackTrace) {
-        // Legacy cleanup cannot prove local ownership. Keep its credentials
-        // and evidence, but do not suppress policies for healthy memberships.
-        reportPushLeaseCleanupError(error, stackTrace);
-      }
-    }
-    epoch = (await iosPushLifecycle.resolve()).epoch;
-    if (prepared.any((community) => community.pushLifecycleEpoch != epoch)) {
-      throw const IosPushLifecycleException(
-        'Push lifecycle changed in flight.',
-      );
-    }
-    // An unconfirmed opt-out stays in until the relay confirms it.
-    snapshots = [
-      for (final community in authorized)
-        if (exported(community))
-          BuzzPushCommunitySnapshot(
-            id: community.id,
-            name: community.name,
-            relayUrl: community.relayUrl,
-            pubkey: community.pubkey ?? pubkeyFromNsec(community.nsec),
-            subscriptions: community.pushSubscriptionState.authoritative,
-          ),
-    ];
-  } catch (error, stackTrace) {
-    try {
-      await _channel.invokeMethod<void>('syncPushSnapshot', {
-        'section': 'communities',
-        'communities': <Object?>[],
-        'signingKeys': signingKeys,
-      });
-    } catch (_) {
-      // Preserve the original authority failure, not a maintenance failure.
-    }
-    Error.throwWithStackTrace(error, stackTrace);
-  }
-  await _channel.invokeMethod<void>('syncPushSnapshot', {
-    'section': 'communities',
-    'communities': [for (final snapshot in snapshots) snapshot.toJson()],
-    'signingKeys': signingKeys,
-    'pushLifecycleEpoch': epoch,
-  });
 }
 
 /// Shares the organization account session with the iOS notification

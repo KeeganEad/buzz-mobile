@@ -163,83 +163,118 @@ class IosPushLifecycle {
   Future<Community> prepare(Community community) async =>
       (await prepareAll([community])).single;
 
-  Future<List<Community>> prepareAll(List<Community> communities) =>
-      _queue.run(() async {
-        final native = await _coordinator.resolve();
-        final existing = await _read();
-        final mayAdopt = existing == null && native.adoptLegacy;
-        final sameEpoch = existing?.epoch == native.epoch;
-        final document = sameEpoch
-            ? existing!
-            : _Document(
-                epoch: native.epoch,
-                records: {
-                  // Reset hidden records too, even when prepare() was called
-                  // for just one community. Preserve overlay-saved intent.
-                  for (final entry
-                      in existing?.records.entries ??
-                          const <MapEntry<String, _Record>>[])
-                    entry.key: _Record(
-                      installationId: _newId(),
-                      state: BuzzPushLeaseSubscriptionState.desired(
-                        desired: entry.value.state.desired,
-                      ),
-                      provenance: 'fresh',
-                    ),
-                },
-              );
-        var changed = !sameEpoch;
-        for (final community in communities) {
-          final key = _key(community);
-          if (document.records.containsKey(key)) continue;
-          final legacyId =
-              community.pushLeaseInstallationId ??
-              native.installationIds[canonicalBuzzPushRelayOrigin(
-                community.relayUrl,
-              )];
-          final adopt = mayAdopt && legacyId != null;
-          final oldState = community.pushSubscriptionState;
-          // Older formats represented unfinished opt-out by cursor alone.
-          final cleanup =
-              oldState.pendingTombstoneGeneration != null ||
-              (!community.pushNotificationsEnabled &&
-                  (oldState.generationCursor ?? 0) >
-                      (oldState.acceptedGeneration ?? 0));
-          document.records[key] = _Record(
-            installationId: adopt ? legacyId : _newId(),
-            state: adopt || (mayAdopt && cleanup)
-                ? oldState
-                : BuzzPushLeaseSubscriptionState.desired(
-                    desired: oldState.desired,
+  Future<List<Community>> prepareAll(
+    List<Community> communities, {
+    void Function()? checkCurrent,
+  }) => _queue.run(() async {
+    checkCurrent?.call();
+    final native = await _coordinator.resolve();
+    checkCurrent?.call();
+    final existing = await _read();
+    checkCurrent?.call();
+    final mayAdopt = existing == null && native.adoptLegacy;
+    final sameEpoch = existing?.epoch == native.epoch;
+    final document = sameEpoch
+        ? existing!
+        : _Document(
+            epoch: native.epoch,
+            records: {
+              // Reset hidden records too, even when prepare() was called
+              // for just one community. Preserve overlay-saved intent.
+              for (final entry
+                  in existing?.records.entries ??
+                      const <MapEntry<String, _Record>>[])
+                entry.key: _Record(
+                  installationId: _newId(),
+                  state: BuzzPushLeaseSubscriptionState.desired(
+                    desired: entry.value.state.desired,
                   ),
-            provenance: adopt ? 'legacy-grandfathered' : 'fresh',
-            quarantined: mayAdopt && cleanup
-                ? 'Pre-overlay cleanup has no installation epoch.'
-                : null,
+                  provenance: 'fresh',
+                ),
+            },
           );
-          changed = true;
-        }
-        if (changed) await _commit(document);
-        return [
-          for (final community in communities)
-            _apply(community, document, document.records[_key(community)]!),
-        ];
-      });
+    var changed = !sameEpoch;
+    for (final community in communities) {
+      final key = _key(community);
+      if (document.records.containsKey(key)) continue;
+      final legacyId =
+          community.pushLeaseInstallationId ??
+          native.installationIds[canonicalBuzzPushRelayOrigin(
+            community.relayUrl,
+          )];
+      final adopt = mayAdopt && legacyId != null;
+      final oldState = community.pushSubscriptionState;
+      // Older formats represented unfinished opt-out by cursor alone.
+      final cleanup =
+          oldState.pendingTombstoneGeneration != null ||
+          (!community.pushNotificationsEnabled &&
+              (oldState.generationCursor ?? 0) >
+                  (oldState.acceptedGeneration ?? 0));
+      document.records[key] = _Record(
+        installationId: adopt ? legacyId : _newId(),
+        state: adopt || (mayAdopt && cleanup)
+            ? oldState
+            : BuzzPushLeaseSubscriptionState.desired(desired: oldState.desired),
+        provenance: adopt ? 'legacy-grandfathered' : 'fresh',
+        quarantined: mayAdopt && cleanup
+            ? 'Pre-overlay cleanup has no installation epoch.'
+            : null,
+      );
+      changed = true;
+    }
+    if (changed) await _commit(document, checkCurrent: checkCurrent);
+    checkCurrent?.call();
+    return [
+      for (final community in communities)
+        _apply(community, document, document.records[_key(community)]!),
+    ];
+  });
+
+  /// Recovers removal-only state lost by portable membership reloads.
+  ///
+  /// This reads only an existing overlay, outside the native-operation queue so
+  /// a suspended continuity probe cannot delay local removal. It never adopts
+  /// portable state, creates records, or establishes current native authority.
+  /// The outbox must still verify continuity and the exact address before use.
+  Future<Community> removalSnapshot(Community community) async {
+    if (community.pushLifecycleEpoch != null) return community;
+    final document = await _read();
+    final record = document?.records[_key(community)];
+    if (document == null ||
+        record == null ||
+        record.quarantined != null ||
+        record.installationId != community.pushLeaseInstallationId) {
+      return community;
+    }
+    return _apply(community, document, record);
+  }
 
   /// Writes only if both the runtime epoch and exact lease address remain owned.
   /// A copied/restored Community, including one with no runtime epoch, fails.
   Future<Community> update(
     Community expected,
-    BuzzPushLeaseSubscriptionState state,
-  ) => _queue.run(() async {
-    final (document, record) = await _ownedCommunity(expected);
+    BuzzPushLeaseSubscriptionState state, {
+    void Function()? checkCurrent,
+  }) => _queue.run(() async {
+    checkCurrent?.call();
+    final (document, record) = await _ownedCommunity(
+      expected,
+      checkCurrent: checkCurrent,
+    );
+    checkCurrent?.call();
     document.records[_key(expected)] = record.withState(state);
-    await _commit(document);
+    await _commit(document, checkCurrent: checkCurrent);
+    checkCurrent?.call();
     return _apply(expected, document, document.records[_key(expected)]!);
   });
 
-  Future<void> authorizeCommunity(Community expected) => _queue.run(() async {
-    await _ownedCommunity(expected);
+  Future<void> authorizeCommunity(
+    Community expected, {
+    void Function()? checkCurrent,
+  }) => _queue.run(() async {
+    checkCurrent?.call();
+    await _ownedCommunity(expected, checkCurrent: checkCurrent);
+    checkCurrent?.call();
   });
 
   /// Outbox records must carry the epoch saved when they were created. Null
@@ -281,8 +316,15 @@ class IosPushLifecycle {
         ];
       });
 
-  Future<(_Document, _Record)> _ownedCommunity(Community expected) async {
-    final document = await _ownedDocument(expected.pushLifecycleEpoch);
+  Future<(_Document, _Record)> _ownedCommunity(
+    Community expected, {
+    void Function()? checkCurrent,
+  }) async {
+    final document = await _ownedDocument(
+      expected.pushLifecycleEpoch,
+      checkCurrent: checkCurrent,
+    );
+    checkCurrent?.call();
     final record = document.records[_key(expected)];
     if (record == null ||
         expected.pushLeaseInstallationId != record.installationId) {
@@ -294,10 +336,16 @@ class IosPushLifecycle {
     return (document, record);
   }
 
-  Future<_Document> _ownedDocument(String? expectedEpoch) async {
+  Future<_Document> _ownedDocument(
+    String? expectedEpoch, {
+    void Function()? checkCurrent,
+  }) async {
     // Never use a cached Dart success after a native/storage failure.
+    checkCurrent?.call();
     final native = await _coordinator.resolve();
+    checkCurrent?.call();
     final document = await _read();
+    checkCurrent?.call();
     if (expectedEpoch == null ||
         expectedEpoch != native.epoch ||
         document == null ||
@@ -314,12 +362,22 @@ class IosPushLifecycle {
     return raw == null ? null : _Document.fromJson(jsonDecode(raw));
   }
 
-  Future<void> _commit(_Document document) async {
+  Future<void> _commit(
+    _Document document, {
+    void Function()? checkCurrent,
+  }) async {
+    checkCurrent?.call();
     final encoded = jsonEncode(document.toJson());
     // No in-memory authority is installed before write AND readback succeed.
     // A write that commits but throws is retried by rereading, retaining its ID.
+    // A native write already issued cannot be recalled. Fence every later
+    // effect, including readback and the caller's portable membership write.
+    checkCurrent?.call();
     await _store.write(encoded);
-    if (await _store.read() != encoded) {
+    checkCurrent?.call();
+    final saved = await _store.read();
+    checkCurrent?.call();
+    if (saved != encoded) {
       throw const IosPushLifecycleException(
         'Push overlay write was not durable.',
       );

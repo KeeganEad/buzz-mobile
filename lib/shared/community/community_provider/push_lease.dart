@@ -16,20 +16,24 @@ final _communitySnapshotSyncProvider = Provider<_CommunitySnapshotSync>((ref) {
 
 /// Publishes a community's inactive push lease. With a [deadline], the
 /// attempt fails once it passes, and an EVENT not yet sent by then never is.
+/// Implementations must also call [checkCurrent] after asynchronous work and
+/// immediately before publication; an expired caller must not publish later.
 typedef CommunityPushLeaseDeactivator =
     Future<void> Function(
       Community community, {
       int? generation,
       DateTime? deadline,
+      void Function()? checkCurrent,
     });
 
 final communityPushLeaseDeactivatorProvider =
     Provider<CommunityPushLeaseDeactivator>((ref) {
-      return (community, {generation, deadline}) =>
+      return (community, {generation, deadline, checkCurrent}) =>
           _deactivateCommunityPushLease(
             community,
             generation: generation,
             deadline: deadline,
+            checkCurrent: checkCurrent,
             relayAuth: ref.read(hostedRelayAuthProvider),
             diagnostics: ref.read(diagnosticReporterProvider),
           );
@@ -76,9 +80,17 @@ typedef _PushLeaseTarget = ({
 
 bool get _usesIosPushLifecycle => defaultTargetPlatform == TargetPlatform.iOS;
 
-Future<void> _authorizePushCommunity(Community community) async {
+Future<void> _authorizePushCommunity(
+  Community community, {
+  void Function()? checkCurrent,
+}) async {
+  checkCurrent?.call();
   if (_usesIosPushLifecycle) {
-    await iosPushLifecycle.authorizeCommunity(community);
+    await iosPushLifecycle.authorizeCommunity(
+      community,
+      checkCurrent: checkCurrent,
+    );
+    checkCurrent?.call();
   }
 }
 
@@ -94,8 +106,10 @@ bool _samePushAddress(Community a, Community b) =>
 Future<_PushLeaseTarget> _pushLeaseTarget(
   Community community, {
   DateTime? deadline,
+  void Function()? checkCurrent,
 }) async {
-  await _authorizePushCommunity(community);
+  await _authorizePushCommunity(community, checkCurrent: checkCurrent);
+  checkCurrent?.call();
   final nsec = community.nsec;
   if (nsec == null || nsec.isEmpty) {
     throw StateError('Push lease requires community signing key.');
@@ -106,7 +120,8 @@ Future<_PushLeaseTarget> _pushLeaseTarget(
     canonicalBuzzPushRelayHttpUrl(community.relayUrl),
     timeout: _within(deadline, const Duration(seconds: 8)),
   );
-  await _authorizePushCommunity(community);
+  await _authorizePushCommunity(community, checkCurrent: checkCurrent);
+  checkCurrent?.call();
   _checkDeadline(deadline);
   // A gateway change leaves no grant for the relay, but the lease the relay
   // holds is still addressed by the id the community saved.
@@ -119,7 +134,8 @@ Future<_PushLeaseTarget> _pushLeaseTarget(
               canonicalBuzzPushRelayOrigin(community.relayUrl),
         )
         .firstOrNull;
-    await _authorizePushCommunity(community);
+    await _authorizePushCommunity(community, checkCurrent: checkCurrent);
+    checkCurrent?.call();
     _checkDeadline(deadline);
     if (matchingGrant == null) {
       throw StateError('No endpoint grant exists for the push lease.');
@@ -196,6 +212,7 @@ Future<void> _deactivateCommunityPushLease(
   Community community, {
   int? generation,
   DateTime? deadline,
+  void Function()? checkCurrent,
   required HostedRelayAuth relayAuth,
   required DiagnosticReporter diagnostics,
 }) async {
@@ -204,8 +221,17 @@ Future<void> _deactivateCommunityPushLease(
   if (acceptedGeneration == null && generation == null) {
     return;
   }
-  final (:descriptor, :nsec, :memberPubkey, :installationId) =
-      await _pushLeaseTarget(community, deadline: deadline);
+  final (
+    :descriptor,
+    :nsec,
+    :memberPubkey,
+    :installationId,
+  ) = await _pushLeaseTarget(
+    community,
+    deadline: deadline,
+    checkCurrent: checkCurrent,
+  );
+  checkCurrent?.call();
   final uri = Uri.parse(community.relayUrl);
   final httpScheme = switch (uri.scheme) {
     'wss' => 'https',
@@ -238,7 +264,8 @@ Future<void> _deactivateCommunityPushLease(
             background: true,
             fresh: true,
           );
-          await _authorizePushCommunity(community);
+          await _authorizePushCommunity(community, checkCurrent: checkCurrent);
+          checkCurrent?.call();
           _checkDeadline(deadline);
           return submitSignedEventOnce(
             wsUrl: wsUrl,
@@ -249,10 +276,21 @@ Future<void> _deactivateCommunityPushLease(
             tags: tags,
             createdAt: createdAt,
             deadline: deadline,
+            mayPublish: () {
+              try {
+                checkCurrent?.call();
+                _checkDeadline(deadline);
+                return true;
+              } catch (_) {
+                return false;
+              }
+            },
             diagnostics: diagnostics,
           );
         },
   );
+  checkCurrent?.call();
+  _checkDeadline(deadline);
   pushLeaseCleanupError.value = null;
 }
 
@@ -272,10 +310,31 @@ class _CommunitySnapshotSync {
     return result;
   }
 
-  Future<void> write(List<Community> communities) =>
-      _serializeMutation(() => _write(communities));
+  Future<void> write(
+    List<Community> communities, {
+    void Function()? checkCurrent,
+  }) {
+    checkCurrent?.call();
+    // The native bridge independently orders credentials and policy. Do not
+    // queue membership key maintenance behind its suspended lifecycle probe.
+    // Custom writers retain the original serialized, deduplicated contract.
+    if (_writer == registerBuzzPushCommunitySnapshot) {
+      return registerBuzzPushCommunitySnapshot(
+        communities,
+        checkCurrent: checkCurrent,
+      );
+    }
+    return _serializeMutation(() {
+      checkCurrent?.call();
+      return _write(communities, checkCurrent: checkCurrent);
+    });
+  }
 
-  Future<void> _write(List<Community> communities) async {
+  Future<void> _write(
+    List<Community> communities, {
+    void Function()? checkCurrent,
+  }) async {
+    checkCurrent?.call();
     final effectiveCommunities = communities;
     final contentFingerprint = effectiveCommunities
         .map(
@@ -296,15 +355,25 @@ class _CommunitySnapshotSync {
         .join('\u0001');
     if (contentFingerprint == _lastSuccessfulSnapshot) return;
     await _writer(effectiveCommunities);
+    checkCurrent?.call();
     _lastSuccessfulSnapshot = contentFingerprint;
   }
 }
 
-Future<void> syncCommunitySnapshot(Ref ref, List<Community> communities) async {
+Future<void> syncCommunitySnapshot(
+  Ref ref,
+  List<Community> communities, {
+  void Function()? checkCurrent,
+}) async {
+  checkCurrent?.call();
   try {
-    await ref.read(_communitySnapshotSyncProvider).write(communities);
+    await ref
+        .read(_communitySnapshotSyncProvider)
+        .write(communities, checkCurrent: checkCurrent);
+    checkCurrent?.call();
     pushCommunitySnapshotError.value = null;
   } catch (error, stackTrace) {
+    checkCurrent?.call();
     reportPushCommunitySnapshotError(error, stackTrace);
   }
 }

@@ -28,6 +28,13 @@ a failed, locked or malformed read is not empty. Unsupported App Attest and
 transient errors do not permit legacy reuse or repeated rotation. An
 initializing/unattested key never acts as the established anchor.
 
+Historical grant origins are canonicalized before freezing native fallback IDs
+(HTTP/WebSocket aliases, case, and explicit default ports coalesce). After
+continuity succeeds, previously frozen noncanonical maps are durably repaired
+without changing their epoch or importing new addresses. Conflicting saved
+aliases require matching historical origin/ID evidence; unresolvable conflicts
+or invalid origins fail closed, never reset authority.
+
 Native reset commits the new epoch and a reset-pending journal before clearing
 old local grants, enrollment journals and extension community snapshots. A
 partial reset resumes that same epoch. Enrollment pins its successful key before
@@ -77,10 +84,17 @@ Removal journals available state locally without probing or fetching grants.
 An epoch-less journal is evidence only; a legacy-null address that cannot be
 established is reported as uncertain, not as remotely disabled. Removed
 credentials are retained in a cleanup journal only where an address was saved.
+When membership JSON has lost its runtime epoch, removal may recover the exact
+community/member/origin/address binding from the existing non-quarantined local
+overlay, without creating authority or waiting for a probe. The worker must
+still validate native continuity before publishing.
 Native work never holds the local journal lock. Startup, authentication,
 community switching and local removal do not await push verification. Signing-key
 maintenance has an independent native snapshot section and runs before policy
-verification. Unverified policy export is rejected; one quarantined community
+verification. Credential replacement has its own ordered queue; newer membership
+exports supersede suspended policy exports and captured enrollment refreshes,
+so late success or failure cannot restore removed credentials.
+Unverified policy export is rejected; one quarantined community
 is omitted without blocking healthy community policies.
 
 Quarantine intentionally sacrifices unprovable historical cleanup. Its settings
@@ -94,6 +108,14 @@ publication retries and show sanitized status with explicit Retry. Temporary
 network/server errors and rate limiting retain bounded backoff. Status text
 never includes gateway response bodies. No conflict or quota error authorizes
 destructive cleanup, new IDs, key portability changes or delegation churn.
+
+Opt-out and explicit Retry each have one ten-second tap-to-result budget,
+including queue waits, continuity, storage, policy export, relay acknowledgement
+and accepted-state persistence. Expired or disposed attempts fence subsequent
+queued writes, UI updates and the final socket send. Already-issued platform
+writes cannot be recalled; their late completion cannot authorize another
+mutation or publication. Already-sent relay events remain unconfirmed until
+reconciliation, preserving the existing pending tombstone guard.
 
 ## Historical and protocol limits
 

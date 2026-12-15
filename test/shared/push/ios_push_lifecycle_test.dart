@@ -53,6 +53,27 @@ void main() {
           expectedEpoch: after.pushLifecycleEpoch,
         );
       }
+      final callsBeforeRemoval = native.calls;
+      for (final after in prepared) {
+        final reloaded = Community.fromJson(after.toJson());
+        final snapshot = await lifecycle.removalSnapshot(reloaded);
+        expect(snapshot.pushLifecycleEpoch, 'epoch-1');
+        expect(snapshot.pushLeaseInstallationId, after.pushLeaseInstallationId);
+        expect(
+          snapshot.pushSubscriptionState.toJson(),
+          after.pushSubscriptionState.toJson(),
+        );
+        for (final mismatch in [
+          Community.fromJson({...reloaded.toJson(), 'id': 'missing'}),
+          reloaded.copyWith(pubkey: 'e' * 64),
+          reloaded.copyWith(relayUrl: 'wss://other.example.org'),
+          reloaded.copyWith(pushLeaseInstallationId: 'e' * 32),
+        ]) {
+          expect(await lifecycle.removalSnapshot(mismatch), same(mismatch));
+        }
+      }
+      expect(native.calls, callsBeforeRemoval);
+      expect(store.writes, 1);
       expect(await lifecycle.quarantined(), isEmpty);
       expect(
         (jsonDecode(store.value!) as Map)['records'].values.map(
@@ -103,6 +124,8 @@ void main() {
       expect(quarantine.first.state.pendingTombstoneGeneration, 10);
       expect(quarantine.last.state.generationCursor, 10);
       for (final community in prepared) {
+        final reloaded = Community.fromJson(community.toJson());
+        expect(await lifecycle.removalSnapshot(reloaded), same(reloaded));
         await expectLater(lifecycle.authorizeCommunity(community), denied);
         await expectLater(
           lifecycle.update(

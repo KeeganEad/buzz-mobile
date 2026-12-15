@@ -360,10 +360,11 @@ class BuzzPushLeaseRevocationOutbox {
     Community community, {
     Future<List<BuzzPushEndpointGrant>> Function()? readGrants,
   }) async {
-    // Removal only journals the caller's snapshot. In particular, never prepare
-    // an iOS lifecycle here: first adoption needs all communities, and native
-    // continuity resolution must not hold up local removal. The worker checks
-    // the saved epoch AND address before reserving or publishing any cleanup.
+    // Membership JSON omits the runtime epoch. Recover removal-only state from
+    // an existing exact overlay binding, never by preparing/adopting portable
+    // authority or waiting behind native continuity work. The worker still
+    // checks the saved epoch AND address before reserving or publishing cleanup.
+    if (_isIos) community = await lifecycle.removalSnapshot(community);
     final state = community.pushSubscriptionState;
     final highestGeneration =
         state.generationCursor ?? state.acceptedGeneration;

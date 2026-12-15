@@ -23,6 +23,7 @@ public struct BuzzPushLifecycleState: Codable, Equatable, Sendable {
 
 public enum BuzzPushLifecycleError: Error {
   case staleEpoch
+  case invalidInstallationOrigins
 }
 
 public protocol BuzzPushLifecycleStoring {
@@ -138,7 +139,8 @@ public actor BuzzPushLifecycle {
         // Generations from different gateways are not a shared clock. All
         // adopted IDs are legacy-grandfathered, not exclusive ownership claims.
         for record in records {
-          ids[record.relayOrigin] = record.installationId
+          let origin = try Self.canonicalRelayOrigin(record.relayOrigin)
+          ids[origin] = record.installationId
         }
         state = BuzzPushLifecycleState(
           epoch: epoch,
@@ -175,7 +177,66 @@ public actor BuzzPushLifecycle {
       state!.resetPending = false
       try store.saveLifecycleState(state!)
     }
+    // Older builds froze raw relay URLs. Repair only that representation,
+    // after continuity succeeds, and commit before exposing authority to Dart.
+    let repaired = try canonicalInstallationIds(state!.installationIds)
+    if repaired != state!.installationIds {
+      state!.installationIds = repaired
+      try store.saveLifecycleState(state!)
+    }
     return state!
+  }
+
+  private func canonicalInstallationIds(_ saved: [String: String]) throws -> [String: String] {
+    var candidates: [String: Set<String>] = [:]
+    for (relay, id) in saved {
+      let origin = try Self.canonicalRelayOrigin(relay)
+      candidates[origin, default: []].insert(id)
+    }
+    var result = candidates.compactMapValues { $0.count == 1 ? $0.first : nil }
+    let conflicts = candidates.filter { $0.value.count > 1 }
+    if !conflicts.isEmpty {
+      // A dictionary has lost historical order. Recover the old latest-stored
+      // rule only from grants whose exact raw origin/ID pair was frozen here.
+      // Never import a new origin or ID from mutable post-adoption grants.
+      for record in try store.legacyLifecycleGrants() {
+        guard saved[record.relayOrigin] == record.installationId else { continue }
+        let origin = try Self.canonicalRelayOrigin(record.relayOrigin)
+        if conflicts[origin] != nil { result[origin] = record.installationId }
+      }
+      guard conflicts.keys.allSatisfy({ result[$0] != nil }) else {
+        throw BuzzPushLifecycleError.invalidInstallationOrigins
+      }
+    }
+    return result
+  }
+
+  /// Matches Dart canonicalBuzzPushRelayOrigin: HTTP aliases become WebSocket
+  /// origins, host/scheme are lowercase, and only the mapped default port drops.
+  private static func canonicalRelayOrigin(_ value: String) throws -> String {
+    guard var components = URLComponents(string: value),
+      let host = components.host, !host.isEmpty,
+      components.user == nil, components.password == nil,
+      components.query == nil, components.fragment == nil,
+      components.path.isEmpty || components.path == "/"
+    else { throw BuzzPushLifecycleError.invalidInstallationOrigins }
+    let defaultPort: Int
+    switch components.scheme?.lowercased() {
+    case "wss", "https":
+      components.scheme = "wss"
+      defaultPort = 443
+    case "ws", "http":
+      components.scheme = "ws"
+      defaultPort = 80
+    default: throw BuzzPushLifecycleError.invalidInstallationOrigins
+    }
+    components.host = host.lowercased()
+    if components.port == defaultPort { components.port = nil }
+    components.path = ""
+    guard let origin = components.string else {
+      throw BuzzPushLifecycleError.invalidInstallationOrigins
+    }
+    return origin
   }
 
   private func verifyAnchor(epoch: String, keyID: String) async throws {

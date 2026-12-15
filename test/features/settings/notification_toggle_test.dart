@@ -173,6 +173,7 @@ void main() {
               community, {
               generation,
               deadline,
+              checkCurrent,
             }) async {
               tombstones.add(generation);
               if (outcome == 'refused') {
@@ -183,6 +184,7 @@ void main() {
               }
               // Hangs past the deadline, then lands late.
               if (outcome == 'unanswered') await cleanup.future;
+              checkCurrent?.call();
               await publishBuzzPushLeaseTombstone(
                 descriptor: _descriptor,
                 installationId: community.pushLeaseInstallationId!,

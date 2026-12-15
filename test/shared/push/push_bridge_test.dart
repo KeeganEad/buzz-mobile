@@ -224,6 +224,62 @@ void main() {
     },
   );
 
+  test('delayed enrollment cannot restore credentials after a newer membership '
+      'export, even if its stale policies would fail', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    for (final signOut in [false, true]) {
+      for (final stalePoliciesFail in [false, true]) {
+        final enrollmentStarted = Completer<void>();
+        final enrollmentReply = Completer<Map<String, Object>>();
+        final shared = <Map<dynamic, dynamic>>[];
+        final stale = _snapshotCommunity(
+          'removed',
+        ).copyWith(pushLifecycleEpoch: stalePoliciesFail ? 'old-epoch' : null);
+        final joined = _snapshotCommunity('joined').copyWith(
+          nsec: nostr.Nip19.encode(
+            prefix: nostr.Nip19Prefix.nsec,
+            data: '2' * 64,
+          ),
+        );
+        final current = signOut ? <Community>[] : [joined];
+        final currentKeys = signOut ? <String, String>{} : {'joined': '2' * 64};
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(_channel, (call) async {
+              if (call.method == 'resolvePushLifecycle') return _lifecycleMap();
+              if (call.method == 'enrollPush') {
+                enrollmentStarted.complete();
+                return enrollmentReply.future;
+              }
+              if (call.method == 'endpointGrants') {
+                return [_grantMap('late-grant')];
+              }
+              expect(call.method, 'syncPushSnapshot');
+              shared.add(call.arguments as Map);
+              return null;
+            });
+
+        final enrollment = enrollBuzzPush(
+          'wss://relay.example/',
+          'https://gateway.example/',
+          communitiesForSnapshotRefresh: [stale],
+        );
+        await enrollmentStarted.future;
+        await registerBuzzPushCommunitySnapshot(current);
+        final writesBeforeReply = shared.length;
+        expect(shared.last['signingKeys'], currentKeys);
+
+        enrollmentReply.complete(_grantMap('late-grant'));
+        final grant = await enrollment;
+
+        expect(grant!.endpointGrant, 'late-grant');
+        expect(pushEndpointGrants.value.single.endpointGrant, 'late-grant');
+        expect(shared, hasLength(writesBeforeReply));
+        expect(shared.last['signingKeys'], currentKeys);
+        expect(pushCommunitySnapshotError.value, isNull);
+      }
+    }
+  });
+
   test(
     'native lifecycle failure never replays grants or starts enrollment',
     () async {

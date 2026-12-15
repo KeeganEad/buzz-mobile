@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
+import 'package:buzz/shared/community/community_storage.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
 import 'package:buzz/shared/hosted/builderlab_account.dart';
 import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
@@ -75,12 +76,10 @@ void main() {
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final old = _record(keys: keys, clock: clock).toJson()
         ..['expiresAt'] = null;
+      const oldKey = 'buzz_push_lease_revocations_v1';
       final tracking = _MigrationSecureStorage();
       final migrated = BuzzPushLeaseRevocationStorage(secure: tracking);
-      await tracking.write(
-        key: 'buzz_push_lease_revocations_v1',
-        value: jsonEncode([old]),
-      );
+      await tracking.write(key: oldKey, value: jsonEncode([old]));
       final records = await migrated.loadAll();
       expect(records.single.expiresAt, isNull);
       tracking.failDelete = true;
@@ -88,10 +87,7 @@ void main() {
         migrated.replaceAll([records.single.copyWith(generation: 8)]),
         throwsStateError,
       );
-      expect(
-        await tracking.read(key: 'buzz_push_lease_revocations_v1'),
-        isNotNull,
-      );
+      expect(await tracking.read(key: oldKey), isNotNull);
       expect((await migrated.loadAll()).single.generation, 8);
       expect(tracking.deviceOptions, isNotEmpty);
       for (final options in tracking.deviceOptions) {
@@ -103,22 +99,16 @@ void main() {
       }
       tracking.failDelete = false;
       await migrated.replaceAll(await migrated.loadAll());
-      expect(
-        await tracking.read(key: 'buzz_push_lease_revocations_v1'),
-        isNull,
-      );
+      expect(await tracking.read(key: oldKey), isNull);
       expect((await migrated.loadAll()).single.expiresAt, isNull);
       await tracking.write(
-        key: 'buzz_push_lease_revocations_v1',
+        key: oldKey,
         value: jsonEncode([
           {...old, 'extra': true},
         ]),
       );
       await expectLater(migrated.loadAll(), throwsFormatException);
-      expect(
-        await tracking.read(key: 'buzz_push_lease_revocations_v1'),
-        isNotNull,
-      );
+      expect(await tracking.read(key: oldKey), isNotNull);
     },
   );
   testWidgets(
@@ -205,7 +195,7 @@ void main() {
     },
   );
   test(
-    'iOS removal journals runtime state, survives retries and keeps quarantine',
+    'iOS inactive sibling removal after membership reload survives retries and keeps quarantine',
     () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -214,12 +204,21 @@ void main() {
         coordinator: native,
         store: _LifecycleStore(),
       );
-      final portable = _community(keys);
-      var owned = await lifecycle.prepare(portable);
+      final memberships = CommunityStorage(secure: secure);
+      final desired = buildDesiredBuzzPushSubscriptions(myPubkey: keys.public);
+      final active = _community(nostr.Keys.generate());
+      var owned = (await lifecycle.prepareAll([active, _community(keys)])).last;
       owned = await lifecycle.update(
         owned,
-        owned.pushSubscriptionState.withReservedGeneration(4),
+        owned.pushSubscriptionState
+            .withDesired(desired)
+            .withAccepted(subscriptions: desired, generation: 4),
       );
+      await memberships.saveAll([active, owned]);
+      await memberships.saveActiveId(active.id);
+      final reloaded = (await memberships.loadAll()).last;
+      expect(reloaded.pushLifecycleEpoch, isNull);
+      expect(await memberships.loadActiveId(), isNot(reloaded.id));
       final published = <BuzzPushLeaseRevocationRecord>[];
       var offline = true;
       BuzzPushLeaseRevocationOutbox create() => BuzzPushLeaseRevocationOutbox(
@@ -244,11 +243,13 @@ void main() {
       );
       expect(
         await first.enqueueCommunity(
-          owned,
+          reloaded,
           readGrants: () async => fail('iOS enqueue must not read grants'),
         ),
         isTrue,
       );
+      await memberships.remove(reloaded.id);
+      expect((await memberships.loadAll()).single.id, active.id);
       await first.trigger();
       first.dispose();
       expect(published.single.generation, 6);
@@ -260,11 +261,6 @@ void main() {
       expect(reserved.attemptCount, 1);
       expect(reserved.expiresAt, isNull);
       expect(reserved.nextAttemptAt, clock.seconds + 15);
-      expect(await secure.read(key: 'buzz_push_lease_revocations_v1'), isNull);
-      expect(
-        await secure.read(key: 'buzz_ios_push_lease_revocations_v1'),
-        isNotNull,
-      );
       final restarted = create();
       addTearDown(restarted.dispose);
       await restarted.trigger();
@@ -276,7 +272,7 @@ void main() {
       expect(published.last.pushLifecycleEpoch, native.epoch);
       expect((await storage.loadAll()).single.pushLifecycleEpoch, isNull);
       native.epoch = 'replacement';
-      expect(await restarted.enqueueCommunity(owned), isTrue);
+      expect(await restarted.enqueueCommunity(reloaded), isTrue);
       await restarted.trigger();
       expect(published, hasLength(2));
       expect(await storage.loadAll(), hasLength(2));
@@ -327,7 +323,9 @@ void main() {
             .timeout(const Duration(seconds: 2)),
         isTrue,
       );
+      await outbox.enqueueCommunity(Community.fromJson(owned.toJson()));
       expect((await storage.loadAll()).single.generation, 10);
+      expect((await storage.loadAll()).single.pushLifecycleEpoch, native.epoch);
       expect(native.resolutions, resolutions);
       expect(scheduler._wakes, isEmpty);
       expect(overlay.value, overlayBefore);
@@ -693,18 +691,13 @@ void main() {
     ]);
   });
   test('a relay origin drops only its scheme\'s default port', () {
-    expect(
-      canonicalBuzzPushRelayOrigin('wss://relay.example:443'),
-      'wss://relay.example',
-    );
-    expect(
-      canonicalBuzzPushRelayOrigin('ws://relay.example:80'),
-      'ws://relay.example',
-    );
-    expect(
-      canonicalBuzzPushRelayOrigin('wss://relay.example:8443'),
-      'wss://relay.example:8443',
-    );
+    for (final (url, origin) in [
+      ('wss://relay.example:443', 'wss://relay.example'),
+      ('ws://relay.example:80', 'ws://relay.example'),
+      ('wss://relay.example:8443', 'wss://relay.example:8443'),
+    ]) {
+      expect(canonicalBuzzPushRelayOrigin(url), origin);
+    }
   });
   test('community removal journals one precise lease address', () async {
     final outbox = _outbox(

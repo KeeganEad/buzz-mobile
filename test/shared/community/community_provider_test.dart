@@ -63,7 +63,7 @@ void main() {
     revocationTrigger = () async {
       revocationTriggers += 1;
     };
-    deactivator = (community, {generation, deadline}) async {
+    deactivator = (community, {generation, deadline, checkCurrent}) async {
       deactivatedCommunityIds.add(community.id);
       deactivationGenerations.add(generation);
     };
@@ -420,7 +420,7 @@ void main() {
       'a refused opt-out restores push, and Retry after restart uses a newer generation',
       () async {
         var failTombstone = true;
-        deactivator = (community, {generation, deadline}) async {
+        deactivator = (community, {generation, deadline, checkCurrent}) async {
           deactivatedCommunityIds.add(community.id);
           deactivationGenerations.add(generation);
           if (failTombstone) {
@@ -479,7 +479,7 @@ void main() {
       'a refused opt-out with no confirmed lease stays off and guarded',
       () async {
         Object failure = StateError('injected refusal');
-        deactivator = (community, {generation, deadline}) async {
+        deactivator = (community, {generation, deadline, checkCurrent}) async {
           deactivationGenerations.add(generation);
           throw failure;
         };
@@ -548,7 +548,7 @@ void main() {
       'a Retry that fails before sending keeps an opt-out whose OK was lost',
       () async {
         Object failure = SignedEventUnacknowledged(TimeoutException('no OK'));
-        deactivator = (community, {generation, deadline}) async {
+        deactivator = (community, {generation, deadline, checkCurrent}) async {
           deactivationGenerations.add(generation);
           throw failure;
         };
@@ -603,7 +603,7 @@ void main() {
       () async {
         final storage = _FailingSaveStorage(fakeSecure);
         communityStorage = storage;
-        deactivator = (community, {generation, deadline}) async {
+        deactivator = (community, {generation, deadline, checkCurrent}) async {
           deactivationGenerations.add(generation);
           // The relay answered OK; recording that locally is what fails.
           storage.failNextSave = true;
@@ -643,7 +643,7 @@ void main() {
     );
 
     test(
-      'opt-out after a gateway change still tombstones with the saved lease id',
+      'opt-out after a gateway change cancels at socket AUTH and Retry uses the saved lease id',
       () async {
         // The test binding answers every HttpClient request with a 400, but
         // this test runs a real local relay.
@@ -656,16 +656,30 @@ void main() {
         addTearDown(() => server.close(force: true));
         final origin = 'ws://127.0.0.1:${server.port}';
         final tombstones = <Map<String, dynamic>>[];
+        final heldAuth = Completer<void Function()>();
+        final cancelledSocketClosed = Completer<void>();
         server.listen((request) async {
           if (WebSocketTransformer.isUpgradeRequest(request)) {
             final socket = await WebSocketTransformer.upgrade(request);
+            final holdAuth = !heldAuth.isCompleted;
             socket.add(jsonEncode(['AUTH', 'challenge']));
-            socket.listen((message) {
-              final frame = jsonDecode(message as String) as List<dynamic>;
-              final event = frame[1] as Map<String, dynamic>;
-              if (frame.first == 'EVENT') tombstones.add(event);
-              socket.add(jsonEncode(['OK', event['id'], true, '']));
-            });
+            socket.listen(
+              (message) {
+                final frame = jsonDecode(message as String) as List<dynamic>;
+                final event = frame[1] as Map<String, dynamic>;
+                void acknowledge() =>
+                    socket.add(jsonEncode(['OK', event['id'], true, '']));
+                if (frame.first == 'AUTH' && holdAuth) {
+                  heldAuth.complete(acknowledge);
+                  return;
+                }
+                if (frame.first == 'EVENT') tombstones.add(event);
+                acknowledge();
+              },
+              onDone: () {
+                if (holdAuth) cancelledSocketClosed.complete();
+              },
+            );
             return;
           }
           request.response
@@ -741,10 +755,48 @@ void main() {
         await container.read(communityListProvider.future);
         final notifier = container.read(communityListProvider.notifier);
 
-        await notifier.setPushNotificationsEnabled(community.id, false);
+        final optOut = notifier.setPushNotificationsEnabled(
+          community.id,
+          false,
+        );
+        final releaseAuth = await heldAuth.future;
+        expect(tombstones, isEmpty);
+        expect(
+          container.read(pushOptOutStatusProvider)[community.id],
+          PushOptOutStatus.turningOff,
+        );
+        final pending = (await communityStorage.loadAll()).single;
+        expect(pending.pushSubscriptionState.pendingTombstoneGeneration, 8);
 
+        // Cancel while the production one-shot socket awaits AUTH. Release it
+        // immediately, before the original deadline: timeout alone must not be
+        // what keeps the expired attempt from sending an EVENT.
+        container.invalidate(communityListProvider);
+        await container.read(communityListProvider.future);
+        releaseAuth();
+        await optOut;
+        await cancelledSocketClosed.future;
+        expect(tombstones, isEmpty);
+        expect(
+          container.read(pushOptOutStatusProvider)[community.id],
+          PushOptOutStatus.failed,
+        );
+        expect(
+          (await communityStorage.loadAll())
+              .single
+              .pushSubscriptionState
+              .pendingTombstoneGeneration,
+          8,
+        );
+
+        // Cancellation must not strand the setting: explicit Retry gets a
+        // fresh generation and a fresh authenticated socket.
+        await container
+            .read(communityListProvider.notifier)
+            .retryPushOptOut(community.id);
         final stored = (await communityStorage.loadAll()).single;
         expect(stored.pushSubscriptionState.pendingTombstoneGeneration, isNull);
+        expect(stored.pushSubscriptionState.acceptedGeneration, 9);
         final tombstone = tombstones.single;
         expect(
           (tombstone['tags'] as List).any(
@@ -1556,6 +1608,16 @@ class _FailingSaveStorage extends CommunityStorage {
   _FailingSaveStorage(FlutterSecureStorage secure) : super(secure: secure);
 
   bool failNextSave = false;
+
+  @override
+  Future<void> savePush(Community community, {void Function()? checkCurrent}) {
+    checkCurrent?.call();
+    if (failNextSave) {
+      failNextSave = false;
+      throw StateError('keychain write failed');
+    }
+    return super.savePush(community, checkCurrent: checkCurrent);
+  }
 
   @override
   Future<void> save(Community community) {
