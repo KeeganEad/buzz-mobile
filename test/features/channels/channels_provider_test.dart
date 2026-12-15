@@ -2774,16 +2774,26 @@ void main() {
         session.historyFilters.length,
         session.queryBatches.length,
       ), reads);
-      // A refresh that reads the same latest messages changes nobody's
-      // activity, so the whole list's does not change either.
+      // A refresh that reads an older head for one channel changes the whole
+      // list's activity once. It replaces the future-dated head, which reads
+      // as the current second and so would change again a second later.
       session.recentMessages = [
-        ...session.recentMessages,
+        message('mine', now - 100),
         message('live', now - 10),
+        message('settled', now - 50, channel: _channelB),
       ];
       await container.read(channelsProvider.notifier).refresh();
       await _settle();
+      expect(listed(_channelB).value, now - 50);
+      expect(wholeListChanges, 2);
+      // A refresh that reads the same latest messages changes nobody's
+      // activity, so the whole list's does not change either. Every head is
+      // in the past now, so the wall clock has no say.
+      await container.read(channelsProvider.notifier).refresh();
+      await _settle();
       expect(listed(_channelA).value, now - 10);
-      expect(wholeListChanges, 1);
+      expect(listed(_channelB).value, now - 50);
+      expect(wholeListChanges, 2);
 
       // A reconnect reads only new channels' latest messages; the unread
       // catch-up it already sends covers listed ones.
