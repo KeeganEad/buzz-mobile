@@ -120,8 +120,15 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
         scope, communities: Self.communities(in: loadSnapshotData()),
         privateKey: loadPrivateKey(scope.communityID))
     }
+    // One read of the key decides both questions, so a key that changes between two
+    // reads can't make a signed-in community look signed out.
+    let standing: (BuzzNotificationCacheScope) -> BuzzNotificationCacheStanding = { scope in
+      Self.standing(
+        scope, communities: Self.communities(in: loadSnapshotData()),
+        key: readPrivateKey(scope.communityID))
+    }
     notificationCache = cacheRoot.map {
-      BuzzNotificationCache(directory: $0, now: now, isCurrent: isCurrent)
+      BuzzNotificationCache(directory: $0, now: now, standing: standing)
     }
     avatarLoader = cacheRoot.map {
       BuzzNotificationAvatarLoader(
@@ -174,6 +181,20 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
   ) -> Bool {
     communities.contains { BuzzNotificationCacheScope(community: $0) == scope }
       && scope.matchesAccountKey(privateKey)
+  }
+
+  /// What the cache makes of `scope`'s store. A community that is still in the
+  /// snapshot and whose key can't be read for now is not signed out: its store keeps
+  /// what it has shown, and can't be read until the key can. A missing key, another
+  /// account's key and a community that has left the snapshot are all revoked.
+  static func standing(
+    _ scope: BuzzNotificationCacheScope, communities: [PushLeaseCommunity],
+    key: BuzzSigningKeyRead
+  ) -> BuzzNotificationCacheStanding {
+    if isCurrent(scope, communities: communities, privateKey: key.key) { return .current }
+    return key == .unavailable
+      && communities.contains { BuzzNotificationCacheScope(community: $0) == scope }
+      ? .keyUnavailable : .revoked
   }
 
   private static func communities(in snapshot: Data?) -> [PushLeaseCommunity] {

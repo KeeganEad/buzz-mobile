@@ -63,6 +63,20 @@ public struct BuzzNotificationAvatar: Codable, Equatable, Sendable {
 /// Failures callers must report; revoked accounts must never use stale cache results.
 public enum BuzzNotificationCacheError: Error {
   case revoked, invalidRecord, oversizedRecord, corruptStore
+  /// The community is still signed in, but its key can't be read for now, so its
+  /// store can't be used. Unlike `revoked`, what the store holds still counts.
+  case keyUnavailable
+}
+
+/// Whether a scope's store may be used right now.
+public enum BuzzNotificationCacheStanding: Equatable, Sendable {
+  case current
+  /// The community is signed out, or its stored key is missing or another account's.
+  /// Its store has nothing to offer.
+  case revoked
+  /// The community is still signed in, but its key can't be read for now, as while
+  /// the keychain is locked. Its store is kept and can't be read until the key can.
+  case keyUnavailable
 }
 
 /// Extension-owned metadata storage. Each operation reads current disk state under
@@ -74,7 +88,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   private static let processLock = NSLock()
   private let root: URL
   private let now: () -> Date
-  private let isCurrent: (BuzzNotificationCacheScope) -> Bool
+  private let standing: (BuzzNotificationCacheScope) -> BuzzNotificationCacheStanding
 
   private struct State: Codable {
     var version = 1
@@ -114,14 +128,25 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// so neither future-dated entries nor a burst of recent ones can evict the other.
   static let maximumPresentedMessages = 256
 
-  public init(
+  /// A cache whose scopes are either current or revoked.
+  public convenience init(
     directory: URL,
     now: @escaping () -> Date = Date.init,
     isCurrent: @escaping (BuzzNotificationCacheScope) -> Bool
   ) {
+    self.init(directory: directory, now: now, standing: { isCurrent($0) ? .current : .revoked })
+  }
+
+  /// A cache that can also be told a scope's key can't be read for now. `standing`
+  /// is asked before and after each use of a scope's store.
+  public init(
+    directory: URL,
+    now: @escaping () -> Date = Date.init,
+    standing: @escaping (BuzzNotificationCacheScope) -> BuzzNotificationCacheStanding
+  ) {
     root = directory
     self.now = now
-    self.isCurrent = isCurrent
+    self.standing = standing
   }
 
   /// Returns a complete cached record, including stale records for presentation fallback.
@@ -290,11 +315,16 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// reference, so without this every push whose own event isn't the newest match would
   /// repeat the same message. One lock covers the whole selection, so concurrent pushes
   /// can't claim against a stale view, and only a claim writes. A revoked scope is
-  /// skipped. Broken storage must not hide messages, so a candidate whose store can't
-  /// be read or written is returned without being recorded.
+  /// skipped, and so is one whose key can't be read for now: its message can't be
+  /// shown without the key, and is left unclaimed for a later push. `keyUnavailable`
+  /// is told the scope of each candidate passed over for that reason, so the caller
+  /// knows which communities' answers it could not use. Broken storage must not hide
+  /// messages, so a candidate whose store can't be read or written is returned
+  /// without being recorded.
   public func claimFirstUnpresented(
     _ candidates: [(event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)],
-    scopes: [BuzzNotificationCacheScope]
+    scopes: [BuzzNotificationCacheScope],
+    keyUnavailable: (BuzzNotificationCacheScope) -> Void = { _ in }
   ) throws -> Int? {
     try locked {
       var shown: [String: Result<[PresentedMessage], Error>] = [:]
@@ -311,6 +341,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         let watermark = min(candidate.event.createdAt, now)
         switch presented(candidate.scope) {
         case .failure(BuzzNotificationCacheError.revoked):
+          continue
+        case .failure(BuzzNotificationCacheError.keyUnavailable):
+          keyUnavailable(candidate.scope)
           continue
         case .failure(let error):
           NSLog("Notification dedupe unavailable: %@", String(describing: error))
@@ -329,6 +362,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
                 watermark: watermark)] + (state.presented ?? [])
           }
         } catch BuzzNotificationCacheError.revoked {
+          continue
+        } catch BuzzNotificationCacheError.keyUnavailable {
+          keyUnavailable(candidate.scope)
           continue
         } catch {
           NSLog("Notification dedupe not recorded: %@", String(describing: error))
@@ -385,7 +421,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     _ scope: BuzzNotificationCacheScope, write: Bool = false,
     _ operation: (inout State) throws -> T
   ) throws -> T {
-    guard isCurrent(scope) else { throw BuzzNotificationCacheError.revoked }
+    try requireCurrent(scope)
     let directory = root.appendingPathComponent(scope.directoryName, isDirectory: true)
     let file = directory.appendingPathComponent("metadata.json")
     var state = State()
@@ -407,7 +443,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       }
     }
     let result = try operation(&state)
-    guard isCurrent(scope) else { throw BuzzNotificationCacheError.revoked }
+    try requireCurrent(scope)
     if write {
       state.metadata = Array(state.metadata.sorted { $0.checkedAt > $1.checkedAt }.prefix(512))
       state.avatars = Array(state.avatars.sorted { $0.savedAt > $1.savedAt }.prefix(128))
@@ -445,6 +481,17 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       try data.write(to: file, options: .atomic)
     }
     return result
+  }
+
+  /// Throws unless `scope`'s store may be used right now. A key that can't be read
+  /// for now is not a revoked scope: callers that treat a revoked store as having
+  /// nothing to offer must not treat this one so.
+  private func requireCurrent(_ scope: BuzzNotificationCacheScope) throws {
+    switch standing(scope) {
+    case .current: return
+    case .revoked: throw BuzzNotificationCacheError.revoked
+    case .keyUnavailable: throw BuzzNotificationCacheError.keyUnavailable
+    }
   }
 
   private func locked<T>(_ operation: () throws -> T) throws -> T {

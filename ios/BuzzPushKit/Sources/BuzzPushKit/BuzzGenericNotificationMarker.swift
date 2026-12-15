@@ -16,8 +16,9 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
     case expired
     /// No community could be queried: none had an account, key and policy.
     case notQueried = "not_queried"
-    /// At least one community gave no usable answer, and none offered a message. Its
-    /// relay failed, or its key could not be read while other communities were queried.
+    /// At least one community gave no usable answer, and no message was claimed. Its
+    /// relay failed, or its key could not be read: either before it was asked, while
+    /// other communities were queried, or by the time its answer came to be used.
     case relayFailed = "relay_failed"
     /// Every queried community answered, and none had a message not yet shown. No
     /// other community was left out because its key could not be read.
@@ -27,10 +28,10 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
   public let reason: Reason
   /// When the push reached the extension, in whole seconds.
   public let receivedAt: Date
-  /// The communities that gave no usable answer: those whose relay failed, then those
-  /// whose key could not be read. Empty unless the reason is `relayFailed`; use
-  /// `mayStandFor(messageIn:)` and `isWaiting(on:)` to ask where the notification's
-  /// message may be and what it waits for.
+  /// The communities that gave no usable answer: those that were asked, then those
+  /// that were not because their key could not be read. Empty unless the reason is
+  /// `relayFailed`; use `mayStandFor(messageIn:)` and `isWaiting(on:)` to ask where
+  /// the notification's message may be and what it waits for.
   public let waitingOn: [String]
 
   init(reason: Reason, receivedAt: Date, waitingOn: [String] = []) {
