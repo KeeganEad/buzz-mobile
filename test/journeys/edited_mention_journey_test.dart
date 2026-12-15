@@ -96,6 +96,37 @@ void main() {
     expect(editReads(later.id), 1);
     app.expectSees(['budget is done, thanks']);
 
+    // An edit made while the connection was down shows after the reconnect.
+    app.relay.seed([edit(later, 'budget moved to next week')]);
+    app.relay.drop();
+    await app.settle();
+    expect(app.relay.sockets.length, greaterThan(1), reason: 'reconnected');
+    app.expectSees(['budget moved to next week']);
+
+    // Pull-to-refresh reads it again too.
+    app.relay.seed([edit(later, 'budget is back on for Friday')]);
+    await tester.fling(
+      find.text('budget moved to next week'),
+      const Offset(0, 400),
+      1000,
+    );
+    await app.settle();
+    app.expectSees(['budget is back on for Friday']);
+
+    // A refresh whose edit read fails keeps the text shown.
+    app.relay.failQuery(
+      (filter) =>
+          (filter['kinds'] as List?)?.contains(EventKind.streamMessageEdit) ??
+          false,
+    );
+    await tester.fling(
+      find.text('budget is back on for Friday'),
+      const Offset(0, 400),
+      1000,
+    );
+    await app.settle();
+    app.expectSees(['budget is back on for Friday']);
+
     await app.quit();
     await app.launch();
     await app.openTab('Activity');

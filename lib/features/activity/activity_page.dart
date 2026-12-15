@@ -493,7 +493,34 @@ class ActivityPage extends HookConsumerWidget {
       );
     }
 
+    // Rows cache the edits they read, so an edit missed while disconnected
+    // needs a fresh read: on pull-to-refresh, and after a reconnect once
+    // Activity shows. Rows keep their text while it runs.
+    void rereadEdits() {
+      for (final item in visibleItems) {
+        if (_editTarget(item.item) case final target?) {
+          ref.invalidate(messageAuxHistoryProvider(target));
+        }
+      }
+    }
+
+    final editsStale = useState(false);
+    ref.listen(relaySessionProvider.select((s) => s.status), (was, now) {
+      if (was == SessionStatus.reconnecting && now == SessionStatus.connected) {
+        editsStale.value = true;
+      }
+    });
+    final rereadNow = editsStale.value && Visibility.of(context);
+    useEffect(() {
+      if (rereadNow) {
+        editsStale.value = false;
+        rereadEdits();
+      }
+      return null;
+    }, [rereadNow]);
+
     Future<void> refresh() async {
+      rereadEdits();
       await Future.wait([
         ref.read(activityProvider.notifier).refresh(),
         ref.read(remindersProvider.notifier).refresh(),

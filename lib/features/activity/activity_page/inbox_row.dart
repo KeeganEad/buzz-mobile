@@ -14,16 +14,23 @@ const _inboxRowPadding = EdgeInsets.symmetric(
 
 const _editableKinds = {EventKind.streamMessage, EventKind.streamMessageV2};
 
+/// The message whose edits [item]'s row reads, if it can be edited.
+MessageAuxTarget? _editTarget(FeedItem item) => switch (item.channelId) {
+  final channelId? when _editableKinds.contains(item.kind) => (
+    channelId: channelId,
+    messageId: item.id,
+  ),
+  _ => null,
+};
+
 /// The text of [item] after its latest permitted edit. Like Home's cards,
 /// only rows the list builds read their edits, so a closed Activity reads
 /// none.
 String _useEditedContent(WidgetRef ref, FeedItem item) {
-  final channelId = item.channelId;
-  final aux = channelId != null && _editableKinds.contains(item.kind)
-      ? ref.watch(
-          messageAuxProvider((channelId: channelId, messageId: item.id)),
-        )
-      : const <NostrEvent>[];
+  final target = _editTarget(item);
+  final aux = target == null
+      ? const <NostrEvent>[]
+      : ref.watch(messageAuxProvider(target));
   final events = useMemoized(
     () => aux.any((e) => e.kind == EventKind.streamMessageEdit)
         ? [
