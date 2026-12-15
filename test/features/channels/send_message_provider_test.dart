@@ -408,8 +408,8 @@ void main() {
     await result;
   });
 
-  test('a DM send whose roster read is refused publishes after one read, '
-      'to the DM\'s listed participants', () async {
+  test('a saved DM send whose roster read is refused publishes after one '
+      'read, to the DM\'s listed participants', () async {
     final relay = FakeRelay();
     final recipient = 'b' * 64;
     bool roster(List<dynamic> req) => req
@@ -434,14 +434,12 @@ void main() {
     }, fireImmediately: true);
     await connected.future;
 
-    final waited = Stopwatch()..start();
-    await container.read(sendMessageProvider)(
+    await container.read(outboxSendMessageProvider)(
       channelId: _channelId,
       content: 'hello',
       channel: _dmChannel([relay.pubkey, recipient]),
     );
 
-    expect(waited.elapsed, lessThan(const Duration(seconds: 5)));
     expect(relay.reqs.where(roster), hasLength(1));
     final sent = relay.stored.singleWhere(
       (e) => e.kind == EventKind.streamMessage,

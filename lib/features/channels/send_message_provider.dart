@@ -422,15 +422,12 @@ SendMessage _sender(Ref ref, {bool personal = false, bool timeline = true}) {
       session: ref.read(relaySessionProvider.notifier),
       nsec: config.nsec,
     ),
-    fetchMembers: (channelId) async {
+    fetchMembers: (channelId) {
       final roster = channelMembersProvider(channelId);
-      // A page's roster when one is loaded. Otherwise one read: unwatched,
-      // the provider can be disposed mid-load, and a listened one retries.
-      if (ref.exists(roster)) return ref.read(roster.future);
-      final events = await ref
-          .read(relaySessionProvider.notifier)
-          .fetchHistory(NostrFilters.channelMembers(channelId));
-      return events.isEmpty ? const [] : channelMembersFromRoster(events.first);
+      // A saved send runs with no page open: an unwatched roster can be
+      // disposed mid-load and a listened one retries, so read it once.
+      if (timeline || ref.exists(roster)) return ref.read(roster.future);
+      return readChannelMembersOnce(ref, channelId);
     },
     readUserCache: () => ref.read(userCacheProvider),
     addLocalMessage: (channelId, event) {

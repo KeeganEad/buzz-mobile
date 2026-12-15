@@ -1227,6 +1227,58 @@ void main() {
       );
     });
   });
+
+  group('one-shot roster read', () {
+    final me = 'a' * 64;
+    final agent = 'b' * 64;
+    ProviderContainer containerWith(_RosterSession session) {
+      final container = ProviderContainer(
+        overrides: [
+          relaySessionProvider.overrideWith(() => session),
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue(me),
+        ],
+      );
+      addTearDown(container.dispose);
+      return container;
+    }
+
+    test(
+      'saves the roster, so an offline Members read still lists it',
+      () async {
+        final session = _RosterSession([me, agent]);
+        final container = containerWith(session);
+        late Ref ref;
+        final probe = Provider((r) => ref = r);
+        container.read(probe);
+
+        final read = await readChannelMembersOnce(ref, _channelId);
+        session.status = SessionStatus.disconnected;
+        final offline = await container.read(
+          channelMembersProvider(_channelId).future,
+        );
+
+        expect(read.map((m) => m.pubkey), [me, agent]);
+        expect(offline.map((m) => m.pubkey), [me, agent]);
+        expect(session.rosterReads, 1);
+      },
+    );
+
+    test('offline, answers from the saved roster without a request', () async {
+      final session = _RosterSession([me, agent]);
+      final container = containerWith(session);
+      late Ref ref;
+      final probe = Provider((r) => ref = r);
+      container.read(probe);
+      await readChannelMembersOnce(ref, _channelId);
+
+      session.status = SessionStatus.disconnected;
+      final offline = await readChannelMembersOnce(ref, _channelId);
+
+      expect(offline.map((m) => m.pubkey), [me, agent]);
+      expect(session.rosterReads, 1);
+    });
+  });
 }
 
 const _channelId = '11111111-1111-4111-8111-111111111111';
@@ -1412,4 +1464,38 @@ class _ChannelsAfterLeave extends ChannelsNotifier {
 
   @override
   Future<void> refresh({bool fetchDirectory = false}) async {}
+}
+
+/// A relay session whose roster read answers [members], counting reads.
+class _RosterSession extends RelaySessionNotifier {
+  _RosterSession(this.members);
+
+  final List<String> members;
+  var rosterReads = 0;
+
+  set status(SessionStatus status) => state = SessionState(status: status);
+
+  @override
+  SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    rosterReads++;
+    return [
+      NostrEvent(
+        id: 'roster',
+        pubkey: 'c' * 64,
+        createdAt: 1700000000,
+        kind: 39002,
+        tags: [
+          for (final pubkey in members) ['p', pubkey],
+        ],
+        content: '',
+        sig: 'sig',
+      ),
+    ];
+  }
 }
