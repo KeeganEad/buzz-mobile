@@ -44,6 +44,7 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   final heldEditReads = <Completer<void>>[];
   bool failEditReads = false;
   int editReads = 0;
+  final editReadTargets = <List<String>>[];
 
   /// Lets every edit read finish, also those the finished ones start.
   Future<void> releaseEditReads() async {
@@ -113,8 +114,11 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queryFilterCounts.add(filters.length);
-    if (filters.any((f) => f.kinds.contains(EventKind.streamMessageEdit))) {
-      editReads += 1;
+    for (final f in filters) {
+      if (f.kinds.contains(EventKind.streamMessageEdit)) {
+        editReads += 1;
+        editReadTargets.add(f.tags['#e']!);
+      }
     }
     if (failHistory) throw StateError('relay unavailable');
     if (holdEditReads &&
@@ -615,6 +619,106 @@ void main() {
     await _waitFor(() => session.editReads > before);
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(text(), 'Edited hello');
+  });
+
+  test('a fetch that finishes after a rebuild keeps the newer rows\' '
+      'edits', () async {
+    final stale = 'c' * 64;
+    final current = 'd' * 64;
+    final session = _RecordingSessionNotifier()
+      ..seed(_mentionEvent(stale, 1_700_000_001))
+      ..mentionFetchGate = Completer<void>();
+    final staleGate = session.mentionFetchGate!;
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(const <Channel>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final sub = container.listen(activityProvider, (_, _) {});
+    addTearDown(sub.close);
+    await container.read(channelsProvider.future);
+    await _waitFor(() => session.activeMentionFetches == 1);
+
+    // A rebuild (as on a scope change) fetches while the old fetch is held.
+    session
+      ..unseed(stale)
+      ..seed(_mentionEvent(current, 1_700_000_002))
+      ..mentionFetchGate = null;
+    container.invalidate(activityProvider);
+    await container.read(activityProvider.future);
+    session
+      ..unseed(current)
+      ..seed(_mentionEvent(stale, 1_700_000_001));
+    staleGate.complete();
+    await _waitFor(() => session.activeMentionFetches == 0);
+
+    session.seed(
+      NostrEvent(
+        id: 'e' * 64,
+        pubkey: 'other_pk',
+        createdAt: 1_700_000_003,
+        kind: EventKind.streamMessageEdit,
+        tags: [
+          ['h', 'channel-1'],
+          ['e', current],
+        ],
+        content: 'Edited hello',
+        sig: '',
+      ),
+    );
+    container.read(liveEditTargetsProvider.notifier).edited({current});
+    await _waitFor(
+      () =>
+          container
+              .read(activityProvider)
+              .requireValue
+              .mentions
+              .single
+              .content ==
+          'Edited hello',
+    );
+  });
+
+  test('a refresh reads edits only for rows not read yet', () async {
+    final first = 'c' * 64;
+    final second = 'd' * 64;
+    final session = _RecordingSessionNotifier()
+      ..seed(_mentionEvent(first, 1_700_000_001));
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(const <Channel>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final sub = container.listen(activityProvider, (_, _) {});
+    addTearDown(sub.close);
+    await container.read(channelsProvider.future);
+    await container.read(activityProvider.future);
+    await _waitFor(() => session.editReadTargets.isNotEmpty);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final before = session.editReadTargets.length;
+
+    await container.read(activityProvider.notifier).refresh();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(session.editReadTargets.length, before, reason: 'no new rows');
+
+    session.seed(_mentionEvent(second, 1_700_000_002));
+    await container.read(activityProvider.notifier).refresh();
+    await _waitFor(() => session.editReadTargets.length > before);
+    expect(session.editReadTargets.skip(before), [
+      [second],
+    ]);
   });
 
   test('falls back to websocket history when the HTTP batch fails', () async {

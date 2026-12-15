@@ -83,6 +83,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   bool _editReading = false;
   bool _editReadAgain = false;
   HomeFeedResponse? _editFeed;
+  // Whether the next read covers every row, not only those not yet read.
+  bool _editReadAll = false;
+  // Rows a complete edit read has covered since the last full read.
+  Set<String> _editsReadFor = const {};
   // The evidence cross-signer edits need, listened to so evidence that
   // arrives later shows those edits.
   String? _authorityKey;
@@ -119,7 +123,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       if (feed != null &&
           (feed.all.any((item) => targets.contains(item.id)) ||
               _editEvents.any((edit) => targets.contains(edit.id)))) {
-        _readEdits(feed);
+        _readEdits(feed, all: true);
       }
     });
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
@@ -130,6 +134,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       _pendingDmResurfaceRetry.clear();
       _editedContent = const {};
       _editEvents = const [];
+      _editsReadFor = const {};
     }
     _clearLiveSubscriptions();
     ref.onDispose(() {
@@ -138,11 +143,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     });
 
     final response = await _fetch();
-    if (sessionState.status == SessionStatus.connected &&
-        generation == _subscriptionGeneration) {
+    if (generation != _subscriptionGeneration) return response;
+    if (sessionState.status == SessionStatus.connected) {
       unawaited(_subscribeLive(generation));
     }
-    _readEdits(response);
+    _readEdits(response, all: true);
     return response;
   }
 
@@ -509,6 +514,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   Future<HomeFeedResponse> _fetch() async {
+    final generation = _subscriptionGeneration;
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null) {
       return HomeFeedResponse(
@@ -576,11 +582,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ...refill.events,
     ];
 
-    _originals = {
-      for (final event in events)
-        if (EventKind.channelMessageEventKinds.contains(event.kind))
-          event.id: event,
-    };
+    // A newer build owns the lookup once this one is superseded.
+    if (generation == _subscriptionGeneration) {
+      _originals = {
+        for (final event in events)
+          if (EventKind.channelMessageEventKinds.contains(event.kind))
+            event.id: event,
+      };
+    }
 
     bool isFromOther(NostrEvent e) =>
         e.pubkey.toLowerCase() != myPk.toLowerCase();
@@ -748,8 +757,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   Future<({List<NostrEvent> events, bool complete})>
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
-    List<NostrFilter> filters,
-  ) async {
+    List<NostrFilter> filters, {
+    bool Function()? current,
+  }) async {
     try {
       return (events: await session.queryRelay(filters), complete: true);
     } catch (error) {
@@ -757,6 +767,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         '[ActivityNotifier] batched history query failed; '
         'using bounded websocket fallback: $error',
       );
+    }
+    // A superseded caller skips the fallback reads.
+    if (current?.call() == false) {
+      return (events: const <NostrEvent>[], complete: false);
     }
 
     const fallbackConcurrency = 4;
@@ -786,8 +800,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// Rows show the text the thread shows: the author's latest edit. Read
   /// after the rows publish, so a slow read never holds the feed; a failed
   /// read keeps the edits already confirmed.
-  void _readEdits(HomeFeedResponse feed) {
+  ///
+  /// A refresh reads only rows no earlier read covered; open, reconnect and
+  /// live edits or deletions ([all]) read every row.
+  void _readEdits(HomeFeedResponse feed, {bool all = false}) {
     _editFeed = feed;
+    _editReadAll |= all;
     if (_editReading) {
       _editReadAgain = true;
       return;
@@ -797,7 +815,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       try {
         do {
           _editReadAgain = false;
-          await _foldEdits(_subscriptionGeneration, _editFeed!);
+          final all = _editReadAll;
+          _editReadAll = false;
+          await _foldEdits(_subscriptionGeneration, _editFeed!, all: all);
         } while (_editReadAgain);
       } finally {
         _editReading = false;
@@ -807,11 +827,19 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
   static const _editReadLimit = 500;
 
-  Future<void> _foldEdits(int generation, HomeFeedResponse feed) async {
-    final originals = [for (final item in feed.all) ?_originals[item.id]];
+  Future<void> _foldEdits(
+    int generation,
+    HomeFeedResponse feed, {
+    required bool all,
+  }) async {
+    final originals = [
+      for (final item in feed.all)
+        if (all || !_editsReadFor.contains(item.id)) ?_originals[item.id],
+    ];
     if (originals.isEmpty) return;
+    bool current() => generation == _subscriptionGeneration;
     final session = ref.read(relaySessionProvider.notifier);
-    final edits = await _queryWithWebSocketFallback(session, [
+    final edits = await _queryWithWebSocketFallback(session, current: current, [
       NostrFilter(
         kinds: const [EventKind.streamMessageEdit],
         tags: {
@@ -820,9 +848,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         limit: _editReadLimit,
       ),
     ]);
+    if (!current()) return;
     final removed = edits.events.isEmpty
         ? (events: const <NostrEvent>[], complete: true)
-        : await _queryWithWebSocketFallback(session, [
+        : await _queryWithWebSocketFallback(session, current: current, [
             NostrFilter(
               kinds: const [EventKind.deletion, EventKind.nip29DeleteEvent],
               tags: {
@@ -831,7 +860,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
               limit: _editReadLimit,
             ),
           ]);
-    if (generation != _subscriptionGeneration) return;
+    if (!current()) return;
     final read = [...edits.events, ...removed.events];
     // A full page may have left out some row's edits: keep those known.
     final whole =
@@ -839,7 +868,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         removed.complete &&
         edits.events.length < _editReadLimit &&
         removed.events.length < _editReadLimit;
-    _editEvents = whole
+    final ids = {for (final event in originals) event.id};
+    if (whole) _editsReadFor = all ? ids : {..._editsReadFor, ...ids};
+    _editEvents = whole && all
         ? read
         : {
             for (final event in [..._editEvents, ...read]) event.id: event,
