@@ -18,7 +18,7 @@ const readRetryCeilings = [
   Duration(seconds: 4),
 ];
 
-/// No quiet retry starts later than this after the read was first sent.
+/// No quiet retry is sent later than this after the read was first sent.
 const readRetryWindow = Duration(seconds: 10);
 
 /// Whether a relay read that failed with [error] can succeed when sent again
@@ -53,8 +53,8 @@ bool isRetryableRead(Object error) {
 /// each after a jittered wait, and none starting after [readRetryWindow].
 ///
 /// Create one when the read is first sent, and ask [waitAfter] each time it
-/// fails. The owner waits, sends the read again, and cancels the wait when
-/// the read is no longer wanted.
+/// fails. The owner waits, sends the read again unless [isPastWindow], and
+/// cancels the wait when the read is no longer wanted.
 class ReadRetries {
   /// [random] draws the jitter and [clock] measures the time since the read
   /// was first sent; tests supply both.
@@ -82,6 +82,14 @@ class ReadRetries {
     _retries++;
     return wait;
   }
+
+  /// Whether [readRetryWindow] has passed since the read was first sent. The
+  /// owner asks when a wait ends, and sends nothing when it has.
+  ///
+  /// [waitAfter] gives no wait that is due to end after the window, but a
+  /// wait can end later than it was due: a timer does not fire while its
+  /// isolate is busy or the app is suspended, and fires when that ends.
+  bool get isPastWindow => _sinceFirstRead.elapsed > readRetryWindow;
 }
 
 /// The current zone's clock, which a test's fake time replaces.

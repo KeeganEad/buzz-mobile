@@ -462,6 +462,31 @@ void main() {
     await tester.pump(const Duration(seconds: 10));
     expect(session.searches, ['quip', 'qui', 'qui']);
 
+    // A wait can end late: its timer does not fire while the UI isolate is
+    // busy. No retry is sent later than 10 seconds after the first read, so
+    // a 750 ms wait held until exactly then is followed by the read, and one
+    // held a millisecond longer by nothing. The spinner settles either way:
+    // the read sent again fails with no time left for another wait.
+    for (final (text, held, reads) in const [
+      ('quit', 10000, 2),
+      ('quits', 10001, 1),
+    ]) {
+      session.searches.clear();
+      session.failures[text] = 503;
+      await type(text);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(session.searches, [text], reason: text);
+      expect(spinner, findsOneWidget, reason: text);
+      (tester.binding as AutomatedTestWidgetsFlutterBinding).elapseBlocking(
+        Duration(milliseconds: held),
+      );
+      await tester.pump(Duration.zero);
+      expect(session.searches, List.filled(reads, text), reason: text);
+      expect(spinner, findsNothing, reason: text);
+      await tester.pump(const Duration(seconds: 10));
+      expect(session.searches, List.filled(reads, text), reason: text);
+    }
+
     // Messages lists no people, so a read the relay drops there is not sent
     // again, and the spinner settles after the one read.
     Future<void> filter(String label) async {

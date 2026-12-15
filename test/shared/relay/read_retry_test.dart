@@ -58,22 +58,28 @@ class _CronetFailure implements NetworkException {
 /// The waits a read gets when each attempt fails with the next of [errors],
 /// [took] after the wait before it ended (or after the read was first sent).
 /// Null where it is not sent again.
+///
+/// Each wait ends [late], as a timer held back does. The list stops at a wait
+/// that ended after the window: the read is not sent again, so it does not
+/// fail again.
 List<int?> _waits({
   required double jitter,
   required List<Object> errors,
   Duration took = Duration.zero,
+  Duration late = Duration.zero,
 }) {
   var now = DateTime.utc(2026);
   final retries = ReadRetries(random: _Jitter(jitter), clock: Clock(() => now));
-  return [
-    for (final error in errors)
-      () {
-        now = now.add(took);
-        final wait = retries.waitAfter(error);
-        if (wait != null) now = now.add(wait);
-        return wait?.inMilliseconds;
-      }(),
-  ];
+  final waits = <int?>[];
+  for (final error in errors) {
+    now = now.add(took);
+    final wait = retries.waitAfter(error);
+    waits.add(wait?.inMilliseconds);
+    if (wait == null) continue;
+    now = now.add(wait + late);
+    if (retries.isPastWindow) break;
+  }
+  return waits;
 }
 
 void main() {
@@ -155,6 +161,22 @@ void main() {
         _waits(jitter: c.jitter, errors: c.errors, took: c.took),
         c.waits,
         reason: c.name,
+      );
+    }
+
+    // A timer held back fires late, so a wait can end after the 10 seconds
+    // it was due to end inside. The first wait here is 500 ms. One that ends
+    // exactly 10 seconds in is followed by the read, which fails again with
+    // no time left for another wait. One that ends a millisecond later is
+    // followed by nothing.
+    for (final (late, waits) in const [
+      (Duration(milliseconds: 9500), [500, null]),
+      (Duration(milliseconds: 9501), [500]),
+    ]) {
+      expect(
+        _waits(jitter: 0, errors: [_dropped, _dropped], late: late),
+        waits,
+        reason: 'a first wait that ends $late late',
       );
     }
   });

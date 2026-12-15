@@ -524,9 +524,10 @@ class SearchNotifier extends Notifier<SearchState> {
   ///
   /// A read the connection or the relay dropped is sent again quietly, as
   /// desktop search does ([ReadRetries]): at most three more requests, and
-  /// only while People is on screen ([setPeopleShown]). The spinner stays
-  /// until the last of them ends, so "No results" never shows before rows
-  /// that are on the way.
+  /// only while People is on screen ([setPeopleShown]). None is sent later
+  /// than [readRetryWindow] after the first read, however late its wait
+  /// ends. The spinner stays until the last of them ends, so "No results"
+  /// never shows before rows that are on the way.
   ///
   /// A keystroke, clearing the field, a community or identity switch and
   /// dispose abort a read still in flight ([_abortPeopleRead]), and an
@@ -590,8 +591,11 @@ class SearchNotifier extends Notifier<SearchState> {
       if (wait == null) return;
       final retry = await _waitToRetry(wait);
       if (!ref.mounted || generation != _generation) return;
-      if (!retry) {
-        // People left the screen during the wait.
+      // The window is checked again here, not only when the wait was chosen:
+      // a timer held back, by a busy isolate or a suspended app, fires late.
+      if (!retry || retries.isPastWindow) {
+        // People left the screen during the wait, or the wait ended too late
+        // for the read to be sent again.
         _usersPending = false;
         _publishPeople(state.userResults);
         return;
