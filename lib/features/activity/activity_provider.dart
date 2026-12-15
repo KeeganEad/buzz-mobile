@@ -11,6 +11,7 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
+import '../channels/mentions/mentionable_groups_provider.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import '../../shared/agents/quiet_agent_messages.dart';
 import 'dm_resurface.dart';
@@ -38,6 +39,10 @@ final dmResurfaceActionProvider = Provider<DmResurfaceAction>(
 /// - recent DM messages from others (desktop surfaces DMs through p-tags;
 ///   mobile queries DM channels directly so untagged DM sends still appear)
 class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
+  /// User-visible channel content that can mention a group: the kinds the
+  /// relay validates group mentions on.
+  static const _groupMentionKinds = [9, 40002, 45001, 45003];
+
   static const _addressedKinds = [
     1,
     9,
@@ -62,6 +67,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   final _failedCategories = Expando<Map<String, _Cursor?>>();
 
   void Function()? _unsubscribeAddressed;
+  final List<void Function()> _unsubscribeGroupMentions = [];
+  ({
+    int generation,
+    String groups,
+    ({List<NostrEvent> events, bool complete}) result,
+  })?
+  _lateGroupMentions;
   final List<void Function()> _unsubscribeDms = [];
   final List<void Function()> _unsubscribeHiddenDms = [];
   Timer? _liveRefreshTimer;
@@ -102,6 +114,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // cold start where channels resolve after the first fetch still surfaces
     // DMs without a manual refresh.
     ref.listen(channelsProvider.select(_dmChannelKey), (_, _) => refreshFeed());
+    // Mentions of the viewer's mentionable groups are read beside its own,
+    // so joining or leaving one reads again with the new set.
+    ref.watch(myMentionableGroupsProvider);
 
     final generation = ++_subscriptionGeneration;
     final currentScope =
@@ -210,6 +225,50 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       );
       if (hiddenUnsubscribers == null) return;
       _unsubscribeHiddenDms.addAll(hiddenUnsubscribers);
+
+      // Group mentions (`g`) of the viewer's mentionable groups, from every
+      // channel, live (NIP-LM), opened last and on its own: a relay that
+      // refuses them costs only live group mentions, never the DM
+      // subscriptions above. Only a relay that follows group mentions live
+      // gets them, in chunks of the group ids it allows per subscription and
+      // no more subscriptions than it allows; elsewhere the feed's reads
+      // still find them.
+      final live = ref.read(liveGroupMentionsProvider);
+      final groupIds = ref.read(myMentionableGroupsProvider).keys.toList()
+        ..sort();
+      if (live != null) {
+        for (
+          var start = 0;
+          start < groupIds.length &&
+              _unsubscribeGroupMentions.length < live.maxSubscriptions;
+          start += live.maxGroups
+        ) {
+          try {
+            final unsubscribeGroups = await session.subscribe(
+              NostrFilter(
+                kinds: _groupMentionKinds,
+                tags: {
+                  '#g': groupIds.sublist(
+                    start,
+                    min(start + live.maxGroups, groupIds.length),
+                  ),
+                  '#t': const [liveMentionsMarker],
+                },
+                since: since,
+                limit: 100,
+              ),
+              (event) => _handleAddressedLiveEvent(event, generation),
+            );
+            if (generation != _subscriptionGeneration) {
+              unsubscribeGroups();
+              return;
+            }
+            _unsubscribeGroupMentions.add(unsubscribeGroups);
+          } catch (error) {
+            debugPrint('[ActivityNotifier] group mentions refused: $error');
+          }
+        }
+      }
     } catch (error) {
       if (generation == _subscriptionGeneration) {
         debugPrint('[ActivityNotifier] live subscription failed: $error');
@@ -480,6 +539,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _refreshQueued = false;
     _unsubscribeAddressed?.call();
     _unsubscribeAddressed = null;
+    for (final unsubscribe in _unsubscribeGroupMentions) {
+      unsubscribe();
+    }
+    _unsubscribeGroupMentions.clear();
     for (final unsubscribe in _unsubscribeDms) {
       unsubscribe();
     }
@@ -587,7 +650,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final quiet = _quietTest();
     bool dropped(NostrEvent event) =>
         isQuietAgentMessage(event.tags) || quiet(event);
+    final groups = ref.read(myMentionableGroupsProvider);
+    // Taken before any read, so a read is never credited to a newer
+    // subscription than the one it started under.
     final generation = _subscriptionGeneration;
+    final groupKey = (groups.keys.toList()..sort()).join(',');
+    // Read beside the rest, and on its own, so a relay that refuses `#g`
+    // costs only group mentions, never the rest of the feed.
+    final groupMentionsRequest = _fetchGroupMentions(
+      session,
+      groups,
+      generation,
+    );
     final fetched = await _queryWithWebSocketFallback(
       session,
       filters,
@@ -599,14 +673,55 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       fetched,
       generation,
     );
+    // A slow group read holds the feed at most a moment past the rest. A
+    // read that lands later is kept, and the feed reads again to show it
+    // when it holds a mention the feed didn't: a read that misses the window
+    // again uses the kept one, so a relay that is always slow still shows
+    // every group mention, and a late read with nothing new reads nothing.
+    final groupMentions = await groupMentionsRequest.timeout(
+      const Duration(seconds: 1),
+      onTimeout: () {
+        final kept = _lateGroupMentions;
+        final usable =
+            kept != null &&
+                kept.generation == generation &&
+                kept.groups == groupKey
+            ? kept.result
+            : null;
+        unawaited(
+          groupMentionsRequest.then((late) {
+            if (late == null || generation != _subscriptionGeneration) return;
+            _lateGroupMentions = (
+              generation: generation,
+              groups: groupKey,
+              result: late,
+            );
+            final shown = {...?usable?.events.map((event) => event.id)};
+            if (late.events.any((event) => !shown.contains(event.id))) {
+              _scheduleLiveRefresh(generation);
+            }
+          }),
+        );
+        return usable;
+      },
+    );
     final events = [
-      for (final event in [...fetched.events, ...refill.events])
+      for (final event in [
+        ...fetched.events,
+        ...refill.events,
+        ...?groupMentions?.events,
+      ])
         if (!dropped(event)) event,
     ];
 
     bool isFromOther(NostrEvent e) =>
         e.pubkey.toLowerCase() != myPk.toLowerCase();
-    bool isAddressedToMe(NostrEvent event) => tagsAddress(event.tags, myPk);
+    bool isAddressedToMe(NostrEvent event) => tagsAddress(
+      event.tags,
+      myPk,
+      groups: groups,
+      createdAt: event.createdAt,
+    );
 
     const mentionKinds = {9, 40002, 1, 45001, 45003};
     const needsActionKinds = {46010, 46011, 46012};
@@ -660,6 +775,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       'activity',
     );
 
+    // A failed group read keeps the group mentions already shown, and the
+    // feed reads as incomplete, never as having none.
+    if (groupMentions == null) {
+      for (final item in state.value?.mentions ?? const <FeedItem>[]) {
+        // Only mentions of groups the viewer is still in, which also leaves
+        // out another community's: group ids are its channels.
+        if (!readGroupMentionTags(item.tags).any(groups.containsKey)) continue;
+        byId.putIfAbsent(item.id, () => item);
+      }
+    }
     final items = byId.values.toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
@@ -680,7 +805,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         for (final i in items)
           if (i.category == 'agent_activity') i,
       ],
-      complete: fetched.failed.isEmpty && refill.failed.isEmpty,
+      complete:
+          fetched.failed.isEmpty &&
+          refill.failed.isEmpty &&
+          (groupMentions?.complete ?? false),
     );
     _failedCategories[response] = {
       for (final index in fetched.failed) sourceCategories[index]: null,
@@ -786,6 +914,46 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     });
   }
 
+  /// Mentions of the viewer's mentionable [groups] (`#g`), from the earliest
+  /// time it joined one when every join time is known, refilled past quiet
+  /// agent messages like the `#p` source. Null when the read fails.
+  Future<({List<NostrEvent> events, bool complete})?> _fetchGroupMentions(
+    RelaySessionNotifier session,
+    GroupMentionScope groups,
+    int generation,
+  ) async {
+    if (groups.isEmpty) return (events: const <NostrEvent>[], complete: true);
+    final joinedAt = groups.values.toList();
+    final filter = NostrFilter(
+      kinds: _groupMentionKinds,
+      tags: {'#g': groups.keys.toList()..sort()},
+      since: joinedAt.contains(null)
+          ? null
+          : joinedAt.whereType<int>().reduce(min),
+      limit: 50,
+    );
+    try {
+      final fetched = await session.fetchHistory(filter);
+      final refill = await _refillPastQuiet(
+        session,
+        [filter],
+        (events: fetched, failed: const <int>{}),
+        generation,
+      );
+      return (
+        events: [
+          for (final event in fetched)
+            if (!isQuietAgentMessage(event.tags)) event,
+          ...refill.events,
+        ],
+        complete: refill.failed.isEmpty,
+      );
+    } catch (error) {
+      debugPrint('[ActivityNotifier] group mentions failed: $error');
+      return null;
+    }
+  }
+
   /// Quiet agent messages still count against each filter's relay limit, so a
   /// window full of them can hide older items. For each filter, rebuilds its
   /// own window from the batched result (the bridge concatenates every
@@ -834,6 +1002,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             kinds: filter.kinds,
             tags: filter.tags,
             limit: filter.limit,
+            since: filter.since,
             until: last.createdAt,
             extensions: {'before_id': last.id},
           ),
@@ -982,6 +1151,7 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
   final channels =
       ref.watch(channelsProvider).asData?.value ?? const <Channel>[];
   final myPk = ref.watch(myPubkeyProvider);
+  final groups = ref.watch(myMentionableGroupsProvider);
   return [
     for (final event
         in ref.read(channelsProvider.notifier).observedActivityEvents(channels))
@@ -994,7 +1164,14 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
         channelId: event.channelId,
         channelName: '',
         tags: event.tags,
-        category: myPk != null && tagsAddress(event.tags, myPk)
+        category:
+            myPk != null &&
+                tagsAddress(
+                  event.tags,
+                  myPk,
+                  groups: groups,
+                  createdAt: event.createdAt,
+                )
             ? 'mention'
             : 'activity',
       ),
