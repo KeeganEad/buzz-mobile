@@ -1,20 +1,22 @@
-import CoreText
 import Flutter
 import UIKit
 
 /// A multiline `UITextView` for Flutter, so typing, selection, the edit menu,
-/// autocorrect, dictation and text replacement are the system's own.
+/// autocorrect, dictation, undo and text replacement are the system's own.
 ///
-/// Dart owns the value. This side reports edits as `value` events, focus
-/// changes as `focus`, its content height as `height` and taps as `tap`, and
-/// applies `setValue`, `setFocused` and `configure` calls from Dart without
-/// echoing them back.
+/// Dart owns the value and its styling. This side reports edits as `value`
+/// events (text, selection, the marked text range, and whether an Undo or
+/// Redo made the change), focus changes as `focus`, its content height as
+/// `height`, taps as `tap`, an image paste as `pasteImage` and a chosen custom
+/// menu item as `menuAction`. It applies `setValue` (text, selection, style
+/// runs and spoken text), `setFocused`, `configure` and `insertNewline` calls
+/// from Dart without echoing them back.
 final class NativeIosTextFieldFactory: NSObject, FlutterPlatformViewFactory {
   private let messenger: FlutterBinaryMessenger
 
   init(messenger: FlutterBinaryMessenger) {
     self.messenger = messenger
-    _ = bundledFontsRegistered
+    _ = BundledFonts.families
   }
 
   func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
@@ -35,32 +37,42 @@ final class NativeIosTextFieldFactory: NSObject, FlutterPlatformViewFactory {
   }
 }
 
-/// Flutter bundles its fonts as assets that UIKit cannot see, so the font the
-/// Dart text style names is registered with CoreText here.
-private let bundledFontAssets = ["assets/fonts/InterVariable.ttf"]
+private struct MenuItem {
+  let id: String
+  let title: String
+  let children: [MenuItem]
+  let requiresSelection: Bool
+  let requiresText: Bool
 
-private let bundledFontsRegistered: Void = {
-  for asset in bundledFontAssets {
-    let key = FlutterDartProject.lookupKey(forAsset: asset)
-    guard let path = Bundle.main.path(forResource: key, ofType: nil) else {
-      NSLog("NativeIosTextField: font asset \(asset) is missing from the bundle")
-      continue
-    }
-    var error: Unmanaged<CFError>?
-    if !CTFontManagerRegisterFontsForURL(URL(fileURLWithPath: path) as CFURL, .process, &error) {
-      let message = error.map { String(describing: $0.takeRetainedValue()) } ?? "unknown"
-      NSLog("NativeIosTextField: could not register \(asset): \(message)")
-    }
+  init(_ description: [String: Any]) {
+    id = description["id"] as? String ?? ""
+    title = description["title"] as? String ?? ""
+    children = (description["children"] as? [[String: Any]] ?? []).map(MenuItem.init)
+    requiresSelection = description["requiresSelection"] as? Bool ?? false
+    requiresText = description["requiresText"] as? Bool ?? false
   }
-}()
+}
 
 private final class NativeIosTextField: NSObject, FlutterPlatformView, UITextViewDelegate,
   UIGestureRecognizerDelegate
 {
   private let textView = ComposerTextView()
   private let channel: FlutterMethodChannel
-  private var lastSent: (text: String, location: Int, length: Int)?
+  private var styling = TextStyling(options: [:])
+  private var menu: [MenuItem] = []
+  private var lastSent: SentValue?
   private var applyingFromDart = false
+  private var appliedRuns: [[String: Any]] = []
+  private var styleStale = false
+  private var undoDirection = 0
+  private var pendingEdit: NSRange?
+  private var observers: [NSObjectProtocol] = []
+
+  private struct SentValue: Equatable {
+    var text: String
+    var selection: NSRange
+    var marked: NSRange?
+  }
 
   init(frame: CGRect, id: Int64, messenger: FlutterBinaryMessenger, options: [String: Any]) {
     channel = FlutterMethodChannel(
@@ -75,19 +87,24 @@ private final class NativeIosTextField: NSObject, FlutterPlatformView, UITextVie
     textView.alwaysBounceVertical = false
     textView.keyboardDismissMode = .none
     textView.autocapitalizationType = .sentences
+    textView.adjustsFontForContentSizeCategory = false
     textView.onLayout = { [weak self] in self?.reportHeight() }
+    textView.onPasteImage = { [weak self] in self?.channel.invokeMethod("pasteImage", arguments: nil) }
 
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
     tap.cancelsTouchesInView = false
     tap.delegate = self
     textView.addGestureRecognizer(tap)
 
+    observeUndo()
     configure(options)
     let text = options["text"] as? String ?? ""
     applyValue(
       text: text,
       start: options["start"] as? Int ?? text.utf16.count,
-      end: options["end"] as? Int ?? text.utf16.count)
+      end: options["end"] as? Int ?? text.utf16.count,
+      runs: options["runs"] as? [[String: Any]] ?? [],
+      spoken: options["spoken"] as? String)
 
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self else { return result(nil) }
@@ -100,10 +117,15 @@ private final class NativeIosTextField: NSObject, FlutterPlatformView, UITextVie
         self.applyValue(
           text: arguments["text"] as? String ?? "",
           start: arguments["start"] as? Int ?? 0,
-          end: arguments["end"] as? Int ?? 0)
+          end: arguments["end"] as? Int ?? 0,
+          runs: arguments["runs"] as? [[String: Any]] ?? [],
+          spoken: arguments["spoken"] as? String)
         result(nil)
       case "setFocused":
         self.textView.setFocused(call.arguments as? Bool ?? false)
+        result(nil)
+      case "insertNewline":
+        self.textView.insertHeldBackNewline()
         result(nil)
       default:
         result(FlutterMethodNotImplemented)
@@ -111,119 +133,164 @@ private final class NativeIosTextField: NSObject, FlutterPlatformView, UITextVie
     }
   }
 
-  deinit { channel.setMethodCallHandler(nil) }
+  deinit {
+    channel.setMethodCallHandler(nil)
+    observers.forEach(NotificationCenter.default.removeObserver)
+  }
 
   func view() -> UIView { textView }
 
   // MARK: Dart to native
 
   private func configure(_ options: [String: Any]) {
-    let size = CGFloat((options["fontSize"] as? NSNumber)?.doubleValue ?? 16)
-    let lineHeight = CGFloat((options["lineHeight"] as? NSNumber)?.doubleValue ?? 21)
-    let weight = (options["fontWeight"] as? NSNumber)?.intValue ?? 400
-    let font = makeFont(family: options["fontFamily"] as? String, size: size, weight: weight)
-    let paragraph = NSMutableParagraphStyle()
-    paragraph.minimumLineHeight = lineHeight
-    paragraph.maximumLineHeight = lineHeight
-    let textColor = UIColor(argb: (options["textColor"] as? NSNumber)?.uint32Value ?? 0xFF00_0000)
-    let attributes: [NSAttributedString.Key: Any] = [
-      .font: font,
-      .foregroundColor: textColor,
-      .paragraphStyle: paragraph,
-      .kern: (options["letterSpacing"] as? NSNumber)?.doubleValue ?? 0,
-      // UIKit puts the extra of a taller line above the text. Flutter splits
-      // it evenly, so lift the baseline by half of what is missing below.
-      .baselineOffset: (lineHeight - font.lineHeight) / 2,
-    ]
-    textView.textStorage.setAttributes(
-      attributes, range: NSRange(location: 0, length: textView.textStorage.length))
-    textView.typingAttributes = attributes
-    textView.tintColor = UIColor(argb: (options["tintColor"] as? NSNumber)?.uint32Value ?? 0xFF00_7AFF)
+    styling = TextStyling(options: options)
+    let attributes = styling.baseAttributes
+    textView.tintColor = UIColor(composerARGB: (options["tintColor"] as? NSNumber)?.uint32Value ?? 0xFF00_7AFF)
 
     let dark = options["dark"] as? Bool ?? false
     textView.overrideUserInterfaceStyle = dark ? .dark : .light
     textView.keyboardAppearance = dark ? .dark : .light
     textView.isEditable = !(options["readOnly"] as? Bool ?? false)
+    let vertical = CGFloat((options["verticalInset"] as? NSNumber)?.doubleValue ?? 0)
+    let horizontal = CGFloat((options["horizontalInset"] as? NSNumber)?.doubleValue ?? 0)
     textView.textContainerInset = UIEdgeInsets(
-      top: CGFloat((options["verticalInset"] as? NSNumber)?.doubleValue ?? 0),
-      left: CGFloat((options["horizontalInset"] as? NSNumber)?.doubleValue ?? 0),
-      bottom: CGFloat((options["verticalInset"] as? NSNumber)?.doubleValue ?? 0),
-      right: CGFloat((options["horizontalInset"] as? NSNumber)?.doubleValue ?? 0))
+      top: vertical, left: horizontal, bottom: vertical, right: horizontal)
 
     let placeholder = options["placeholder"] as? String ?? ""
     var placeholderAttributes = attributes
     placeholderAttributes[.foregroundColor] = UIColor(
-      argb: (options["hintColor"] as? NSNumber)?.uint32Value ?? 0xFF8E_8E93)
+      composerARGB: (options["hintColor"] as? NSNumber)?.uint32Value ?? 0xFF8E_8E93)
     textView.placeholderLabel.attributedText = NSAttributedString(
       string: placeholder, attributes: placeholderAttributes)
     textView.accessibilityLabel = placeholder
+
+    menu = (options["menu"] as? [[String: Any]] ?? []).map(MenuItem.init)
+    textView.claimsKeys = options["claimsKeys"] as? Bool ?? false
+    textView.chords = (options["chords"] as? [[String: Any]] ?? []).compactMap(KeyChord.init)
+
+    // The base style decides every run, so a new one restyles the text.
+    styleStale = true
+    restyle(appliedRuns)
     textView.setNeedsLayout()
   }
 
-  private func makeFont(family: String?, size: CGFloat, weight: Int) -> UIFont {
-    guard let family else {
-      return .systemFont(ofSize: size, weight: Self.uiWeight(weight))
-    }
-    var attributes: [UIFontDescriptor.AttributeName: Any] = [.family: family]
-    if weight != 400 {
-      // 0x77676874 is the variable font weight axis, "wght".
-      attributes[UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String)] = [
-        NSNumber(value: 0x7767_6874): NSNumber(value: weight)
-      ]
-    }
-    let font = UIFont(descriptor: UIFontDescriptor(fontAttributes: attributes), size: size)
-    if font.familyName != family {
-      NSLog("NativeIosTextField: font family \(family) is not available, using \(font.familyName)")
-    }
-    return font
-  }
-
-  private static func uiWeight(_ weight: Int) -> UIFont.Weight {
-    switch weight {
-    case ..<150: return .ultraLight
-    case ..<250: return .thin
-    case ..<350: return .light
-    case ..<450: return .regular
-    case ..<550: return .medium
-    case ..<650: return .semibold
-    case ..<750: return .bold
-    case ..<850: return .heavy
-    default: return .black
-    }
-  }
-
-  private func applyValue(text: String, start: Int, end: Int) {
+  private func applyValue(
+    text: String, start: Int, end: Int, runs: [[String: Any]], spoken: String?
+  ) {
     applyingFromDart = true
     defer { applyingFromDart = false }
-    if textView.text != text {
-      let attributes = textView.typingAttributes
-      textView.attributedText = NSAttributedString(string: text, attributes: attributes)
-      textView.typingAttributes = attributes
-    }
+    textView.spokenText = spoken
+    if textView.text != text { replaceText(with: text) }
     let length = text.utf16.count
     let location = min(max(0, min(start, end)), length)
     let range = NSRange(location: location, length: min(max(0, abs(end - start)), length - location))
     if textView.selectedRange != range { textView.selectedRange = range }
-    lastSent = (text, range.location, range.length)
+    restyle(runs)
+    lastSent = SentValue(text: text, selection: range, marked: markedRange)
     textView.updatePlaceholderVisibility()
     reportHeight()
+  }
+
+  /// Swaps in Dart's text. A change inside the text goes through the text
+  /// system, so Undo can take it back and the rest keeps its attributes; a
+  /// replacement of everything (a sent draft, another draft) starts over.
+  private func replaceText(with text: String) {
+    let old = textView.text as NSString
+    let new = text as NSString
+    var prefix = 0
+    let shortest = min(old.length, new.length)
+    while prefix < shortest && old.character(at: prefix) == new.character(at: prefix) { prefix += 1 }
+    var suffix = 0
+    while suffix < shortest - prefix
+      && old.character(at: old.length - 1 - suffix) == new.character(at: new.length - 1 - suffix)
+    {
+      suffix += 1
+    }
+    let changed = NSRange(location: prefix, length: old.length - prefix - suffix)
+    let replacement = new.substring(with: NSRange(location: prefix, length: new.length - prefix - suffix))
+    if prefix + suffix == 0 || new.length == 0 {
+      textView.attributedText = NSAttributedString(string: text, attributes: styling.baseAttributes)
+      textView.undoManager?.removeAllActions()
+    } else if let start = textView.position(from: textView.beginningOfDocument, offset: changed.location),
+      let end = textView.position(from: start, offset: changed.length),
+      let range = textView.textRange(from: start, to: end)
+    {
+      textView.replace(range, withText: replacement)
+    }
+    styleStale = true
+  }
+
+  private var markedRange: NSRange? {
+    guard let marked = textView.markedTextRange else { return nil }
+    let start = textView.offset(from: textView.beginningOfDocument, to: marked.start)
+    let end = textView.offset(from: textView.beginningOfDocument, to: marked.end)
+    return NSRange(location: start, length: end - start)
+  }
+
+  /// Draws Dart's style runs. Composing text is left alone, as restyling it
+  /// ends the composition; the runs are drawn once it commits.
+  private func restyle(_ runs: [[String: Any]]) {
+    appliedRuns = runs
+    guard textView.markedTextRange == nil else {
+      styleStale = true
+      return
+    }
+    let storage = textView.textStorage
+    let full = NSRange(location: 0, length: storage.length)
+    var chips: [(location: Int, spec: ChipSpec)] = []
+    storage.beginEditing()
+    storage.setAttributes(styling.baseAttributes, range: full)
+    for run in runs {
+      guard let start = (run["start"] as? NSNumber)?.intValue,
+        let end = (run["end"] as? NSNumber)?.intValue,
+        start >= 0, start < end, end <= full.length
+      else { continue }
+      let (attributes, chip) = styling.attributes(forRun: run)
+      storage.addAttributes(attributes, range: NSRange(location: start, length: end - start))
+      if let chip { chips.append((start, chip)) }
+    }
+    storage.endEditing()
+    textView.typingAttributes = styling.baseAttributes
+    textView.setChips(chips)
+    styleStale = false
   }
 
   // MARK: Native to Dart
 
   private func emitValue() {
     guard !applyingFromDart else { return }
-    let range = textView.selectedRange
-    let current = (text: textView.text ?? "", location: range.location, length: range.length)
+    let current = SentValue(
+      text: textView.text ?? "", selection: textView.selectedRange, marked: markedRange)
     if let lastSent, lastSent == current { return }
     lastSent = current
-    channel.invokeMethod(
-      "value",
-      arguments: [
-        "text": current.text,
-        "start": current.location,
-        "end": current.location + current.length,
-      ])
+    var arguments: [String: Any] = [
+      "text": current.text,
+      "start": current.selection.location,
+      "end": current.selection.location + current.selection.length,
+      "history": undoDirection,
+    ]
+    if let marked = current.marked {
+      arguments["composingStart"] = marked.location
+      arguments["composingEnd"] = marked.location + marked.length
+    }
+    channel.invokeMethod("value", arguments: arguments)
+  }
+
+  /// Tells Dart which way an Undo or Redo is moving the text, so it can
+  /// restore what it held with that text.
+  private func observeUndo() {
+    let center = NotificationCenter.default
+    func watch(_ name: Notification.Name, _ direction: Int) {
+      observers.append(
+        center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+          guard let self, note.object as AnyObject? === self.textView.undoManager else { return }
+          self.undoDirection = direction
+        })
+    }
+    watch(.NSUndoManagerWillUndoChange, -1)
+    watch(.NSUndoManagerWillRedoChange, 1)
+    watch(.NSUndoManagerDidUndoChange, 0)
+    watch(.NSUndoManagerDidRedoChange, 0)
   }
 
   private var lastHeight: CGFloat = -1
@@ -240,8 +307,24 @@ private final class NativeIosTextField: NSObject, FlutterPlatformView, UITextVie
 
   @objc private func tapped() { channel.invokeMethod("tap", arguments: nil) }
 
+  func textView(
+    _ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String
+  ) -> Bool {
+    pendingEdit = NSRange(location: range.location, length: text.utf16.count)
+    return true
+  }
+
   func textViewDidChange(_ textView: UITextView) {
     self.textView.updatePlaceholderVisibility()
+    if textView.markedTextRange == nil {
+      // Typed text takes the base style until Dart's runs arrive, instead of
+      // the hidden style of the delimiter it follows.
+      if let edit = pendingEdit, NSMaxRange(edit) <= textView.textStorage.length, edit.length > 0 {
+        textView.textStorage.setAttributes(styling.baseAttributes, range: edit)
+      }
+      if styleStale { restyle(appliedRuns) }
+    }
+    pendingEdit = nil
     emitValue()
     reportHeight()
   }
@@ -256,82 +339,31 @@ private final class NativeIosTextField: NSObject, FlutterPlatformView, UITextVie
     channel.invokeMethod("focus", arguments: ["focused": false])
   }
 
+  // MARK: Edit menu
+
+  func textView(
+    _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
+  ) -> UIMenu? {
+    let custom = elements(for: menu, hasSelection: range.length > 0)
+    return UIMenu(children: custom + suggestedActions)
+  }
+
+  private func elements(for items: [MenuItem], hasSelection: Bool) -> [UIMenuElement] {
+    items.compactMap { item in
+      if item.requiresSelection && !hasSelection { return nil }
+      if item.requiresText && !UIPasteboard.general.hasStrings { return nil }
+      if !item.children.isEmpty {
+        return UIMenu(
+          title: item.title, children: elements(for: item.children, hasSelection: hasSelection))
+      }
+      return UIAction(title: item.title) { [weak self] _ in
+        self?.channel.invokeMethod("menuAction", arguments: ["id": item.id])
+      }
+    }
+  }
+
   func gestureRecognizer(
     _ gestureRecognizer: UIGestureRecognizer,
     shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
   ) -> Bool { true }
 }
-
-private final class ComposerTextView: UITextView {
-  let placeholderLabel = UILabel()
-  var onLayout: (() -> Void)?
-  private var wantsFocus = false
-  private var lastBoundsHeight: CGFloat = 0
-
-  init() {
-    super.init(frame: .zero, textContainer: nil)
-    placeholderLabel.numberOfLines = 1
-    placeholderLabel.isAccessibilityElement = false
-    placeholderLabel.isUserInteractionEnabled = false
-    addSubview(placeholderLabel)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  func updatePlaceholderVisibility() {
-    placeholderLabel.isHidden = textStorage.length > 0
-  }
-
-  /// Focus asked for before the view is in a window takes effect once it is.
-  func setFocused(_ focused: Bool) {
-    wantsFocus = focused
-    if focused {
-      if window != nil { activate() }
-    } else {
-      resignFirstResponder()
-    }
-  }
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    if window != nil && wantsFocus && !isFirstResponder { activate() }
-  }
-
-  /// Taking focus in the same layout pass that attaches the view leaves UIKit's
-  /// text input session pointing at a view that is not yet on screen: the
-  /// keyboard shows but keys are dropped. Waiting a turn avoids that.
-  private func activate() {
-    DispatchQueue.main.async { [weak self] in
-      guard let self, self.wantsFocus, self.window != nil, !self.isFirstResponder else { return }
-      self.becomeFirstResponder()
-    }
-  }
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    let inset = textContainerInset
-    placeholderLabel.frame = CGRect(
-      x: inset.left, y: inset.top,
-      width: max(0, bounds.width - inset.left - inset.right),
-      height: placeholderLabel.sizeThatFits(
-        CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-      ).height)
-    if bounds.height != lastBoundsHeight {
-      lastBoundsHeight = bounds.height
-      scrollRangeToVisible(selectedRange)
-    }
-    onLayout?()
-  }
-}
-
-private extension UIColor {
-  convenience init(argb: UInt32) {
-    self.init(
-      red: CGFloat((argb >> 16) & 0xFF) / 255,
-      green: CGFloat((argb >> 8) & 0xFF) / 255,
-      blue: CGFloat(argb & 0xFF) / 255,
-      alpha: CGFloat((argb >> 24) & 0xFF) / 255)
-  }
-}
-
