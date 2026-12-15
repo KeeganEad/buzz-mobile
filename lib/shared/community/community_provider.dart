@@ -448,6 +448,44 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     return communities;
   }
 
+  /// Stamps the saved records that have no account stamp with [owner], for
+  /// account sync to upload, and copies each new stamp onto the record held in
+  /// memory. Only those two fields change in memory, in one step with no wait
+  /// between reading the list and setting it: a reload here could put the list
+  /// it read over a newer one. Queued with the push mutations, which save from
+  /// the list in memory, so none of them saves a record from before the stamp.
+  Future<void> claimForAccountSync(String owner) =>
+      _serializePushMutation(() async {
+        final storage = ref.read(communityStorageProvider);
+        // A load still under way read storage before the stamps are written,
+        // and would put its unstamped records over them when it finishes.
+        try {
+          await future;
+        } catch (_) {
+          // A list that failed to load has no records in memory to stamp.
+        }
+        final stamps = {
+          for (final item in await storage.claimForAccountSync(owner))
+            item.id: item,
+        };
+        final current = ref.mounted && !state.hasError ? state.value : null;
+        if (stamps.isEmpty || current == null) return;
+        var changed = false;
+        final updatedList = [...current];
+        for (var i = 0; i < updatedList.length; i++) {
+          final item = updatedList[i];
+          final stamp = stamps[item.id];
+          // A record that carries a stamp in memory keeps it.
+          if (stamp == null || item.accountSyncOwner != null) continue;
+          updatedList[i] = item.copyWith(
+            accountSyncOwner: stamp.accountSyncOwner,
+            accountSyncRevision: stamp.accountSyncRevision,
+          );
+          changed = true;
+        }
+        if (changed) state = AsyncData(updatedList);
+      });
+
   /// Removes a saved identity without letting awaited cleanup change the account
   /// that confirmed its remote edit. An explicit null confirmation is local-only.
   Future<void> removeCommunity(

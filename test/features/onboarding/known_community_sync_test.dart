@@ -87,6 +87,7 @@ void main() {
       account: account,
       storage: FakeSecureStorage(),
       localCommunities: storage.loadForAccountSync,
+      acknowledgeRemoval: storage.acknowledgeRemoval,
       claimUnowned: storage.claimForAccountSync,
     );
     addTearDown(sync.dispose);
@@ -127,6 +128,25 @@ void main() {
     expect(account.calls.last.subject, 'another');
     expect(account.calls.last.relay, 'wss://explicit-b.example');
     expect(account.calls, hasLength(4));
+    // Left, then saved again with no stamp, before the removal was sent. The
+    // community is saved here, so the account keeps its address: the queued
+    // removal is dropped and never sent.
+    await storage.remove(
+      'wss://explicit-b.example',
+      accountSyncOwner: '${HostedEnvironment.origin.origin}\nanother',
+    );
+    await storage.save(unstamped('wss://explicit-b.example'));
+    Future<Iterable<String>> queuedRemovals() async =>
+        (await storage.loadForAccountSync())
+            .where((c) => c.accountSyncRemoved)
+            .map((c) => c.relayUrl);
+    expect(await queuedRemovals(), ['wss://explicit-b.example']);
+    await sync.synchronize();
+    await sync.synchronize();
+    expect(account.calls.skip(4).map((c) => (c.subject, c.path, c.relay)), [
+      ('another', '/v1/buzz/known-communities/add', 'wss://explicit-b.example'),
+    ]);
+    expect(await queuedRemovals(), isEmpty);
     // A newly stamped address the service refuses waits by itself: the other
     // address stamped in that pass is still uploaded.
     account.refused.add('wss://refused.example');
@@ -134,7 +154,7 @@ void main() {
     await storage.save(unstamped('wss://beside.example'));
     await sync.synchronize();
     await sync.synchronize();
-    expect(account.calls.skip(4).map((c) => (c.subject, c.relay)), [
+    expect(account.calls.skip(5).map((c) => (c.subject, c.relay)), [
       ('another', 'wss://refused.example'),
       ('another', 'wss://beside.example'),
     ]);
@@ -142,7 +162,7 @@ void main() {
     // It keeps its stamp, so an explicit retry sends it once more.
     sync.retry();
     await sync.synchronize();
-    expect(account.calls.skip(6).map((c) => c.relay), [
+    expect(account.calls.skip(7).map((c) => c.relay), [
       'wss://refused.example',
     ]);
   });

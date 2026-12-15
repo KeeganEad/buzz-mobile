@@ -223,6 +223,8 @@ class KnownCommunitySync extends ChangeNotifier {
       // A record saved with no account goes to the first verified one. Only
       // its address is ever sent, by the reconcile below.
       await claimUnowned?.call(_owner(subject));
+      // An early exit only: each send and each journal write below checks the
+      // account for itself.
       if (!_current(subject)) return;
       // Local deletion and this intent share a single storage commit. Drain it
       // independently of the older account-only journal, even if that is broken.
