@@ -401,7 +401,9 @@ class ActivityStore extends ChangeNotifier {
     _carried = _carried || carried;
     _healed = _healed || healed;
     // Saved at once, apart from the list: a clear, a close or a list the
-    // caches directory lost leaves them.
+    // caches directory lost leaves them. Flags that couldn't be read are
+    // never saved over, as they may say a step has run.
+    if (!_flagsKnown) return;
     _flagStorage.save(ActivityFlags(carried: _carried, healed: _healed));
   }
 

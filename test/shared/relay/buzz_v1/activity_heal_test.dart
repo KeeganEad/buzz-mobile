@@ -616,28 +616,41 @@ void main() {
     });
   });
 
-  test('a mark left unknown is dropped once the person marks its row unread '
-      'by hand', () async {
-    await carriedEarlier();
-    relay.put(channelRow('general', at: 1000, unread: true));
-    final held = <String>{};
-    fakeAsync((async) {
-      final run = start(
-        async,
-        _Source({
-          'general': 1005,
-        }, mark: (channelId, _) => held.contains(channelId)),
-      );
-      trigger(async, run);
-      relay.queued.add(answer(['unknown']));
-      wait(async, healJitter ~/ 2);
-      expect(posts(), [1]);
-      held.add('general');
-      wait(async, const Duration(seconds: 10));
-      expect(posts(), [1]);
-      expect(run.store.healed, isTrue);
+  for (final (name, leave) in [
+    (
+      'the person marks its row unread by hand',
+      (ActivityStore store, Set<String> held) => held.add('general'),
+    ),
+    (
+      'a list read shows its row read',
+      (ActivityStore store, Set<String> held) {
+        relay.put(channelRow('general', at: 1005, unread: false));
+        unawaited(store.sync());
+      },
+    ),
+  ]) {
+    test('a mark left unknown is dropped once $name', () async {
+      await carriedEarlier();
+      relay.put(channelRow('general', at: 1000, unread: true));
+      final held = <String>{};
+      fakeAsync((async) {
+        final run = start(
+          async,
+          _Source({
+            'general': 1005,
+          }, mark: (channelId, _) => held.contains(channelId)),
+        );
+        trigger(async, run);
+        relay.queued.add(answer(['unknown']));
+        wait(async, healJitter ~/ 2);
+        expect(posts(), [1]);
+        leave(run.store, held);
+        wait(async, const Duration(seconds: 10));
+        expect(posts(), [1]);
+        expect(run.store.healed, isTrue);
+      });
     });
-  });
+  }
 
   test('a since read refused after a pass holds the next pass until a read '
       'applies, though the refusal settled what it was to cover', () async {

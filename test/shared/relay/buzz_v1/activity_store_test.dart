@@ -611,7 +611,8 @@ void main() {
     expect(flags.flags, const ActivityFlags(carried: true, healed: true));
   });
 
-  test('flags that can\'t be read are unknown, not a first start', () async {
+  test('flags that can\'t be read are unknown, not a first start, and never '
+      'saved over', () async {
     flags = MemoryActivityFlagStorage(null);
     final store = open();
     await store.loaded;
@@ -619,6 +620,11 @@ void main() {
       [store.flagsKnown, store.carriedBefore, store.carried, store.healed],
       [false, false, false, false],
     );
+    // Never written over: what is saved may say the heal has run.
+    store
+      ..settleCarryover()
+      ..settleHeal();
+    expect(flags.saves, 0);
   });
 
   test('a trigger reads through a network or relay failure, never a wait the '
