@@ -80,8 +80,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   // The edits (and their deletions) last read for them; a failed read keeps
   // these, so confirmed edits stay shown.
   List<NostrEvent> _editEvents = const [];
-  // Each edit read's turn: only the newest may change [_editEvents].
-  int _editRead = 0;
+  // One edit read at a time; triggers during it run one more read after it,
+  // for the newest feed.
+  bool _editReading = false;
+  bool _editReadAgain = false;
+  HomeFeedResponse? _editFeed;
   // The evidence cross-signer edits need, listened to so evidence that
   // arrives later shows those edits.
   String? _authorityKey;
@@ -115,7 +118,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ref.listen(liveEditTargetsProvider, (_, targets) {
       final feed = state.value;
       if (feed != null && feed.all.any((item) => targets.contains(item.id))) {
-        unawaited(_foldEdits(generation, feed));
+        _readEdits(feed);
       }
     });
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
@@ -138,7 +141,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         generation == _subscriptionGeneration) {
       unawaited(_subscribeLive(generation));
     }
-    unawaited(_foldEdits(generation, response));
+    _readEdits(response);
     return response;
   }
 
@@ -452,7 +455,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
           state = AsyncData(next);
-          unawaited(_foldEdits(generation, next));
+          _readEdits(next);
         } catch (error) {
           if (generation != _subscriptionGeneration) return;
           debugPrint(
@@ -782,8 +785,26 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// Rows show the text the thread shows: the author's latest edit. Read
   /// after the rows publish, so a slow read never holds the feed; a failed
   /// read keeps the edits already confirmed.
+  void _readEdits(HomeFeedResponse feed) {
+    _editFeed = feed;
+    if (_editReading) {
+      _editReadAgain = true;
+      return;
+    }
+    _editReading = true;
+    unawaited(() async {
+      try {
+        do {
+          _editReadAgain = false;
+          await _foldEdits(_subscriptionGeneration, _editFeed!);
+        } while (_editReadAgain);
+      } finally {
+        _editReading = false;
+      }
+    }());
+  }
+
   Future<void> _foldEdits(int generation, HomeFeedResponse feed) async {
-    final turn = ++_editRead;
     final originals = [for (final item in feed.all) ?_originals[item.id]];
     if (originals.isEmpty) return;
     final session = ref.read(relaySessionProvider.notifier);
@@ -807,8 +828,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
               limit: 500,
             ),
           ]);
-    // A newer read started after this one and may hold newer edits.
-    if (generation != _subscriptionGeneration || turn != _editRead) return;
+    if (generation != _subscriptionGeneration) return;
     final read = [...edits.events, ...removed.events];
     _editEvents = edits.complete && removed.complete
         ? read

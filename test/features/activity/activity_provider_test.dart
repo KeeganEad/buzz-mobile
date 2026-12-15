@@ -43,6 +43,7 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   bool holdEditReads = false;
   final heldEditReads = <Completer<void>>[];
   bool failEditReads = false;
+  int editReads = 0;
 
   /// Lets every edit read finish, also those the finished ones start.
   Future<void> releaseEditReads() async {
@@ -52,12 +53,6 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
         heldEditReads.removeAt(0).complete();
       }
     }
-  }
-
-  /// Lets the oldest held edit read finish.
-  Future<void> releaseEditRead() async {
-    await _waitFor(() => heldEditReads.isNotEmpty);
-    heldEditReads.removeAt(0).complete();
   }
 
   /// Fails only DM (`#h`) reads, so a refresh loads everything else.
@@ -118,6 +113,9 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queryFilterCounts.add(filters.length);
+    if (filters.any((f) => f.kinds.contains(EventKind.streamMessageEdit))) {
+      editReads += 1;
+    }
     if (failHistory) throw StateError('relay unavailable');
     if (holdEditReads &&
         filters.any(
@@ -417,8 +415,8 @@ void main() {
   );
 
   test('shows the latest permitted edit of a mention: without holding the '
-      'feed, once late owner evidence arrives, never an older read, and '
-      'through a failed read', () async {
+      'feed, once late owner evidence arrives, with one read per edit burst, '
+      'and through a failed read', () async {
     // An agent mentions me; its verified owner may edit the post too.
     final owner = nostr.Keys.generate();
     final agent = nostr.Keys.generate();
@@ -512,22 +510,20 @@ void main() {
     );
     await _waitFor(() => text() == '@Blake can you take this?');
 
-    // Read A sees the author's first edit, then stalls on its deletions
-    // while read B sees a newer one and shows it.
-    session.seed(edit(agent.public, 'Blake has it.'));
-    container.read(liveEditTargetsProvider.notifier).edited({mention});
-    await session.releaseEditRead();
-    await _waitFor(() => session.heldEditReads.length == 1);
-    session.seed(edit(agent.public, 'Never mind, Blake has it.'));
-    container.read(liveEditTargetsProvider.notifier).edited({mention});
-    await _waitFor(() => session.heldEditReads.length == 2);
-    session.heldEditReads.removeAt(1).complete();
-    await _waitFor(() => session.heldEditReads.length == 2);
-    session.heldEditReads.removeAt(1).complete();
-    await _waitFor(() => text() == 'Never mind, Blake has it.');
-    await session.releaseEditRead();
+    // A burst of live edits while a read is held runs one more read after
+    // it, which shows the newest edit.
+    await _waitFor(() => session.heldEditReads.isEmpty);
+    final before = session.editReads;
+    for (var i = 1; i <= 10; i++) {
+      session.seed(edit(agent.public, 'Blake has it ($i).'));
+      container.read(liveEditTargetsProvider.notifier).edited({mention});
+      if (i == 1) await _waitFor(() => session.heldEditReads.length == 1);
+    }
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(text(), 'Never mind, Blake has it.', reason: 'A is superseded');
+    expect(session.heldEditReads, hasLength(1), reason: 'one read in flight');
+    await session.releaseEditReads();
+    await _waitFor(() => text() == 'Blake has it (10).');
+    expect(session.editReads - before, 2);
 
     // A failed read keeps the confirmed edit, also through a refetch.
     session
@@ -536,7 +532,7 @@ void main() {
     container.read(liveEditTargetsProvider.notifier).edited({mention});
     await container.read(activityProvider.notifier).refresh();
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(text(), 'Never mind, Blake has it.');
+    expect(text(), 'Blake has it (10).');
   });
 
   test('falls back to websocket history when the HTTP batch fails', () async {
