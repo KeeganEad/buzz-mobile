@@ -729,17 +729,24 @@ class _PeopleSection extends ConsumerWidget {
           ),
           onTap: () async {
             onResultSelected();
-            final channel = await ref
-                .read(channelActionsProvider)
-                .openDm(pubkeys: [user.pubkey], waitForChannelList: false);
-            if (!context.mounted) return;
-            await openConversation(
-              context,
-              ConversationTarget(
-                channel: channel,
-                placement: ChannelRoutePlacement.ordinary,
-              ),
-            );
+            // Opening a DM publishes to the relay first, so it fails when
+            // the relay is out of reach. Say so, as a channel row does.
+            try {
+              final channel = await ref
+                  .read(channelActionsProvider)
+                  .openDm(pubkeys: [user.pubkey], waitForChannelList: false);
+              if (!context.mounted) return;
+              await openConversation(
+                context,
+                ConversationTarget(
+                  channel: channel,
+                  placement: ChannelRoutePlacement.ordinary,
+                ),
+              );
+            } catch (_) {
+              if (!context.mounted) return;
+              _showOpenFailed(context);
+            }
           },
         );
       },
@@ -822,9 +829,14 @@ Future<void> _openSearchChannel(
     );
   } catch (_) {
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showFeedbackSnackBar(
-      const SnackBar(content: Text('Couldn’t open conversation')),
-      kind: ToastKind.error,
-    );
+    _showOpenFailed(context);
   }
+}
+
+/// Tells the user that the result they tapped did not open.
+void _showOpenFailed(BuildContext context) {
+  ScaffoldMessenger.of(context).showFeedbackSnackBar(
+    const SnackBar(content: Text('Couldn’t open conversation')),
+    kind: ToastKind.error,
+  );
 }

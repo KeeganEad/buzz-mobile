@@ -42,11 +42,12 @@ import '../../helpers/widget_helpers.dart';
 // or the connection drops is sent again quietly, up to three times, while
 // People is on screen: listed by the filter, with Search open, uncovered and
 // the app in use. A read still in flight when its answer stops being wanted
-// is aborted, and not sent again. Search opens over a home page as its own
-// route, in the pane a conversation opens in, as it does in the app. The
-// page, the pane, the search notifier, the channel actions, the channel list
-// and the profile cache are real; only the relay session, the jitter of the
-// retry waits and stored state are faked, and profiles are parsed in place.
+// is aborted, and not sent again. A tap on a person opens their DM, and says
+// so when it cannot. Search opens over a home page as its own route, in the
+// pane a conversation opens in, as it does in the app. The page, the pane,
+// the search notifier, the channel actions, the channel list and the profile
+// cache are real; only the relay session, the jitter of the retry waits and
+// stored state are faked, and profiles are parsed in place.
 
 // The viewer's channels: a DM with Sam Rivera, a channel they share with
 // one of the relay's Sams, and one named as Desmond's name starts.
@@ -961,6 +962,22 @@ void main() {
     await search('river');
     expect(_row(_sam), findsOneWidget);
 
+    // Opening a DM publishes to the relay. While the relay is out of reach
+    // the tap says on Search that it failed, and Search stays as it was.
+    final failed = find.descendant(
+      of: find.byType(SearchPage),
+      matching: find.text('Couldn’t open conversation'),
+    );
+    session.connected = false;
+    await tester.tap(_row(_sam));
+    await tester.pump();
+    await tester.pump();
+    expect(failed, findsOneWidget);
+    expect(find.byType(ChannelDetailPage), findsNothing);
+    expect(_row(_sam), findsOneWidget);
+    expect(session.published, isEmpty);
+    session.connected = true;
+
     // Tapping the cached row opens that person's DM, as a relay row does.
     await tester.tap(_row(_sam));
     await tester.pump();
@@ -1050,6 +1067,10 @@ class _PeopleSession extends RecipientDirectorySession {
 
   final String viewer;
   final published = <NostrEvent>[];
+
+  /// Whether a publish reaches the relay. One that does not fails as the
+  /// session fails it while its socket is down.
+  var connected = true;
 
   /// Each channel's metadata (kind 39000) and roster (kind 39002).
   late final _channels = {
@@ -1188,6 +1209,7 @@ class _PeopleSession extends RecipientDirectorySession {
     Future<bool> Function()? mayPublish,
   }) async {
     requests++;
+    if (!connected) throw RelayNotConnectedError();
     published.add(event);
     return NostrEvent(
       id: event.id,
