@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -252,6 +253,7 @@ class _ChannelBotRoleSubscription
     extends Notifier<ChannelMembershipUpdateState> {
   final String channelId;
   void Function()? _unsubscribe;
+  StreamSubscription<String>? _chainChanges;
   int _subscriptionVersion = 0;
 
   _ChannelBotRoleSubscription(this.channelId);
@@ -273,24 +275,44 @@ class _ChannelBotRoleSubscription
     return const ChannelMembershipUpdateState();
   }
 
-  Future<void> _subscribe(String channelId, int subscriptionVersion) async {
+  Future<void> _subscribe(
+    String channelId,
+    int subscriptionVersion, {
+    int? since,
+  }) async {
     final session = ref.read(relaySessionProvider.notifier);
     var subscriptionStatus = RelaySubscriptionStatus.retrying;
+    final from = since ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
     try {
       // Only the channel's signer can change the membership, so only its
-      // lists should trigger a re-read.
-      final signer = await readRosterSigner(ref, session, channelId);
+      // lists should trigger a re-read. While the relay signs, the keys that
+      // may upgrade the channel are heard too, and every list counts only if
+      // the channel's chain accepts it.
+      final trust = await readRosterTrust(ref);
+      final authors = await trust.watchedAuthors(session, channelId);
       if (!_isCurrent(subscriptionVersion)) return;
+      // A handoff or upgrade, seen here or by any other read, changes who
+      // to listen to: listen to the new keys, from the same start so the
+      // next signer's first list isn't missed.
+      _chainChanges = trust.changes.listen((changed) {
+        if (changed != channelId ||
+            !_isCurrent(subscriptionVersion) ||
+            setEquals(trust.authorsFor(channelId), authors)) {
+          return;
+        }
+        _resubscribe(channelId, from);
+      });
       final unsubscribe = await session.subscribeWithStatus(
         NostrFilter(
           kinds: const [39002],
-          authors: [signer],
+          authors: authors.toList(),
           tags: {
             '#d': [channelId],
           },
-        ).copyWithSince(DateTime.now().millisecondsSinceEpoch ~/ 1000),
-        (_) {
-          if (_isCurrent(subscriptionVersion)) {
+        ).copyWithSince(from),
+        (event) {
+          if (_isCurrent(subscriptionVersion) &&
+              trust.follow(channelId, [event]).isNotEmpty) {
             state = ChannelMembershipUpdateState(
               version: state.version + 1,
               isReady: state.isReady,
@@ -339,7 +361,18 @@ class _ChannelBotRoleSubscription
   bool _isCurrent(int subscriptionVersion) =>
       subscriptionVersion == _subscriptionVersion;
 
+  /// Listens again, to the keys the channel's chain now names.
+  void _resubscribe(String channelId, int since) {
+    final subscriptionVersion = ++_subscriptionVersion;
+    _clearSubscription();
+    Future.microtask(
+      () => _subscribe(channelId, subscriptionVersion, since: since),
+    );
+  }
+
   void _clearSubscription() {
+    unawaited(_chainChanges?.cancel());
+    _chainChanges = null;
     _unsubscribe?.call();
     _unsubscribe = null;
   }

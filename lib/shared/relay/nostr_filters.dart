@@ -16,20 +16,6 @@ abstract final class NostrFilters {
   static NostrFilter channelMetadata(List<String> ids) =>
       NostrFilter(kinds: [39000], tags: {'#d': ids}, limit: ids.length);
 
-  /// Members list for a single channel, signed by [signer]: the relay, or the
-  /// channel's membership authority.
-  static NostrFilter channelMembers(
-    String channelId, {
-    required String signer,
-  }) => NostrFilter(
-    kinds: [39002],
-    authors: [signer],
-    tags: {
-      '#d': [channelId],
-    },
-    limit: 1,
-  );
-
   /// A single user's profile (kind:0).
   static NostrFilter profile(String pubkey) =>
       NostrFilter(kinds: [0], authors: [pubkey], limit: 1);

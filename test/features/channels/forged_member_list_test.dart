@@ -19,9 +19,20 @@ final _teammate = 'b' * 64;
 /// signed by others that say otherwise; only the signer's list may decide the
 /// outcome. An ordinary channel's signer is the relay. In a channel with a
 /// membership authority (NIP-MA) it is that authority, and a newer list from
-/// the relay is as good as forged.
+/// the relay is as good as forged. In one the authority handed to another
+/// key (which handed it on again), the client knew only the first authority
+/// and missed both handoffs; the relay's own metadata alone would not move
+/// it, but walking the handoff lists does. A client that opens the app after
+/// that, and has never seen the channel, reads the metadata's last authority
+/// before it has published anything: the list that handed the channel to it
+/// is the membership.
 void main() {
-  for (final authority in [false, true]) {
+  for (final (authority, handedOff, silent) in [
+    (false, false, false),
+    (true, false, false),
+    (true, true, false),
+    (true, true, true),
+  ]) {
     for (final (name, forgedMembers, check)
         in <
           (
@@ -77,7 +88,10 @@ void main() {
                       (f['kinds'] as List).contains(39002),
                 ),
               );
-              expect(strongReads, hasLength(4));
+              // Walking two handoffs to the new signer is two reads more; a
+              // signer that has published nothing is read with the creator
+              // in the same read.
+              expect(strongReads, hasLength(handedOff && !silent ? 6 : 4));
             },
           ),
           (
@@ -104,33 +118,84 @@ void main() {
           ),
         ]) {
       test(
-        authority ? '$name, in a channel with an authority' : name,
+        silent
+            ? '$name, in a channel whose new authority is silent'
+            : handedOff
+            ? '$name, in a channel handed to a new authority'
+            : authority
+            ? '$name, in a channel with an authority'
+            : name,
         () async {
           final relay = FakeRelay(membershipAuthority: authority);
           final manager = nostr.Keys.generate();
+          final middle = nostr.Keys.generate();
+          final successor = nostr.Keys.generate();
           final impostor = nostr.Keys.generate();
           final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+          // Whoever signs the channel's lists now.
+          final signerKeys = handedOff ? successor : manager;
+          List<List<String>> metadata(nostr.Keys? authority) => [
+            ['d', _channelId],
+            ['name', 'channel'],
+            ['t', 'stream'],
+            if (authority != null) ['membership_authority', authority.public],
+            // The creator, whose handoff a silent authority inherits.
+            if (silent) ['P', manager.public],
+          ];
           relay.seed([
             relay.sign(
               kind: 39000,
               createdAt: now - 60,
-              tags: [
-                ['d', _channelId],
-                ['name', 'channel'],
-                ['t', 'stream'],
-                if (authority) ['membership_authority', manager.public],
-              ],
+              tags: metadata(authority ? signerKeys : null),
             ),
-            // The signer's list, which decides.
-            relay.sign(
-              kind: 39002,
-              author: authority ? manager : null,
-              createdAt: now - 60,
-              tags: [
-                ['d', _channelId],
-                ['p', _teammate, '', 'member'],
-              ],
-            ),
+            // The signer's list, which decides, unless it has published nothing.
+            if (!silent)
+              relay.sign(
+                kind: 39002,
+                author: authority ? signerKeys : null,
+                createdAt: now - 60,
+                tags: [
+                  ['d', _channelId],
+                  ['p', _teammate, '', 'member'],
+                ],
+              ),
+            if (handedOff && !silent) ...[
+              // The handoff lists, which the relay keeps serving: the first
+              // authority's to a second, whose own hands it to the last.
+              relay.sign(
+                kind: 39002,
+                author: manager,
+                createdAt: now - 120,
+                tags: [
+                  ['d', _channelId],
+                  ['p', _teammate, '', 'member'],
+                  ['membership_authority', middle.public],
+                ],
+              ),
+              relay.sign(
+                kind: 39002,
+                author: middle,
+                createdAt: now - 90,
+                tags: [
+                  ['d', _channelId],
+                  ['p', _teammate, '', 'member'],
+                  ['membership_authority', successor.public],
+                ],
+              ),
+            ],
+            // The creator handed the channel to an authority that has not
+            // published: this list is the membership until it does.
+            if (silent)
+              relay.sign(
+                kind: 39002,
+                author: manager,
+                createdAt: now - 90,
+                tags: [
+                  ['d', _channelId],
+                  ['p', _teammate, '', 'member'],
+                  ['membership_authority', successor.public],
+                ],
+              ),
             // A newer list from the relay is forged once an authority signs.
             if (authority)
               relay.sign(
@@ -163,13 +228,74 @@ void main() {
             }
           }, fireImmediately: true);
           await connected.future;
+          if (handedOff && !silent) {
+            // This client saw the channel when the old authority held it.
+            (await readRosterTrust(
+              container.read(Provider((ref) => ref)),
+            )).signerFor(
+              _channelId,
+              relay.sign(kind: 39000, tags: metadata(manager)),
+            );
+          }
           await check(
             container,
             relay,
-            authority ? manager.public : relay.relayKeys.public,
+            authority ? signerKeys.public : relay.relayKeys.public,
           );
         },
       );
     }
   }
+
+  test(
+    'a signer the relay names with no handoff to prove it answers no one',
+    () async {
+      final relay = FakeRelay(membershipAuthority: true);
+      final manager = nostr.Keys.generate();
+      final successor = nostr.Keys.generate();
+      NostrEvent metadata(nostr.Keys authority, int at) => relay.sign(
+        kind: 39000,
+        createdAt: at,
+        tags: [
+          ['d', _channelId],
+          ['t', 'stream'],
+          ['membership_authority', authority.public],
+        ],
+      );
+      // The metadata moved to a key whose list is all the relay shows: the
+      // handoff that would prove it isn't there, so neither list is trusted,
+      // and an unanswered channel is not an empty one.
+      relay.seed([
+        metadata(successor, 100),
+        relay.sign(
+          kind: 39002,
+          author: successor,
+          tags: [
+            ['d', _channelId],
+            ['p', _teammate, '', 'member'],
+          ],
+        ),
+      ]);
+      final container = ProviderContainer(overrides: relay.overrides);
+      addTearDown(container.dispose);
+      final connected = Completer<void>();
+      container.listen(relaySessionProvider, (_, state) {
+        if (state.status == SessionStatus.connected && !connected.isCompleted) {
+          connected.complete();
+        }
+      }, fireImmediately: true);
+      await connected.future;
+      (await readRosterTrust(
+        container.read(Provider((ref) => ref)),
+      )).signerFor(_channelId, metadata(manager, 1));
+
+      final provider = channelMembersProvider(_channelId);
+      container.listen(provider, (_, _) {});
+      await expectLater(container.read(provider.future), throwsStateError);
+      await expectLater(
+        container.read(huddleHumanCountProvider)(_channelId),
+        throwsStateError,
+      );
+    },
+  );
 }

@@ -65,18 +65,18 @@ final huddleHumanCountProvider = Provider<HuddleHumanCountLoader>((ref) {
     // reconnects, but that cache can lag a leave event and must not decide
     // whether the room ends for everyone.
     final session = ref.read(relaySessionProvider.notifier);
-    final signer = await readRosterSigner(ref, session, channelId);
-    final events = [
-      for (final event in await session.fetchHistory(
-        NostrFilters.channelMembers(channelId, signer: signer),
-      ))
-        if (isMemberListSignedBy(event, signer)) event,
-    ];
+    final roster = await readChannelRoster(ref, session, channelId);
     if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
       throw StateError('Relay disconnected during Huddle member lookup.');
     }
-    if (events.isEmpty) return 0;
-    final members = membersFromEvent(events.first);
+    final list = roster.list;
+    // A channel whose signer isn't settled has no known head count: throwing
+    // keeps the Huddle open, as for any failed lookup.
+    if (list == null && !roster.settled) {
+      throw StateError('Huddle members are not settled yet.');
+    }
+    if (list == null) return 0;
+    final members = membersFromEvent(list);
     final nonBotCount = members.where((member) => member.role != 'bot').length;
     // A managed-agent record can only lower this count. With at most one
     // non-bot member the answer is final, so skip the record read: a slow or

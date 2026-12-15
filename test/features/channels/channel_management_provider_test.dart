@@ -848,7 +848,6 @@ void main() {
           'authors': [_relayKey],
           'limit': 1,
           '#d': [_channelId],
-          '#p': [keys.public],
           'consistency': 'strong',
         });
       }

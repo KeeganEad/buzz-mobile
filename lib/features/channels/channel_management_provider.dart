@@ -520,14 +520,14 @@ final channelMembersProvider = FutureProvider.autoDispose
         return const [];
       }
       final session = ref.read(relaySessionProvider.notifier);
-      final signer = await readRosterSigner(ref, session, channelId);
-      final events = [
-        for (final event in await session.fetchHistory(
-          NostrFilters.channelMembers(channelId, signer: signer),
-        ))
-          if (isMemberListSignedBy(event, signer)) event,
-      ];
-      if (events.isEmpty) {
+      final roster = await readChannelRoster(ref, session, channelId);
+      final event = roster.list;
+      // A channel whose signer the relay moved without a list to show for it
+      // is not an empty one.
+      if (event == null && !roster.settled) {
+        throw StateError('The channel members are not settled yet');
+      }
+      if (event == null) {
         snapshotCache.write(
           relayBaseUrl: relayBaseUrl,
           pubkey: pubkey,
@@ -537,7 +537,6 @@ final channelMembersProvider = FutureProvider.autoDispose
         );
         return const [];
       }
-      final event = events.first;
       final joinedAt = DateTime.fromMillisecondsSinceEpoch(
         event.createdAt * 1000,
         isUtc: true,

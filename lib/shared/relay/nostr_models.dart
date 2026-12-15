@@ -311,6 +311,27 @@ class ProfileData {
 /// A 64-character lowercase hex key.
 final _hexKey = RegExp(r'^[0-9a-f]{64}$');
 
+/// What an event's `membership_authority` tags say (NIP-MA): [value] is the
+/// key, or `none`, one well-formed tag names, and null when there is no tag.
+/// [wellFormed] is false for more than one tag, one that doesn't have exactly
+/// a name and a value, or a value that is neither a key nor `none`.
+typedef AuthorityTag = ({bool wellFormed, String? value});
+
+/// Reads [event]'s `membership_authority` tags.
+AuthorityTag authorityTagOf(NostrEvent event) {
+  final tags = [
+    for (final tag in event.tags)
+      if (tag.isNotEmpty && tag[0] == 'membership_authority') tag,
+  ];
+  if (tags.isEmpty) return (wellFormed: true, value: null);
+  if (tags.length != 1 || tags.single.length != 2) {
+    return (wellFormed: false, value: null);
+  }
+  final value = tags.single[1];
+  final valid = value == 'none' || _hexKey.hasMatch(value);
+  return (wellFormed: valid, value: valid ? value : null);
+}
+
 /// The membership authority a channel's kind:39000 names (NIP-MA): the one
 /// key that signs its kind:39002 in place of the relay. Exactly one
 /// well-formed `membership_authority` tag counts; anything else names none.

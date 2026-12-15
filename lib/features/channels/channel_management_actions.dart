@@ -165,8 +165,9 @@ class ChannelActions {
     final trust = await readRosterTrust(_ref);
     _ensureCommunityValid();
     // A relay with NIP-MA can name a membership authority in the metadata, and
-    // only the relay's metadata may: read it by the relay, then ask for the
-    // roster of whoever it names. Any other relay's two reads go together.
+    // only the relay's metadata may: read it by the relay, then follow the
+    // channel's lists from whoever it names (or has handed the channel to).
+    // Any other relay's two reads go together.
     final metadataRequest = latest(
       39000,
       author: trust.supported ? trust.relay : null,
@@ -174,13 +175,13 @@ class ChannelActions {
     final rosterRequest = trust.supported
         ? metadataRequest.then(
             (metadata) =>
-                latest(39002, author: trust.signerFor(channelId, metadata)),
+                trust.readRoster(_session, channelId, metadata: metadata),
           )
-        : latest(39002, author: trust.relay);
+        : trust.readRoster(_session, channelId);
     // Future.wait rethrows the first failure unchanged.
     await Future.wait(eagerError: true, [metadataRequest, rosterRequest]);
     final metadata = await metadataRequest;
-    final roster = await rosterRequest;
+    final roster = (await rosterRequest).list;
     _ensureCommunityValid();
     if (metadata == null || roster == null) return null;
     final members = membersFromEvent(roster);
@@ -542,9 +543,9 @@ class ChannelActions {
     if (pubkey == null) {
       throw StateError('No signing identity available');
     }
-    final String signer;
+    final RosterTrust trust;
     try {
-      signer = await readRosterSigner(_ref, _session, channelId, strong: true);
+      trust = await readRosterTrust(_ref);
     } catch (error) {
       debugPrint('Join confirmation needs the roster signer: $error');
       throw const ChannelJoinUnconfirmed();
@@ -553,29 +554,18 @@ class ChannelActions {
     for (final delay in _joinConfirmationDelays) {
       if (delay > Duration.zero) await Future<void>.delayed(delay);
       _ensureCommunityValid();
-      final List<NostrEvent> rosters;
+      final ChannelRoster roster;
       try {
-        rosters = await _session.queryRelay([
-          NostrFilter(
-            kinds: const [39002],
-            authors: [signer],
-            tags: {
-              '#d': [channelId],
-              '#p': [pubkey],
-            },
-            limit: 1,
-            extensions: const {'consistency': 'strong'},
-          ),
-        ]);
+        roster = await trust.readRoster(_session, channelId, strong: true);
       } catch (error) {
         debugPrint('Join confirmation read failed: $error');
         throw const ChannelJoinUnconfirmed();
       }
-      confirmed = rosters.any(
-        (event) =>
-            isMemberListSignedBy(event, signer) &&
-            event.getTagValue('d') == channelId,
-      );
+      confirmed =
+          roster.list?.tags.any(
+            (tag) => tag.length > 1 && tag[0] == 'p' && tag[1] == pubkey,
+          ) ??
+          false;
       if (confirmed) break;
     }
     if (!confirmed) throw const ChannelJoinUnconfirmed();
