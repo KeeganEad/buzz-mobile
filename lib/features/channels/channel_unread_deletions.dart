@@ -65,6 +65,7 @@ extension _UnreadDeletions on ChannelsNotifier {
         if (tag.length >= 2 && tag[0] == 'e') tag[1],
     };
     pruneHomeFeedTargets(_lifecycleRef, targets);
+    _lifecycleRef.read(liveEditTargetsProvider.notifier).edited(targets);
     _removeSavedMessageTargets(channelId, targets, edited: true);
   }
 

@@ -9,6 +9,7 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
+import '../channels/timeline_message.dart' show formatTimeline;
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
 import '../../shared/activity/feed_item.dart';
@@ -90,6 +91,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ref.watch(channelsProvider.select(_dmChannelKey));
 
     final generation = ++_subscriptionGeneration;
+    // Edits carry no `p` tag, so the addressed subscription never sees them.
+    ref.listen(liveEditTargetsProvider, (_, targets) {
+      if (state.value?.all.any((item) => targets.contains(item.id)) ?? false) {
+        _scheduleLiveRefresh(generation);
+      }
+    });
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
     final currentScope =
         '${ref.read(relayConfigProvider).baseUrl}\u0000$currentPubkey';
@@ -540,6 +547,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ...refill.events,
     ];
 
+    // Rows show the text the thread shows: the author's latest edit.
+    final editedContent = {
+      for (final message in formatTimeline([
+        ...events,
+        ...await _readEdits(session, events),
+      ]))
+        if (message.edited) message.id: message.content,
+    };
+
     bool isFromOther(NostrEvent e) =>
         e.pubkey.toLowerCase() != myPk.toLowerCase();
     bool isAddressedToMe(NostrEvent event) => tagsAddress(event.tags, myPk);
@@ -559,7 +575,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             categoryPriority(existing.category) <= categoryPriority(category)) {
           continue;
         }
-        byId[event.id] = _feedItem(event, category: category);
+        byId[event.id] = _feedItem(
+          event,
+          category: category,
+          content: editedContent[event.id],
+        );
       }
     }
 
@@ -741,12 +761,47 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return (events: events, complete: complete);
   }
 
-  FeedItem _feedItem(NostrEvent event, {required String category}) {
+  /// The edits of the messages among [events], and the deletions of those
+  /// edits. A failed read leaves the original text.
+  Future<List<NostrEvent>> _readEdits(
+    RelaySessionNotifier session,
+    List<NostrEvent> events,
+  ) async {
+    final ids = [
+      for (final event in events)
+        if (EventKind.channelMessageEventKinds.contains(event.kind)) event.id,
+    ];
+    if (ids.isEmpty) return const [];
+    final edits = (await _queryWithWebSocketFallback(session, [
+      NostrFilter(
+        kinds: const [EventKind.streamMessageEdit],
+        tags: {'#e': ids},
+        limit: 500,
+      ),
+    ])).events;
+    if (edits.isEmpty) return edits;
+    final removed = (await _queryWithWebSocketFallback(session, [
+      NostrFilter(
+        kinds: const [EventKind.deletion, EventKind.nip29DeleteEvent],
+        tags: {
+          '#e': [for (final edit in edits) edit.id],
+        },
+        limit: 500,
+      ),
+    ])).events;
+    return [...edits, ...removed];
+  }
+
+  FeedItem _feedItem(
+    NostrEvent event, {
+    required String category,
+    String? content,
+  }) {
     return FeedItem(
       id: event.id,
       kind: event.kind,
       pubkey: event.pubkey,
-      content: event.content,
+      content: content ?? event.content,
       createdAt: event.createdAt,
       channelId: event.channelId,
       channelName: '',

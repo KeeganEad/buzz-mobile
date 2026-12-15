@@ -371,6 +371,52 @@ void main() {
     },
   );
 
+  test('shows the latest edit of a mention, also one made later', () async {
+    final mention = 'a' * 64;
+    final session = _RecordingSessionNotifier()
+      ..seed(_mentionEvent(mention, 1_700_000_001));
+    NostrEvent edit(String id, String pubkey, int createdAt, String text) =>
+        NostrEvent(
+          id: id,
+          pubkey: pubkey,
+          createdAt: createdAt,
+          kind: EventKind.streamMessageEdit,
+          tags: [
+            ['h', 'channel-1'],
+            ['e', mention],
+          ],
+          content: text,
+          sig: '',
+        );
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(const <Channel>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final sub = container.listen(activityProvider, (_, _) {});
+    addTearDown(sub.close);
+    await container.read(channelsProvider.future);
+    String text() =>
+        container.read(activityProvider).requireValue.mentions.single.content;
+
+    await container.read(activityProvider.future);
+    expect(text(), 'Hello from the live relay');
+
+    // Someone else's edit is ignored; the author's latest edit wins.
+    session
+      ..seed(edit('edit-1', 'other_pk', 1_700_000_002, 'First edit'))
+      ..seed(edit('edit-2', 'other_pk', 1_700_000_003, 'Removed the mention'))
+      ..seed(edit('edit-3', 'stranger_pk', 1_700_000_004, 'Not the author'));
+    container.read(liveEditTargetsProvider.notifier).edited({mention});
+    await _waitFor(() => text() == 'Removed the mention');
+  });
+
   test('falls back to websocket history when the HTTP batch fails', () async {
     final session = _RecordingSessionNotifier()
       ..seed(_mentionEvent('fallback-mention', 1_700_000_001))
@@ -390,7 +436,8 @@ void main() {
     await container.read(channelsProvider.future);
     final feed = await container.read(activityProvider.future);
 
-    expect(session.queryFilterCounts, [3]);
+    // The batch, then the read of the mention's edits.
+    expect(session.queryFilterCounts, [3, 1]);
     expect(session.mentionFetchCount, 1);
     expect(feed.mentions.map((item) => item.id), ['fallback-mention']);
   });

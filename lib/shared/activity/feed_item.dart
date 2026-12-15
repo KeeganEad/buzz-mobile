@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../relay/thread_reference.dart';
 
@@ -133,4 +134,17 @@ List<FeedItem> _parseItems(dynamic json) {
       .cast<Map<String, dynamic>>()
       .map(FeedItem.fromJson)
       .toList();
+}
+
+/// The messages the latest live edit changed, so Activity can show the new
+/// text.
+final liveEditTargetsProvider = NotifierProvider<LiveEditTargets, Set<String>>(
+  LiveEditTargets.new,
+);
+
+class LiveEditTargets extends Notifier<Set<String>> {
+  @override
+  Set<String> build() => const {};
+
+  void edited(Set<String> targets) => state = targets;
 }
