@@ -151,6 +151,157 @@ void _unreadReadinessCases() {
     },
   );
 
+  // A list read that fails keeps the list, but it has retired the unread
+  // catch-up that was under way and starts none. The initial latest-message
+  // read succeeds here, so no list retry is pending to hide that.
+  for (final when in ['while its request is out', 'between two slices']) {
+    _testWithClock('a refresh that fails $when of an unread catch-up settles '
+        'it as incomplete and retries it', (clock) {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, 'me')],
+        metadata: [_meta(id: _channelA, name: 'Alpha')],
+        recentMessages: [
+          for (var i = 0; i < 3; i++)
+            NostrEvent(
+              id: 'mention-$i',
+              pubkey: 'alice',
+              createdAt: now - 5 - i,
+              kind: 9,
+              tags: const [
+                ['h', _channelA],
+                ['p', 'me'],
+              ],
+              content: 'hi',
+              sig: '',
+            ),
+        ],
+      )..pauseNextUnreadCatchUpQuery();
+      final container = _buildContainer(session: session);
+      container.read(channelsProvider);
+      clock.flushMicrotasks();
+      final notifier = container.read(channelsProvider.notifier);
+      final slice = debugUnreadCatchUpSlice;
+      final pause = debugUnreadCatchUpPause;
+      var failed = false;
+      void failRefresh() {
+        failed = true;
+        session.membershipFailures = 1;
+        unawaited(notifier.refresh());
+      }
+
+      debugUnreadCatchUpSlice = 1;
+      debugUnreadCatchUpPause = () async {
+        await null;
+        if (!failed) failRefresh();
+      };
+      try {
+        // Home is already waiting when the refresh fails.
+        var settled = false;
+        notifier.waitForUnreadCatchUp().then((_) => settled = true);
+        clock.flushMicrotasks();
+        expect(settled, isFalse);
+        if (when == 'while its request is out') {
+          failRefresh();
+          clock.flushMicrotasks();
+        }
+        session.resumePausedUnreadCatchUpQuery();
+        clock.flushMicrotasks();
+        expect(failed, isTrue);
+        expect(session.membershipFailures, 0);
+        // The response went with the retired catch-up.
+        expect(notifier.observedUnreadEventsByChannel, isEmpty);
+        expect(settled, isTrue, reason: 'Home would keep loading');
+        expect(container.read(unreadHistoryIncompleteProvider), isTrue);
+
+        // The retry reads the list again, and its catch-up reads the posts.
+        clock.elapse(const Duration(seconds: 7));
+        clock.flushMicrotasks();
+        expect(
+          notifier.observedUnreadEventsByChannel[_channelA]?.keys,
+          unorderedEquals(['mention-0', 'mention-1', 'mention-2']),
+        );
+        expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+        settled = false;
+        notifier.waitForUnreadCatchUp().then((_) => settled = true);
+        clock.flushMicrotasks();
+        expect(settled, isTrue);
+      } finally {
+        debugUnreadCatchUpSlice = slice;
+        debugUnreadCatchUpPause = pause;
+        container.dispose();
+      }
+    });
+  }
+
+  // The other failed list reads: each leaves unread history and the wait as
+  // they were, and schedules no retry.
+  _testWithClock('a failed list read settles no unread catch-up but one it '
+      'retired unsettled', (clock) {
+    final session = _FakeRelaySession(
+      memberships: [_membership(_channelA, 'me')],
+      metadata: [_meta(id: _channelA, name: 'Alpha')],
+      membershipFailures: 1,
+    );
+    final container = _buildContainer(session: session);
+    container.listen(channelsProvider, (_, _) {});
+    clock.flushMicrotasks();
+    final notifier = container.read(channelsProvider.notifier);
+    var waits = 0;
+    var settled = 0;
+    void expectWait({required bool settles}) {
+      waits++;
+      notifier.waitForUnreadCatchUp().then((_) => settled++);
+      clock.flushMicrotasks();
+      expect(settled, settles ? waits : 0);
+    }
+
+    try {
+      // The first read of all fails: there is no list, so no catch-up.
+      expect(container.read(channelsProvider).hasError, isTrue);
+      expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+      expectWait(settles: false);
+      expect(session.membershipFailures, 0);
+      clock.elapse(const Duration(minutes: 10));
+      expect(session.membershipRequestCount, 0);
+
+      // A refresh loads the list, and its catch-up's request stays out.
+      session.pauseNextUnreadCatchUpQuery();
+      unawaited(notifier.refresh());
+      clock.flushMicrotasks();
+      expect(container.read(channelsProvider).requireValue, hasLength(1));
+
+      // Of two refreshes started together the newer retires the older, which
+      // ends without a result of its own. The newer is held at its metadata.
+      final gate = session.metadataGate = Completer<void>();
+      unawaited(notifier.refresh());
+      unawaited(notifier.refresh());
+      clock.flushMicrotasks();
+      session.resumePausedUnreadCatchUpQuery();
+      clock.flushMicrotasks();
+      expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+      expectWait(settles: false);
+      session.metadataGate = null;
+      gate.complete();
+      clock.flushMicrotasks();
+      expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+      expectWait(settles: true);
+
+      // A refresh that fails once the catch-up has settled.
+      final requests = session.membershipRequestCount;
+      session.membershipFailures = 1;
+      unawaited(notifier.refresh());
+      clock.flushMicrotasks();
+      expect(session.membershipFailures, 0);
+      expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+      expectWait(settles: true);
+      clock.elapse(const Duration(minutes: 10));
+      expect(session.membershipRequestCount, requests);
+    } finally {
+      container.dispose();
+    }
+  });
+
   for (final failure in ['deadline', 'exception', 'read-state unavailable']) {
     test('destination unread $failure permits degraded landing', () async {
       final session = _UnreadFailureSession(failure);

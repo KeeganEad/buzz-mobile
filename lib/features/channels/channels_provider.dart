@@ -386,7 +386,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       subscribeLive: subscribeLive,
       fetchLastMessage: fetchLastMessage,
       fetchDirectory: fetchDirectory,
-    );
+    ).onError(_settleUnreadAfterFailedRead);
     _hasLoaded = true;
     return channels;
   }
