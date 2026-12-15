@@ -1,10 +1,14 @@
+import 'package:flutter/foundation.dart';
+
 import '../deeplink/deep_link.dart';
 import 'builderlab_account.dart';
 import 'hosted_environment.dart';
 import 'known_community_address.dart';
 
-/// Account-saved destinations this client can enter. These are saved addresses,
-/// not evidence of membership; hosted and external entry retain admission checks.
+/// Every usable address the account has saved, including ones this build
+/// cannot enter. These are saved addresses, not evidence of membership or of
+/// access: selecting one goes through the hosted or add-community admission
+/// checks, which refuse a relay this build cannot use its session for.
 Future<List<AddCommunityDeepLink>> loadKnownAccountCommunities(
   BuilderlabAccountClient account,
 ) async {
@@ -19,21 +23,20 @@ Future<List<AddCommunityDeepLink>> loadKnownAccountCommunities(
     throw AccountFailure.invalidResponse;
   }
   final communities = <String, AddCommunityDeepLink>{};
+  var skipped = 0;
   for (final row in rows) {
     if (row is! Map<String, dynamic> || row['community_url'] is! String) {
       throw AccountFailure.invalidResponse;
     }
     final raw = row['community_url'] as String;
-    if (Uri.tryParse(raw)?.scheme != 'wss') continue;
-    final relay = knownCommunityAddress(raw);
-    if (relay == null) continue;
-    final uri = Uri.parse(relay);
-    // Hosted domains require their configured HTTPS origin. They cannot use
-    // self-hosted entry to bypass the build's account/admission boundary.
-    if (HostedEnvironment.requiresAuth(uri.host) &&
-        !HostedEnvironment.supportsRelay(uri)) {
+    final relay = Uri.tryParse(raw)?.scheme == 'wss'
+        ? knownCommunityAddress(raw)
+        : null;
+    if (relay == null) {
+      skipped++;
       continue;
     }
+    final uri = Uri.parse(relay);
     communities.putIfAbsent(
       relay,
       () => AddCommunityDeepLink(
@@ -41,6 +44,10 @@ Future<List<AddCommunityDeepLink>> loadKnownAccountCommunities(
         name: uri.hasPort ? uri.authority : uri.host,
       ),
     );
+  }
+  // Addresses belong to the account: report how many, never which.
+  if (skipped > 0) {
+    debugPrint('Known communities: skipped $skipped unusable address(es)');
   }
   return List.unmodifiable(communities.values);
 }

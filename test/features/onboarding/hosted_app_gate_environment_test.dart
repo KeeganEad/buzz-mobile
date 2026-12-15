@@ -63,6 +63,31 @@ void main() {
       find.byType(DeepLinkDispatcher),
     );
     final context = tester.element(find.byType(DeepLinkDispatcher));
+    // An account can list a hosted-domain address on a port this build
+    // cannot use its session for. The switcher and the first-run picker open
+    // it as this link: it is refused, not handed to self-hosted entry or the
+    // hosted flow.
+    if (HostedEnvironment.requiresAuth('team.communities.buzz.xyz')) {
+      final queue = ProviderScope.containerOf(
+        context,
+      ).read(pendingDeepLinkProvider.notifier);
+      queue.open(
+        Uri.parse(
+          'buzz://add-community?relay=wss%3A%2F%2Fteam.communities.buzz.xyz%3A8443&name=Team',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Community setup unavailable'), findsOneWidget);
+      expect(find.byType(SelfHostedEntrySheet), findsNothing);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Community setup unavailable'), findsNothing);
+      expect(
+        ProviderScope.containerOf(context).read(pendingDeepLinkProvider),
+        isNull,
+      );
+      expect(flow.started, isNull);
+    }
     const staging = InviteDeepLink(
       relayUrl: 'wss://team.communities.public.builderlabstaging.xyz',
       code: 'fixture',

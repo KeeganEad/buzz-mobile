@@ -289,14 +289,22 @@ void main() {
           {'community_url': 'wss://user:pass@team.example'},
           {'community_url': 'wss://team.example/path'},
         ];
+      // Skipped addresses are counted in the log, never named.
+      final logged = <String>[];
+      final log = debugPrint;
+      debugPrint = (message, {wrapWidth}) => logged.add(message ?? '');
+      addTearDown(() => debugPrint = log);
       final all = await loadKnownAccountCommunities(account);
+      debugPrint = log;
+      // A hosted-domain address this build cannot enter is still listed, so
+      // it can be seen and removed; admission refuses it on selection.
       expect(all.map((c) => c.relayUrl), [
         'wss://team.example:8443',
         'wss://team.example:9443',
-        if (!HostedEnvironment.requiresAuth('one.communities.buzz.xyz'))
-          'wss://one.communities.buzz.xyz:8443',
+        'wss://one.communities.buzz.xyz:8443',
         'wss://one.communities.buzz.xyz',
       ]);
+      expect(logged, ['Known communities: skipped 3 unusable address(es)']);
       expect(all.take(2).map((c) => c.name), [
         'team.example:8443',
         'team.example:9443',

@@ -9,6 +9,7 @@ import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/hosted/known_communities_provider.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:buzz/shared/hosted/hosted_flow.dart';
 import 'package:buzz/shared/hosted/hosted_flow_provider.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../helpers/hosted_communities_fixture.dart';
@@ -203,17 +204,42 @@ void main() {
     );
   }
 
-  testWidgets(
-    'external account destination uses the existing self-hosted entry dispatcher',
-    (tester) async {
+  // The app gate's add-community dispatcher owns both: self-hosted entry for
+  // another relay, and the refusal of a hosted-domain address this build
+  // cannot use its account session for. The hosted flow starts for neither.
+  for (final relay in [
+    'wss://team.example:8443',
+    'wss://team.communities.buzz.xyz:8443',
+  ]) {
+    testWidgets('account destination $relay goes to the add-community '
+        'dispatcher, not the hosted flow', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
       PendingDeepLinkNotifier.debugUriStreamOverride =
           const Stream<Uri>.empty();
       addTearDown(() => PendingDeepLinkNotifier.debugUriStreamOverride = null);
-      const external = AddCommunityDeepLink(
-        name: 'External',
-        relayUrl: 'wss://team.example:8443',
+      final fixture = HostedCommunitiesFixture();
+      await fixture.initialize(widget: true);
+      addTearDown(fixture.dispose);
+      final external = AddCommunityDeepLink(name: 'External', relayUrl: relay);
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            communityListProvider.overrideWith(_SavedCommunities.new),
+            activeCommunityProvider.overrideWith((ref) async => _saved),
+            knownCommunitiesProvider.overrideWith((ref) async => [external]),
+            communityIconPresentationProvider.overrideWith(
+              (ref, relay) => null,
+            ),
+            hostedFlowProvider.overrideWithValue(fixture.flow),
+          ],
+          child: CommunitySwitcherPage(
+            destination: null,
+            prepareLanding: () async => null,
+            onFlightChanged: (_) {},
+            onTransitionProgress: (_) {},
+          ),
+        ),
       );
-      await tester.pumpWidget(_page(() async => [external]));
       await tester.pumpAndSettle();
       final container = ProviderScope.containerOf(
         tester.element(find.byType(CommunitySwitcherPage)),
@@ -224,14 +250,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         container.read(pendingDeepLinkProvider),
-        isA<AddCommunityDeepLink>().having(
-          (c) => c.relayUrl,
-          'relay',
-          external.relayUrl,
-        ),
+        isA<AddCommunityDeepLink>().having((c) => c.relayUrl, 'relay', relay),
       );
-    },
-  );
+      expect(fixture.flow.stage, HostedFlowStage.idle);
+      expect(fixture.admitted, isEmpty);
+      expect(fixture.requests, isEmpty);
+    });
+  }
 
   testWidgets('failed discovery keeps saved choices and Add, and can retry', (
     tester,

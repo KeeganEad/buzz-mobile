@@ -82,7 +82,12 @@ void main() {
     }
   }
 
-  for (final scenario in ['external-only', 'mixed', 'hosted-selection']) {
+  for (final scenario in [
+    'external-only',
+    'mixed',
+    'hosted-selection',
+    'unsupported-port',
+  ]) {
     final mixed = scenario != 'external-only';
     testWidgets(
       'fresh $scenario account discovers destinations before admission',
@@ -124,9 +129,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('team.example:8443'), findsOneWidget);
         expect(find.text('team.example:9443'), findsOneWidget);
+        // Listed even though this build cannot enter it; see the
+        // unsupported-port scenario for what selecting it does.
         expect(
           find.text('unsupported.communities.buzz.xyz:8443'),
-          findsNothing,
+          findsOneWidget,
         );
         expect(find.text('hosted'), mixed ? findsOneWidget : findsNothing);
         expect(
@@ -142,6 +149,27 @@ void main() {
             isNotEmpty,
           );
           expect(find.byType(SelfHostedEntrySheet), findsNothing);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+          return;
+        }
+        if (scenario == 'unsupported-port') {
+          await tester.tap(find.text('unsupported.communities.buzz.xyz:8443'));
+          await tester.pumpAndSettle();
+          expect(find.text('Community setup unavailable'), findsOneWidget);
+          expect(find.byType(SelfHostedEntrySheet), findsNothing);
+          await tester.tap(find.text('Close'));
+          await tester.pumpAndSettle();
+          expect(find.text('Community setup unavailable'), findsNothing);
+          expect(find.byType(SelfHostedEntrySheet), findsNothing);
+          expect(fixture.admitted, isEmpty);
+          expect(fixture.remembered, isEmpty);
+          expect(
+            fixture.requests.where((p) => p.contains('nostr-identities')),
+            isEmpty,
+            reason: 'a refused destination must not resolve or bind a key',
+          );
+          expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pumpAndSettle();
           return;
