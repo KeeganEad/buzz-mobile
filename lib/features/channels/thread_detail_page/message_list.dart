@@ -239,6 +239,19 @@ class _ThreadMessageList extends HookWidget {
     final headLink = useMemoized(LayerLink.new);
     final loadingHeadLink = useMemoized(LayerLink.new);
     final headScrollPosition = useRef<ScrollPosition?>(null);
+    // Give the first viewport its own frame. Restore the normal cache on
+    // the next layout, before the initial scroll chooses a nearby target.
+    final prefetch = useState(false);
+    final layingOutReplies = headHeight > 0 && replies.isNotEmpty;
+    useEffect(() {
+      if (layingOutReplies && !prefetch.value) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) prefetch.value = true;
+        });
+      }
+      return null;
+    }, [layingOutReplies]);
+
     const headIndex = 0;
     final tailAnchorIndex = replies.length + 1;
 
@@ -283,6 +296,7 @@ class _ThreadMessageList extends HookWidget {
                       itemScrollController: itemScrollController,
                       itemPositionsListener: itemPositionsListener,
                       physics: tailPhysics,
+                      cacheOffscreenItems: prefetch.value,
                       // Top-anchored, head first, replies flowing down — matching
                       // desktop's thread panel. The old reversed list bottom-anchored
                       // the content, which jammed the head against the composer
@@ -294,11 +308,11 @@ class _ThreadMessageList extends HookWidget {
                         top: _threadHeaderHeight(context),
                         bottom: Grid.xs + bottomInset,
                       ),
-                      // Head + replies + a stable zero-content tail target. The
-                      // anchor lets Latest align the end directly rather than
-                      // asking the final reply's leading edge to overshoot the
-                      // viewport and rebound against the scroll extent.
-                      itemCount: replies.length + 2,
+                      // Measure the original message before laying out replies.
+                      // Otherwise they start under its zero-height placeholder
+                      // and fill the offscreen cache during the route push.
+                      // Once measured, include the head and Latest's tail anchor.
+                      itemCount: headHeight == 0 ? 1 : replies.length + 2,
                       itemBuilder: (context, index) {
                         if (index == tailAnchorIndex) {
                           return trackActiveScrollPosition(

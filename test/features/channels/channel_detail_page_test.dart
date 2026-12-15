@@ -25636,7 +25636,24 @@ void main() {
         ),
       );
       await tester.pump();
+      final head = find.byKey(
+        const ValueKey('thread-message-group-$threadIdThreadDashRoot'),
+        skipOffstage: false,
+      );
+      expect(head, findsOneWidget);
+      final distantReply = find.text('Reply 20', skipOffstage: false);
+      expect(
+        distantReply,
+        findsNothing,
+        reason: 'Measure the thread head before mounting offscreen replies.',
+      );
       await tester.pump();
+      expect(find.text('Reply 0', skipOffstage: false), findsOneWidget);
+      expect(
+        distantReply,
+        findsNothing,
+        reason: 'Build the first viewport before prefetching distant replies.',
+      );
 
       final gate = find.byKey(const ValueKey('thread-initial-viewport-gate'));
       expect(tester.widget<Opacity>(gate).opacity, 0);

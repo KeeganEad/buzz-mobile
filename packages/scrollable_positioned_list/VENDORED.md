@@ -13,6 +13,10 @@ BSD-3-Clause license in `LICENSE`).
      the leading and trailing `SliverList` delegates so prepended items keep
      existing row elements mounted when their indices shift.
 
+2. **Deferred prefetch (`cacheOffscreenItems`)**: thread entry lays out
+   the first viewport of replies before filling the cache on the next
+   frame. Other lists retain the default throughout.
+
 Upstream's default 2-viewport cache extent and `_startScroll` fade behavior are
 kept unchanged. Smaller cache extents and clamped fade legs were intentionally
 not retained here: clamping both fade legs can produce zero-travel no-op jumps

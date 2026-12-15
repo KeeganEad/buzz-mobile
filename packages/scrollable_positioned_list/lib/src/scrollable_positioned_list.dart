@@ -57,6 +57,7 @@ class ScrollablePositionedList extends StatefulWidget {
     this.addAutomaticKeepAlives = true,
     this.addRepaintBoundaries = true,
     this.minCacheExtent,
+    this.cacheOffscreenItems = true,
     this.itemKeyBuilder,
     this.findItemIndex,
   })  : assert(itemCount != null),
@@ -89,6 +90,7 @@ class ScrollablePositionedList extends StatefulWidget {
     this.addAutomaticKeepAlives = true,
     this.addRepaintBoundaries = true,
     this.minCacheExtent,
+    this.cacheOffscreenItems = true,
   })  : assert(itemCount != null),
         assert(itemBuilder != null),
         assert(separatorBuilder != null),
@@ -196,6 +198,10 @@ class ScrollablePositionedList extends StatefulWidget {
   /// in builds of widgets that would otherwise already be built in the
   /// cache extent.
   final double? minCacheExtent;
+
+  /// Whether to prefetch offscreen children. Turn this back on before
+  /// scrolling so nearby targets can be reached without a second list.
+  final bool cacheOffscreenItems;
 
   @override
   State<StatefulWidget> createState() => _ScrollablePositionedListState();
@@ -493,13 +499,16 @@ class _ScrollablePositionedListState extends State<ScrollablePositionedList>
     );
   }
 
-  double _cacheExtent(BoxConstraints constraints) => max(
-        (widget.scrollDirection == Axis.vertical
-                ? constraints.maxHeight
-                : constraints.maxWidth) *
-            _screenScrollCount,
-        widget.minCacheExtent ?? 0,
-      );
+  double _cacheExtent(BoxConstraints constraints) {
+    if (!widget.cacheOffscreenItems) return 0;
+    return max(
+      (widget.scrollDirection == Axis.vertical
+              ? constraints.maxHeight
+              : constraints.maxWidth) *
+          _screenScrollCount,
+      widget.minCacheExtent ?? 0,
+    );
+  }
 
   void _jumpTo({required int index, required double alignment}) {
     _stopScroll(canceled: true);
