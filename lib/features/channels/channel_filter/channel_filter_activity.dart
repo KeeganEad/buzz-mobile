@@ -31,16 +31,18 @@ class ChannelFilterActivities {
 
 /// Every channel's activity as one value, so a list of channels watches one
 /// provider however many it shows. It comes from the list's own reads and
-/// live delivery, so it sends no relay requests of its own. It is read again
-/// each time the channel list publishes, and changes only when some
-/// channel's activity has.
+/// live delivery, so it sends no relay requests of its own. It is read once
+/// per flush in which the channel list published, however many times it
+/// published, and changes only when some channel's activity has.
 final channelFilterActivitiesProvider =
     Provider.autoDispose<ChannelFilterActivities>((ref) {
-      final notifier = ref.watch(channelsProvider.notifier);
-      return ref.watch(
-        channelsProvider.select(
-          (_) => ChannelFilterActivities(notifier.knownActivity()),
-        ),
+      // Activity is not part of the channel list's state, so no slice of the
+      // list says whether it changed. A selector would have to read every
+      // channel on each publish to find out. Watching the whole list only
+      // marks this stale, and it is read once when next flushed.
+      ref.watch(channelsProvider);
+      return ChannelFilterActivities(
+        ref.watch(channelsProvider.notifier).knownActivity(),
       );
     });
 

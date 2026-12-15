@@ -6,6 +6,10 @@ part of 'channels_provider.dart';
 Future<Set<String>> Function(Set<String> Function() checks)
 debugRunActivityChecks = (checks) => Isolate.run(checks);
 
+/// Debug-only instrumentation for reads of every channel's activity at once.
+@visibleForTesting
+VoidCallback? debugOnReadKnownActivity;
+
 /// When anyone last posted in each channel, self-authored and muted messages
 /// included, as the list's reads and live delivery saw it. Unlike
 /// [Channel.lastMessageAt], it does not affect unread or sort state.
@@ -340,7 +344,10 @@ class _ChannelActivity {
 extension ChannelActivityOverview on ChannelsNotifier {
   /// The activity time of every channel [activityFor] knows, null for a known
   /// channel with no messages.
-  Map<String, int?> knownActivity() => _activity.knownActivity();
+  Map<String, int?> knownActivity() {
+    debugOnReadKnownActivity?.call();
+    return _activity.knownActivity();
+  }
 }
 
 extension _ChannelLatestMessages on ChannelsNotifier {

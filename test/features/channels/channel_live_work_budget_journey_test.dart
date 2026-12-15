@@ -553,15 +553,19 @@ void main() {
       timelineSub.close();
       channelsSub.close();
     });
-    // What the Messages list watches for every row's activity. It reads the
-    // activity again on each publish of the channel list and must notify only
-    // when some channel's activity differs.
+    // What the Messages list watches for every row's activity. It reads every
+    // channel's activity at most once per flush in which the channel list
+    // published, and must notify only when some channel's activity differs.
     var activityChanges = 0;
     final activitySub = container.listen(
       channelFilterActivitiesProvider,
       (_, _) => activityChanges++,
     );
     addTearDown(activitySub.close);
+    var activityReads = 0;
+    final previousActivityReadHook = debugOnReadKnownActivity;
+    addTearDown(() => debugOnReadKnownActivity = previousActivityReadHook);
+    debugOnReadKnownActivity = () => activityReads++;
 
     final previousRebuildHook = debugOnRebuildDirtyWidget;
     addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildHook);
@@ -864,6 +868,7 @@ void main() {
       timelinePublishes = 0;
       channelsPublishes = 0;
       activityChanges = 0;
+      activityReads = 0;
       composeBuilds = 0;
       headerBuilds = 0;
       messageListBuilds = 0;
@@ -920,6 +925,13 @@ void main() {
         activityChanges,
         lessThanOrEqualTo(scenario.maxActivityChanges),
         reason: '${scenario.name}: whole-list activity changes per flush',
+      );
+      expect(
+        activityReads,
+        lessThanOrEqualTo(channelsPublishes == 0 ? 0 : 1),
+        reason:
+            '${scenario.name}: reads of every channel\'s activity per flush, '
+            'across $channelsPublishes publishes of the channel list',
       );
       expect(
         composeBuilds,
