@@ -38,7 +38,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
-import 'package:buzz/features/channels/open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
@@ -276,6 +276,7 @@ Widget _buildComposeBar({
   List<OwnedAgentDirectoryEntry>? ownedAgents,
   bool ownedAgentsUnknown = false,
   List<TimelineMessage>? prefillScopeMessages,
+  bool prefillWholeLevel = false,
   List<Override> overrides = const [],
   Widget Function(Widget page)? wrapPage,
 }) {
@@ -299,6 +300,7 @@ Widget _buildComposeBar({
               onFocusRestorerChanged: onFocusRestorerChanged,
               onFocusRequested: onFocusRequested,
               prefillScopeMessages: prefillScopeMessages,
+              prefillWholeLevel: prefillWholeLevel,
               onSend: onSend,
               onQueueText: onQueueText,
             );

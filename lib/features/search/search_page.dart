@@ -46,6 +46,7 @@ import '../../shared/relay/thread_reference.dart';
 import 'recent_searches_provider.dart';
 import 'search_provider.dart';
 
+part 'search_page/centred_above_keyboard.dart';
 part 'search_page/message_tile.dart';
 
 enum _SearchFilter { all, messages, channels, people }
@@ -343,10 +344,13 @@ class _SearchBody extends ConsumerWidget {
         );
       }
 
-      return Center(
+      return _CentredAboveKeyboard(
         child: Padding(
           key: const Key('search-empty-state'),
-          padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.gutter,
+            vertical: Grid.xs,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -401,23 +405,25 @@ class _SearchBody extends ConsumerWidget {
     void retryChannels() => ref.read(searchProvider.notifier).retryChannels();
 
     if (!state.isLoading && !hasAnyResults && channelsFailed) {
-      return Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Center(child: _ChannelSearchFailed(onRetry: retryChannels)),
+      return _CentredAboveKeyboard(
+        child: _ChannelSearchFailed(onRetry: retryChannels),
       );
     }
 
     if (!state.isLoading && !hasAnyResults) {
-      return Padding(
+      // The query is quoted in full, so the message wraps inside the page
+      // gutters, and scrolls when a paste or a large text size makes it
+      // taller than the space above the keyboard.
+      return _CentredAboveKeyboard(
         key: const Key('search-no-results-state'),
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Grid.gutter,
+            vertical: Grid.xs,
+          ),
           child: Text(
             "No results for '${state.query}'",
+            textAlign: TextAlign.center,
             style: context.textTheme.bodyMedium?.copyWith(
               color: context.colors.onSurfaceVariant,
             ),

@@ -532,8 +532,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // otherwise compete with channel and preference startup sync.
     // Quiet agent messages (`audience: agents`) are coordination between
     // agents and never become Activity items, even when they tag the reader.
-    final fetched = await _queryWithWebSocketFallback(session, filters);
-    final refill = await _refillPastQuiet(session, filters, fetched.events);
+    final generation = _subscriptionGeneration;
+    final fetched = await _queryWithWebSocketFallback(
+      session,
+      filters,
+      generation,
+    );
+    final refill = await _refillPastQuiet(
+      session,
+      filters,
+      fetched.events,
+      generation,
+    );
     final events = [
       for (final event in fetched.events)
         if (!isQuietAgentMessage(event.tags)) event,
@@ -631,6 +641,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     RelaySessionNotifier session,
     List<NostrFilter> filters,
     List<NostrEvent> fetched,
+    int generation,
   ) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
@@ -667,7 +678,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             until: last.createdAt,
             extensions: {'before_id': last.id},
           ),
-        ]);
+        ], generation);
         complete = complete && next.complete;
         page = window(next.events);
         final kept = page
@@ -707,10 +718,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
+    int generation,
   ) async {
+    // The session notifier survives community changes. A refill or fallback
+    // must never submit the old member and DM filters to its new relay.
+    const retired = (events: <NostrEvent>[], complete: false);
+    if (generation != _subscriptionGeneration) return retired;
     try {
       return (events: await session.queryRelay(filters), complete: true);
     } catch (error) {
+      if (generation != _subscriptionGeneration) return retired;
       debugPrint(
         '[ActivityNotifier] batched history query failed; '
         'using bounded websocket fallback: $error',
@@ -721,6 +738,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final events = <NostrEvent>[];
     var complete = true;
     for (var start = 0; start < filters.length; start += fallbackConcurrency) {
+      if (generation != _subscriptionGeneration) return retired;
       final end = start + fallbackConcurrency < filters.length
           ? start + fallbackConcurrency
           : filters.length;

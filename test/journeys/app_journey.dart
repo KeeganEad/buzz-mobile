@@ -43,6 +43,7 @@ class AppJourney {
     Set<String> private = const {},
     void Function(AppJourney app)? beforeLaunch,
     List<Override> overrides = const [],
+    bool useSavedCommunities = false,
   }) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = const Size(390, 844);
@@ -75,18 +76,21 @@ class AppJourney {
       ]);
     }
     beforeLaunch?.call(journey);
-    await journey.launch();
+    await journey.launch(useSavedCommunities: useSavedCommunities);
     return journey;
   }
 
   /// Cold-starts the app.
-  Future<void> launch() async {
+  Future<void> launch({bool useSavedCommunities = false}) async {
     _semantics ??= tester.ensureSemantics();
     await tester.pumpWidget(
       ProviderScope(
         key: UniqueKey(),
         overrides: [
-          ...relay.overrides,
+          if (useSavedCommunities)
+            relaySessionProvider.overrideWith(() => relay.session)
+          else
+            ...relay.overrides,
           savedPrefsProvider.overrideWithValue(_prefs),
           ageSignalProvider.overrideWith(_AllowedAge.new),
           ..._overrides,

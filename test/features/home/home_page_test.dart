@@ -45,7 +45,7 @@ import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/shared/extensions/extension_destination_button.dart';
 import 'package:buzz/shared/extensions/extension_registry.dart';
 import 'package:buzz_extension_api/buzz_extension_api.dart';
-import 'package:buzz/features/channels/open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
@@ -3927,6 +3927,32 @@ void main() {
             .map((a) => a.label),
         ['New chat', 'New channel', 'New DM', 'New workspace'],
       );
+      final newButton = find.byKey(const ValueKey('home-bottom-new'));
+      final anchor = tester.getRect(newButton);
+      final tabs = find.byType(MessagesNavigationBar);
+      final tabBounds = tester.getRect(tabs);
+      for (final open in [true, false]) {
+        tester
+            .widget<IosMessageCreateButton>(newButton)
+            .onMenuVisibilityChanged!(open);
+        await tester.pumpAndSettle();
+        expect(tester.getRect(newButton), anchor);
+        expect(tabs.hitTestable(), open ? findsNothing : findsOneWidget);
+        expect(
+          tester.getRect(tabs).width,
+          open ? lessThan(tabBounds.width) : tabBounds.width,
+        );
+        expect(
+          tester
+              .widget<AnimatedOpacity>(
+                find
+                    .ancestor(of: tabs, matching: find.byType(AnimatedOpacity))
+                    .first,
+              )
+              .opacity,
+          open ? 0 : 1,
+        );
+      }
       // Search sits in the header, as on every tab, not in the list.
       expect(find.text('Search...'), findsNothing);
       // Filter and Search share one native glass pill.
@@ -4045,6 +4071,56 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     },
   );
+  testWidgets('iOS Reduce Motion keeps the tabs still while New opens', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await pumpMessages(tester, await buildHome());
+    await tester.pumpAndSettle();
+    final tabs = find.byType(MessagesNavigationBar);
+    tester
+        .widget<IosMessageCreateButton>(
+          find.byKey(const ValueKey('home-bottom-new')),
+        )
+        .onMenuVisibilityChanged!(true);
+    await tester.pump();
+    expect(
+      tester
+          .widget<AnimatedScale>(
+            find.ancestor(of: tabs, matching: find.byType(AnimatedScale)).first,
+          )
+          .scale,
+      1,
+    );
+    expect(
+      tester
+          .widget<AnimatedOpacity>(
+            find
+                .ancestor(of: tabs, matching: find.byType(AnimatedOpacity))
+                .first,
+          )
+          .duration,
+      Duration.zero,
+    );
+    // The tabs are already fully hidden on the first frame.
+    expect(
+      tester
+          .widget<FadeTransition>(
+            find
+                .ancestor(of: tabs, matching: find.byType(FadeTransition))
+                .first,
+          )
+          .opacity
+          .value,
+      0,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    debugDefaultTargetPlatformOverride = null;
+  });
 }
 
 Widget _buildSettingsPage(BuildContext context) =>

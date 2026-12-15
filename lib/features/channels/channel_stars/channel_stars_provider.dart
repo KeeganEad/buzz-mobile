@@ -36,7 +36,7 @@ class ChannelStarsNotifier extends Notifier<ChannelStarsState> {
     final relayConfig = ref.watch(relayConfigProvider);
     final sessionState = ref.watch(relaySessionProvider);
     // Rebuild when the active community changes (pubkey may differ).
-    ref.watch(activeCommunityProvider);
+    ref.watch(activeCommunityProvider.select((value) => value.value?.id));
 
     final nsec = relayConfig.nsec?.trim();
     if (nsec == null || nsec.isEmpty) {

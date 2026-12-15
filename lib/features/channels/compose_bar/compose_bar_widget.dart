@@ -48,6 +48,12 @@ class ComposeBar extends HookConsumerWidget {
   /// the viewer's latest one notified. Null turns the prefill off.
   final List<TimelineMessage>? prefillScopeMessages;
 
+  /// Whether [prefillScopeMessages] are the whole level headed by
+  /// [threadHeadId]: the head and every direct reply to it, not replies nested
+  /// further down. Before the viewer writes there, a level that only one of
+  /// the viewer's own agents has written in prefills that agent.
+  final bool prefillWholeLevel;
+
   /// The draft's text style. Null uses [chatBodyTextStyle], which matches chat
   /// bubbles; Forum passes [messageBodyTextStyle] to match its published posts.
   final TextStyle? textStyle;
@@ -73,6 +79,7 @@ class ComposeBar extends HookConsumerWidget {
     this.focusOnOpen = false,
     this.onFocusRequested,
     this.prefillScopeMessages,
+    this.prefillWholeLevel = false,
     this.textStyle,
     required this.onSend,
     this.onQueueText,
@@ -373,6 +380,7 @@ class ComposeBar extends HookConsumerWidget {
       ref: ref,
       channelId: channelId,
       scopeMessages: prefillScopeMessages,
+      threadHeadId: prefillWholeLevel ? threadHeadId : null,
       draftKey: draftKey,
       controller: controller,
       prefillText: prefillText,

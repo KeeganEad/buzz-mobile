@@ -158,6 +158,7 @@ import '../../helpers/message_link_finders.dart';
 import '../../helpers/thread_ids.dart';
 import '../../helpers/widget_helpers.dart';
 
+part 'channel_detail_page_test/thread_agent_prefill_tests.dart';
 part 'thread_reply_refresh_cases.dart';
 part 'channel_detail_page_test/edit_authorization_tests.dart';
 part 'thread_title_capsule_cases.dart';
@@ -1678,6 +1679,7 @@ void main() {
 
   _loadingReviewTests();
   threadReplyRefreshTests();
+  threadAgentPrefillTests();
   _editAuthorizationTests();
   threadTitleCapsuleTests();
   _conversationPathTests();

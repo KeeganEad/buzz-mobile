@@ -1,4 +1,7 @@
+import 'dart:collection';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:buzz/shared/mentions/mention_tags.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 
 void main() {
@@ -23,7 +26,40 @@ void main() {
         ['e', '', '', 'root'],
       ]).threadReference;
       expect(result, (parentId: parent, rootId: root));
+      // Every hex digit in either case is valid, and the same tags give the
+      // same answer each time they are read.
+      const digits = '0123456789abcdefABCDEF';
+      final mixed = '$digits$digits${digits.substring(0, 20)}';
+      final reply = event([
+        ['e', mixed, '', 'reply'],
+      ]);
+      for (var read = 0; read < 2; read++) {
+        expect(reply.threadReference, (
+          parentId: mixed.toLowerCase(),
+          rootId: mixed.toLowerCase(),
+        ));
+      }
     });
+    test(
+      'a post with many mentions is scanned once, however often it is read',
+      () {
+        // The most people one message can mention. Open timelines read every
+        // loaded post again for each live reply and thread summary.
+        final tags = _CountingTags([
+          ['h', 'channel'],
+          for (var i = 0; i < maxMentionTagKeys; i++)
+            ['p', i.toRadixString(16).padLeft(64, '0')],
+        ]);
+        final post = event(tags);
+        expect(post.threadReference, (parentId: null, rootId: null));
+        final firstRead = tags.reads;
+        expect(firstRead, greaterThan(0));
+        for (var read = 0; read < 4; read++) {
+          expect(post.threadReference, (parentId: null, rootId: null));
+        }
+        expect(tags.reads, firstRead);
+      },
+    );
     test('malformed markers do not create thread links or hide valid ones', () {
       for (final invalid in [
         '',
@@ -33,6 +69,11 @@ void main() {
         'g' * 64,
         'é' * 64,
         '${'a' * 63}\n',
+        // The characters either side of 0-9, A-F and a-f, at each end.
+        for (final edge in ['/', ':', '@', 'G', '`', 'g', ' ', '０']) ...[
+          '${'a' * 63}$edge',
+          '$edge${'a' * 63}',
+        ],
       ]) {
         expect(
           event([
@@ -158,4 +199,28 @@ void main() {
       isNot(contains(EventKind.systemMessage)),
     );
   });
+}
+
+/// A tag list that counts how many tags are read from it.
+class _CountingTags extends ListBase<List<String>> {
+  _CountingTags(this._tags);
+
+  final List<List<String>> _tags;
+  var reads = 0;
+
+  @override
+  int get length => _tags.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('fixed');
+
+  @override
+  List<String> operator [](int index) {
+    reads++;
+    return _tags[index];
+  }
+
+  @override
+  void operator []=(int index, List<String> value) =>
+      throw UnsupportedError('fixed');
 }

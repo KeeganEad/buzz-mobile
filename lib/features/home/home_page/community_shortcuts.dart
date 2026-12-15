@@ -13,12 +13,7 @@ VoidCallback? _stepCommunity(
   final active = communities.indexWhere((c) => c.id == communityId);
   if (communities.length < 2 || active < 0) return null;
   final target = communities[(active + by) % communities.length];
-  return () {
-    if (!mayDisturb(const _SwitchCommunity())) return;
-    unawaited(
-      ref.read(communityListProvider.notifier).switchCommunity(target.id),
-    );
-  };
+  return () => unawaited(_switchByKey(ref, mayDisturb, target.id));
 }
 
 /// Switches to the community at [index]; false when there is none, so the
@@ -31,11 +26,20 @@ bool _switchToCommunity(
   if (OrganizationEnvironment.enabled) return false;
   final communities = ref.read(communityListProvider).value ?? const [];
   if (index >= communities.length) return false;
-  if (!mayDisturb(const _SwitchCommunity())) return true;
-  unawaited(
-    ref
-        .read(communityListProvider.notifier)
-        .switchCommunity(communities[index].id),
-  );
+  unawaited(_switchByKey(ref, mayDisturb, communities[index].id));
   return true;
+}
+
+Future<void> _switchByKey(
+  WidgetRef ref,
+  bool Function(_Intent) mayDisturb,
+  String id,
+) async {
+  final context = ref.context;
+  await ref
+      .read(openChannelRoutesProvider)
+      .waitForClosingChats(Navigator.of(context));
+  if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
+  if (!mayDisturb(const _SwitchCommunity())) return;
+  await ref.read(communityListProvider.notifier).switchCommunity(id);
 }

@@ -44,6 +44,8 @@ class FakeRelay {
     });
   }
 
+  /// Other destinations reachable by this same session on a community switch.
+  final otherHosts = <String, FakeRelay>{};
   final nostr.Keys keys;
   final stored = <NostrEvent>[];
   final published = <NostrEvent>[];
@@ -72,7 +74,9 @@ class FakeRelay {
 
   late final session = RelaySessionNotifier(
     socketFactory: _openSocket,
-    httpClient: MockClient(_handleHttp),
+    httpClient: MockClient(
+      (request) => (otherHosts[request.url.host] ?? this)._handleHttp(request),
+    ),
     // The production decoder runs in an isolate, whose result `fakeAsync`
     // cannot deliver. Parse inline with the same function instead.
     queryDecoder: (response) async => parseRelayQueryEvents(
@@ -200,13 +204,14 @@ class FakeRelay {
     required void Function() onConnected,
     required void Function(Object? error) onDisconnected,
   }) {
+    final target = otherHosts[Uri.parse(wsUrl).host] ?? this;
     final socket = FakeRelaySocket._(
-      this,
+      target,
       onMessage: onMessage,
       onConnected: onConnected,
       onDisconnected: onDisconnected,
     );
-    sockets.add(socket);
+    target.sockets.add(socket);
     return socket;
   }
 

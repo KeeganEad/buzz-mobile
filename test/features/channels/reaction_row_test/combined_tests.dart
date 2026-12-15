@@ -582,6 +582,11 @@ void combinedReactionTests() {
     await pumpFailingTray(tester);
     await tester.tap(find.byKey(const ValueKey('combined-reaction-tray')));
     await tester.pump();
+    // Updates reuse the open sheet's request ID; finishing one must not stop
+    // notices reaching that sheet.
+    await NativeMessagePresentation.present('updateProfiles', {
+      'requestId': requestId,
+    });
     await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
       NativeMessagePresentation.channel.name,
       const StandardMethodCodec().encodeMethodCall(

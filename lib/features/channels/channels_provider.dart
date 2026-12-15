@@ -431,9 +431,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       memberChannelIdList,
     );
-    final (memberMetas, hiddenDmIds, huddleStarts) = await _fenced(
+    // The rosters are parsed in slices while these reads are in flight.
+    final ((memberMetas, hiddenDmIds, huddleStarts), rosters) = await _fenced(
       fence,
-      () async {
+      _withRosters(memberships, () => !fence.isNewest, () async {
         // Future.wait handles every request's failure and rethrows the first
         // one unchanged, as soon as it happens.
         await Future.wait(eagerError: true, [
@@ -446,7 +447,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           await hiddenDmIdsRequest,
           await huddleStartsRequest,
         );
-      }(),
+      }()),
     );
 
     // Step 3: fetch the open-channel directory. The relay filters this global
@@ -539,7 +540,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }());
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
-    _cacheMemberSnapshots(memberships, replaceAll: true);
+    _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
     _hasAuthoritativeMemberships = true;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
     // then incomplete, so it stays counted as unread and is retried.
@@ -562,11 +563,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       channels.add(channel);
     }
 
-    // Use the membership snapshots already fetched above for both Huddle
-    // linkage validation and member-count hydration.
-    final memberCounts = _memberCountsByChannelId(memberships);
     for (var i = 0; i < channels.length; i++) {
-      final count = memberCounts[channels[i].id];
+      final count = rosters.memberCounts[channels[i].id];
       if (count != null) {
         channels[i] = channels[i].copyWith(memberCount: count);
       }

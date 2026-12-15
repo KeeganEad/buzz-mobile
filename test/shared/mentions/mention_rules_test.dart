@@ -230,6 +230,68 @@ void main() {
         ],
         false,
       ),
+      // The marker counts wherever it sits, and for a key in either case.
+      (
+        [
+          ['buzz:workflow', 'true'],
+          ['p', me.toUpperCase(), '', 'owner'],
+        ],
+        false,
+      ),
+      (
+        [
+          ['p', me],
+          ['buzz:workflow', 'true'],
+          ['p', me, '', 'owner'],
+        ],
+        true,
+      ),
+      // Someone else addressed beside the owner's attribution.
+      (
+        [
+          ['p', 'b' * 64],
+          ['p', me, '', 'owner'],
+          ['buzz:workflow', 'true'],
+        ],
+        false,
+      ),
+      // Only a fourth field of `owner` is an attribution.
+      (
+        [
+          ['p', me, '', 'member'],
+          ['buzz:workflow', 'true'],
+        ],
+        true,
+      ),
+      (
+        [
+          ['p', me, 'wss://relay.example.org'],
+          ['buzz:workflow', 'true'],
+        ],
+        true,
+      ),
+      // Only the exact two-field marker makes a workflow message.
+      for (final marker in [
+        ['buzz:workflow', 'false'],
+        ['buzz:workflow', 'true', 'extra'],
+        ['buzz:workflow'],
+      ])
+        (
+          [
+            ['p', me, '', 'owner'],
+            marker,
+          ],
+          true,
+        ),
+      (
+        [
+          ['p'],
+          <String>[],
+          ['buzz:workflow', 'true'],
+        ],
+        false,
+      ),
+      (<List<String>>[], false),
     ]) {
       expect(tagsAddress(tags, me), addressed, reason: '$tags');
     }
