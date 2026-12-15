@@ -12,7 +12,11 @@ part of '../search_page.dart';
 ///   covers the page inside the same route, and the pane pauses the page it
 ///   covers. On a wide layout the conversation opens beside Search, which
 ///   stays on screen;
-/// - the app is in use: not inactive, hidden or paused.
+/// - the app is visible: not hidden, paused or detached. An inactive app
+///   still is. It has lost input focus and not its place on screen: the
+///   other app of a split screen or of a second display is focused, or a
+///   system surface (the notification shade, Control Center, a dialog, the
+///   app switcher) is over it.
 ///
 /// It reports false when the page goes away.
 ///
@@ -24,8 +28,12 @@ class _PeopleOnScreen extends HookConsumerWidget {
   final bool listed;
   final Widget child;
 
-  static bool _inUse(AppLifecycleState? state) =>
-      state == null || state == AppLifecycleState.resumed;
+  static bool _appVisible(AppLifecycleState? state) => switch (state) {
+    null || AppLifecycleState.resumed || AppLifecycleState.inactive => true,
+    AppLifecycleState.hidden ||
+    AppLifecycleState.paused ||
+    AppLifecycleState.detached => false,
+  };
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -40,15 +48,19 @@ class _PeopleOnScreen extends HookConsumerWidget {
     final visible = listed && current && TickerMode.valuesOf(context).enabled;
     // Reported as the app's state changes, not from a build: frames stop
     // once the app is hidden, so a rebuild could wait until it is back.
-    final inUse = useRef(_inUse(WidgetsBinding.instance.lifecycleState));
+    final appVisible = useRef(
+      _appVisible(WidgetsBinding.instance.lifecycleState),
+    );
     useOnAppLifecycleStateChange((_, state) {
-      inUse.value = _inUse(state);
-      ref.read(searchProvider.notifier).setPeopleShown(visible && inUse.value);
+      appVisible.value = _appVisible(state);
+      ref
+          .read(searchProvider.notifier)
+          .setPeopleShown(visible && appVisible.value);
     });
     useEffect(() {
       // Kept for the disposer: `ref` cannot be read once the page unmounts.
       final search = ref.read(searchProvider.notifier);
-      search.setPeopleShown(visible && inUse.value);
+      search.setPeopleShown(visible && appVisible.value);
       return visible ? () => search.setPeopleShown(false) : null;
     }, [visible]);
     return child;

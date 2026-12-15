@@ -702,11 +702,11 @@ class SearchNotifier extends Notifier<SearchState> {
 
   /// The page reports whether People is on screen: its active filter lists
   /// People, no route or conversation covers the page, the page is not
-  /// closing or gone, and the app is in use. A failed people search is
-  /// retried only while it is. Otherwise its rows would not be seen, so no
-  /// retry is sent, one that is waiting is dropped, and the spinner settles
-  /// without it. People coming back on screen does not send the read again:
-  /// the next keystroke does.
+  /// closing or gone, and the app is visible, which an inactive app still
+  /// is. A failed people search is retried only while it is. Otherwise its
+  /// rows would not be seen, so no retry is sent, one that is waiting is
+  /// dropped, and the spinner settles without it. People coming back on
+  /// screen does not send the read again: the next keystroke does.
   void setPeopleShown(bool shown) {
     _peopleShown = shown;
     if (!shown) _endRetryWait(retry: false);

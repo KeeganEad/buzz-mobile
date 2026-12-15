@@ -559,21 +559,11 @@ void main() {
     await filter('All');
 
     // A retry is for people on screen. Each of these takes People off it
-    // during the first wait: a route pushed over Search, the app leaving the
-    // foreground, Search closing, and Search removed. The retry is dropped
-    // there and then, the spinner settles, and nothing more is read, not
-    // even once People is back: the next keystroke reads again.
+    // during the first wait: a route pushed over Search, Search closing, and
+    // Search removed. The retry is dropped there and then, the spinner
+    // settles, and nothing more is read, not even once People is back: the
+    // next keystroke reads again.
     final navigator = Navigator.of(tester.element(find.byType(SearchPage)));
-    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
-    const background = [
-      AppLifecycleState.inactive,
-      AppLifecycleState.hidden,
-      AppLifecycleState.paused,
-    ];
-    final foreground = [
-      ...background.reversed.skip(1),
-      AppLifecycleState.resumed,
-    ];
     final offScreen =
         <String, (Future<void> Function(), Future<void> Function())>{
           'quad': (
@@ -586,15 +576,6 @@ void main() {
               return tester.pump();
             },
             () async => navigator.pop(),
-          ),
-          // No frame is drawn here: a hidden app draws none, so the page
-          // cannot wait for a rebuild to say that People is off screen.
-          'quay': (
-            () {
-              background.forEach(lifecycle);
-              return tester.idle();
-            },
-            () async => foreground.forEach(lifecycle),
           ),
           'queue': (
             () async {
@@ -632,6 +613,47 @@ void main() {
       expect(session.searches, [text], reason: text);
       expect(find.byType(SearchPage), findsOneWidget, reason: text);
     }
+
+    // The app leaving the foreground takes People off screen too, but only
+    // once the app is hidden. An inactive app has lost input focus and is
+    // still visible, beside the focused app of a split screen or under the
+    // notification shade, so its retry is sent: here the first, 750 ms in.
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    bool loading() => container.read(searchProvider).isLoading;
+    session.searches.clear();
+    session.failures['quay'] = 503;
+    await type('quay');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches, ['quay']);
+    lifecycle(AppLifecycleState.inactive);
+    await tester.idle();
+    expect(loading(), isTrue);
+    await tester.pump(const Duration(milliseconds: 749));
+    expect(session.searches, ['quay']);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(session.searches, ['quay', 'quay']);
+    expect(loading(), isTrue);
+    // The app is hidden during the second wait, which that drops. No frame
+    // is drawn here: a hidden app draws none, so the page cannot wait for a
+    // rebuild to say that People is off screen.
+    lifecycle(AppLifecycleState.hidden);
+    await tester.idle();
+    expect(loading(), isFalse);
+    lifecycle(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 10));
+    // Back in the foreground, by way of inactive, nothing more is read.
+    for (final state in const [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      lifecycle(state);
+      await tester.idle();
+      expect(loading(), isFalse, reason: '$state');
+    }
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['quay', 'quay']);
 
     // Choosing Messages while a failed read still waits for the cached
     // matches drops the retry too. This device knows enough people that they
