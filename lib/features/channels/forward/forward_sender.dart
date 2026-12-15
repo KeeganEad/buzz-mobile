@@ -1,29 +1,34 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../../shared/relay/relay.dart';
 import '../channel.dart';
 import '../channel_management_provider.dart';
 import '../channels_provider.dart';
 import '../me/me_page.dart' show startSoloChatFromForward;
-import '../queued_event_journal.dart';
 import '../send_message_provider.dart';
+import '../text_outbox_provider.dart';
 import 'forward_models.dart';
 
 /// Sends forwards through the app's own relay session.
 ///
-/// One sender serves one Forward sheet. It remembers what it already made for
-/// a target (the DM it opened, the Solo chat it began, the event it signed)
-/// so a second try after a failure finishes the first rather than repeating
-/// it: the same signed event is published again, and the relay treats a copy
-/// it already has as delivered.
+/// A forward to a conversation or to people joins the app's message outbox,
+/// as a message typed in that conversation would, so the sheet closes once
+/// it is saved: the outbox delivers it, retries it, and shows it in that
+/// conversation if it can't be sent. A new Solo chat is made with the
+/// forward as its first message, which the chat keeps until it exists.
+///
+/// One sender serves one Forward sheet. It remembers the DM it opened and
+/// the Solo chat it began for a target, so a second try after a failure
+/// finishes the first rather than making another.
 class AppForwardSender implements ForwardSender {
-  AppForwardSender(this._ref);
+  AppForwardSender(this._ref)
+    : _container = ProviderScope.containerOf(_ref.context, listen: false);
 
+  /// The conversation's ref, which a new Solo chat is made through.
   final WidgetRef _ref;
+  final ProviderContainer _container;
 
   final Map<String, Channel> _opened = {};
-  final Map<String, NostrEvent> _signed = {};
   final Map<String, String> _soloIds = {};
 
   @override
@@ -45,29 +50,30 @@ class AppForwardSender implements ForwardSender {
 
     final channel = await _destination(target);
     final recipients = await _recipients(channel, request.mentionPubkeys);
-    final sender = _ref.read(outboxSendMessageProvider);
-    // Sign once. A try after a failure republishes that event, so a relay
-    // that took the first one never sees a second copy.
-    final saved = _signed[target.key];
-    final journal = QueuedEventJournal(saved, (event) async {
-      _signed[target.key] = event;
-    });
-    await journal.run(
-      () => sender.call(
+    final content = request.event.content;
+    if (_container.read(textOutboxSupportedProvider)) {
+      await _container.read(queueConversationTextProvider)(
+        scope: _container.read(textOutboxScopeProvider),
+        id: const Uuid().v4(),
         channelId: channel.id,
-        content: request.event.content,
-        mentionPubkeys: recipients,
         channel: channel,
-        mediaTags: tags,
-      ),
-    );
-    final event = _signed[target.key];
-    if (event != null) {
-      _ref.read(showOutboxAcceptedProvider)(
-        channelId: channel.id,
+        text: content,
+        content: content,
+        recipients: recipients,
+        tags: tags,
         personal: channel.isSolo,
-        event: event,
       );
+    } else {
+      // Without an outbox, as the composer does there, it sends directly.
+      await _container
+          .read(sendMessageProvider)
+          .call(
+            channelId: channel.id,
+            content: content,
+            mentionPubkeys: recipients,
+            channel: channel,
+            mediaTags: tags,
+          );
     }
     return ForwardDelivery(channelId: channel.id, label: target.label);
   }
@@ -78,13 +84,13 @@ class AppForwardSender implements ForwardSender {
     final Channel channel;
     switch (target) {
       case ForwardConversationTarget(:final conversation):
-        final found = _ref.read(channelByIdProvider(conversation.id));
+        final found = _container.read(channelByIdProvider(conversation.id));
         if (found == null) {
           throw StateError('This conversation is no longer available.');
         }
         channel = found;
       case ForwardPeopleTarget(:final people):
-        channel = await _ref
+        channel = await _container
             .read(channelActionsProvider)
             .openDm(
               pubkeys: [for (final p in people) p.pubkey],
@@ -107,7 +113,13 @@ class AppForwardSender implements ForwardSender {
     List<String> mentions,
   ) async {
     if (mentions.isNotEmpty || !channel.isSolo) return mentions;
-    final members = await _ref.read(channelMembersProvider(channel.id).future);
+    final members = await _container
+        .read(channelMembersProvider(channel.id).future)
+        .timeout(
+          const Duration(seconds: 10),
+          onTimeout: () =>
+              throw Exception('Couldn’t load this chat’s agents. Try again.'),
+        );
     return [
       for (final member in members)
         if (member.isBot) member.pubkey,

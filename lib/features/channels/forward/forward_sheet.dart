@@ -51,6 +51,8 @@ Future<void> showForwardSheet(
   }
   final source = ref.read(channelByIdProvider(channelId));
   final mediaQuery = MediaQuery.of(context);
+  // Made once, so a rebuilt sheet keeps the DM or Solo chat a first try made.
+  final sender = ref.read(forwardSenderProvider)(ref);
   final delivery = await showBuzzModalBottomSheet<ForwardDelivery>(
     context: context,
     showCloseButton: false,
@@ -68,7 +70,7 @@ Future<void> showForwardSheet(
         sourcePrivate:
             source == null || source.isPrivate || source.isDm || source.isSolo,
         draftKey: 'forward-note:${message.id}',
-        sender: ref.read(forwardSenderProvider)(ref),
+        sender: sender,
       ),
     ),
   );
@@ -149,7 +151,9 @@ class ForwardSheet extends HookConsumerWidget {
         error.value = problem.message;
         throw Exception(problem.message);
       } catch (failure) {
-        error.value = relayErrorText(failure);
+        error.value = failure is StateError
+            ? failure.message
+            : relayErrorText(failure);
         // The composer reads a StateError as a community switch.
         throw failure is StateError ? Exception(failure.message) : failure;
       } finally {

@@ -1,15 +1,20 @@
 import 'package:buzz/features/channels/forward/forward_models.dart';
 import 'package:buzz/features/channels/forward/forward_sheet.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/forward/forward_snapshot.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:nostr/nostr.dart' as nostr;
 
 import 'app_journey.dart';
@@ -22,12 +27,56 @@ NostrEvent _forwardTo(AppJourney app, String channel) => app
     .sent(EventKind.streamMessage)
     .singleWhere((e) => e.getTagValue('h') == channel);
 
+/// The message outbox, saved in a fresh folder as on a phone.
+List<Override> _outbox() {
+  final root = Directory.systemTemp.createTempSync('forward-outbox');
+  addTearDown(() => root.deleteSync(recursive: true));
+  // The outbox needs real async time, which also lets these app plugins
+  // reach their channels.
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  for (final name in [
+    'com.llfbandit.app_links/events',
+    'dev.fluttercommunity.plus/connectivity_status',
+  ]) {
+    final channel = EventChannel(name);
+    messenger.setMockStreamHandler(
+      channel,
+      MockStreamHandler.inline(onListen: (_, _) {}),
+    );
+    addTearDown(() => messenger.setMockStreamHandler(channel, null));
+  }
+  const badge = MethodChannel('app_badge_plus');
+  messenger.setMockMethodCallHandler(badge, (_) async => null);
+  addTearDown(() => messenger.setMockMethodCallHandler(badge, null));
+  return [
+    textOutboxSupportedProvider.overrideWithValue(true),
+    textOutboxDirectoryProvider.overrideWith((_) async => root),
+    textOutboxScopeProvider.overrideWith((ref) {
+      final pubkey = ref.watch(myPubkeyProvider);
+      return pubkey == null ? null : (communityId: 'journey', pubkey: pubkey);
+    }),
+  ];
+}
+
+/// Pumps until [ready], letting the outbox's database isolate answer on the
+/// real event loop in between.
+Future<void> _until(AppJourney app, bool Function() ready) async {
+  for (var i = 0; i < 100 && !ready(); i++) {
+    await app.tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await app.settle(const Duration(milliseconds: 200));
+  }
+  expect(ready(), isTrue, reason: 'timed out waiting');
+}
+
 void main() {
-  testWidgets('forward a message to another channel with a note, retrying '
-      'after a refusal without sending it twice', (tester) async {
+  testWidgets('forward a message to another channel with a note: the sheet '
+      'closes once it is saved, and a refusal leaves it to retry in that '
+      'channel', (tester) async {
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general', _random: 'random'},
+      overrides: _outbox(),
     );
     app.teammatePosts(_general, 'the offsite is on friday');
     await app.openTab('Messages');
@@ -51,24 +100,35 @@ void main() {
     );
     await app.settle(const Duration(seconds: 1));
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-    await app.settle();
-
-    // The refusal leaves the sheet open with the note kept, so it can be
-    // sent again.
-    app.expectSees(['blocked: slow down']);
-    expect(find.text('thought you would want this'), findsWidgets);
+    // Saved in the outbox, so the sheet closes and the outbox sends it.
+    await _until(
+      app,
+      () => find.byKey(const Key('forward-destination')).evaluate().isEmpty,
+    );
+    app.expectSees(['Forwarded to random']);
+    await _until(
+      app,
+      () => app
+          .sent(EventKind.streamMessage)
+          .any((e) => e.getTagValue('h') == _random),
+    );
     final refused = _forwardTo(app, _random);
 
-    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-    await app.settle();
+    // The refusal shows in the other channel, with the note kept to retry.
+    // Nothing reached random yet, so it is under See all.
+    await app.back();
+    await app.tapText('See all');
+    await app.tapText('random');
+    await _until(app, () => app.sees('Not sent'));
+    app.expectSees(['thought you would want this']);
+    await tester.tap(find.text('Retry'));
+    await _until(app, () => !app.sees('Not sent'));
 
-    final accepted = app
+    final event = app
         .sent(EventKind.streamMessage)
         .where((e) => e.getTagValue('h') == _random)
-        .toList();
-    expect(accepted, hasLength(2));
-    expect(accepted.last.id, refused.id, reason: 'the retry reuses the event');
-    final event = accepted.last;
+        .last;
+    expect(event.id, refused.id, reason: 'the retry reuses the event');
     expect(
       event.content,
       startsWith('thought you would want this\n\nForwarded message from '),
@@ -76,16 +136,9 @@ void main() {
     expect(event.content, endsWith('> the offsite is on friday'));
     expect(event.tags.where((t) => t.first == 'buzz:forward'), hasLength(1));
     expect(app.relay.stored.where((e) => e.id == event.id), hasLength(1));
-    app.expectSees(['Forwarded to random']);
 
     // It is in the other channel for everyone.
-    await app.back();
-    await app.tapText('random');
-    app.expectSees([
-      'thought you would want this',
-      'Forwarded message from',
-      'the offsite is on friday',
-    ]);
+    app.expectSees(['Forwarded message from', 'the offsite is on friday']);
     await app.quit();
   });
 
@@ -97,6 +150,7 @@ void main() {
       tester,
       channels: {_secret: 'secret plans'},
       private: {_secret},
+      overrides: _outbox(),
       beforeLaunch: (app) {
         for (final (keys, name) in [
           (ada, 'Ada Example'),
@@ -148,6 +202,12 @@ void main() {
     await tester.tap(find.text('Ada Example').last);
     await app.settle();
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+    await _until(
+      app,
+      () => app
+          .sent(EventKind.streamMessage)
+          .any((e) => e.tags.any((t) => t.first == 'buzz:forward')),
+    );
     await app.settle();
 
     final dm = app.sent(41010).single;
