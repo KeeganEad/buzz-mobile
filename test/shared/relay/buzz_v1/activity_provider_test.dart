@@ -971,6 +971,41 @@ void main() {
     expect(outcomes, [IntentOutcome.applied]);
   });
 
+  test('a store opened by a discovery that answers after the app left sends '
+      'and reads nothing until the resume', () async {
+    // The start's discovery fails, so the mark's own call discovers again.
+    advertised = Nip11StatusException(
+      503,
+      Uri.parse('https://relay.example.org'),
+    );
+    final container = start();
+    settled.set(true);
+    await pumpEventQueue();
+    advertised = true;
+    discoveryHold = Completer<void>();
+    List<IntentOutcome>? outcomes;
+    unawaited(
+      container
+          .read(buzzV1ActivityProvider.notifier)
+          .sendReadState([ReadIntent.markThrough('general', hex('1'))])
+          .then((o) => outcomes = o),
+    );
+    await pumpEventQueue();
+    expect(discovered, hasLength(2));
+    lifecycle.set(AppLifecycleState.paused);
+    await pumpEventQueue();
+    // Discovery says the relay offers `buzz_v1`: the store opens, paused.
+    discoveryHold!.complete();
+    discoveryHold = null;
+    await pumpEventQueue();
+    expect(relay.requests, isEmpty);
+    expect(outcomes, isNull);
+
+    lifecycle.set(AppLifecycleState.resumed);
+    await pumpEventQueue();
+    expect(outcomes, [IntentOutcome.applied]);
+  });
+
   test('marks go to the relay in the order they were made, even when the '
       'first one\'s discovery is dropped by a background move', () async {
     final container = start();
