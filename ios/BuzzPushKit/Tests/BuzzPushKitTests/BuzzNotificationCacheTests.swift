@@ -301,6 +301,15 @@ struct BuzzNotificationCacheTests {
     #expect(try session() != first)
   }
 
+  @Test("The cache stays where earlier versions wrote it")
+  func cacheLocation() throws {
+    let caches = try #require(
+      FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+    #expect(
+      BuzzNotificationStorage.cacheRoot()
+        == caches.appendingPathComponent("notification-enrichment-v1", isDirectory: true))
+  }
+
   private func signedEvent(
     privateKey: String,
     createdAt: Int = 1_700_000_000,
