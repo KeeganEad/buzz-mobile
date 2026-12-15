@@ -272,7 +272,11 @@ class ReadStateManager {
   /// The reads this installation's own actions advanced, a subset of
   /// [_localContexts]: never a value carried from legacy storage or an own
   /// slot, which builds up to v0.27.0-rc.15 filled with peers' positions.
+  /// Only recorded while [_recordProof]: the relay heal is their one reader.
   final Map<String, int> _provenContexts = {};
+
+  /// Relay unreads are built in, so the heal will read [_provenContexts].
+  final bool _recordProof;
   final List<String> _slots = [];
   List<Map<String, int>> _placement = [];
   final Map<String, Map<String, int>> _published = {};
@@ -404,8 +408,10 @@ class ReadStateManager {
     required VoidCallback onChanged,
     int Function()? now,
     bool Function()? isConnected,
+    bool recordProof = false,
     required this.relayUrl,
-  }) : _journalKey =
+  }) : _recordProof = recordProof,
+       _journalKey =
            '$pubkey:${Uri.encodeComponent(normalizeCommunityRelayUrl(relayUrl))}',
        _now = now ?? currentUnixSeconds,
        _crypto = crypto,
@@ -479,12 +485,18 @@ class ReadStateManager {
     final publishable = explicit || !contextId.startsWith(msgContextPrefix);
     // Decide the clear before the read passes the baseline; save both.
     final cleared = _clearChannelOverride(contextId) == true;
-    final advanced = _advanceContext(
+    final advance = _advanceContext(
       contextId,
       unixTimestamp,
       publishable: publishable,
     );
-    if (advanced || cleared) {
+    // Only this installation's proof of a read it already had moved: saved,
+    // but nothing that shows or publishes read state changed.
+    if (advance == _Advance.proof && !cleared) {
+      unawaited(_persistLocalState());
+      return;
+    }
+    if (advance == _Advance.read || cleared) {
       final viewportOnly = fromReadingDwell && !explicit && !cleared;
       if (viewportOnly) {
         _pendingViewportReads[contextId] = max(
@@ -536,7 +548,8 @@ class ReadStateManager {
   void seedContextsRead(Map<String, int> contexts) {
     var changed = false;
     for (final entry in contexts.entries) {
-      if (_advanceContext(entry.key, entry.value, publishable: false)) {
+      if (_advanceContext(entry.key, entry.value, publishable: false) ==
+          _Advance.read) {
         changed = true;
       }
     }
@@ -629,12 +642,12 @@ class ReadStateManager {
     _unsubscribeLive = null;
   }
 
-  bool _advanceContext(
+  _Advance _advanceContext(
     String contextId,
     int unixTimestamp, {
     required bool publishable,
   }) {
-    if (_disposed || unixTimestamp < 0) return false;
+    if (_disposed || unixTimestamp < 0) return _Advance.none;
 
     final current = _effectiveState[contextId] ?? 0;
     final local = _localContexts[contextId] ?? 0;
@@ -642,14 +655,16 @@ class ReadStateManager {
     // Against its own map: a local value carried from legacy storage or an
     // own slot may already be past a read this installation now makes.
     final provenAdvanced =
-        publishable && unixTimestamp > (_provenContexts[contextId] ?? 0);
-    if (unixTimestamp <= current && !localAdvanced && !provenAdvanced) {
-      return false;
+        _recordProof &&
+        publishable &&
+        unixTimestamp > (_provenContexts[contextId] ?? 0);
+    if (provenAdvanced) _provenContexts[contextId] = unixTimestamp;
+    if (unixTimestamp <= current && !localAdvanced) {
+      return provenAdvanced ? _Advance.proof : _Advance.none;
     }
     _effectiveState[contextId] = max(current, unixTimestamp);
     if (localAdvanced) _localContexts[contextId] = unixTimestamp;
-    if (provenAdvanced) _provenContexts[contextId] = unixTimestamp;
-    return true;
+    return _Advance.read;
   }
 
   Future<bool> _fetchAndMerge() async {
@@ -1399,3 +1414,7 @@ class ReadStateManager {
   bool _isPlausibleCreatedAt(int createdAt) =>
       createdAt <= _now() + readStateMaxClockDriftSeconds;
 }
+
+/// What a read did to the journal: nothing, only this installation's proof
+/// of a read it already had, or the read state itself.
+enum _Advance { none, proof, read }

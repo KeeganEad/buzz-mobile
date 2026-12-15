@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../relay/buzz_v1/activity_switch.dart';
 import '../relay/relay.dart';
 import '../theme/theme_provider.dart';
 import '../community/community_provider.dart';
@@ -227,6 +228,7 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       signedEventRelay: signedRelay,
       remoteEnabled: true,
       onChanged: () => _emitManagerState(manager),
+      recordProof: BuzzV1ActivitySwitch.enabled,
       isConnected: () =>
           ref.read(relaySessionProvider).status == SessionStatus.connected,
     );
