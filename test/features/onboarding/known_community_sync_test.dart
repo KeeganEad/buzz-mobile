@@ -18,6 +18,9 @@ class _Account extends BuilderlabAccountClient {
   final subject = ValueNotifier<String?>('owner');
   final calls = <({String subject, String path, String? relay})>[];
   Object? failure;
+
+  /// Addresses the service refuses, while it accepts every other one.
+  final refused = <String>{};
   Future<void> Function()? pause;
   List<Object> rows = [];
 
@@ -49,6 +52,7 @@ class _Account extends BuilderlabAccountClient {
     ));
     await pause?.call();
     if (failure case final error?) throw error;
+    if (refused.contains(body['community_url'])) throw AccountFailure.rejected;
     return path.endsWith('/list') ? {'communities': rows} : {};
   }
 }
@@ -123,6 +127,24 @@ void main() {
     expect(account.calls.last.subject, 'another');
     expect(account.calls.last.relay, 'wss://explicit-b.example');
     expect(account.calls, hasLength(4));
+    // A newly stamped address the service refuses waits by itself: the other
+    // address stamped in that pass is still uploaded.
+    account.refused.add('wss://refused.example');
+    await storage.save(unstamped('wss://refused.example'));
+    await storage.save(unstamped('wss://beside.example'));
+    await sync.synchronize();
+    await sync.synchronize();
+    expect(account.calls.skip(4).map((c) => (c.subject, c.relay)), [
+      ('another', 'wss://refused.example'),
+      ('another', 'wss://beside.example'),
+    ]);
+    expect(sync.failure, AccountFailure.rejected);
+    // It keeps its stamp, so an explicit retry sends it once more.
+    sync.retry();
+    await sync.synchronize();
+    expect(account.calls.skip(6).map((c) => c.relay), [
+      'wss://refused.example',
+    ]);
   });
 
   test('reconciles owned secure additions, then records removals', () async {
@@ -249,27 +271,118 @@ void main() {
     expect(await sync.pendingRemovals('owner'), isEmpty);
   });
 
-  test(
-    'refused API parks edits until sign-in instead of retrying indefinitely',
-    () async {
-      final account = _Account()..failure = AccountFailure.rejected;
+  // One row per way the service can refuse. `first` is on the device before
+  // the first pass and `later` arrives after it. `sent` is every request of
+  // the first three passes. `again` is what an explicit retry sends, and
+  // then what a new sign-in sends.
+  const a = 'wss://a.example';
+  const b = 'wss://b.example';
+  const c = 'wss://c.example';
+  Community removal(String url, {String revision = 'first'}) => _claimed(
+    url,
+    revision: '$url $revision',
+  ).copyWith(accountSyncRemoved: true);
+  for (final row
+      in <
+        ({
+          String name,
+          Object? denied,
+          List<Community> first,
+          Community later,
+          List<(String, String)> sent,
+          Set<String> unsynced,
+          List<(String, String)> again,
+          Community? remade,
+        })
+      >[
+        (
+          name: 'a refused upload waits by itself',
+          denied: null,
+          first: [_claimed(a), _claimed(b)],
+          later: removal(c),
+          sent: [('add', a), ('add', b), ('remove', c)],
+          unsynced: {},
+          again: [('add', a)],
+          remade: _claimed(a, revision: 'second'),
+        ),
+        (
+          name: 'a refused removal waits by itself',
+          denied: null,
+          first: [removal(a), removal(b)],
+          later: _claimed(c),
+          sent: [('remove', a), ('remove', b), ('add', c)],
+          unsynced: {a},
+          again: [('remove', a)],
+          remade: removal(a, revision: 'second'),
+        ),
+        (
+          name: 'a denied account stops every edit',
+          denied: AccountFailure.denied,
+          first: [_claimed(a), _claimed(b)],
+          later: removal(c),
+          sent: [('add', a)],
+          unsynced: {c},
+          again: [('remove', c)],
+          remade: null,
+        ),
+      ]) {
+    test('${row.name} until a retry or the next sign-in', () async {
+      final account = _Account()..failure = row.denied;
+      if (row.denied == null) account.refused.add(a);
+      final local = [...row.first];
       final sync = KnownCommunitySync(
         account: account,
         storage: FakeSecureStorage(),
-        localCommunities: () async => [_claimed('wss://team.example')],
+        localCommunities: () async => [...local],
+        acknowledgeRemoval: (revision) async => local.removeWhere(
+          (item) =>
+              item.accountSyncRemoved && item.accountSyncRevision == revision,
+        ),
       );
       addTearDown(sync.dispose);
+      var seen = 0;
+      List<(String, String)> requests() {
+        final next = account.calls.skip(seen).toList();
+        seen = account.calls.length;
+        return [
+          for (final call in next) (call.path.split('/').last, call.relay!),
+        ];
+      }
+
+      await sync.synchronize();
+      local.add(row.later);
       await sync.synchronize();
       await sync.synchronize();
-      expect(account.calls, hasLength(1));
-      account.failure = null;
+      expect(requests(), row.sent);
+      expect(sync.failure, row.denied ?? AccountFailure.rejected);
+      expect(await sync.pendingRemovals('owner'), row.unsynced);
+
+      sync.retry();
+      await sync.synchronize();
+      expect(requests(), row.again);
       account.subject.value = null;
       await sync.synchronize();
       account.subject.value = 'owner';
       await sync.synchronize();
-      expect(account.calls, hasLength(2));
-    },
-  );
+      expect(requests(), row.again);
+      expect(sync.failure, row.denied ?? AccountFailure.rejected);
+
+      final remade = row.remade;
+      if (remade == null) return;
+      // Withdrawn on the device, the refused edit stops counting as failed.
+      local.removeWhere((item) => item.relayUrl == a);
+      await sync.synchronize();
+      expect(requests(), isEmpty);
+      expect(sync.failure, isNull);
+      // Made again, it is a new edit and goes out without a sign-in.
+      account.refused.clear();
+      local.add(remade);
+      await sync.synchronize();
+      expect(requests(), [row.again.single]);
+      expect(sync.failure, isNull);
+      expect(await sync.pendingRemovals('owner'), isEmpty);
+    });
+  }
 
   test(
     'transient retries pause in background and resume without user action',
