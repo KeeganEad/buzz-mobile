@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_unread.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart'
+    show buzzV1CarrySourceProvider;
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:fake_async/fake_async.dart';
@@ -626,9 +628,16 @@ void main() {
             binding.handleAppLifecycleStateChanged(state);
         void settle() => async.elapse(const Duration(milliseconds: 50));
 
+        // The relay unread carryover waits for a membership read that has
+        // committed, not a saved copy, and for the unread catch-up to run.
+        final carry = container.read(buzzV1CarrySourceProvider);
+        expect(carry.confirmed, isFalse);
+        expect(carry.evidenceReady, isFalse);
+
         settle();
         expect(channels.read().requireValue.single.name, 'general');
         expect(membershipReads(), 1);
+        expect(carry.confirmed, isTrue);
 
         // Control Center, Notification Center or a system alert passes
         // through inactive without leaving the foreground: not a resume.
@@ -811,11 +820,14 @@ void main() {
         expect(catchUps(), catchUpsBefore + 1);
         expect(incomplete.read(), isTrue);
         expect(unread(), isEmpty);
+        // The carryover takes no evidence from history with a gap in it.
+        expect(carry.evidenceReady, isFalse);
         async.elapse(const Duration(seconds: 15));
         expect(catchUps(), catchUpsBefore + 2);
         expect(incomplete.read(), isFalse);
         incomplete.close();
         expect(unread(), {_added});
+        expect(carry.evidenceReady, isTrue);
         async.elapse(const Duration(minutes: 10));
         expect(catchUps(), catchUpsBefore + 2);
 

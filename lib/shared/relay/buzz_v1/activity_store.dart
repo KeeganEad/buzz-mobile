@@ -9,6 +9,7 @@ import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_client.dart';
+import 'activity_flags.dart';
 import 'activity_intent_queue.dart';
 import 'activity_storage.dart';
 
@@ -198,9 +199,15 @@ class _Held implements Exception {
 /// fills the list, a `since` read keeps it current, and the list and marker
 /// survive restarts so a start is a `since` read. The saved copy loads
 /// first, off the UI isolate; [loaded] completes once it has. [send] queues
-/// read-state marks, which go out once a list read has answered and every
-/// one of [gates] is true. While [pause]d, as in the background, it starts
-/// no request: reads wait for [unpause], and marks are held until then.
+/// read-state marks, which go out once a list read has answered, every one
+/// of [gates] is true and the carryover has settled (or won't run, as the
+/// flags that would say it had can't be read); [carry] queues the
+/// carryover's own intents, which go ahead of them and wait only for the
+/// first two. While [pause]d, as in the background, it starts no request:
+/// reads wait for [unpause], and marks are held until then.
+///
+/// [awaitCarryover] false sends marks without waiting for the carryover, for
+/// tests of the list and queue alone.
 ///
 /// [onRefused] hears of a list read the relay refused for good (not a
 /// timeout, a busy or failing relay, or a malformed answer): the relay may
@@ -210,21 +217,31 @@ class ActivityStore extends ChangeNotifier {
     required ActivityRead read,
     required ActivityWrite write,
     required ActivityStorage storage,
+    required ActivityFlagStorage flags,
     Iterable<ValueListenable<bool>> gates = const [],
     VoidCallback? onRefused,
     math.Random? random,
+    bool awaitCarryover = true,
   }) : _read = read,
        _storage = storage,
+       _flagStorage = flags,
        _gates = List.of(gates),
        _onRefused = onRefused,
        _random = random ?? math.Random() {
+    final saved = flags.load();
+    _flagsKnown = saved != null;
+    _flags = saved ?? const ActivityFlags();
     loaded = _load();
     _queue = ActivityIntentQueue(
       write: (intents) {
         _listsAtSend = _listsApplied;
         return write(intents);
       },
-      isOpen: () => !_paused && _answered && _gates.every((gate) => gate.value),
+      isOpen: ({required carry}) =>
+          !_paused &&
+          _answered &&
+          _gates.every((gate) => gate.value) &&
+          (carry || _flags.carried || !_flagsKnown || !awaitCarryover),
       onRows: _applyEchoed,
       onApplied: _wantRefresh,
       onRefused: () => _onRefused?.call(),
@@ -238,6 +255,7 @@ class ActivityStore extends ChangeNotifier {
 
   final ActivityRead _read;
   final ActivityStorage _storage;
+  final ActivityFlagStorage _flagStorage;
   final List<ValueListenable<bool>> _gates;
   final VoidCallback? _onRefused;
   final math.Random _random;
@@ -319,6 +337,13 @@ class ActivityStore extends ChangeNotifier {
   /// the saved copy.
   bool _answered = false;
 
+  /// The one-time steps settled on this installation: mutes moved, then the
+  /// carryover from NIP-RS. Read from the flag storage as the store is made.
+  ActivityFlags _flags = const ActivityFlags();
+
+  /// The flags were readable: while they aren't, neither one-time step runs.
+  bool _flagsKnown = false;
+
   /// Set by [pause]: no request starts, and nothing wakes the read loop.
   bool _paused = false;
 
@@ -336,6 +361,40 @@ class ActivityStore extends ChangeNotifier {
 
   /// Bumped by [clear], so a read begun before it is dropped when it lands.
   int _epoch = 0;
+
+  bool get mutesMoved => _flags.mutesMoved;
+  bool get carried => _flags.carried;
+
+  /// The flags were readable when the store was made: unknown flags run
+  /// neither one-time step.
+  bool get flagsKnown => _flagsKnown;
+
+  /// A list read has answered since this store was made or last cleared:
+  /// its rows are the relay's now, not only the saved copy.
+  bool get listLoaded => _answered;
+
+  /// The carryover's outcome is known for every mark it sent: saves
+  /// [carried], which later starts read. Opens [send]'s marks, held until
+  /// now.
+  void settleCarryover() {
+    if (_closed || _flags.carried) return;
+    _setFlags(const ActivityFlags(carried: true));
+    _queue.gateOpened();
+  }
+
+  /// Every mute the carryover sent has a known outcome.
+  void settleMutes() => _setFlags(const ActivityFlags(mutesMoved: true));
+
+  void _setFlags(ActivityFlags set) {
+    final next = _flags.merge(set);
+    if (_closed || next == _flags) return;
+    _flags = next;
+    // Saved at once, apart from the list: a clear, a close or a list the
+    // caches directory lost leaves them. Flags that couldn't be read are
+    // never saved over, as they may say a step has run.
+    if (!_flagsKnown) return;
+    _flagStorage.save(_flags);
+  }
 
   /// A new value per change, so listeners can compare by identity.
   ActivityState get state => _state ??= ActivityState(
@@ -360,6 +419,12 @@ class ActivityStore extends ChangeNotifier {
   /// given up on, an outcome is [IntentOutcome.unknown].
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) =>
       _queue.send(intents);
+
+  /// As [send], for the carryover's own `set_state` and `carry_unread`
+  /// intents: these go ahead of every mark from [send], and don't wait for
+  /// the carryover to settle.
+  Future<List<IntentOutcome>> carry(List<ReadIntent> intents) =>
+      _queue.send(intents, carry: true);
 
   /// The relay's current rows for applied targets, as a write echoed them.
   ///
@@ -752,7 +817,11 @@ class ActivityStore extends ChangeNotifier {
 
   /// Access changed: forget the list, saved copy included, and every mark
   /// not yet answered (they complete as unknown). A read in flight is
-  /// dropped when it lands, and the next read starts from page one.
+  /// dropped when it lands, and the next read starts from page one. Whether
+  /// the carryover ran is kept, in the flag storage: it is already on the
+  /// relay, and running it again would carry stale unread. Removing the
+  /// community or account, which drops the saved list (see
+  /// [removeOrphanActivityLists]), leaves the flags too.
   void clear() {
     _epoch++;
     _answered = false;

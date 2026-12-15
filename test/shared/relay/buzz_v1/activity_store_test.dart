@@ -10,6 +10,7 @@ import 'package:buzz/shared/hosted/hosted_relay_auth.dart'
     show HostedRequestExpired;
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_flags.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_intent_queue.dart'
     show ActivityWrite;
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
@@ -34,9 +35,11 @@ void main() {
 
   late FakeBuzzV1Relay relay;
   late MemoryActivityStorage storage;
+  late MemoryActivityFlagStorage flags;
 
   setUp(() {
     storage = MemoryActivityStorage();
+    flags = MemoryActivityFlagStorage();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
   });
 
@@ -58,9 +61,11 @@ void main() {
       read: read ?? client().activity,
       write: write ?? client().readState,
       storage: storage,
+      flags: flags,
       gates: gates,
       onRefused: onRefused,
       random: random,
+      awaitCarryover: false,
     );
     addTearDown(store.dispose);
     return store;
@@ -354,6 +359,7 @@ void main() {
     final gate = Completer<void>();
     final queries = <String>[];
     final store = ActivityStore(
+      awaitCarryover: false,
       read: ({since, before}) async {
         queries.add(since == null ? 'page' : 'since');
         await gate.future;
@@ -361,6 +367,7 @@ void main() {
       },
       write: client().readState,
       storage: storage,
+      flags: flags,
     );
     addTearDown(store.dispose);
     final a = store.sync();
@@ -383,9 +390,11 @@ void main() {
       http: RelayHttpQueryClient(client: fresh.client),
     );
     final cold = ActivityStore(
+      awaitCarryover: false,
       read: freshClient.activity,
       write: freshClient.readState,
       storage: MemoryActivityStorage(),
+      flags: flags,
     );
     addTearDown(cold.dispose);
     cold.addListener(() => unawaited(cold.sync()));
@@ -505,6 +514,7 @@ void main() {
       late ActivityStore store;
       var clearOnRead = false;
       store = ActivityStore(
+        awaitCarryover: false,
         read: ({since, before}) async {
           final page = await client().activity(since: since, before: before);
           if (clearOnRead) {
@@ -515,6 +525,7 @@ void main() {
         },
         write: client().readState,
         storage: storage,
+        flags: flags,
       );
       addTearDown(store.dispose);
       await store.sync();
@@ -548,6 +559,70 @@ void main() {
     await reading;
     expect(relay.requests, isEmpty);
     expect(store.state.rows, isEmpty);
+  });
+
+  test('the one-time flags are kept apart from the list: an access change, a '
+      'close and a lost list leave them', () async {
+    storage = MemoryActivityStorage(SavedActivity(rows: [], marker: '1.0'));
+    final older = open();
+    await older.loaded;
+    expect(
+      [older.flagsKnown, older.mutesMoved, older.carried],
+      [true, false, false],
+    );
+
+    relay.put(channelRow('general', at: 1));
+    await older.sync();
+    older.settleMutes();
+    expect(flags.flags, const ActivityFlags(mutesMoved: true));
+    older.settleCarryover();
+    expect([older.mutesMoved, older.carried], [true, true]);
+    expect(flags.flags, _allFlags);
+
+    // As when the relay goes dark: cleared and closed in one turn.
+    older
+      ..clear()
+      ..dispose();
+    await pumpEventQueue();
+    expect(storage.saved, isNull);
+    expect(flags.flags, _allFlags);
+
+    // The caches directory lost the list; the flags stay.
+    storage = MemoryActivityStorage();
+    final restarted = open();
+    await restarted.loaded;
+    expect(restarted.state.status, ActivityStatus.empty);
+    expect([restarted.mutesMoved, restarted.carried], [true, true]);
+  });
+
+  test('the flags are known and saved before the saved list loads, whatever '
+      'it holds', () async {
+    flags = MemoryActivityFlagStorage(const ActivityFlags(mutesMoved: true));
+    storage = _SlowLoadStorage(null);
+    final store = open();
+    expect([store.mutesMoved, store.carried], [true, false]);
+    store.settleCarryover();
+    expect(flags.flags, _allFlags);
+    (storage as _SlowLoadStorage).release();
+    await store.loaded;
+    expect(storage.saves, 0);
+    expect(flags.flags, _allFlags);
+  });
+
+  test('flags that can\'t be read are unknown, not a first start, and never '
+      'saved over', () async {
+    flags = MemoryActivityFlagStorage(null);
+    final store = open();
+    await store.loaded;
+    expect(
+      [store.flagsKnown, store.mutesMoved, store.carried],
+      [false, false, false],
+    );
+    // Never written over: what is saved may say the carryover has run.
+    store
+      ..settleMutes()
+      ..settleCarryover();
+    expect(flags.saves, 0);
   });
 
   test('a trigger reads through a network or relay failure, never a wait the '
@@ -1180,6 +1255,8 @@ void main() {
         read: client().activity,
         write: client().readState,
         storage: storage,
+        awaitCarryover: false,
+        flags: flags,
       );
       addTearDown(store.dispose);
       await store.sync();
@@ -1284,12 +1361,14 @@ void main() {
       relay.put(channelRow('general', at: 1, unread: true));
       final posting = Completer<void>();
       final store = ActivityStore(
+        awaitCarryover: false,
         read: client().activity,
         write: (intents) async {
           await posting.future;
           return client().readState(intents);
         },
         storage: storage,
+        flags: flags,
       );
       addTearDown(store.dispose);
       await store.sync();
@@ -1993,6 +2072,7 @@ void main() {
         late final ActivityStore store;
         final writer = client().readState;
         store = ActivityStore(
+          awaitCarryover: false,
           read: client().activity,
           write: (intents) {
             final sent = writer(intents);
@@ -2001,6 +2081,7 @@ void main() {
             return sent;
           },
           storage: storage,
+          flags: flags,
         );
         addTearDown(store.dispose);
         store.sync();
@@ -2076,12 +2157,14 @@ void main() {
         relay.put(channelRow('general', at: 1));
         var readFails = false;
         final store = ActivityStore(
+          awaitCarryover: false,
           read: ({since, before}) async {
             if (readFails) throw const SocketException('offline');
             return client().activity(since: since, before: before);
           },
           write: client().readState,
           storage: storage,
+          flags: flags,
           random: _TopRandom(),
         );
         addTearDown(store.dispose);
@@ -2385,12 +2468,14 @@ void main() {
       Object failure = AccountFailure.signedOut;
       var reads = 0;
       final store = ActivityStore(
+        awaitCarryover: false,
         read: ({since, before}) async {
           reads++;
           throw failure;
         },
         write: client().readState,
         storage: storage,
+        flags: flags,
       );
       addTearDown(store.dispose);
       for (final terminal in [
@@ -2659,9 +2744,11 @@ void main() {
 
   test('a saved list that fails to load means page one', () async {
     final store = ActivityStore(
+      awaitCarryover: false,
       read: client().activity,
       write: client().readState,
       storage: _FailingStorage(),
+      flags: flags,
     );
     addTearDown(store.dispose);
     relay.put(channelRow('general', at: 1));
@@ -2724,3 +2811,21 @@ class _SaveFailingStorage extends MemoryActivityStorage {
     super.save(value, changes: changes);
   }
 }
+
+/// A saved list whose load waits for [release], as a slow disk does.
+class _SlowLoadStorage extends MemoryActivityStorage {
+  _SlowLoadStorage(super.saved) : _held = saved;
+
+  final SavedActivity? _held;
+  final _gate = Completer<void>();
+
+  void release() => _gate.complete();
+
+  @override
+  Future<SavedActivity?> load() async {
+    await _gate.future;
+    return closed ? null : _held;
+  }
+}
+
+const _allFlags = ActivityFlags(mutesMoved: true, carried: true);

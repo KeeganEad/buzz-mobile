@@ -4,10 +4,15 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../../features/channels/channel.dart';
+import '../../../features/channels/channel_mutes/channel_mutes_provider.dart';
+import '../../../features/channels/channel_unread.dart';
+import '../../../features/channels/channels_provider.dart';
 import '../../hosted/builderlab_account.dart' show AccountFailure;
 import '../../hosted/hosted_relay_auth.dart'
     show hostedHttpClientFactoryProvider;
-import '../../read_state/read_state_provider.dart' show nipRsSettledProvider;
+import '../../read_state/read_state_provider.dart'
+    show nipRsSettledProvider, readStateProvider;
 import '../app_lifecycle_provider.dart';
 import '../media_disk_cache.dart' show mediaCacheRootProvider;
 import '../nip11_document.dart';
@@ -15,8 +20,11 @@ import '../relay_http_query_client.dart';
 import '../relay_provider.dart';
 import '../relay_session.dart' show relaySessionProvider;
 import '../relay_session_types.dart' show SessionStatus;
+import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
+import 'activity_carryover.dart';
 import 'activity_client.dart';
+import 'activity_flags.dart';
 import 'activity_store.dart';
 
 /// Relay unreads are built in only with `--dart-define=BUZZ_V1_ACTIVITY=true`.
@@ -77,6 +85,14 @@ final buzzV1ActivityStorageProvider =
           ),
     );
 
+/// Where the one-time flags for a [activityStorageKey] are kept: the app's
+/// preferences, beside the NIP-RS journal, not the caches directory.
+final buzzV1ActivityFlagsProvider =
+    Provider<ActivityFlagStorage Function(String key)>(
+      (ref) =>
+          (key) => PrefsActivityFlagStorage(ref.read(savedPrefsProvider), key),
+    );
+
 /// Jitter for reconnect waits and read backoff.
 final buzzV1RandomProvider = Provider<math.Random>((ref) => math.Random());
 
@@ -107,12 +123,23 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
     final origin = Uri.parse(base.origin);
 
     final random = ref.read(buzzV1RandomProvider);
+    final carrySource = ref.read(buzzV1CarrySourceProvider);
     // Marks wait for NIP-RS, whose unread state the relay's first list read
-    // would otherwise start counting from.
+    // would otherwise start counting from. Once settled the gate stays open
+    // for this person on this relay: a later failed read leaves what was
+    // read, and must not hold marks again. The carryover reads what NIP-RS
+    // shows, so it follows it live: while NIP-RS reloads, it waits.
     final settled = ValueNotifier(ref.read(nipRsSettledProvider));
+    final settledNow = ValueNotifier(settled.value);
     ref.onDispose(settled.dispose);
-    ref.listen(nipRsSettledProvider, (_, next) => settled.value = next);
+    ref.onDispose(settledNow.dispose);
     late final _ActivityBinding binding;
+    ref.listen(nipRsSettledProvider, (_, next) {
+      if (next) settled.value = true;
+      settledNow.value = next;
+      binding.carryTrigger();
+    });
+    ref.listen(buzzV1CarryChangesProvider, (_, _) => binding.carryTrigger());
     binding = _ActivityBinding(
       random: random,
       // A discovery waiting on sign-in when the app leaves isn't sent.
@@ -134,17 +161,26 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
             ),
           ),
         );
+        final key = activityStorageKey(pubkey, config.baseUrl);
         store = ActivityStore(
           read: client.activity,
           write: client.readState,
           gates: [settled],
           onRefused: onRefused,
-          storage: ref.read(buzzV1ActivityStorageProvider)(
-            activityStorageKey(pubkey, config.baseUrl),
-          ),
+          storage: ref.read(buzzV1ActivityStorageProvider)(key),
+          flags: ref.read(buzzV1ActivityFlagsProvider)(key),
           random: random,
         );
-        return (store: store, close: client.close);
+        return _ActivityParts(
+          store: store,
+          carryover: ActivityCarryover(
+            store: store,
+            source: carrySource,
+            settled: settledNow,
+            random: random,
+          ),
+          close: client.close,
+        );
       },
       onState: (next) {
         if (_binding == binding) state = next;
@@ -203,6 +239,25 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
       Future.value([for (final _ in intents) IntentOutcome.unknown]);
 }
 
+/// The store and the one-time carryover that runs over it.
+class _ActivityParts {
+  _ActivityParts({
+    required this.store,
+    required this.carryover,
+    required this.close,
+  });
+
+  final ActivityStore store;
+  final ActivityCarryover carryover;
+  final void Function() close;
+
+  void dispose() {
+    carryover.dispose();
+    store.dispose();
+    close();
+  }
+}
+
 /// Discovery, the store and the triggers for one person on one relay.
 class _ActivityBinding {
   _ActivityBinding({
@@ -213,18 +268,16 @@ class _ActivityBinding {
   });
 
   final Future<bool> Function() discover;
-  final ({ActivityStore store, void Function() close}) Function(
-    VoidCallback onRefused,
-  )
-  connect;
+  final _ActivityParts Function(VoidCallback onRefused) connect;
 
   /// Null when the list goes dark.
   final void Function(ActivityState?) onState;
   final math.Random random;
 
-  ActivityStore? _store;
-  void Function()? _close;
+  _ActivityParts? _parts;
   VoidCallback? _listener;
+
+  ActivityStore? get _store => _parts?.store;
   Future<ActivityStore?>? _opening;
 
   /// A list read was refused for good, so the relay may no longer offer
@@ -311,9 +364,9 @@ class _ActivityBinding {
       _wakeForeground();
       return null;
     }
-    final ({ActivityStore store, void Function() close}) opened;
+    final _ActivityParts parts;
     try {
-      opened = connect(_refused);
+      parts = connect(_refused);
     } on Object catch (error) {
       // Discovery answered; the next trigger builds the store again.
       debugPrint('buzz_v1 activity store failed to open: $error');
@@ -321,13 +374,16 @@ class _ActivityBinding {
       if (!_background && leaves == _leaves) _failedOpens++;
       return null;
     }
-    final (:store, :close) = opened;
     // Opened by a discovery that answered after the app left: it starts no
     // request until the resume, as one opened before would.
-    if (_background) store.pause();
-    _store = store;
-    _close = close;
-    void listener() => onState(store.state);
+    if (_background) parts.store.pause();
+    _parts = parts;
+    final store = parts.store;
+    void listener() {
+      onState(store.state);
+      unawaited(parts.carryover.run());
+    }
+
     _listener = listener;
     store.addListener(listener);
     onState(store.state);
@@ -361,6 +417,13 @@ class _ActivityBinding {
     final store = _store ?? await _open();
     if (_closed || _background) return;
     await store?.sync();
+    carryTrigger();
+  }
+
+  /// The carryover may be due: the list answered, NIP-RS settled, or the
+  /// mutes or channel list changed.
+  void carryTrigger() {
+    if (!_closed) unawaited(_parts?.carryover.run() ?? Future.value());
   }
 
   /// Hands marks to the store in the order [send] was called, however long
@@ -477,14 +540,12 @@ class _ActivityBinding {
   }
 
   void _goDark() {
-    final store = _store;
-    if (store == null) return;
-    if (_listener case final listener?) store.removeListener(listener);
-    store.clear();
-    store.dispose();
-    _close?.call();
-    _store = null;
-    _close = null;
+    final parts = _parts;
+    if (parts == null) return;
+    if (_listener case final listener?) parts.store.removeListener(listener);
+    parts.store.clear();
+    parts.dispose();
+    _parts = null;
     _listener = null;
     _opening = null;
     _absent = true;
@@ -577,13 +638,86 @@ class _ActivityBinding {
     _closed = true;
     _jitter?.cancel();
     _rediscover?.cancel();
-    _store?.dispose();
-    _close?.call();
+    _parts?.dispose();
     _wakeForeground();
   }
 
   void _wakeForeground() {
     _foreground?.complete();
     _foreground = null;
+  }
+}
+
+/// What the carryover reads of this device.
+final buzzV1CarrySourceProvider = Provider<CarryoverSource>(
+  _DeviceCarrySource.new,
+);
+
+/// Changes whenever what [buzzV1CarrySourceProvider] shows may have: the
+/// mutes or the channel list. The unread history settling notifies
+/// nothing; the carryover looks again on its own backoff.
+final buzzV1CarryChangesProvider = Provider<Object?>(
+  (ref) => (
+    ref.watch(channelMutesProvider.select((mutes) => mutes.version)),
+    ref.watch(channelsProvider),
+  ),
+);
+
+/// NIP-RS, the channel list and the mutes, read when the carryover asks.
+class _DeviceCarrySource implements CarryoverSource {
+  _DeviceCarrySource(this._ref);
+
+  final Ref _ref;
+
+  ChannelsNotifier get _channels => _ref.read(channelsProvider.notifier);
+
+  @override
+  Set<String>? muted() {
+    final mutes = _ref.read(channelMutesProvider);
+    return mutes.isReady ? mutedChannelIdsOf(mutes) : null;
+  }
+
+  @override
+  bool get confirmed => _channels.membershipsConfirmed;
+
+  @override
+  bool get evidenceReady =>
+      _channels.unreadCatchUpSettled &&
+      !_ref.read(unreadHistoryIncompleteProvider);
+
+  /// Member channels the list shows, as the channel list highlights them.
+  @override
+  CarryInputs inputs() {
+    final notifier = _channels;
+    final readState = _ref.read(readStateProvider);
+    final hidden = notifier.hiddenDmIds;
+    final channels = [
+      for (final channel
+          in _ref.read(channelsProvider).value ?? const <Channel>[])
+        if (channel.isMember &&
+            !channel.isArchived &&
+            !hidden.contains(channel.id))
+          channel,
+    ];
+    final highlights = computeChannelListHighlights(
+      channels: channels,
+      readState: readState,
+      channelsNotifier: notifier,
+    );
+    final forced = readState.locallyForcedChannelIds;
+    return CarryInputs(
+      contexts: readState.contexts,
+      overridden: _ref.read(readStateProvider.notifier).activeChannelOverrides,
+      channels: [
+        for (final channel in channels)
+          CarryChannel(
+            id: channel.id,
+            dm: channel.isDm,
+            rowUnread: highlights.rowUnread.contains(channel.id),
+            attention: highlights.attention.contains(channel.id),
+            forced: forced.contains(channel.id),
+          ),
+      ],
+    );
   }
 }

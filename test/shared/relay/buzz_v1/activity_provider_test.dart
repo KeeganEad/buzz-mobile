@@ -7,10 +7,12 @@ import 'package:buzz/shared/hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/http/app_http_client.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_carryover.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_provider.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/nip11_document.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/theme/theme_provider.dart' show savedPrefsProvider;
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +20,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'fake_buzz_v1_relay.dart';
 
@@ -31,10 +34,12 @@ void main() {
 
   late FakeBuzzV1Relay relay;
   late Map<String, SavedActivity> saved;
+  late SharedPreferences prefs;
   late _Lifecycle lifecycle;
   late _Session session;
   late _Config config;
   late _Settled settled;
+  late _CarrySource carry;
   late List<Uri> discovered;
   late int transports;
   late bool failNextTransport;
@@ -43,14 +48,18 @@ void main() {
   bool Function()? lastCanSend;
   bool Function()? discoveryCanSend;
 
-  setUp(() {
+  setUp(() async {
     saved = {};
+    // The one-time flags are kept here.
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
     relay = FakeBuzzV1Relay(pubkey: _keys.public)
       ..put(channelRow('general', at: 1, unread: true));
     lifecycle = _Lifecycle();
     session = _Session();
     config = _Config(_keys.nsec);
     settled = _Settled();
+    carry = _CarrySource();
     discovered = [];
     transports = 0;
     failNextTransport = false;
@@ -66,11 +75,14 @@ void main() {
         buzzV1ActivityStorageProvider.overrideWithValue(
           (key) => _SharedStorage(saved, key),
         ),
+        savedPrefsProvider.overrideWithValue(prefs),
         relayConfigProvider.overrideWith(() => config),
         appLifecycleProvider.overrideWith(() => lifecycle),
         relaySessionProvider.overrideWith(() => session),
         nipRsSettledProvider.overrideWith((ref) => ref.watch(_settledProvider)),
         _settledProvider.overrideWith(() => settled),
+        buzzV1CarrySourceProvider.overrideWithValue(carry),
+        buzzV1CarryChangesProvider.overrideWith((ref) => null),
         buzzV1RandomProvider.overrideWithValue(_TopRandom()),
         buzzV1DiscoveryProvider.overrideWithValue((origin, {canSend}) async {
           discovered.add(origin);
@@ -424,6 +436,66 @@ void main() {
         'channel:general',
       });
     });
+  });
+
+  test('once NIP-RS has settled, a later failed read does not hold marks '
+      'again', () async {
+    final container = start();
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    settled.set(true);
+    await pumpEventQueue();
+    expect(
+      await notifier.sendReadState([
+        ReadIntent.markThrough('general', hex('1')),
+      ]),
+      [IntentOutcome.applied],
+    );
+
+    settled.set(false);
+    await pumpEventQueue();
+    expect(
+      await notifier.sendReadState([ReadIntent.markThrough('news', hex('2'))]),
+      [IntentOutcome.applied],
+    );
+    expect(relay.intents, hasLength(2));
+  });
+
+  test('the carryover follows NIP-RS live: while it reloads, nothing is '
+      'carried from what it shows', () async {
+    carry.mutes = null;
+    final container = start();
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    settled.set(true);
+    await pumpEventQueue();
+    settled.set(false);
+    await pumpEventQueue();
+
+    carry
+      ..mutes = {}
+      ..carryInputs = const CarryInputs(
+        contexts: {},
+        overridden: {},
+        channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+      );
+    await notifier.syncActivity();
+    await pumpEventQueue();
+    expect(relay.intents, isEmpty, reason: 'NIP-RS is reloading');
+
+    carry.carryInputs = const CarryInputs(
+      contexts: {'general': 5},
+      overridden: {},
+      channels: [CarryChannel(id: 'general', dm: false, rowUnread: true)],
+    );
+    settled.set(true);
+    await pumpEventQueue();
+    expect(relay.intents, [
+      {
+        'type': 'carry_unread',
+        'target': {'channel_id': 'general'},
+      },
+    ]);
   });
 
   test(
@@ -1423,6 +1495,28 @@ void main() {
       expect(queries(), ['limit=500']);
     });
   });
+}
+
+/// The channel list, mutes and NIP-RS as the carryover reads them: by
+/// default nothing muted and nothing stored, so the carryover settles as
+/// soon as it may run.
+class _CarrySource implements CarryoverSource {
+  Set<String>? mutes = {};
+  @override
+  bool confirmed = true;
+  @override
+  bool evidenceReady = true;
+  CarryInputs carryInputs = const CarryInputs(
+    contexts: {},
+    overridden: {},
+    channels: [],
+  );
+
+  @override
+  Set<String>? muted() => mutes;
+
+  @override
+  CarryInputs inputs() => carryInputs;
 }
 
 /// One saved list per key that outlives each store, as the file does.

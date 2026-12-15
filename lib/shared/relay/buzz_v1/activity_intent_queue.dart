@@ -23,8 +23,11 @@ const _maxResends = 3;
 /// sent one request at a time in the order asked.
 ///
 /// The relay starts a person's unread tracking at their first list read, so
-/// nothing goes out while [isOpen] is false, checked before every request:
-/// intents wait, in order, and a job stopped part way resumes where it was.
+/// nothing goes out while [isOpen] is false for a job's lane, checked before
+/// every request: intents wait, in order, and a job stopped part way resumes
+/// where it was. Carry jobs (the one-time carryover's mutes and carries)
+/// have their own lane, sent ahead of every other job whenever it is open,
+/// since the relay's doc says nothing may go ahead of a `carry_unread`.
 /// An intent waits while an earlier one touching its scope has no known
 /// outcome, across requests and pauses, so a resend (same operands, after
 /// the store's backoff) never lands after a later mark for that scope. A
@@ -33,7 +36,7 @@ const _maxResends = 3;
 class ActivityIntentQueue {
   ActivityIntentQueue({
     required ActivityWrite write,
-    required bool Function() isOpen,
+    required bool Function({required bool carry}) isOpen,
     required void Function(List<ActivityRow> rows) onRows,
     required void Function() onApplied,
     required void Function() onRefused,
@@ -48,7 +51,7 @@ class ActivityIntentQueue {
        _retryDelay = retryDelay;
 
   final ActivityWrite _write;
-  final bool Function() _isOpen;
+  final bool Function({required bool carry}) _isOpen;
   final void Function(List<ActivityRow> rows) _onRows;
   final void Function() _onApplied;
   final void Function() _onRefused;
@@ -57,8 +60,9 @@ class ActivityIntentQueue {
   /// What is left of a wait the relay asked for, of a read or a write.
   final Duration Function() _relayWait;
 
-  /// The job being sent is first, until it is done.
+  /// In each lane, the job being sent is first, until it is done.
   final _jobs = Queue<_Job>();
+  final _carryJobs = Queue<_Job>();
   bool _running = false;
   bool _closed = false;
 
@@ -78,16 +82,21 @@ class ActivityIntentQueue {
   bool _owesRead = false;
 
   /// An intent is held, in flight, or owed a resend.
-  bool get pending => _jobs.isNotEmpty;
+  bool get pending => _jobs.isNotEmpty || _carryJobs.isNotEmpty;
 
   /// Sends [intents], at most [activityMaxIntents] to a request, and returns
   /// each one's outcome in order, once all are known. An outcome that stays
   /// [IntentOutcome.unknown] (an answer that never names it after a few
   /// resends, or the queue closed first) is not sent again.
-  Future<List<IntentOutcome>> send(List<ReadIntent> intents) {
+  ///
+  /// With [carry], the job goes in the carry lane.
+  Future<List<IntentOutcome>> send(
+    List<ReadIntent> intents, {
+    bool carry = false,
+  }) {
     if (_closed || intents.isEmpty) return Future.value(_unknown(intents));
-    final job = _Job(List.of(intents));
-    _jobs.add(job);
+    final job = _Job(List.of(intents), carry: carry);
+    (carry ? _carryJobs : _jobs).add(job);
     unawaited(_pump());
     return job.done.future;
   }
@@ -112,7 +121,8 @@ class ActivityIntentQueue {
     _epoch++;
     _paused = false;
     _owesRead = false;
-    final jobs = _jobs.toList();
+    final jobs = [..._carryJobs, ..._jobs];
+    _carryJobs.clear();
     _jobs.clear();
     _wake();
     for (final job in jobs) {
@@ -150,13 +160,15 @@ class ActivityIntentQueue {
     if (_running) return;
     _running = true;
     try {
-      while (!_closed && !_paused && _jobs.isNotEmpty && _isOpen()) {
-        final job = _jobs.first;
+      while (!_closed && !_paused) {
+        final lane = _openLane();
+        if (lane == null) break;
+        final job = lane.first;
         final step = await _run(job, _epoch);
         // Paused: the loop's condition decides, as a gate may have opened
         // again meanwhile.
         if (step == _Step.done) {
-          _jobs.removeFirst();
+          lane.remove(job);
           job.finish();
         }
       }
@@ -165,6 +177,14 @@ class ActivityIntentQueue {
     } finally {
       _running = false;
     }
+  }
+
+  /// The carry lane while it has a job and is open, else the other lane on
+  /// the same terms.
+  Queue<_Job>? _openLane() {
+    if (_carryJobs.isNotEmpty && _isOpen(carry: true)) return _carryJobs;
+    if (_jobs.isNotEmpty && _isOpen(carry: false)) return _jobs;
+    return null;
   }
 
   /// The job's intents, a request at a time, until each is settled or given
@@ -179,7 +199,7 @@ class ActivityIntentQueue {
       if (_stale(epoch)) return _Step.dropped;
       final owed = job.sendable();
       if (owed.isEmpty) return _Step.done;
-      if (!_isOpen()) return _Step.paused;
+      if (!_isOpen(carry: job.carry)) return _Step.paused;
       final asked = _relayWait();
       if (asked > Duration.zero) {
         await _sleep(asked, asked: true);
@@ -288,10 +308,13 @@ class ActivityIntentQueue {
 enum _Step { done, paused, dropped }
 
 class _Job {
-  _Job(this.intents)
+  _Job(this.intents, {required this.carry})
     : outcomes = [for (final _ in intents) IntentOutcome.unknown];
 
   final List<ReadIntent> intents;
+
+  /// Sent in the carry lane.
+  final bool carry;
   final List<IntentOutcome> outcomes;
   final done = Completer<List<IntentOutcome>>();
 
