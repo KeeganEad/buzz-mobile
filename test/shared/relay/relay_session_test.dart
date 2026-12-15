@@ -601,42 +601,144 @@ void main() {
     });
 
     test(
-      'inflates a compressed error body for the gate and exception',
+      'an error body is read up to the limit, and its status always',
       () async {
-        final gateTimers = <_ManualTimer>[];
-        final gate = RelayRateLimitGate(
-          now: () => DateTime(2026),
-          timerFactory: (duration, callback) {
-            final timer = _ManualTimer(duration, callback);
-            gateTimers.add(timer);
-            return timer;
-          },
-        );
-        const body = '{"error":"rate-limited: quota exceeded; retry in 7s"}';
-        final harness = _queryHarness(
-          gate: gate,
-          client: http_testing.MockClient(
-            (_) async => http.Response.bytes(
-              gzip.encode(utf8.encode(body)),
-              429,
-              headers: {
-                'content-type': 'application/json',
-                'content-encoding': 'gzip',
+        const hint = '{"error":"rate-limited: quota exceeded; retry in 7s"}';
+        // The relay's hint, padded with a field the session ignores.
+        String padded(int length) {
+          const head =
+              '{"error":"rate-limited: quota exceeded; retry in 7s","p":"';
+          return '$head${'x' * (length - head.length - 2)}"}';
+        }
+
+        const limit = relayErrorBodyMaxBytes;
+        const seven = Duration(seconds: 7);
+        final rows =
+            <
+              ({
+                String name,
+                int status,
+                List<int> bytes,
+                String body,
+                Duration? gate,
+              })
+            >[
+              (
+                name: 'the relay hint as gzip',
+                status: 429,
+                bytes: gzip.encode(utf8.encode(hint)),
+                body: hint,
+                gate: seven,
+              ),
+              (
+                name: 'a body exactly at the limit',
+                status: 429,
+                bytes: utf8.encode(padded(limit)),
+                body: padded(limit),
+                gate: seven,
+              ),
+              (
+                name: 'a gzip body that inflates to exactly the limit',
+                status: 429,
+                bytes: gzip.encode(utf8.encode(padded(limit))),
+                body: padded(limit),
+                gate: seven,
+              ),
+              (
+                name: 'a body one byte past the limit',
+                status: 429,
+                bytes: utf8.encode(padded(limit + 1)),
+                body: '',
+                gate: null,
+              ),
+              (
+                name: 'a gzip body that inflates one byte past the limit',
+                status: 429,
+                bytes: gzip.encode(utf8.encode(padded(limit + 1))),
+                body: '',
+                gate: null,
+              ),
+              (
+                name: 'a small gzip body that inflates to 16 MiB',
+                status: 503,
+                bytes: gzip.encode(List.filled(16 * 1024 * 1024, 0x20)),
+                body: '',
+                gate: null,
+              ),
+              (
+                name: 'corrupt gzip',
+                status: 502,
+                bytes: [0x1f, 0x8b, 0x08, 0x00, ...utf8.encode(hint)],
+                body: '',
+                gate: null,
+              ),
+              (
+                name: 'invalid UTF-8',
+                status: 500,
+                bytes: [0x7b, 0xff, 0x7d],
+                body: '',
+                gate: null,
+              ),
+            ];
+        expect(utf8.encode(padded(limit)), hasLength(limit));
+        expect(rows[5].bytes.length, lessThan(limit));
+
+        for (final row in rows) {
+          final gateTimers = <_ManualTimer>[];
+          final harness = _queryHarness(
+            gate: RelayRateLimitGate(
+              now: () => DateTime(2026),
+              timerFactory: (duration, callback) {
+                final timer = _ManualTimer(duration, callback);
+                gateTimers.add(timer);
+                return timer;
               },
             ),
-          ),
+            client: http_testing.MockClient(
+              (_) async => http.Response.bytes(
+                row.bytes,
+                row.status,
+                headers: {'content-type': 'application/json'},
+              ),
+            ),
+          );
+          addTearDown(harness.container.dispose);
+
+          await expectLater(
+            harness.session.queryRelay(const []),
+            throwsA(
+              isA<RelayException>()
+                  .having((e) => e.statusCode, 'statusCode', row.status)
+                  .having((e) => e.body, 'body', row.body),
+            ),
+            reason: row.name,
+          );
+          expect(
+            [for (final timer in gateTimers) timer.duration],
+            [?row.gate],
+            reason: row.name,
+          );
+        }
+
+        // Profile search reads only the status of a 404, so one with a body
+        // past the limit still falls back to NIP-50.
+        final paths = <String>[];
+        final harness = _queryHarness(
+          client: http_testing.MockClient((request) async {
+            paths.add(request.url.path);
+            return request.url.path == '/query'
+                ? json(
+                    jsonEncode([
+                      {...eventJson, 'kind': 0},
+                    ]),
+                  )
+                : http.Response.bytes(utf8.encode(padded(limit + 1)), 404);
+          }),
         );
         addTearDown(harness.container.dispose);
-
-        await expectLater(
-          harness.session.queryRelay(const []),
-          throwsA(
-            isA<RelayException>()
-                .having((e) => e.statusCode, 'statusCode', 429)
-                .having((e) => e.body, 'body', body),
-          ),
-        );
-        expect(gateTimers.single.duration, const Duration(seconds: 7));
+        final found = await harness.session.searchProfiles('wes');
+        expect(found.single.kind, 0);
+        expect(paths, ['/profiles/search', '/query']);
       },
     );
 

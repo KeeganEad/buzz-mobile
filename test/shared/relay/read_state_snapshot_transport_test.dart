@@ -370,6 +370,25 @@ void main() {
         );
       });
     }
+    test('$stage error with a body past the limit keeps its status', () async {
+      // Small as received, so the transport's byte bound lets it through.
+      final body = gzip.encode(List.filled(64 * 1024 + 1, 0x20));
+      final h = harness(
+        MockClient(
+          (r) async => r.method == stage
+              ? http.Response.bytes(body, 503)
+              : http.Response(discovery, 200),
+        ),
+      );
+      await expectLater(
+        h.session.fetchReadStateSnapshot(),
+        throwsA(
+          isA<RelayException>()
+              .having((e) => e.statusCode, 'statusCode', 503)
+              .having((e) => e.body, 'body', ''),
+        ),
+      );
+    });
     test('$stage malformed UTF-8 fails closed', () async {
       final h = harness(
         MockClient(

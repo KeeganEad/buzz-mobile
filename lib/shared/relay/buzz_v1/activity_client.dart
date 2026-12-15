@@ -70,11 +70,7 @@ Duration? parseRetryAfter(String? value, DateTime now) {
 ({String? code, String? requestId}) _errorBody(http.Response response) {
   try {
     final body = jsonDecode(
-      relayResponseText(
-        response.bodyBytes,
-        response.headers['content-type'],
-        maxInflatedBytes: buzzV1MaxResponseBytes,
-      ),
+      relayErrorBodyText(response.bodyBytes, response.headers['content-type']),
     );
     final error = body is Map ? body['error'] : null;
     if (error is! Map) return (code: null, requestId: null);

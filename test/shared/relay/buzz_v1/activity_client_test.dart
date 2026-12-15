@@ -82,7 +82,15 @@ void main() {
           headers: {'retry-after': '30'},
         ),
       )
-      ..add(http.Response('busy', 503));
+      ..add(http.Response('busy', 503))
+      ..add(
+        http.Response(
+          '{"error":{"code":"rate_limited","request_id":"r1"},'
+          '"p":"${'x' * relayErrorBodyMaxBytes}"}',
+          429,
+          headers: {'retry-after': '30'},
+        ),
+      );
     final api = client();
     await expectLater(
       api.activity(),
@@ -100,6 +108,17 @@ void main() {
             .having((e) => e.status, 'status', 503)
             .having((e) => e.code, 'code', isNull)
             .having((e) => e.retryAfter, 'wait', isNull),
+      ),
+    );
+    // An error body past the limit is not read. The status and wait are kept.
+    await expectLater(
+      api.activity(),
+      throwsA(
+        isA<BuzzV1Exception>()
+            .having((e) => e.status, 'status', 429)
+            .having((e) => e.code, 'code', isNull)
+            .having((e) => e.requestId, 'request id', isNull)
+            .having((e) => e.retryAfter, 'wait', const Duration(seconds: 30)),
       ),
     );
   });

@@ -90,6 +90,30 @@ String relayResponseText(
   ).body;
 }
 
+/// The most of an error response's body that is read: as received, and once
+/// inflated.
+const relayErrorBodyMaxBytes = 64 * 1024;
+
+/// The text of a non-2xx relay response, or `''` when the body is larger than
+/// [relayErrorBodyMaxBytes] or cannot be read.
+///
+/// An error body is read on the calling isolate, where the session applies
+/// its rate-limit hint with no await in between, so it has to be small. The
+/// relay's own errors are one short JSON object. A caller reports the status
+/// whatever the body is, so a body that is not read loses only its text.
+String relayErrorBodyText(Uint8List bytes, String? contentType) {
+  if (bytes.length > relayErrorBodyMaxBytes) return '';
+  try {
+    return relayResponseText(
+      bytes,
+      contentType,
+      maxInflatedBytes: relayErrorBodyMaxBytes,
+    );
+  } on FormatException {
+    return '';
+  }
+}
+
 Uint8List _inflate(Uint8List bytes, int? maxBytes) {
   if (maxBytes == null) return Uint8List.fromList(gzip.decode(bytes));
   final output = BytesBuilder(copy: false);

@@ -45,10 +45,9 @@ extension on RelaySessionNotifier {
       );
       checkContext();
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        final text = relayResponseText(
+        final text = relayErrorBodyText(
           response.bodyBytes,
           response.headers['content-type'],
-          maxInflatedBytes: maxBytes,
         );
         _activateRateLimitGateFromHttpError(text);
         throw query

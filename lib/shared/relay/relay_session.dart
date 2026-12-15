@@ -316,7 +316,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       throw StateError('Relay query belongs to a retired session');
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      final body = relayResponseText(
+      final body = relayErrorBodyText(
         response.bodyBytes,
         response.headers['content-type'],
       );
