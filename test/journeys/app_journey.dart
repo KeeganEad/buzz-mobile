@@ -74,8 +74,13 @@ class AppJourney {
     return journey;
   }
 
-  /// Cold-starts the app.
+  /// Cold-starts the app, in the foreground.
   Future<void> launch() async {
+    if (tester.binding.lifecycleState == AppLifecycleState.paused) {
+      for (final state in _toForeground) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
     _semantics ??= tester.ensureSemantics();
     await tester.pumpWidget(
       ProviderScope(
@@ -91,10 +96,27 @@ class AppJourney {
     await settle();
   }
 
+  /// Leaves the app, as a swipe home does; the OS may then [quit] it.
+  Future<void> background() async {
+    for (final state in _toForeground.reversed.skip(1)) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await settle();
+  }
+
+  static const _toForeground = [
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ];
+
   /// Kills the app. The relay keeps everything it stored and the phone keeps
   /// its preferences, as after a real force quit; [launch] starts it again.
   Future<void> quit() async {
     await tester.pumpWidget(const SizedBox.shrink());
+    // A backgrounded app draws no frames; force one so the old app unmounts.
+    tester.binding.scheduleForcedFrame();
     await settle();
     _semantics?.dispose();
     _semantics = null;

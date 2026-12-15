@@ -191,7 +191,9 @@ class CatchUpPage extends HookConsumerWidget {
     // refresh keeps showing what Home already has.
     final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
     final settledScope = useRef<(String?, String)?>(null);
-    if (ready || incomplete) settledScope.value = scope;
+    if (ready || incomplete || ref.watch(unreadHistorySettledOnceProvider)) {
+      settledScope.value = scope;
+    }
     final feedPending =
         viewer != null &&
         !ready &&

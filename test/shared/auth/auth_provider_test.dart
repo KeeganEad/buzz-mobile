@@ -12,8 +12,12 @@ import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/community/community_storage.dart';
 import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
+import 'package:buzz/shared/home/home_feed_snapshot_storage.dart';
+import 'package:buzz/shared/home/saved_tab.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/community_storage_test.dart';
 
@@ -324,6 +328,38 @@ void main() {
     },
   );
 
+  test('preloads Home\'s saved feed only for a launch on Home', () async {
+    final storage = CommunityStorage(secure: FakeSecureStorage());
+    await storage.save(
+      Community.create(
+        name: 'Existing',
+        relayUrl: 'https://existing.example',
+        nsec: nostr.Keys.generate().nsec,
+      ),
+    );
+    Future<int> preloads(String? savedTab) async {
+      SharedPreferences.setMockInitialValues({savedTabKey: ?savedTab});
+      final home = _RecordingHomeStorage();
+      final container = ProviderContainer(
+        overrides: [
+          communityStorageProvider.overrideWithValue(storage),
+          homeFeedSnapshotStorageProvider.overrideWithValue(home),
+          savedPrefsProvider.overrideWithValue(
+            await SharedPreferences.getInstance(),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(authProvider.future);
+      return home.loads;
+    }
+
+    expect(await preloads(null), 1);
+    expect(await preloads('home'), 1);
+    expect(await preloads('messages'), 0);
+    expect(await preloads('activity'), 0);
+  });
+
   test('authenticate exports the complete stored community snapshot', () async {
     final storage = CommunityStorage(secure: FakeSecureStorage());
     final existing = Community.create(
@@ -507,4 +543,13 @@ class _MemberRecorder extends NoopDiagnosticReporter {
 
   @override
   void setMember(String? pubkey) => member = pubkey;
+}
+
+class _RecordingHomeStorage extends HomeFeedSnapshotStorage {
+  _RecordingHomeStorage() : super(Directory.systemTemp);
+
+  int loads = 0;
+
+  @override
+  Future<void> load(HomeFeedSnapshotToken token) async => loads++;
 }

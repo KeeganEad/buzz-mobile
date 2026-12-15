@@ -12,6 +12,24 @@ final _historyStatusProvider = NotifierProvider<_HistoryStatus, bool>(
   _HistoryStatus.new,
 );
 
+/// Whether this account's unread history has settled since launch, so a
+/// Home first shown later shows live results rather than its saved feed.
+final unreadHistorySettledOnceProvider =
+    NotifierProvider<_HistorySettledOnce, bool>(_HistorySettledOnce.new);
+
+class _HistorySettledOnce extends Notifier<bool> {
+  @override
+  bool build() {
+    ref.watch(myPubkeyProvider);
+    ref.watch(relayConfigProvider);
+    return false;
+  }
+
+  void settle() {
+    if (!state) state = true;
+  }
+}
+
 class _HistoryStatus extends Notifier<bool> {
   @override
   bool build() {
@@ -561,6 +579,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
             .read(_historyStatusProvider.notifier)
             .setIncomplete(incomplete);
         _settledUnreadGeneration = subscriptionGeneration;
+        _lifecycleRef.read(unreadHistorySettledOnceProvider.notifier).settle();
         _notifyUnreadReadinessChanged();
         if (incomplete) {
           _unreadCatchUpRetry.schedule(_retryUnreadCatchUp);

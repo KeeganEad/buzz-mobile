@@ -145,6 +145,7 @@ Future<void> _openHome(
   List<CatchUpReactionTarget>? auxLoads,
   bool iosMetricsHost = false,
   ChannelWindowThreadSummary? cachedSummary,
+  bool settledBeforeHome = false,
 }) async {
   final rows = [
     ...?inbox,
@@ -234,6 +235,8 @@ Future<void> _openHome(
             'mobile',
           ).overrideWith(() => _LoadedTimeline('mobile', timeline)),
         myPubkeyProvider.overrideWithValue(viewer),
+        if (settledBeforeHome)
+          unreadHistorySettledOnceProvider.overrideWithBuild((_, _) => true),
         if (relayUrl != null)
           relayConfigProvider.overrideWithBuild(
             (ref, notifier) => RelayConfig(baseUrl: relayUrl),
@@ -1056,6 +1059,7 @@ void main() {
       List<CatchUpReactionTarget>? auxLoads,
       bool preload = true,
       bool relayParents = false,
+      bool settledBeforeHome = false,
     }) async {
       await tester.pumpWidget(const SizedBox.shrink());
       final snapshots = storage ?? coldStorage;
@@ -1080,6 +1084,7 @@ void main() {
         liveIncomplete: incomplete,
         auxLoads: auxLoads,
         relayParents: relayParents,
+        settledBeforeHome: settledBeforeHome,
         page: page,
         settle: false,
         inbox: inboxRows(
@@ -1106,6 +1111,18 @@ void main() {
     incomplete.value = false;
 
     const staleNotice = 'Showing saved updates. They may be out of date.';
+    // A Home first shown after this run caught up on another tab shows live
+    // results through a reconnect, not the saved feed.
+    await openSaved(
+      a,
+      session: _ReactionRelay(initialStatus: SessionStatus.reconnecting),
+      settledBeforeHome: true,
+    );
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('First community mention'), findsOneWidget);
+    expect(find.byType(SkeletonShimmer), findsNothing);
+    expect(find.text(staleNotice), findsNothing);
+
     final starting = _ReactionRelay(initialStatus: SessionStatus.disconnected);
     await openSaved(b, session: starting);
     expect(find.text('Second community mention'), findsOneWidget);

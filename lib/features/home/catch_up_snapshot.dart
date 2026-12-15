@@ -12,8 +12,15 @@ class _HomeSnapshot {
 final _homeSnapshotProvider = Provider<_HomeSnapshot?>((ref) {
   final scope = ref.watch(homeFeedSnapshotScopeProvider);
   if (scope == null) return null;
-  scope.storage.load(scope.token).ignore();
-  return _HomeSnapshot(scope.storage, scope.token);
+  final snapshot = _HomeSnapshot(scope.storage, scope.token);
+  // Home first shown after this run caught up, from another tab, has live
+  // results to show, even mid-reconnect, so it skips the saved feed.
+  if (ref.read(unreadHistorySettledOnceProvider)) {
+    snapshot.handedOff = true;
+  } else {
+    scope.storage.load(scope.token).ignore();
+  }
+  return snapshot;
 });
 
 final _homeSnapshotWriteProvider = Provider<VoidCallback?>((ref) {

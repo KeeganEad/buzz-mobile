@@ -12,7 +12,9 @@ import '../community/community_storage.dart';
 import '../diagnostics/diagnostic_reporter.dart';
 import '../hosted/community_entry_requirements.dart';
 import '../home/home_feed_snapshot_storage.dart';
+import '../home/saved_tab.dart';
 import '../relay/relay_provider.dart' show pubkeyFromNsec;
+import '../theme/theme_provider.dart' show savedPrefsProvider;
 
 enum AuthStatus { unknown, unauthenticated, authenticated }
 
@@ -50,7 +52,9 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
       if (_hasValidNsec(active.nsec)) {
         _reconcileOutbox(storage);
         final home = ref.read(homeFeedSnapshotStorageProvider);
-        if (home != null) {
+        // Home loads its saved feed itself once first shown; start it early
+        // only for a launch on Home.
+        if (home != null && launchesOnHome(ref.read(savedPrefsProvider))) {
           final pubkey = pubkeyFromNsec(active.nsec);
           if (pubkey != null) {
             home.load(home.capture(pubkey, active.relayUrl)).ignore();
