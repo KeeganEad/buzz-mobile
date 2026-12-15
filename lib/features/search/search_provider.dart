@@ -618,12 +618,13 @@ class SearchNotifier extends Notifier<SearchState> {
   /// watched: people rows are a snapshot per query, as channel rows are, so a
   /// profile arriving later costs nothing and joins on the next keystroke.
   Future<void> _searchUsers(String query, int generation) async {
-    // Started before the relay read and awaited after it, so matching a
-    // large cache never delays the request. The relay's rows wait for it and
-    // are published once, with the cached matches in place: a second publish
-    // would move rows under a finger. The wait is short, since the pass is
-    // linear in the cached names whatever the text's length.
-    final cachedLookup = _cachedPeople(query);
+    // Started before the relay read and awaited after it, so a large cache
+    // delays the request by one slice of it at most. The relay's rows wait
+    // for the lookup and are published once, with the cached matches in
+    // place: a second publish would move rows under a finger. The wait is
+    // short, since the pass is linear in the cached names whatever the text's
+    // length.
+    final cachedLookup = _cachedPeople(query, generation);
     final retries = ReadRetries(random: ref.read(peopleRetryJitterProvider));
     final superseded = _peopleRead = Completer<void>();
     while (true) {
@@ -759,9 +760,14 @@ class SearchNotifier extends Notifier<SearchState> {
   }
 
   /// The cached people [query] matches: one linear pass over the profile
-  /// caches ([findCachedPeople]). A cache that cannot be read or matched
-  /// finds nobody, and the relay's rows still show.
-  Future<List<CachedPersonMatch>> _cachedPeople(String query) async {
+  /// caches, read a slice at a time so that a large cache holds up no frame
+  /// ([findCachedPeople]). The pass stops at its next slice once the search
+  /// of [generation] is no longer the current one. A cache that cannot be
+  /// read or matched finds nobody, and the relay's rows still show.
+  Future<List<CachedPersonMatch>> _cachedPeople(
+    String query,
+    int generation,
+  ) async {
     try {
       return await findCachedPeople(
         query,
@@ -769,6 +775,7 @@ class SearchNotifier extends Notifier<SearchState> {
         verified: ref.read(verifiedProfilesProvider),
         self: ref.read(currentPubkeyProvider),
         archived: ref.read(hiddenArchivedIdentitiesProvider),
+        superseded: () => !ref.mounted || generation != _generation,
       );
     } catch (error) {
       debugPrint('[SearchNotifier] cached people lookup failed: $error');

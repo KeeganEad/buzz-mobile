@@ -886,6 +886,46 @@ void main() {
     await tester.pump(const Duration(seconds: 10));
     expect(reads(_remy), 1);
 
+    // This device now knows more people than one turn of the event loop
+    // reads: the profile cache is read 2,000 entries at a time, with a turn
+    // between two slices, held here after the first. The relay has been
+    // asked by then.
+    String ines(int i) => 'f1${i.toRadixString(16).padLeft(62, '0')}';
+    for (var i = 0; i < 2 * cachedPeopleSliceEntries; i++) {
+      cache.put(UserProfile(pubkey: ines(i), displayName: 'Ines $i'));
+    }
+    final nextSlice = Completer<void>();
+    final nextTurn = debugYieldCachedPeopleSlice;
+    addTearDown(() => debugYieldCachedPeopleSlice = nextTurn);
+    var sliceWaits = 0;
+    debugYieldCachedPeopleSlice = () {
+      sliceWaits++;
+      return nextSlice.future;
+    };
+    session.searches.clear();
+    await type('ines 39');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(sliceWaits, 1);
+    expect(session.searches, ['ines 39']);
+    // The next keystroke replaces that search, and its read of the cache
+    // stops there: the slices left are not read for text nobody is waiting
+    // on.
+    await type('ines 3999');
+    nextSlice.complete();
+    await tester.pump();
+    expect(sliceWaits, 1);
+    // The new text's read goes on to the end of the cache, three slices
+    // with two waits between them, and finds the last person in it.
+    await settle();
+    expect(sliceWaits, 3);
+    expectListed([ines(3999)]);
+    // The wait itself is a zero-length timer, which fake time delivers when
+    // the debounce is pumped: no step needs a pump of its own for it.
+    debugYieldCachedPeopleSlice = nextTurn;
+    await type('ines 3998');
+    await tester.pump(const Duration(milliseconds: 300));
+    expectListed([ines(3998)]);
+
     // Another community has its own people. After a switch, text the last
     // community's page matches lists nobody.
     await search('sam');

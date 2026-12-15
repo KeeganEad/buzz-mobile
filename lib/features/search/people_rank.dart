@@ -148,50 +148,113 @@ typedef _Candidates = ({
   int nameCount,
 });
 
-/// The cached people a search may list, in cache order: [profiles] with a
-/// display name, then [verified] people with no profile. Leaves out [self],
-/// [archived] identities and agents. Folds and matches nothing, so it is
-/// cheap enough for the UI isolate at any cache size.
+/// Most cache entries [findCachedPeople] reads in one turn of the event loop.
+/// The profile cache has no size limit, and reading it is the part of a
+/// cached lookup that cannot leave the UI isolate. A slice this long took
+/// about a millisecond at most on a laptop, well inside a frame.
+const cachedPeopleSliceEntries = 2000;
+
+/// How [findCachedPeople] gives way between two slices: a zero-length timer,
+/// so a frame and input waiting on the event loop run first, which a
+/// microtask would not allow. Tests hold a lookup here.
+@visibleForTesting
+Future<void> Function() debugYieldCachedPeopleSlice = _nextTurn;
+
+Future<void> _nextTurn() => Future<void>.delayed(Duration.zero);
+
+/// A read of the profile caches for the people a search may list, in cache
+/// order: [profiles] with a display name, then [verified] people with no
+/// profile. Leaves out [self], [archived] identities and agents. Folds and
+/// matches nothing.
+///
+/// The maps are read through their iterators, [read] entries at a time, so a
+/// large cache can be read over several turns of the event loop. Both maps
+/// are replaced, never changed in place, so a read that spans turns still
+/// sees the maps it began with.
+class _CandidateWalk {
+  _CandidateWalk({
+    required this.profiles,
+    required this.verified,
+    required this.self,
+    required this.archived,
+  }) : _profiles = profiles.entries.iterator,
+       _verified = verified.entries.iterator,
+       _left = profiles.length + verified.length;
+
+  final Map<String, UserProfile> profiles;
+  final Map<String, VerifiedProfile> verified;
+  final String? self;
+  final Set<String> archived;
+
+  final Iterator<MapEntry<String, UserProfile>> _profiles;
+  final Iterator<MapEntry<String, VerifiedProfile>> _verified;
+  int _left;
+
+  final _pubkeys = <String>[];
+  final _names = <String?>[];
+  var _nameCount = 0;
+
+  /// Whether an entry of either map is still unread.
+  bool get isUnfinished => _left > 0;
+
+  /// The people found so far.
+  _Candidates get candidates =>
+      (pubkeys: _pubkeys, names: _names, nameCount: _nameCount);
+
+  /// Reads the next [entries] entries, or as many as are left.
+  void read(int entries) {
+    for (var read = 0; read < entries && _left > 0; read++, _left--) {
+      if (_profiles.moveNext()) {
+        final MapEntry(key: pubkey, value: profile) = _profiles.current;
+        if (profile.isAgent || _hidden(pubkey)) continue;
+        final name = profile.displayName;
+        final named = name != null && name.trim().isNotEmpty;
+        final names = verified[pubkey];
+        if (named || names != null) _add(pubkey, named ? name : null, names);
+      } else if (_verified.moveNext()) {
+        final MapEntry(key: pubkey, value: names) = _verified.current;
+        if (!profiles.containsKey(pubkey) && !_hidden(pubkey)) {
+          _add(pubkey, null, names);
+        }
+      }
+    }
+  }
+
+  bool _hidden(String pubkey) => pubkey == self || archived.contains(pubkey);
+
+  void _add(String pubkey, String? displayName, VerifiedProfile? verified) {
+    _pubkeys.add(pubkey);
+    // A cached person is found by a name their row shows. The verified
+    // display name is its title, so the profile name it replaces matches
+    // nothing here, as in desktop search, whose cache keeps only the
+    // verified names of such a person.
+    _addName(_replacesProfileName(verified) ? null : displayName);
+    _addName(verified?.displayName);
+    _addName(verified?.fullName);
+    _addName(verified?.username);
+  }
+
+  void _addName(String? name) {
+    _names.add(name);
+    if (name != null) _nameCount++;
+  }
+}
+
+/// The cached people a search may list ([_CandidateWalk]), read in one go.
 _Candidates _candidates({
   required Map<String, UserProfile> profiles,
   required Map<String, VerifiedProfile> verified,
   required String? self,
   required Set<String> archived,
 }) {
-  final pubkeys = <String>[];
-  final names = <String?>[];
-  var nameCount = 0;
-  void addName(String? name) {
-    names.add(name);
-    if (name != null) nameCount++;
-  }
-
-  void add(String pubkey, String? displayName, VerifiedProfile? verified) {
-    pubkeys.add(pubkey);
-    // A cached person is found by a name their row shows. The verified
-    // display name is its title, so the profile name it replaces matches
-    // nothing here, as in desktop search, whose cache keeps only the
-    // verified names of such a person.
-    addName(_replacesProfileName(verified) ? null : displayName);
-    addName(verified?.displayName);
-    addName(verified?.fullName);
-    addName(verified?.username);
-  }
-
-  bool hidden(String pubkey) => pubkey == self || archived.contains(pubkey);
-  for (final MapEntry(key: pubkey, value: profile) in profiles.entries) {
-    if (profile.isAgent || hidden(pubkey)) continue;
-    final name = profile.displayName;
-    final named = name != null && name.trim().isNotEmpty;
-    final names = verified[pubkey];
-    if (named || names != null) add(pubkey, named ? name : null, names);
-  }
-  for (final MapEntry(key: pubkey, value: names) in verified.entries) {
-    if (!profiles.containsKey(pubkey) && !hidden(pubkey)) {
-      add(pubkey, null, names);
-    }
-  }
-  return (pubkeys: pubkeys, names: names, nameCount: nameCount);
+  final walk = _CandidateWalk(
+    profiles: profiles,
+    verified: verified,
+    self: self,
+    archived: archived,
+  );
+  walk.read(profiles.length + verified.length);
+  return walk.candidates;
 }
 
 /// Each person's best tier for [query] over their [names], or -1 for no
@@ -308,9 +371,18 @@ List<CachedPersonMatch> cachedPeopleMatches(
   return _matches(candidates, _matchTiers(query, candidates.names), profiles);
 }
 
-/// [cachedPeopleMatches], with the matching off the UI isolate when the
-/// people it may list have more than [cachedPeopleInlineNames] names between
-/// them: at 10,000 profiles folding and matching every name takes tens of
+/// [cachedPeopleMatches] for search, which keeps a cache of any size from
+/// holding the UI isolate for long.
+///
+/// The caches are read [cachedPeopleSliceEntries] entries at a time, with a
+/// turn of the event loop between two slices, so a frame or a keystroke
+/// waits for one slice at most. A cache that fits in one slice is read in
+/// place, with no wait. After each wait [superseded] says whether the lookup
+/// is still wanted; one that is not reads no further and finds nobody.
+///
+/// The matching then runs off the UI isolate when the people the lookup may
+/// list have more than [cachedPeopleInlineNames] names between them: at
+/// 10,000 profiles folding and matching every name takes tens of
 /// milliseconds. Only the name strings go to the other isolate, and its
 /// result is not copied back.
 Future<List<CachedPersonMatch>> findCachedPeople(
@@ -319,6 +391,7 @@ Future<List<CachedPersonMatch>> findCachedPeople(
   required Map<String, VerifiedProfile> verified,
   String? self,
   Set<String> archived = const {},
+  bool Function()? superseded,
 }) async {
   if (typedPublicKey(query) case final key?) {
     return _cachedByKey(
@@ -330,12 +403,19 @@ Future<List<CachedPersonMatch>> findCachedPeople(
     );
   }
   if (normalizeName(query).isEmpty) return const [];
-  final candidates = _candidates(
+  final walk = _CandidateWalk(
     profiles: profiles,
     verified: verified,
     self: self,
     archived: archived,
   );
+  walk.read(cachedPeopleSliceEntries);
+  while (walk.isUnfinished) {
+    await debugYieldCachedPeopleSlice();
+    if (superseded != null && superseded()) return const [];
+    walk.read(cachedPeopleSliceEntries);
+  }
+  final candidates = walk.candidates;
   final names = candidates.names;
   final tiers = candidates.nameCount <= cachedPeopleInlineNames
       ? _matchTiers(query, names)

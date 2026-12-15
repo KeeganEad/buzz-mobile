@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:isolate';
 
@@ -57,6 +58,19 @@ class _CountedRunes extends ListBase<int> {
 
   @override
   void operator []=(int index, int value) => throw UnsupportedError('fixed');
+}
+
+/// A profile cache map, telling [onRead] of each entry a walk reads from it.
+class _CountedCache<V> extends MapView<String, V> {
+  _CountedCache(super.map, this.onRead);
+
+  final void Function() onRead;
+
+  @override
+  Iterable<MapEntry<String, V>> get entries => super.entries.map((entry) {
+    onRead();
+    return entry;
+  });
 }
 
 const _viewer = 'viewer';
@@ -904,6 +918,116 @@ void main() {
         verified: {_key('p0'): _verified('Jose')},
       );
       expect(crossed, 2);
+    });
+
+    test('a large cache is read in slices, a turn of the event loop '
+        'apart', () async {
+      // The i-th cached person. Every third profile has no name, so nobody
+      // lists it: it is read, and counts toward a slice, all the same.
+      String key(int i) => i.toRadixString(16).padLeft(64, '0');
+      Map<String, UserProfile> named(int count) => {
+        for (var i = 0; i < count; i++)
+          key(i): UserProfile(
+            pubkey: key(i),
+            displayName: i % 3 == 0 ? null : 'Sam $i',
+          ),
+      };
+      Map<String, VerifiedProfile> verifiedOnly(int from, int count) => {
+        for (var i = from; i < from + count; i++) key(i): _verified('Sam $i'),
+      };
+
+      // Reads [profiles] and then [verified] for "sam". Gives the entries
+      // read by the time of each wait between two slices, and the people
+      // found. `stopAt` supersedes the lookup during that wait.
+      Future<(List<int>, List<CachedPersonMatch>)> read(
+        Map<String, UserProfile> profiles,
+        Map<String, VerifiedProfile> verified, {
+        int? stopAt,
+      }) async {
+        var reads = 0;
+        var stopped = false;
+        final waits = <int>[];
+        final found = await runZoned(
+          () => findCachedPeople(
+            'sam',
+            profiles: _CountedCache(profiles, () => reads++),
+            verified: _CountedCache(verified, () => reads++),
+            superseded: () => stopped,
+          ),
+          // The wait is a zero-length timer and nothing else: frames and
+          // input take their turn before it, and no time is lost to it.
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, turn) {
+              expect(duration, Duration.zero);
+              final read = reads;
+              waits.add(read);
+              return parent.createTimer(zone, duration, () {
+                // Nothing was read while the timer was pending.
+                expect(reads, read);
+                stopped = waits.length == stopAt;
+                turn();
+              });
+            },
+          ),
+        );
+        // A lookup left to finish has read every entry, once. One that was
+        // superseded has read nothing since the wait it was stopped in.
+        expect(
+          reads,
+          stopAt == null ? profiles.length + verified.length : waits.last,
+        );
+        return (waits, found);
+      }
+
+      const slice = cachedPeopleSliceEntries;
+      expect(slice, 2000);
+      for (final (profiles, verified, waits) in [
+        // A cache that fits in one slice is read in place: no timer.
+        (named(slice), verifiedOnly(0, 0), <int>[]),
+        (named(1500), verifiedOnly(1500, 500), <int>[]),
+        // One entry more waits once, and 10,000 profiles are five slices.
+        (named(slice + 1), verifiedOnly(0, 0), [2000]),
+        (named(10000), verifiedOnly(0, 0), [2000, 4000, 6000, 8000]),
+        // The verified people are part of the same read: a slice may start
+        // among the profiles and end among them.
+        (named(3000), verifiedOnly(3000, 2500), [2000, 4000]),
+        (named(0), verifiedOnly(0, 4100), [2000, 4000]),
+      ]) {
+        final (waited, found) = await read(profiles, verified);
+        final reason =
+            '${profiles.length} profiles, ${verified.length} '
+            'verified';
+        expect(waited, waits, reason: reason);
+        // The same people, in the same order, as a read in one go.
+        expect(
+          [for (final (:user, :tier) in found) (user.pubkey, tier)],
+          [
+            for (final (:user, :tier) in cachedPeopleMatches(
+              'sam',
+              profiles: profiles,
+              verified: verified,
+            ))
+              (user.pubkey, tier),
+          ],
+          reason: reason,
+        );
+        expect(found, isNotEmpty, reason: reason);
+      }
+
+      // A lookup superseded during a wait reads no further slice, and lists
+      // nobody: after its first slice, and after its third.
+      for (final (stopAt, waits) in [
+        (1, [2000]),
+        (3, [2000, 4000, 6000]),
+      ]) {
+        final (waited, found) = await read(
+          named(10000),
+          verifiedOnly(10000, 100),
+          stopAt: stopAt,
+        );
+        expect(waited, waits);
+        expect(found, isEmpty);
+      }
     });
 
     test('a long query costs a large cache no more than a short one', () {
