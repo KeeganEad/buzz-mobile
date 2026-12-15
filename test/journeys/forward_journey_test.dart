@@ -50,16 +50,14 @@ List<Override> _outbox() {
     'com.llfbandit.app_links/events',
     'dev.fluttercommunity.plus/connectivity_status',
   ]) {
-    final channel = EventChannel(name);
+    // Left in place: the app cancels these streams after the test ends.
     messenger.setMockStreamHandler(
-      channel,
+      EventChannel(name),
       MockStreamHandler.inline(onListen: (_, _) {}),
     );
-    addTearDown(() => messenger.setMockStreamHandler(channel, null));
   }
   const badge = MethodChannel('app_badge_plus');
   messenger.setMockMethodCallHandler(badge, (_) async => null);
-  addTearDown(() => messenger.setMockMethodCallHandler(badge, null));
   return [
     textOutboxSupportedProvider.overrideWithValue(true),
     textOutboxDirectoryProvider.overrideWith((_) async => root),
@@ -71,11 +69,15 @@ List<Override> _outbox() {
   ];
 }
 
-/// Pumps until [ready], letting the outbox's database isolate answer on the
-/// real event loop in between.
+/// Pumps until [ready], giving the outbox's database isolate real time to
+/// answer in between. Bounded by real time, since a slow machine needs more
+/// rounds.
 Future<void> _until(AppJourney app, bool Function() ready) async {
-  for (var i = 0; i < 100 && !ready(); i++) {
-    await app.tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  final waited = Stopwatch()..start();
+  while (!ready() && waited.elapsed < const Duration(seconds: 30)) {
+    await app.tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
     await app.settle(const Duration(milliseconds: 200));
   }
   expect(ready(), isTrue, reason: 'timed out waiting');
