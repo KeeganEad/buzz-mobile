@@ -492,7 +492,7 @@ void main() {
   });
 
   test('a snapshot with an own record that does not decrypt leaves NIP-RS '
-      'unsettled until one that does', () async {
+      'unsettled until one that does, absent or not', () async {
     final notifier = await pumpNotifier();
     notifier.markContextRead(channelId, now);
     await notifier.flush();
@@ -525,7 +525,16 @@ void main() {
     await reread();
     expect(state().nipRsSettled, isTrue);
 
-    // Another device of this account wrote state this one can't read.
+    // A relay that offers no read state has nothing to load.
+    session.snapshotError = const FormatException(
+      'Atomic read-state snapshot not discovered',
+    );
+    await reread();
+    expect(state().nipRsSettled, isTrue);
+
+    // It offers read state again, and another device of this account wrote
+    // state this one can't read: the newer read's verdict replaces absent.
+    session.snapshotError = null;
     session.retained['read-state:peer'] = garbled('peer');
     await reread();
     expect(state().nipRsSettled, isFalse);

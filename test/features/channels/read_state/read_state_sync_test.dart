@@ -646,6 +646,43 @@ void main() {
     expect(phone.snapshotRead, isTrue);
   });
 
+  test('an absent verdict from a read that settles after a newer one is '
+      'not recorded', () async {
+    final phone = await device('phone');
+    phone.markContextRead(channel, clock - 100);
+    await phone.flush();
+    expect(phone.snapshotRead, isTrue);
+
+    // A flush's read that will find no read-state offer, held.
+    phone.markContextRead(channel, clock - 50);
+    final gate = Completer<void>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    relay
+      ..hold = gate.future
+      ..fetchError = const FormatException(
+        'Atomic read-state snapshot not discovered',
+      );
+    final fetches = relay.fetches;
+    final older = phone.flush().catchError((Object _) {});
+    await pumpEventQueue();
+    expect(relay.fetches, fetches + 1);
+
+    // A newer read, from the live stream's ready, succeeds first.
+    relay
+      ..hold = null
+      ..fetchError = null
+      ..ready();
+    await pumpEventQueue();
+    expect(relay.fetches, fetches + 2);
+
+    gate.complete();
+    await older;
+    expect(phone.remoteAbsent, isFalse);
+    expect(phone.snapshotRead, isTrue);
+  });
+
   test('a journaled unread retry superseded by a newer own head and left '
       'out of an overfull fallback stays pending and fails visibly, without '
       'holding back the rest of the flush', () async {
@@ -2451,6 +2488,9 @@ class _MemoryRelay extends RelaySessionNotifier {
   /// Holds each snapshot read started while set, until it completes.
   Future<void>? hold;
 
+  /// Fails each snapshot read started while set, after any [hold].
+  Object? fetchError;
+
   /// Delivers [event] to live subscribers without retaining it.
   void deliver(NostrEvent event) {
     for (final onEvent in List.of(_live)) {
@@ -2470,7 +2510,9 @@ class _MemoryRelay extends RelaySessionNotifier {
     if (offline) throw TimeoutException('offline');
     fetches++;
     final held = hold;
+    final error = fetchError;
     if (held != null) await held;
+    if (error != null) throw error;
     return retained.values.toList();
   }
 

@@ -16,7 +16,9 @@ typedef ActivityWrite =
 /// Resends after an unknown outcome that the relay answered, or a refusal,
 /// before the intent is left unknown. A failure that may clear by itself
 /// (the network, 408, 429, 5xx) is retried for as long as it takes, since
-/// nothing later may overtake an intent whose outcome is not known.
+/// nothing later may overtake an intent whose outcome is not known. A carry
+/// is never left unknown: the relay closes carryover at the first applied
+/// mark, so it is resent until its outcome is known.
 const _maxResends = 3;
 
 /// Read-state intents from `send`, held until the relay may take them, then
@@ -83,7 +85,8 @@ class ActivityIntentQueue {
   /// Sends [intents], at most [activityMaxIntents] to a request, and returns
   /// each one's outcome in order, once all are known. An outcome that stays
   /// [IntentOutcome.unknown] (an answer that never names it after a few
-  /// resends, or the queue closed first) is not sent again.
+  /// resends, or the queue closed first) is not sent again. A carry is
+  /// resent until its outcome is known, or the queue drops it.
   Future<List<IntentOutcome>> send(List<ReadIntent> intents) {
     if (_closed || intents.isEmpty) return Future.value(_unknown(intents));
     final job = _Job(List.of(intents));
@@ -219,10 +222,11 @@ class ActivityIntentQueue {
   }
 
   /// Counts a resend for each of [left], the intents just sent and still
-  /// unsettled, and gives up on those past the limit. Returns whether it
-  /// gave up on all of them.
+  /// unsettled, and gives up on those past the limit, except a carry.
+  /// Returns whether it gave up on all of them.
   static bool _giveUp(_Job job, List<int> left, Map<int, int> resends) {
     for (final at in left) {
+      if (job.intents[at].type == ReadIntentType.carryUnread) continue;
       final count = resends[at] = (resends[at] ?? 0) + 1;
       if (count > _maxResends) job.finished.add(at);
     }

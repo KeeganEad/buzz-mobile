@@ -67,8 +67,19 @@ extension ReadStateRetry on ReadStateManager {
       return _scheduleSnapshotRetry();
     }
     _remoteUnsupported = true;
-    _remoteAbsent = isReadStateNotOfferedError(error);
     _applySeedBaseline();
+  }
+
+  /// Records snapshot read [read]'s outcome, a success or [error], unless a
+  /// newer read already settled. Returns whether it was recorded. Whether
+  /// the relay offers no read state is part of the outcome, so a newer read
+  /// that settles any other way clears it and an older one can't set it.
+  bool _settleSnapshot(int read, {Object? error}) {
+    if (read < _newestSettledSnapshot) return false;
+    _newestSettledSnapshot = read;
+    _lastSnapshotSucceeded = error == null;
+    _remoteAbsent = error != null && isReadStateNotOfferedError(error);
+    return true;
   }
 
   void _scheduleSnapshotRetry() {

@@ -648,7 +648,7 @@ class ReadStateManager {
       final events = await _relaySession!.fetchReadStateSnapshot();
       final decrypt = await _crypto.prefetch(events);
       if (_disposed || !_servesThisCommunity) return false;
-      final newest = _settleSnapshot(read, succeeded: true);
+      final newest = _settleSnapshot(read);
       final complete = _mergeEvents(events, decrypt: decrypt);
       if (newest) {
         _snapshotComplete = complete;
@@ -678,7 +678,7 @@ class ReadStateManager {
       _onChanged();
       return true;
     } catch (error) {
-      if (_settleSnapshot(read, succeeded: false)) {
+      if (_settleSnapshot(read, error: error)) {
         syncError = error;
         _snapshotError = error;
       }
@@ -687,15 +687,6 @@ class ReadStateManager {
       _onChanged();
       return false;
     }
-  }
-
-  /// Records snapshot read [read]'s outcome unless a newer read already
-  /// settled. Returns whether it was recorded.
-  bool _settleSnapshot(int read, {required bool succeeded}) {
-    if (read < _newestSettledSnapshot) return false;
-    _newestSettledSnapshot = read;
-    _lastSnapshotSucceeded = succeeded;
-    return true;
   }
 
   /// Merges [events]. Returns whether each of the account's own read-state
@@ -954,7 +945,7 @@ class ReadStateManager {
         } catch (error) {
           // Retry on the same backoff as a failed sync; the retry re-syncs
           // and publishes the journaled marks.
-          if (_settleSnapshot(read, succeeded: false)) _snapshotError = error;
+          if (_settleSnapshot(read, error: error)) _snapshotError = error;
           _retrySnapshotUnlessPermanent(error);
           rethrow;
         }
@@ -968,7 +959,7 @@ class ReadStateManager {
         // merged, or failed.
         if (!merges) return;
         checkConnection?.call();
-        final newest = _settleSnapshot(read, succeeded: true);
+        final newest = _settleSnapshot(read);
         if (newest) {
           // This read was the retry the backoff timer was waiting to make.
           _snapshotRetryAttempt = 0;

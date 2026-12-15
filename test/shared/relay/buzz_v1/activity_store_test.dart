@@ -1901,18 +1901,28 @@ void main() {
       });
     });
 
-    test('an unsettled carry holds a later mark of another conversation: '
-        'carryover closes for the account at the first applied mark', () {
+    test('an unsettled carry holds a later mark of another conversation '
+        'through every unknown answer: carryover closes for the account at '
+        'the first applied mark', () {
       fakeAsync((async) {
         relay.put(channelRow('general', at: 1));
-        final store = open();
+        final store = open(random: _TopRandom());
         store.sync();
         async.flushMicrotasks();
-        store.send([
-          const ReadIntent.carryUnread('general'),
-          ReadIntent.markThrough('random', hex('1')),
+        // More unknown answers than a mark is resent for: a carry is never
+        // given up on, since the mark after it would close carryover.
+        relay.queuedWrites.addAll([
+          for (var i = 0; i < 4; i++) answer(['unknown']),
+          answer(['applied']),
         ]);
-        async.flushMicrotasks();
+        List<IntentOutcome>? outcomes;
+        store
+            .send([
+              const ReadIntent.carryUnread('general'),
+              ReadIntent.markThrough('random', hex('1')),
+            ])
+            .then((o) => outcomes = o);
+        async.elapse(const Duration(minutes: 2));
         final bodies = [
           for (final request in relay.requests)
             if (request.method == 'POST')
@@ -1922,8 +1932,11 @@ void main() {
                   (intent as Map)['type'],
               ],
         ];
-        expect(bodies, hasLength(2));
-        expect(bodies.first, hasLength(1));
+        expect(bodies, [
+          for (var i = 0; i < 5; i++) ['carry_unread'],
+          ['mark_through'],
+        ]);
+        expect(outcomes, [IntentOutcome.applied, IntentOutcome.applied]);
       });
     });
 
