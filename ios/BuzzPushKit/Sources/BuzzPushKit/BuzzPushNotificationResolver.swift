@@ -60,7 +60,8 @@ public struct BuzzPushResolveOutcome: Equatable, Sendable {
   /// in snapshot order.
   public let eligibleCommunityIDs: [String]
   /// Eligible communities that gave no usable answer: the request failed, the relay
-  /// refused it or sent something unreadable, or the account changed meanwhile. The
+  /// refused it or sent something unreadable, the account changed meanwhile, or the
+  /// key could not be read by the time a message it offered came to be claimed. The
   /// rest answered, possibly with no messages.
   public let failedCommunityIDs: [String]
   /// Communities that were not queried only because their signing key could not be
@@ -310,10 +311,15 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       return
     }
     let eligible = fetched.eligibleCommunityIDs
-    let failed = fetched.failedCommunityIDs
     let deferred = fetched.deferredCommunityIDs
-    guard let newest = firstUnpresented(fetched.newestFirst, communities: fetched.communities)
-    else {
+    let claim = firstUnpresented(fetched.newestFirst, communities: fetched.communities)
+    // A community whose key stopped being readable after it answered offered
+    // messages that could not be claimed. Its answer was of no use, like a failed
+    // relay's, and the message may still be there.
+    let failed = eligible.filter {
+      fetched.failedCommunityIDs.contains($0) || claim.keyUnavailable.contains($0)
+    }
+    guard let newest = claim.claimed else {
       completion(
         BuzzPushResolveOutcome(
           resolution: nil, eligibleCommunityIDs: eligible, failedCommunityIDs: failed,
@@ -342,26 +348,31 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// The claim is made before presentation: if presenting then fails or expires, that
   /// push shows the generic text and the message isn't offered again, which is better
   /// than repeating a message in later notifications.
+  ///
+  /// `keyUnavailable` names the communities whose messages were passed over because
+  /// their key could not be read when the cache came to them.
   private func firstUnpresented(
     _ newestFirst: [BuzzPushCandidate], communities: [PushLeaseCommunity]
-  ) -> BuzzPushCandidate? {
-    guard let notificationCache else { return newestFirst.first }
+  ) -> (claimed: BuzzPushCandidate?, keyUnavailable: Set<String>) {
+    guard let notificationCache else { return (newestFirst.first, []) }
     let candidates = newestFirst.compactMap { candidate in
       BuzzNotificationCacheScope(community: candidate.community).map {
         (candidate: candidate, scope: $0)
       }
     }
+    var keyUnavailable: Set<String> = []
     do {
       // Every community's history bounds the others, even one whose query failed, so a
       // community with nothing shown yet can't surface its old messages.
-      return try notificationCache.claimFirstUnpresented(
+      let index = try notificationCache.claimFirstUnpresented(
         candidates.map { (event: $0.candidate.event, scope: $0.scope) },
-        scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:))
-      ).map { candidates[$0].candidate }
+        scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+        keyUnavailable: { keyUnavailable.insert($0.communityID) })
+      return (index.map { candidates[$0].candidate }, keyUnavailable)
     } catch {
       // Unusable storage must not hide new messages; it can only fail to dedupe them.
       NSLog("Notification dedupe unavailable: %@", String(describing: error))
-      return candidates.first?.candidate
+      return (candidates.first?.candidate, [])
     }
   }
 

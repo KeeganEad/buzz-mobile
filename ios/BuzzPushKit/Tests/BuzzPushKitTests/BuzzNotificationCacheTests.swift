@@ -261,6 +261,44 @@ struct BuzzNotificationCacheTests {
       !FileManager.default.fileExists(atPath: root.appendingPathComponent(old.directoryName).path))
   }
 
+  @Test("A push's claim leaves a message whose key can't be read, and says whose it is")
+  func claimWhileAKeyCantBeRead() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let message = try signedEvent(privateKey: key, kind: 9, content: "Hello")
+    // What the cache is told of the store at each check a claim makes, the last one
+    // repeating: two around the read of what was shown, then two around the write
+    // that records the claim.
+    let rows:
+      [(name: String, checks: [BuzzNotificationCacheStanding], claimed: Bool, reported: Bool)] = [
+        ("the key can't be read", [.keyUnavailable], false, true),
+        (
+          "the key stops being readable before the claim is recorded",
+          [.current, .current, .keyUnavailable], false, true
+        ),
+        ("the sign-in is gone", [.revoked], false, false),
+        (
+          "the sign-in goes before the claim is recorded",
+          [.current, .current, .revoked], false, false
+        ),
+        // Every row above left the message for this one.
+        ("the key can be read", [.current], true, false),
+        ("the message was claimed", [.current], false, false),
+      ]
+    for row in rows {
+      var checks = row.checks
+      let cache = BuzzNotificationCache(
+        directory: root, standing: { _ in checks.count > 1 ? checks.removeFirst() : checks[0] })
+      var reported: [BuzzNotificationCacheScope] = []
+      let index = try cache.claimFirstUnpresented(
+        [(event: message, scope: scope)], scopes: [scope],
+        keyUnavailable: { reported.append($0) })
+      #expect(index == (row.claimed ? 0 : nil), "\(row.name)")
+      #expect(reported == (row.reported ? [scope] : []), "\(row.name)")
+    }
+  }
+
   @Test("Incomplete cache file is reported, removed, and can be fetched again")
   func interruptedWriteRecovery() throws {
     let root = try directory()

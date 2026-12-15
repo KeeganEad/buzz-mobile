@@ -496,13 +496,36 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     addTeardownBlock { try? FileManager.default.removeItem(at: root) }
     let scopes = [a, b].compactMap { BuzzNotificationCacheScope(community: $0) }
     var clock = Self.now
+    // What the app group and the keychain hold. A step changes them as the app or
+    // the device would.
+    var storedSnapshot: Data? = snapshot
+    var keyAtTheCachesCheck: [String: BuzzSigningKeyRead] = [:]
+    // The cache holds its file lock for as long as it decides which message a push
+    // is for, so a key read made meanwhile is one of the cache's own.
+    func cacheIsDeciding() -> Bool {
+      let descriptor = open(root.appendingPathComponent("cache.lock").path, O_RDWR)
+      guard descriptor >= 0 else { return false }
+      defer { close(descriptor) }
+      guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return true }
+      flock(descriptor, LOCK_UN)
+      return false
+    }
+    // The extension's own accounts, keys and cache, over that storage.
+    let environment = BuzzNotificationEnvironment(
+      loadSnapshotData: { storedSnapshot },
+      readPrivateKey: { communityID in
+        if let read = keyAtTheCachesCheck[communityID], cacheIsDeciding() { return read }
+        return .key(Self.privateKey)
+      },
+      assertionIssuer: nil, cacheRoot: root, containerURL: { nil },
+      selectedCommunityID: { nil },
+      now: { Date(timeIntervalSince1970: TimeInterval(clock)) })
+    // A push, as the extension handles one: the clean-up, then the resolution.
     func pushOutcome() -> BuzzPushResolveOutcome {
-      let now = Date(timeIntervalSince1970: TimeInterval(clock))
-      return outcome(makeResolver(communitiesData: snapshot,
-        privateKeys: ["community-a": Self.privateKey, "community-b": Self.privateKey],
-        cacheOverride: BuzzNotificationCache(
-          directory: root, now: { now }, isCurrent: { scopes.contains($0) }),
-        now: now))
+      environment.removeRevokedAccounts()
+      let configuration = URLSessionConfiguration.ephemeral
+      configuration.protocolClasses = [URLProtocolStub.self]
+      return outcome(environment.makeResolver(session: URLSession(configuration: configuration)))
     }
     func push() -> String? { pushOutcome().resolution?.body }
     var relayEvents: [String: [VerifiedNostrEvent]] = [:]
@@ -583,6 +606,45 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       XCTAssertEqual(push(), "Later \(index)")
     }
     XCTAssertNil(push(), "a future-dated message is not shown again")
+
+    // A's key stops being readable after its relay answered and before the cache
+    // looks at the answer, as when the device locks. Its message is not claimed, so
+    // the generic notification waits on A beside the relay that failed.
+    func marker(_ outcome: BuzzPushResolveOutcome) -> BuzzGenericNotificationMarker? {
+      BuzzGenericNotificationMarker(
+        outcome: outcome, receivedAt: Date(timeIntervalSince1970: TimeInterval(clock)))
+    }
+    clock += 30
+    relayEvents["a.example"] = [try message("While A was locked", createdAt: clock), future]
+    relayEvents["b.example"] = []
+    failingHosts = ["b.example"]
+    keyAtTheCachesCheck = ["community-a": .unavailable]
+    let lockedBesideAFailure = pushOutcome()
+    XCTAssertNil(lockedBesideAFailure.resolution)
+    XCTAssertFalse(lockedBesideAFailure.claimedMessage, "a message that can't be read is not claimed")
+    XCTAssertEqual(lockedBesideAFailure.eligibleCommunityIDs, ["community-a", "community-b"])
+    XCTAssertEqual(lockedBesideAFailure.failedCommunityIDs, ["community-a", "community-b"])
+    XCTAssertEqual(marker(lockedBesideAFailure)?.reason, .relayFailed)
+    XCTAssertEqual(marker(lockedBesideAFailure)?.waitingOn, ["community-a", "community-b"])
+    // B answering with nothing new does not make it "nothing new".
+    failingHosts = []
+    let lockedAlone = pushOutcome()
+    XCTAssertNil(lockedAlone.resolution)
+    XCTAssertEqual(lockedAlone.failedCommunityIDs, ["community-a"])
+    XCTAssertEqual(marker(lockedAlone)?.waitingOn, ["community-a"])
+    XCTAssertEqual(marker(lockedAlone)?.isWaiting(on: "community-a"), true)
+    // A key that is gone is a sign-in that is gone: nothing waits on it.
+    failingHosts = ["b.example"]
+    keyAtTheCachesCheck = ["community-a": .missing]
+    let signedOutBesideAFailure = pushOutcome()
+    XCTAssertNil(signedOutBesideAFailure.resolution)
+    XCTAssertEqual(signedOutBesideAFailure.failedCommunityIDs, ["community-b"])
+    XCTAssertEqual(marker(signedOutBesideAFailure)?.waitingOn, ["community-b"])
+    // The message was left for the push that can read the key.
+    failingHosts = []
+    keyAtTheCachesCheck = [:]
+    XCTAssertEqual(push(), "While A was locked")
+    XCTAssertNil(push())
   }
 
   func testExtremeTimestampsDoNotCrashTheClaim() throws {
