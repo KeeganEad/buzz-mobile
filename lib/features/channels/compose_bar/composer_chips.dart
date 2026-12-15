@@ -1,6 +1,7 @@
 part of '../compose_bar.dart';
 
-class _ComposerBuzzLinkChip extends StatelessWidget {
+class _ComposerBuzzLinkChip extends StatelessWidget
+    implements NativeTextChipSource {
   final IconData icon;
   final String label;
   final String semanticLabel;
@@ -12,6 +13,19 @@ class _ComposerBuzzLinkChip extends StatelessWidget {
     required this.semanticLabel,
     required this.textStyle,
   });
+
+  @override
+  NativeTextChip nativeChip(BuildContext context) => NativeTextChip(
+    label: label,
+    semanticsLabel: semanticLabel,
+    ink: context.colors.primary,
+    fill: context.colors.primary.withValues(alpha: 0.16),
+    border: context.colors.primary.withValues(alpha: 0.12),
+    cornerRadius: Radii.sm,
+    fontWeight: 600,
+    iconCodePoint: icon.codePoint,
+    iconFontFamily: icon.fontFamily,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +64,8 @@ class _ComposerBuzzLinkChip extends StatelessWidget {
 /// One selected mention: a person (`@` prefix) or an agent (bot icon).
 /// Semantics name the chip once, so a screen reader has one stop per
 /// mention rather than its hidden source characters.
-class _ComposerMentionChip extends StatelessWidget {
+class _ComposerMentionChip extends StatelessWidget
+    implements NativeTextChipSource {
   final String pubkey;
   final String? avatar;
   final String label;
@@ -65,10 +80,26 @@ class _ComposerMentionChip extends StatelessWidget {
     required this.textStyle,
   });
 
+  String get _semanticLabel =>
+      isAgent ? 'Agent mention: $label' : 'Mention: $label';
+
+  /// The native field draws the pill without a portrait: a person's name
+  /// after `@`, an agent's after the bot icon.
+  @override
+  NativeTextChip nativeChip(BuildContext context) => NativeTextChip(
+    label: isAgent ? label : '@$label',
+    semanticsLabel: _semanticLabel,
+    ink: context.colors.primary,
+    fill: context.colors.primary.withValues(alpha: 0.16),
+    cornerRadius: isAgent ? Radii.sm : Radii.full,
+    iconCodePoint: isAgent ? BuzzIcons.bot.codePoint : null,
+    iconFontFamily: isAgent ? BuzzIcons.bot.fontFamily : null,
+  );
+
   @override
   Widget build(BuildContext context) {
     return Semantics(
-      label: isAgent ? 'Agent mention: $label' : 'Mention: $label',
+      label: _semanticLabel,
       excludeSemantics: true,
       child: MessageMentionPill(
         key: ValueKey(

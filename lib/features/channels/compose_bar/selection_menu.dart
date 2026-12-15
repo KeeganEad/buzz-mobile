@@ -1,5 +1,53 @@
 part of '../compose_bar.dart';
 
+/// The Format menu's choices: title, then the delimiters wrapped around the
+/// selection.
+const _composerFormatChoices = [
+  ('Bold', '**', '**'),
+  ('Italic', '_', '_'),
+  ('Strikethrough', '~~', '~~'),
+  ('Code', '`', '`'),
+  ('Code block', '```\n', '\n```'),
+];
+
+/// The iOS native field's edit menu additions, the same actions as
+/// [_ComposerSelectionMenu]: a Format submenu over a selection, and Paste
+/// Image beside the system's Paste when the pasteboard also holds text.
+List<NativeTextMenuItem> _composerNativeMenuItems({
+  required bool canFormat,
+  required bool clipboardHasImage,
+}) => [
+  if (canFormat)
+    NativeTextMenuItem(
+      id: 'format',
+      title: 'Format',
+      requiresSelection: true,
+      children: [
+        for (var i = 0; i < _composerFormatChoices.length; i++)
+          NativeTextMenuItem(
+            id: 'format:$i',
+            title: _composerFormatChoices[i].$1,
+          ),
+      ],
+    ),
+  if (clipboardHasImage)
+    const NativeTextMenuItem(
+      id: 'pasteImage',
+      title: 'Paste Image',
+      requiresText: true,
+    ),
+];
+
+void _runComposerNativeMenuAction(
+  String id, {
+  required void Function(String prefix, [String? suffix]) format,
+  required VoidCallback pasteImage,
+}) {
+  if (id == 'pasteImage') return pasteImage();
+  final choice = _composerFormatChoices[int.parse(id.split(':').last)];
+  format(choice.$2, choice.$3);
+}
+
 /// Formatting belongs to the selected text, alongside the platform edit actions.
 class _ComposerSelectionMenu extends HookWidget {
   const _ComposerSelectionMenu({
@@ -36,13 +84,7 @@ class _ComposerSelectionMenu extends HookWidget {
         !editable.widget.readOnly &&
         value.selection.isValid &&
         !value.selection.isCollapsed;
-    const formats = [
-      ('Bold', '**', '**'),
-      ('Italic', '_', '_'),
-      ('Strikethrough', '~~', '~~'),
-      ('Code', '`', '`'),
-      ('Code block', '```\n', '\n```'),
-    ];
+    const formats = _composerFormatChoices;
     void apply(String prefix, String suffix) {
       editable.hideToolbar(false);
       if (!editable.mounted || editable.textEditingValue != value) return;

@@ -1151,6 +1151,16 @@ class ComposeBar extends HookConsumerWidget {
                   focusNode: focusNode,
                   contextMenuBuilder: buildContextMenu,
                   onContentInserted: uploadPastedImage,
+                  nativeMenuItems: _composerNativeMenuItems(
+                    canFormat: !readOnly,
+                    clipboardHasImage: clipboardHasImage.value,
+                  ),
+                  onNativeMenuAction: (id) => _runComposerNativeMenuAction(
+                    id,
+                    format: format,
+                    pasteImage: pasteClipboardImage,
+                  ),
+                  onPasteImage: pasteClipboardImage,
                   onSend: () => unawaited(send()),
                   onKeyEvent: handleHardwareKey,
                   resolvedHint: resolvedHint,

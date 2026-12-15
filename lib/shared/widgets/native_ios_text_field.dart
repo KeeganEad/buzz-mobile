@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../theme/theme.dart';
+import 'native_text_field_bridge.dart';
+import 'native_text_runs.dart';
 
 /// Whether the composer uses [NativeIosTextField] on iOS.
 ///
@@ -19,14 +22,16 @@ final bool nativeIosComposerEnabled =
 /// A multiline text field backed by a native iOS `UITextView`.
 ///
 /// It mirrors the parts of Flutter's `TextField` that a composer drives: a
-/// [TextEditingController] for text and selection, a [FocusNode], input
-/// formatters, a placeholder, and growth from one line up to [maxLines]. The
-/// text view owns editing, so selection handles, the edit menu, autocorrect,
-/// dictation, text replacement and cursor movement are the system's own.
+/// [TextEditingController] for text, selection and composing range, a
+/// [FocusNode], input formatters, a placeholder, and growth from one line up
+/// to [maxLines]. The text view owns editing, so selection handles, the edit
+/// menu, autocorrect, dictation, text replacement, undo and cursor movement
+/// are the system's own.
 ///
-/// Gaps against `TextField`: no styled spans (the controller's `buildTextSpan`
-/// is not drawn), no content insertion (pasted images), no hardware-key
-/// handling through Flutter, and no custom context menu.
+/// The view draws what the controller's `buildTextSpan` describes: the span
+/// tree is flattened into style runs (see [nativeStyledText]) so Markdown and
+/// chip styling stay in Dart. Hardware-key events reach Dart's key handling
+/// through the engine, and [onKeyEvent] sees them first.
 class NativeIosTextField extends HookWidget {
   const NativeIosTextField({
     super.key,
@@ -41,6 +46,12 @@ class NativeIosTextField extends HookWidget {
     this.horizontalInset = 0,
     this.verticalInset = 0,
     this.onTap,
+    this.onPasteImage,
+    this.menuItems = const [],
+    this.onMenuAction,
+    this.onKeyEvent,
+    this.keyChords = const [],
+    this.runHistoryEdit,
   });
 
   final TextEditingController controller;
@@ -56,6 +67,24 @@ class NativeIosTextField extends HookWidget {
 
   /// Called when the text view is tapped, after it takes focus.
   final VoidCallback? onTap;
+
+  /// Called when the user pastes and the pasteboard holds only an image.
+  final VoidCallback? onPasteImage;
+
+  /// Items the native edit menu shows before the system's own, and what
+  /// receives the id of the one chosen.
+  final List<NativeTextMenuItem> menuItems;
+  final ValueChanged<String>? onMenuAction;
+
+  /// Sees hardware-key events first. Enter and Tab without modifiers, and
+  /// each of [keyChords], are held back from the text view; an Enter this
+  /// reports unhandled still inserts its newline.
+  final FocusOnKeyEventCallback? onKeyEvent;
+  final List<SingleActivator> keyChords;
+
+  /// Runs an edit the native view made as an Undo (-1) or Redo (1), so the
+  /// controller can restore what it held with the text.
+  final void Function(int direction, VoidCallback body)? runHistoryEdit;
 
   static const _viewType = 'buzz/native_ios_text_field';
 
@@ -80,109 +109,117 @@ class NativeIosTextField extends HookWidget {
       'readOnly': readOnly,
       'horizontalInset': horizontalInset,
       'verticalInset': verticalInset,
+      'menu': [for (final item in menuItems) item.toMap()],
+      'claimsKeys': onKeyEvent != null,
+      'chords': [
+        for (final chord in keyChords)
+          {
+            'key': chord.trigger.keyLabel.toLowerCase(),
+            'command': chord.meta,
+            'shift': chord.shift,
+            'option': chord.alt,
+            'control': chord.control,
+          },
+      ],
     };
-    final configKey = Object.hashAll(config.values);
+    final configKey = config.toString();
+    // The span tree colors its code and chips from these.
+    final themeKey = Object.hash(
+      context.colors.primary,
+      context.colors.onSurface,
+      context.colors.surface,
+    );
 
     final channel = useState<MethodChannel?>(null);
     final contentHeight = useState(minHeight);
     // What the text view last held, so each side's own change is not echoed
     // back to it.
-    final initial = useMemoized(() => _snapshot(controller.value), [
+    final initial = useMemoized(() => nativeTextSnapshot(controller.value), [
       controller,
     ]);
-    final known = useRef<_Snapshot?>(null);
     final latest = useRef((
       formatters: inputFormatters,
       onTap: onTap,
+      onPasteImage: onPasteImage,
+      onMenuAction: onMenuAction,
+      runHistoryEdit: runHistoryEdit,
       config: config,
+      style: style,
     ));
-    latest.value = (formatters: inputFormatters, onTap: onTap, config: config);
+    latest.value = (
+      formatters: inputFormatters,
+      onTap: onTap,
+      onPasteImage: onPasteImage,
+      onMenuAction: onMenuAction,
+      runHistoryEdit: runHistoryEdit,
+      config: config,
+      style: style,
+    );
+
+    NativeStyledText styledText() => nativeStyledText(
+      context,
+      controller.buildTextSpan(
+        context: context,
+        style: latest.value.style,
+        withComposing: false,
+      ),
+      scaler: scaler,
+    );
+    final bridge = useRef<NativeTextFieldBridge?>(null);
 
     useEffect(() {
       final native = channel.value;
       if (native == null) return null;
-
-      void pushToNative() {
-        final next = _snapshot(controller.value);
-        if (known.value == next) return;
-        known.value = next;
-        native.invokeMethod<void>('setValue', {
-          'text': next.text,
-          'start': next.start,
-          'end': next.end,
-        });
-      }
-
-      void takeNativeValue(Map<Object?, Object?> arguments) {
-        final text = arguments['text']! as String;
-        final selection = TextSelection(
-          baseOffset: arguments['start']! as int,
-          extentOffset: arguments['end']! as int,
-        );
-        final old = controller.value;
-        var value = TextEditingValue(text: text, selection: selection);
-        if (value.text == old.text &&
-            value.selection.start == old.selection.start &&
-            value.selection.end == old.selection.end) {
-          known.value = _snapshot(value);
-          return;
-        }
-        // The text view's value is already what it shows; `pushToNative`
-        // sends back only what the formatters then changed.
-        known.value = _snapshot(value);
-        for (final formatter in latest.value.formatters) {
-          value = formatter.formatEditUpdate(old, value);
-        }
-        controller.value = value;
-      }
-
-      var nativeFocused = false;
-      void pushFocus() {
-        if (focusNode.hasFocus == nativeFocused) return;
-        nativeFocused = focusNode.hasFocus;
-        native.invokeMethod<void>('setFocused', focusNode.hasFocus);
-      }
-
-      native.setMethodCallHandler((call) async {
-        final arguments = call.arguments as Map<Object?, Object?>?;
-        switch (call.method) {
-          case 'value':
-            takeNativeValue(arguments!);
-          case 'focus':
-            nativeFocused = arguments!['focused']! as bool;
-            if (nativeFocused) {
-              focusNode.requestFocus();
-            } else {
-              focusNode.unfocus();
-            }
-          case 'height':
-            contentHeight.value = (arguments!['height']! as num).toDouble();
-          case 'tap':
-            latest.value.onTap?.call();
-          default:
-            throw MissingPluginException(call.method);
-        }
-      });
-      controller.addListener(pushToNative);
-      focusNode.addListener(pushFocus);
-      pushToNative();
-      pushFocus();
+      final fresh = NativeTextFieldBridge(
+        channel: native,
+        controller: controller,
+        focusNode: focusNode,
+        formatters: () => latest.value.formatters,
+        styledText: styledText,
+        initial: initial,
+        onHeight: (height) => contentHeight.value = height,
+        onTap: () => latest.value.onTap,
+        onPasteImage: () => latest.value.onPasteImage,
+        onMenuAction: () => latest.value.onMenuAction,
+        runHistoryEdit: () => latest.value.runHistoryEdit,
+      );
+      bridge.value = fresh..attach();
       return () {
-        controller.removeListener(pushToNative);
-        focusNode.removeListener(pushFocus);
-        native.setMethodCallHandler(null);
+        fresh.dispose();
+        bridge.value = null;
       };
     }, [channel.value, controller, focusNode]);
 
+    // Theme, scale and text changes restyle the runs even when the value is
+    // the same.
     useEffect(() {
       channel.value?.invokeMethod<void>('configure', latest.value.config);
-      return null;
-    }, [channel.value, configKey]);
+      var cancelled = false;
+      scheduleMicrotask(() {
+        if (!cancelled) bridge.value?.pushToNative();
+      });
+      return () => cancelled = true;
+    }, [channel.value, configKey, scaler, themeKey]);
+
+    KeyEventResult handleKey(FocusNode node, KeyEvent event) {
+      final result = onKeyEvent?.call(node, event) ?? KeyEventResult.ignored;
+      if (result == KeyEventResult.ignored &&
+          event is KeyDownEvent &&
+          (event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+        bridge.value?.insertNewline();
+      }
+      return result;
+    }
 
     final height = contentHeight.value.clamp(minHeight, maxHeight);
+    // Only the first build's runs matter: they go out with the view's creation.
+    final createdStyle = useRef<NativeStyledText?>(null);
+    final created = createdStyle.value ??= styledText();
     return Focus(
       focusNode: focusNode,
       canRequestFocus: !readOnly,
+      onKeyEvent: onKeyEvent == null ? null : handleKey,
       child: SizedBox(
         height: height,
         child: UiKitView(
@@ -194,28 +231,17 @@ class NativeIosTextField extends HookWidget {
             'text': initial.text,
             'start': initial.start,
             'end': initial.end,
+            'runs': created.runs,
+            'spoken': created.spoken,
           },
           gestureRecognizers: {
             Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
           },
           onPlatformViewCreated: (id) {
-            known.value = initial;
             channel.value = MethodChannel('$_viewType/$id');
           },
         ),
       ),
     );
   }
-}
-
-typedef _Snapshot = ({String text, int start, int end});
-
-_Snapshot _snapshot(TextEditingValue value) {
-  final length = value.text.length;
-  final selection = value.selection;
-  return (
-    text: value.text,
-    start: selection.isValid ? selection.start.clamp(0, length) : length,
-    end: selection.isValid ? selection.end.clamp(0, length) : length,
-  );
 }

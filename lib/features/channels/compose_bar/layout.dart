@@ -15,6 +15,12 @@ class _ComposeBarLayout extends HookWidget {
   final FocusNode focusNode;
   final EditableTextContextMenuBuilder contextMenuBuilder;
   final ValueChanged<KeyboardInsertedContent> onContentInserted;
+
+  /// What the native iOS field adds to its edit menu, and the image paste it
+  /// offers, in place of [contextMenuBuilder] and [onContentInserted].
+  final List<NativeTextMenuItem> nativeMenuItems;
+  final ValueChanged<String> onNativeMenuAction;
+  final VoidCallback onPasteImage;
   final VoidCallback onSend;
   final KeyEventResult Function(FocusNode, KeyEvent) onKeyEvent;
   final String resolvedHint;
@@ -48,6 +54,9 @@ class _ComposeBarLayout extends HookWidget {
     required this.focusNode,
     required this.contextMenuBuilder,
     required this.onContentInserted,
+    required this.nativeMenuItems,
+    required this.onNativeMenuAction,
+    required this.onPasteImage,
     required this.onSend,
     required this.onKeyEvent,
     required this.resolvedHint,
@@ -475,17 +484,22 @@ class _ComposeBarLayout extends HookWidget {
   );
 
   Widget _buildTextField(BuildContext context) {
+    final field = _buildEditableField(context);
     return Actions(
       actions: {
         UndoTextIntent: _ComposerHistoryAction<UndoTextIntent>(controller),
         RedoTextIntent: _ComposerHistoryAction<RedoTextIntent>(controller),
       },
-      child: Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onKeyEvent: onKeyEvent,
-        child: _buildEditableField(context),
-      ),
+      // The native field takes key events itself, ahead of the keys it holds
+      // back from the text view.
+      child: nativeIosComposerEnabled
+          ? field
+          : Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: onKeyEvent,
+              child: field,
+            ),
     );
   }
 
@@ -502,6 +516,19 @@ class _ComposeBarLayout extends HookWidget {
         horizontalInset: Grid.half,
         verticalInset: controller.text.isEmpty ? 0 : Grid.half,
         onTap: onTextTap,
+        onPasteImage: onPasteImage,
+        menuItems: nativeMenuItems,
+        onMenuAction: onNativeMenuAction,
+        onKeyEvent: onKeyEvent,
+        keyChords: [for (final format in _composerFormats) format.$1],
+        runHistoryEdit: (direction, body) {
+          controller._historyDirection = direction;
+          try {
+            body();
+          } finally {
+            controller._historyDirection = 0;
+          }
+        },
       );
     }
     return TextField(
@@ -724,7 +751,9 @@ class _DragDownToDismissKeyboard extends HookWidget {
           event.viewId,
         );
         startedInEditable.value = hitTest.path.any(
-          (entry) => entry.target is RenderEditable,
+          (entry) =>
+              entry.target is RenderEditable ||
+              (nativeIosComposerEnabled && entry.target is RenderUiKitView),
         );
       },
       onPointerCancel: (_) {
