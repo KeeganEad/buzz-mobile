@@ -38,7 +38,8 @@ import '../../helpers/widget_helpers.dart';
 // words finds a name by its words in any order. The people text is
 // the typed text without a leading "@"; a "#" asks for no people, and a
 // pasted public key reads that one person, through the profile cache, so
-// the row's name lookup does not read them a second time. A read the relay
+// the row's name lookup does not read them a second time, and lists a person
+// the cache already holds without waiting for a read. A read the relay
 // or the connection drops is sent again quietly, up to three times, while
 // People is on screen: listed by the filter, with Search open, uncovered and
 // the app in use. A read still in flight when its answer stops being wanted
@@ -954,9 +955,36 @@ void main() {
     expect(_row(viewer.public), findsNothing);
     await tester.pump(const Duration(milliseconds: 100));
     expect(session.profileReads, isEmpty);
-    // Back in the first community, the profile cache starts again.
+    // Back in the first community, the profile cache starts again, from the
+    // profiles it saved: this device knows Pat from the earlier session
+    // only. Their key lists them at once from that profile, though the relay
+    // is out of reach and no read of it ends.
     community.switchTo('https://relay.test');
     await tester.pump();
+    session.profileReads.clear();
+    final patRead = session.profileHolds[_pat] = Completer<void>();
+    await type(_npub(_pat));
+    expect(_row(_pat), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(_inRow(_pat, 'Pat Quill'), findsOneWidget);
+    expect(spinner, findsNothing);
+    // The saved profile is read again behind the row, once, and the row
+    // stays when that read fails.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_pat), 1);
+    patRead.completeError(TimeoutException('profile read'));
+    await tester.pumpAndSettle();
+    expect(_inRow(_pat, 'Pat Quill'), findsOneWidget);
+    // With the relay back, the key typed again reads the profile once more,
+    // and after that answer it reads nothing.
+    await search('@${_npub(_pat)}');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_pat), 2);
+    await search(_pat);
+    expect(_inRow(_pat, 'Pat Quill'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_pat), 2);
     cache.put(
       UserProfile(
         pubkey: _sam,
@@ -1149,6 +1177,10 @@ class _PeopleSession extends RecipientDirectorySession {
   /// with.
   final closes = <String, String>{};
 
+  /// The next read of a key's profile over the socket waits for this, as a
+  /// read sent while the socket is down waits, and fails if this does.
+  final profileHolds = <String, Completer<void>>{};
+
   @override
   Future<List<NostrEvent>> searchProfiles(
     String query, {
@@ -1241,6 +1273,9 @@ class _PeopleSession extends RecipientDirectorySession {
       search: null,
     )) {
       profileReads.addAll(authors);
+      for (final key in authors) {
+        if (profileHolds.remove(key) case final hold?) await hold.future;
+      }
       for (final key in authors) {
         if (closes.remove(key) case final reason?) {
           throw RelayClosedException(RelayCall.history, reason);

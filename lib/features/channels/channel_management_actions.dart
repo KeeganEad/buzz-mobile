@@ -718,15 +718,27 @@ class ChannelActions {
   /// cache, or nobody when the relay holds no profile for them. The viewer
   /// is never listed, so their key reads nothing.
   ///
-  /// The cache reads a profile it does not hold, or holds only from an
-  /// earlier session, in one request ([UserCacheNotifier.resolve]), and
-  /// keeps it. The row's name lookup (`watchIdentityNames`) then finds it
-  /// there and reads nothing, and so does the same key typed again. A read
-  /// that fails throws here, so its caller can send it again.
+  /// A profile the cache holds lists its person at once, with no read to
+  /// wait for: so with the relay out of reach, a person this device knows
+  /// is still found by their key. One held only from an earlier session is
+  /// read again behind the row ([UserCacheNotifier.preload]), since nothing
+  /// else would: the row's name lookup (`watchIdentityNames`) reads only
+  /// the people the cache lacks.
+  ///
+  /// A profile the cache does not hold is read in one request
+  /// ([UserCacheNotifier.resolve]), and kept. The row's name lookup then
+  /// finds it there and reads nothing, and so does the same key typed
+  /// again. That read throws here when it fails, so its caller can send it
+  /// again.
   Future<List<DirectoryUser>> _keyOwner(String key) async {
     if (key == _currentPubkey) return const [];
-    final profiles = await _ref.read(userCacheProvider.notifier).resolve([key]);
-    final profile = profiles[key];
+    final cache = _ref.read(userCacheProvider.notifier);
+    var profile = _ref.read(userCacheProvider)[key];
+    if (profile != null) {
+      unawaited(cache.preload([key]));
+    } else {
+      profile = (await cache.resolve([key]))[key];
+    }
     if (profile == null) return const [];
     return [
       DirectoryUser(
