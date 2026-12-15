@@ -254,20 +254,32 @@ void main() {
     );
     addTearDown(sync.dispose);
     await sync.remove('wss://old.example');
+    // The service refuses the old account's request, and its answer arrives
+    // only after the switch.
     account.pause = () async {
-      if (!started.isCompleted) started.complete();
+      if (started.isCompleted) return;
+      started.complete();
       await release.future;
+      throw AccountFailure.rejected;
     };
+    final shown = <Object?>[];
+    sync.addListener(() => shown.add(sync.failure));
     final running = sync.synchronize();
     await started.future;
     account.subject.value = 'another';
+    // The new account makes the same edit for itself.
+    await sync.remove('wss://old.example');
     release.complete();
     await running;
-    expect(account.calls.map((c) => c.subject), ['owner']);
+    // The late refusal belongs to the old account. The new one is never shown
+    // as failed, and its own edit for that address is not left waiting.
+    expect(account.calls.map((c) => c.subject), ['owner', 'another']);
+    expect(shown, everyElement(isNull));
+    expect(await sync.pendingRemovals('another'), isEmpty);
     expect(await sync.pendingRemovals('owner'), {'wss://old.example'});
     account.subject.value = 'owner';
     await sync.synchronize();
-    expect(account.calls.map((c) => c.subject), ['owner', 'owner']);
+    expect(account.calls.map((c) => c.subject), ['owner', 'another', 'owner']);
     expect(await sync.pendingRemovals('owner'), isEmpty);
   });
 
@@ -383,6 +395,26 @@ void main() {
       expect(await sync.pendingRemovals('owner'), isEmpty);
     });
   }
+
+  test('a retry during a pass sends the refused edit again after the rest, '
+      'not ahead of it', () async {
+    final account = _Account()..refused.add(a);
+    final sync = KnownCommunitySync(
+      account: account,
+      storage: FakeSecureStorage(),
+      localCommunities: () async => [_claimed(a), _claimed(b), _claimed(c)],
+    );
+    addTearDown(sync.dispose);
+    // "Retry account sync" arrives while the second upload is in flight.
+    account.pause = () async {
+      if (account.calls.length == 2) sync.retry();
+    };
+    await sync.synchronize();
+    expect(account.calls.map((call) => call.relay), [a, b, c, a]);
+    expect(sync.failure, AccountFailure.rejected);
+    await sync.synchronize();
+    expect(account.calls, hasLength(4));
+  });
 
   test(
     'transient retries pause in background and resume without user action',

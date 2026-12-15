@@ -93,6 +93,61 @@ void main() {
     expect(f.openedCommunity, 'wss://two.communities.buzz.xyz');
   });
 
+  // The account's list can hold an address this build cannot use its session
+  // for. The picker sends such a row elsewhere before it reaches the flow; the
+  // flow must also refuse it by itself.
+  for (final unusable in [
+    'wss://team.example',
+    'wss://team.communities.buzz.xyz:8443',
+  ]) {
+    test('never selects or lands on $unusable, which this build cannot '
+        'enter', () async {
+      const one = 'wss://one.communities.buzz.xyz';
+      const two = 'wss://two.communities.buzz.xyz';
+      final f = await fixture();
+      f.rows = [
+        {'community_url': unusable},
+        f.row('one'),
+        f.row('two'),
+      ];
+      await f.flow.signInAccount();
+      expect(f.flow.communities.map((item) => item.relayUrl), [
+        unusable,
+        one,
+        two,
+      ]);
+      // First in the list, it is still not the default landing community.
+      expect(f.flow.landingRelay, one);
+      var changes = 0;
+      f.flow.addListener(() => changes++);
+      f.flow.chooseLandingCommunity(unusable);
+      expect(changes, 0);
+      expect(f.flow.selectedRelays, {one, two});
+      expect(f.flow.landingRelay, one);
+      await f.flow.addSelectedCommunities();
+      expect(f.admitted, [
+        'one.communities.buzz.xyz',
+        'two.communities.buzz.xyz',
+      ]);
+      expect(f.openedCommunity, one);
+
+      // Listed alone, it leaves nothing to select or admit.
+      final alone = await fixture();
+      alone.rows = [
+        {'community_url': unusable},
+      ];
+      await alone.flow.signInAccount();
+      expect(alone.flow.stage, HostedFlowStage.chooseCommunities);
+      expect(alone.flow.landingRelay, isNull);
+      alone.flow.chooseLandingCommunity(unusable);
+      await alone.flow.addSelectedCommunities();
+      expect(alone.flow.stage, HostedFlowStage.chooseCommunities);
+      expect(alone.flow.selectedRelays, isEmpty);
+      expect(alone.admitted, isEmpty);
+      expect(alone.openedCommunity, isNull);
+    });
+  }
+
   test('malformed list targets cannot authorize admission', () async {
     final f = await fixture();
     f.rows = [

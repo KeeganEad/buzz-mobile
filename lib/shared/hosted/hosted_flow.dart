@@ -769,9 +769,13 @@ class HostedFlow extends ChangeNotifier {
     _set(HostedFlowStage.complete);
   }
 
+  /// Narrows admission to one listed community. The list can hold addresses
+  /// this build cannot use its session for; those are never selected here,
+  /// whatever the caller checked.
   void chooseLandingCommunity(String relay) {
     if (stage != HostedFlowStage.chooseCommunities ||
-        !communities.any((item) => item.relayUrl == relay)) {
+        !communities.any((item) => item.relayUrl == relay) ||
+        !HostedEnvironment.supportsRelay(Uri.parse(relay))) {
       return;
     }
     _returnToAddedCommunity = false;
@@ -889,7 +893,9 @@ class HostedFlow extends ChangeNotifier {
         await leave(noCommunities: true);
         return;
       }
-      landingRelay = listed.first.relayUrl;
+      // Land on the first community this build can enter, never on a listed
+      // address it cannot.
+      landingRelay = selectedRelays.firstOrNull;
       // A picker tap narrows admission to the chosen community.
       _set(HostedFlowStage.chooseCommunities);
       return;

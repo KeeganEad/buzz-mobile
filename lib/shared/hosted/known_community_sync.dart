@@ -297,15 +297,22 @@ class KnownCommunitySync extends ChangeNotifier {
               );
         });
       });
+      // One pass sends each edit at most once, so this loop ends after one
+      // round of the queue whatever [_refused] holds by then. An edit that is
+      // made again, or retried, during the pass goes out in the next one,
+      // which the retry or the edit itself starts.
+      final attempted = <(String, bool)>{};
       while (_current(subject) && _active) {
         final pending = await _queue.run(() => _read(subject));
         final entries = pending.pending.entries.where(
           (entry) =>
               (!entry.value || !local.contains(entry.key)) &&
-              !_refused.contains((entry.key, entry.value)),
+              !_refused.contains((entry.key, entry.value)) &&
+              !attempted.contains((entry.key, entry.value)),
         );
         if (entries.isEmpty) break;
         final op = entries.first;
+        attempted.add((op.key, op.value));
         if (!_current(subject)) return;
         if (!await _send(subject, op.key, removed: op.value)) continue;
         if (!_current(subject)) return;
