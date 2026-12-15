@@ -88,9 +88,13 @@ final queueConversationTextProvider = Provider(
                 channel: channel!,
                 senderPubkey: scope.pubkey,
                 explicitMentions: recipients,
+                // Only a roster already loaded: reading one here would
+                // start a relay fetch the queued send doesn't need.
                 dmRecipientPubkeys: dmParticipantPubkeys(
                   channel,
-                  ref.read(channelMembersProvider(channelId)).value,
+                  ref.exists(channelMembersProvider(channelId))
+                      ? ref.read(channelMembersProvider(channelId)).value
+                      : null,
                 ),
               )
             : recipients;
