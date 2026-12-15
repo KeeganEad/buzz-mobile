@@ -106,7 +106,12 @@ void main() {
     await app.tapText('random');
     app.expectSees(['random', 'the offsite is on friday']);
 
-    app.relay.rejectNext('blocked: slow down');
+    // Only the forward: other publishes, like read state, pass.
+    app.relay.rejectNext(
+      'blocked: slow down',
+      match: (e) =>
+          e.kind == EventKind.streamMessage && e.getTagValue('h') == _random,
+    );
     await app.tapText('Add a note (optional)');
     await tester.enterText(
       find.byType(TextField),
@@ -135,6 +140,11 @@ void main() {
     await app.tapText('random');
     await _until(app, () => app.sees('Not sent'));
     app.expectSees(['thought you would want this']);
+    expect(
+      app.relay.stored.map((e) => e.id),
+      isNot(contains(refused.id)),
+      reason: 'the relay refused the forward itself',
+    );
     await tester.tap(find.text('Retry'));
     await _until(app, () => !app.sees('Not sent'));
 
