@@ -810,11 +810,13 @@ class ActivityStore extends ChangeNotifier {
   }
 
   /// Discovery after the relay refused a read says it still offers
-  /// `buzz_v1`: a refresh asked while that read was out reads now.
-  void accessConfirmed() {
+  /// `buzz_v1`: a refresh asked while that read was out reads now, unless
+  /// [pump] is false (a resume whose own read follows). Either way the wait
+  /// is over, so a write applied after it reads its own follow-up.
+  void accessConfirmed({bool pump = true}) {
     if (!_awaitingAccess) return;
     _awaitingAccess = false;
-    _pump();
+    if (pump) _pump();
   }
 
   /// The app went to the background: no new request starts, and nothing

@@ -1155,6 +1155,66 @@ void main() {
       });
     });
 
+    test('access confirmed without a pump reads nothing, even past a retry '
+        'that was armed, until a write applies', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final activity = client().activity;
+        Object? failure;
+        Completer<void>? refuse;
+        final store = open(
+          random: _TopRandom(),
+          read: ({since, before}) async {
+            if (failure case final error?) {
+              failure = null;
+              throw error;
+            }
+            if (refuse case final gate?) {
+              refuse = null;
+              await gate.future;
+              throw const BuzzV1Exception(403, code: 'forbidden');
+            }
+            return activity(since: since, before: before);
+          },
+        );
+        store.sync();
+        async.flushMicrotasks();
+        int gets() => relay.requests.where((r) => r.method == 'GET').length;
+
+        // A read fails and arms its retry.
+        failure = const SocketException('offline');
+        store.sync();
+        async.flushMicrotasks();
+        expect(store.retryAt, isNotNull);
+
+        // A trigger reads at once; a write applies while it is out; then the
+        // read is refused, so the write's follow-up is still owed.
+        final gate = refuse = Completer<void>();
+        store.sync();
+        async.flushMicrotasks();
+        List<IntentOutcome>? first;
+        store.send([mark(1)]).then((o) => first = o);
+        async.flushMicrotasks();
+        expect(first, [IntentOutcome.applied]);
+        gate.complete();
+        async.flushMicrotasks();
+        expect(store.awaitingAccess, isTrue);
+        final before = gets();
+
+        store.accessConfirmed(pump: false);
+        expect(store.awaitingAccess, isFalse);
+        async.elapse(const Duration(minutes: 10));
+        expect(gets(), before);
+
+        // A write that applies now reads the follow-up.
+        List<IntentOutcome>? second;
+        store.send([mark(2)]).then((o) => second = o);
+        async.flushMicrotasks();
+        expect(second, [IntentOutcome.applied]);
+        expect(gets(), before + 1);
+      });
+    });
+
     test('a malformed page with a write applied while it was out reads once '
         'more; a second with nothing newer owed stops', () {
       fakeAsync((async) {
