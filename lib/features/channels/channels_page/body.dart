@@ -285,20 +285,16 @@ class _SliverChannelsList extends HookConsumerWidget {
     ].where((c) => pinned?[c.id]?.enabled == true).toList();
     final pinnedIds = {for (final channel in pins) channel.id};
     // Place each row once, as desktop's sidebar does: Starred, then its
-    // workspace, then its home section. Mobile doesn't show forums.
+    // workspace, then its home section.
     final sectionKeyOf = <String, String>{};
     final buckets = <String, List<Channel>>{};
     for (final channel in [...visibleChannels, ...soloChannels]) {
-      if (!channel.isStream && !channel.isDm) continue;
-      final solo = isSoloRow(channel);
+      final home = _channelHomeSection(channel, solo: isSoloRow(channel));
+      if (home == null) continue;
       final key = layout.sectionKeyFor(
         channel.id,
         starred: starredChannelIds.contains(channel.id),
-        home: solo
-            ? 'solo'
-            : channel.isDm
-            ? 'dms'
-            : 'channels',
+        home: home,
       );
       sectionKeyOf[channel.id] = key;
       // Solo's own section lists its chats itself.
@@ -754,7 +750,7 @@ class _SliverChannelsList extends HookConsumerWidget {
     bool previewKeeps(Channel c) =>
         openId == c.id || (display.messages && unreadOf(c).looksUnread);
 
-    Widget? sectionFor(String key) {
+    Widget? sectionFor(String key, String title) {
       final rows = buckets[key] ?? const <Channel>[];
       final group = sidebarGroupKey(key);
       ChannelSortMode mode() => display.sortFor(sortState.store, group);
@@ -767,18 +763,14 @@ class _SliverChannelsList extends HookConsumerWidget {
           : display.limitFor(filters?.store, group);
       if (key == 'starred' ||
           key == 'channels' ||
+          key == 'forums' ||
           key == 'dms' ||
           key == 'solo') {
         if (key == 'starred' && rows.isEmpty) return null;
         return _ChannelSection(
           // Only Unreads builds Solo's section here.
           key: ValueKey(key == 'solo' ? 'solo-unreads' : key),
-          title: switch (key) {
-            'starred' => 'Favorites',
-            'channels' => 'Team',
-            'solo' => 'Solo',
-            _ => 'Direct messages',
-          },
+          title: title,
           group: group,
           expanded: expandedFor(key),
           onToggle: toggleFor(key),
@@ -854,12 +846,17 @@ class _SliverChannelsList extends HookConsumerWidget {
             ),
           )
         : null;
-    final keys = layout.sectionKeys.where((key) => key != 'forums').toList();
     final orderKey = ref.watch(mobileSectionOrderKeyProvider);
     final saved = orderKey == null
         ? const <String>[]
         : ref.watch(mobileSectionOrderProvider(orderKey)).value ??
               const <String>[];
+    final hasForums = buckets['forums']?.isNotEmpty == true;
+    // Keep a previously saved position when the section is temporarily empty.
+    final keys = [
+      for (final key in layout.sectionKeys)
+        if (key != 'forums' || hasForums || saved.contains(key)) key,
+    ];
     final labels = <String, String>{};
     bool sectionShown(String key) => switch (quickFilter) {
       _QuickFilter.all => true,
@@ -872,25 +869,30 @@ class _SliverChannelsList extends HookConsumerWidget {
       _QuickFilter.project =>
         key == project.value && buckets[key]?.isNotEmpty == true,
     };
-    bool exists(String key) => key == 'solo'
-        ? soloSliver != null
-        : !key.startsWith('group:') || layout.section(key.substring(6)) != null;
+    bool exists(String key) => switch (key) {
+      'solo' => soloSliver != null,
+      'forums' => hasForums,
+      _ =>
+        !key.startsWith('group:') || layout.section(key.substring(6)) != null,
+    };
     final sections = <Widget>[if (!filtered) ?pinsCard];
     for (final key in resolveMobileSectionOrder(keys, saved)) {
       if (!exists(key)) continue;
-      labels[key] = switch (key) {
+      final title = switch (key) {
         'starred' => 'Favorites',
         'solo' => 'Solo',
         'channels' => 'Team',
+        'forums' => 'Forums',
         'dms' => 'Direct messages',
         _ => layout.section(key.substring(6))!.name,
       };
+      labels[key] = title;
       // A section the chip hides is never built.
       if (!sectionShown(key) ||
           (key != 'solo' && buckets[key]?.isEmpty == true)) {
         continue;
       }
-      if (sectionFor(key) case final section?) sections.add(section);
+      if (sectionFor(key, title) case final section?) sections.add(section);
     }
     // Option+Arrow steps through the rows each section shows, in order, as
     // desktop's sidebar does, Solo's included.

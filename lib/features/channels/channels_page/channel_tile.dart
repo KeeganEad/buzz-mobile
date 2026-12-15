@@ -110,6 +110,8 @@ class _ChannelTile extends ConsumerWidget {
                             child: ConversationRowIcon(
                               glyph: channel.visibility == 'private'
                                   ? BuzzIcons.lock
+                                  : channel.isForum
+                                  ? BuzzIcons.messageSquareText
                                   : BuzzIcons.hash,
                               iconKey: ValueKey('channel-icon-${channel.id}'),
                               size: _kChannelIconSize,

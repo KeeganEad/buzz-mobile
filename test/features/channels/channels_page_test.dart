@@ -2395,10 +2395,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('general'), findsOneWidget);
-    expect(find.text('design-forum'), findsNothing);
+    expect(find.text('design-forum'), findsOneWidget);
     expect(find.text('Alice'), findsOneWidget);
     expect(find.text('Team'), findsOneWidget);
-    expect(find.text('FORUMS'), findsNothing);
+    expect(find.text('Forums'), findsOneWidget);
     expect(find.text('Direct messages'), findsOneWidget);
     expect(find.text('Community'), findsNothing);
     expect(find.byTooltip('Create'), findsOneWidget);
@@ -5834,29 +5834,31 @@ void main() {
   ) async {
     final channels = [
       ...testChannels,
-      Channel(
-        id: '4',
-        name: 'open-stream',
-        channelType: 'stream',
-        visibility: 'open',
-        description: 'Available to join',
-        createdBy: 'abc',
-        createdAt: DateTime(2025),
-        memberCount: 8,
-        isMember: false,
-      ),
-      Channel(
-        id: '5',
-        name: 'archived-stream',
-        channelType: 'stream',
-        visibility: 'open',
-        description: 'Archived channel',
-        createdBy: 'abc',
-        createdAt: DateTime(2025),
-        memberCount: 4,
-        isMember: true,
-        archivedAt: DateTime(2025, 1, 2),
-      ),
+      for (final type in ['stream', 'forum']) ...[
+        Channel(
+          id: 'unjoined-$type',
+          name: 'open-$type',
+          channelType: type,
+          visibility: 'open',
+          description: 'Available to join',
+          createdBy: 'abc',
+          createdAt: DateTime(2025),
+          memberCount: 8,
+          isMember: false,
+        ),
+        Channel(
+          id: 'archived-$type',
+          name: 'archived-$type',
+          channelType: type,
+          visibility: 'open',
+          description: 'Archived channel',
+          createdBy: 'abc',
+          createdAt: DateTime(2025),
+          memberCount: 4,
+          isMember: true,
+          archivedAt: DateTime(2025, 1, 2),
+        ),
+      ],
     ];
 
     await tester.pumpWidget(
@@ -5870,8 +5872,11 @@ void main() {
 
     // Unjoined and archived channels should not appear in the main list.
     expect(find.text('general'), findsOneWidget);
-    expect(find.text('open-stream'), findsNothing);
-    expect(find.text('archived-stream'), findsNothing);
+    expect(find.text('design-forum'), findsOneWidget);
+    for (final type in ['stream', 'forum']) {
+      expect(find.text('open-$type'), findsNothing);
+      expect(find.text('archived-$type'), findsNothing);
+    }
   });
 
   testWidgets('empty state does not preview unjoined channels', (tester) async {

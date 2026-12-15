@@ -31,12 +31,14 @@ class AppJourney {
   SharedPreferences get prefs => _prefs;
 
   /// A signed-in phone whose community has [channels] (id to name), all
-  /// joined and all read. Channels in [private] are private, the rest public.
+  /// joined and all read. Channels in [forums] are forums, the rest streams.
+  /// Channels in [private] are private, the rest public.
   /// [beforeLaunch] runs once the channels exist and before the first launch,
   /// to set up what the relay already holds.
   static Future<AppJourney> start(
     WidgetTester tester, {
     required Map<String, String> channels,
+    Set<String> forums = const {},
     Set<String> private = const {},
     void Function(AppJourney app)? beforeLaunch,
   }) async {
@@ -63,7 +65,7 @@ class AppJourney {
           tags: [
             ['d', id],
             ['name', name],
-            ['t', 'stream'],
+            ['t', forums.contains(id) ? 'forum' : 'stream'],
             [private.contains(id) ? 'private' : 'public'],
           ],
         ),

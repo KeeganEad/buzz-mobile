@@ -1,5 +1,14 @@
 part of '../channels_page.dart';
 
+String? _channelHomeSection(Channel channel, {required bool solo}) =>
+    switch (channel.channelType) {
+      'stream' || 'forum' || 'dm' when solo => 'solo',
+      'stream' => 'channels',
+      'forum' => 'forums',
+      'dm' => 'dms',
+      _ => null,
+    };
+
 SectionChatContent _watchSectionChats(
   WidgetRef ref,
   String key,
@@ -18,15 +27,12 @@ SectionChatContent _watchSectionChats(
   bool solo(Channel c) => c.isSoloChat(legacy);
   final members = all.where((c) => c.isMember && !c.isArchived);
   final rows = members.where((c) {
-    if ((!c.isStream && !c.isDm) || (!messages && solo(c))) return false;
+    final home = _channelHomeSection(c, solo: solo(c));
+    if (home == null || (!messages && home == 'solo')) return false;
     return layout.sectionKeyFor(
           c.id,
           starred: stars[c.id]?.starred == true,
-          home: solo(c)
-              ? 'solo'
-              : c.isDm
-              ? 'dms'
-              : 'channels',
+          home: home,
         ) ==
         key;
   }).toList();
