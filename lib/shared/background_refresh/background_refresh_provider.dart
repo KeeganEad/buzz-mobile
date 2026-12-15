@@ -30,8 +30,9 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
   // tell whether that connect made a new one.
   var connectionsBefore = 0;
   final run = BackgroundRefresh(
-    holdSession: (maxHold) =>
-        ref.read(relaySessionProvider.notifier).holdForBackgroundWork(maxHold),
+    holdSession: (maxHold) => ref
+        .read(relaySessionProvider.notifier)
+        .holdForBackgroundWork(maxHold, keepSocket: false),
     prepare: () async {
       // Only an app that has been opened and has its list loaded refreshes.
       // A launch in the background can load the list without opening, as the

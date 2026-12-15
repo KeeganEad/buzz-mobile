@@ -1027,16 +1027,23 @@ void main() {
         settle();
 
         // A refresh over that socket whose read fails ends then: nothing
-        // retries a read in the background.
+        // retries a read in the background. It disconnects at once, so an
+        // open 2 s after the leave reconnects and reads the list rather than
+        // keep that socket.
         leave();
         async.elapse(const Duration(seconds: 1));
         relay.failQuery(isMembershipRead);
         runRefresh();
-        expect(status(), SessionStatus.connected);
         expect(outcome, BackgroundRefreshOutcome.incomplete);
-        async.elapse(const Duration(seconds: 6));
+        expect(status(), isNot(SessionStatus.connected));
+        async.elapse(const Duration(milliseconds: 950));
+        final socketsBeforeIncompleteOpen = relay.sockets.length;
+        final readsBeforeIncompleteOpen = membershipReads();
         open();
-        settle();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(relay.sockets, hasLength(socketsBeforeIncompleteOpen + 1));
+        expect(membershipReads(), readsBeforeIncompleteOpen + 1);
 
         // A refresh after a disconnect waits for the read the new connection
         // starts, and ends once that read is in.
@@ -1077,10 +1084,9 @@ void main() {
         firstAnswer.complete();
         settle();
 
-        // iOS can end a refresh with its read still out and suspend the app
-        // before the grace disconnect. Opening Buzz later replaces that
-        // socket, and the list is read at once rather than after the old
-        // read's requests time out.
+        // iOS can end a refresh with its read still out. The run disconnects
+        // at once, so an open 2 s after the leave reconnects, and the list is
+        // read at once rather than after the old read's requests time out.
         leave();
         async.elapse(const Duration(seconds: 1));
         final slowMetadata = relay.holdReq();
@@ -1088,12 +1094,14 @@ void main() {
         background.expire();
         settle();
         expect(outcome, BackgroundRefreshOutcome.expired);
-        // Suspended: the clock moves on, but no timer fires.
-        now = now.add(const Duration(minutes: 3));
+        expect(status(), isNot(SessionStatus.connected));
+        async.elapse(const Duration(milliseconds: 900));
+        final socketsBeforeExpiredOpen = relay.sockets.length;
         final readsBeforeReplacedOpen = membershipReads();
         open();
         connectWait();
         expect(status(), SessionStatus.connected);
+        expect(relay.sockets, hasLength(socketsBeforeExpiredOpen + 1));
         expect(membershipReads(), readsBeforeReplacedOpen + 1);
         slowMetadata.complete();
         settle();
@@ -1124,24 +1132,6 @@ void main() {
               'stops',
         );
         expect(names(), unorderedEquals(['general', 'added', 'third']));
-
-        // Opening Buzz inside the grace period keeps the socket. A read the
-        // ended refresh left out no longer has anyone waiting on it, so the
-        // open reads the list at once rather than wait for that one.
-        leave();
-        async.elapse(const Duration(seconds: 1));
-        final stuckList = relay.holdQuery();
-        runRefresh();
-        background.expire();
-        settle();
-        expect(outcome, BackgroundRefreshOutcome.expired);
-        final readsBeforeKeptOpen = membershipReads();
-        open();
-        settle();
-        expect(status(), SessionStatus.connected);
-        expect(membershipReads(), readsBeforeKeptOpen + 1);
-        stuckList.complete();
-        settle();
 
         // A reconnect retires a read waiting on its latest-message batch.
         // When that batch then fails, the retired read sends no websocket

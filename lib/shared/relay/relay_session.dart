@@ -567,16 +567,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     });
   }
 
-  Future<void> _pauseAfterCallbacks() async {
-    final callbacks = _beforePauseCallbacks.values.toList();
-    try {
-      await Future.wait(callbacks.map((callback) => callback()));
-    } catch (error) {
-      debugPrint('Background cleanup failed: $error');
-    }
-    if (_backgroundedAt != null && _backgroundWorkHolds == 0) _pauseNow();
-  }
-
   void _pauseNow() {
     _paused = true;
     _socketConnected = false;
@@ -590,8 +580,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }
 
   /// See [_RelaySessionBackgroundWork._holdForBackgroundWork].
-  void Function({bool disconnect}) holdForBackgroundWork(Duration maxHold) =>
-      _holdForBackgroundWork(maxHold);
+  void Function({bool disconnect}) holdForBackgroundWork(
+    Duration maxHold, {
+    bool keepSocket = true,
+  }) => _holdForBackgroundWork(maxHold, keepSocket);
 
   /// See [_RelaySessionBackgroundWork._connectForBackgroundWork].
   Future<bool> connectForBackgroundWork({required Duration timeout}) =>

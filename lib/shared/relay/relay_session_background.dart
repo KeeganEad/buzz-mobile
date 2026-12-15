@@ -41,13 +41,19 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
   /// the app does work in the background, such as sending a notification
   /// reply. Returns a callback that ends the hold; it also ends by itself
   /// after [maxHold]. When the last hold ends in the background, the usual
-  /// grace period starts again, or with `disconnect`, the disconnect follows
+  /// grace period starts again, or with `disconnect`, the session disconnects
   /// at once.
+  ///
+  /// A hold that doesn't [keepSocket] keeps the socket only for its work,
+  /// as a background refresh does: reaching [maxHold] disconnects at once.
   ///
   /// A grace disconnect already waiting on its before-pause callbacks checks
   /// for holds before it disconnects, so it can't cut off work that started
   /// after it began.
-  void Function({bool disconnect}) _holdForBackgroundWork(Duration maxHold) {
+  void Function({bool disconnect}) _holdForBackgroundWork(
+    Duration maxHold,
+    bool keepSocket,
+  ) {
     _backgroundWorkHolds++;
     var released = false;
     late final Timer limit;
@@ -56,17 +62,29 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
       released = true;
       limit.cancel();
       _backgroundWorkHolds--;
-      if (_backgroundWorkHolds == 0 && _backgroundedAt != null && !_paused) {
+      if (_backgroundWorkHolds > 0 || _backgroundedAt == null || _paused) {
+        return;
+      }
+      if (disconnect) {
+        _backgroundGraceTimer?.cancel();
+        unawaited(_pauseAfterCallbacks());
+      } else {
         onAppPaused();
-        if (disconnect) {
-          _backgroundGraceTimer?.cancel();
-          unawaited(_pauseAfterCallbacks());
-        }
       }
     }
 
-    limit = Timer(maxHold, release);
+    limit = Timer(maxHold, () => release(disconnect: !keepSocket));
     return release;
+  }
+
+  Future<void> _pauseAfterCallbacks() async {
+    final callbacks = _beforePauseCallbacks.values.toList();
+    try {
+      await Future.wait(callbacks.map((callback) => callback()));
+    } catch (error) {
+      debugPrint('Background cleanup failed: $error');
+    }
+    if (_backgroundedAt != null && _backgroundWorkHolds == 0) _pauseNow();
   }
 
   /// Connects for background work and waits up to [timeout] until the session

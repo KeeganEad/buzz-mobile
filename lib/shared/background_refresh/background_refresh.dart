@@ -57,7 +57,8 @@ class BackgroundRefresh {
 
   /// Keeps the relay session from disconnecting for up to the given time, and
   /// returns the callback that ends the hold, disconnecting at once when
-  /// asked rather than after the usual grace period.
+  /// asked rather than after the usual grace period. Reaching the time
+  /// disconnects at once too.
   final void Function({bool disconnect}) Function(Duration maxHold) holdSession;
 
   /// Returns whether there is a session to refresh: someone is signed in and
@@ -107,13 +108,13 @@ class BackgroundRefresh {
         _work(budget, stop, (hold) => release = hold),
         stop.future,
       ]);
-      cutOff = outcome == BackgroundRefreshOutcome.deadline;
+      cutOff = outcome != BackgroundRefreshOutcome.completed;
       return outcome;
     } finally {
       deadline.cancel();
-      // A run cut off at its deadline may have left a read out on the
-      // socket. Closing it now means an open after this reconnects and reads
-      // the list rather than keep that socket.
+      // A run that ended short of a current list may have left a read out on
+      // the socket. Disconnecting now means an open after it reconnects and
+      // reads the list rather than keep that socket.
       release?.call(disconnect: cutOff);
       _stop = null;
     }
