@@ -590,7 +590,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }
 
   /// See [_RelaySessionBackgroundWork._holdForBackgroundWork].
-  void Function() holdForBackgroundWork(Duration maxHold) =>
+  void Function({bool disconnect}) holdForBackgroundWork(Duration maxHold) =>
       _holdForBackgroundWork(maxHold);
 
   /// See [_RelaySessionBackgroundWork._connectForBackgroundWork].

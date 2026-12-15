@@ -22,7 +22,7 @@ class _App {
   BackgroundRefresh refresh() => BackgroundRefresh(
     holdSession: (maxHold) {
       holds.add(maxHold);
-      return () => releases++;
+      return ({disconnect = false}) => releases++;
     },
     prepare: () async => signedIn,
     connect: (timeout) async {
@@ -190,7 +190,7 @@ void main() {
       for (final stage in ['prepare', 'connect']) {
         final refresh = BackgroundRefresh(
           holdSession: (_) =>
-              () => releases++,
+              ({disconnect = false}) => releases++,
           prepare: () async =>
               stage == 'prepare' ? throw StateError('no auth') : true,
           connect: (_) async => throw StateError('no socket'),
@@ -216,7 +216,7 @@ void main() {
         final stages = <String>[];
         final refresh = BackgroundRefresh(
           holdSession: (_) =>
-              () => stages.add('release'),
+              ({disconnect = false}) => stages.add('release'),
           prepare: () {
             stages.add('prepare');
             return prepared.future;
@@ -257,7 +257,7 @@ void main() {
       late bool Function() stopped;
       final refreshing = Completer<bool>();
       final refresh = BackgroundRefresh(
-        holdSession: (_) => () {},
+        holdSession: (_) => ({disconnect = false}) {},
         prepare: () async => true,
         connect: (_) async => true,
         refresh: (value) {
@@ -282,7 +282,7 @@ void main() {
     fakeAsync((async) {
       late bool Function() stopped;
       final refresh = BackgroundRefresh(
-        holdSession: (_) => () {},
+        holdSession: (_) => ({disconnect = false}) {},
         prepare: () async => true,
         connect: (_) async => true,
         refresh: (value) async {

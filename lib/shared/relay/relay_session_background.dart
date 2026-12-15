@@ -41,22 +41,27 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
   /// the app does work in the background, such as sending a notification
   /// reply. Returns a callback that ends the hold; it also ends by itself
   /// after [maxHold]. When the last hold ends in the background, the usual
-  /// grace period starts again.
+  /// grace period starts again, or with `disconnect`, the disconnect follows
+  /// at once.
   ///
   /// A grace disconnect already waiting on its before-pause callbacks checks
   /// for holds before it disconnects, so it can't cut off work that started
   /// after it began.
-  void Function() _holdForBackgroundWork(Duration maxHold) {
+  void Function({bool disconnect}) _holdForBackgroundWork(Duration maxHold) {
     _backgroundWorkHolds++;
     var released = false;
     late final Timer limit;
-    void release() {
+    void release({bool disconnect = false}) {
       if (released) return;
       released = true;
       limit.cancel();
       _backgroundWorkHolds--;
       if (_backgroundWorkHolds == 0 && _backgroundedAt != null && !_paused) {
         onAppPaused();
+        if (disconnect) {
+          _backgroundGraceTimer?.cancel();
+          unawaited(_pauseAfterCallbacks());
+        }
       }
     }
 

@@ -56,8 +56,9 @@ class BackgroundRefresh {
   });
 
   /// Keeps the relay session from disconnecting for up to the given time, and
-  /// returns the callback that ends the hold.
-  final void Function() Function(Duration maxHold) holdSession;
+  /// returns the callback that ends the hold, disconnecting at once when
+  /// asked rather than after the usual grace period.
+  final void Function({bool disconnect}) Function(Duration maxHold) holdSession;
 
   /// Returns whether there is a session to refresh: someone is signed in and
   /// may connect, and a channel list is loaded. It builds nothing, so a run
@@ -99,15 +100,21 @@ class BackgroundRefresh {
       budget,
       () => stopWith(BackgroundRefreshOutcome.deadline),
     );
-    void Function()? release;
+    void Function({bool disconnect})? release;
+    var cutOff = false;
     try {
-      return await Future.any([
+      final outcome = await Future.any([
         _work(budget, stop, (hold) => release = hold),
         stop.future,
       ]);
+      cutOff = outcome == BackgroundRefreshOutcome.deadline;
+      return outcome;
     } finally {
       deadline.cancel();
-      release?.call();
+      // A run cut off at its deadline may have left a read out on the
+      // socket. Closing it now means an open after this reconnects and reads
+      // the list rather than keep that socket.
+      release?.call(disconnect: cutOff);
       _stop = null;
     }
   }
@@ -131,7 +138,7 @@ class BackgroundRefresh {
   Future<BackgroundRefreshOutcome> _work(
     Duration budget,
     Completer<BackgroundRefreshOutcome> stop,
-    void Function(void Function() release) held,
+    void Function(void Function({bool disconnect}) release) held,
   ) async {
     final startedAt = clock.stopwatch()..start();
     final signedIn = await prepare();

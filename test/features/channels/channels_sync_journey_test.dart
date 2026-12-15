@@ -1278,6 +1278,44 @@ void main() {
         connectWait();
         expect(outcome, BackgroundRefreshOutcome.incomplete);
 
+        // A run cut off at its deadline with its read still out disconnects
+        // at once rather than after the grace period, so an open after it
+        // reconnects and reads the list rather than keep that socket.
+        open();
+        connectWait();
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        var deadlineReadHeld = false;
+        final deadlineRead = relay.holdQuery(
+          match: (f) {
+            if (deadlineReadHeld || !isMembershipRead(f)) return false;
+            return deadlineReadHeld = true;
+          },
+        );
+        // iOS ran the task for most of its time before this run.
+        outcome = null;
+        unawaited(
+          background
+              .run(elapsed: const Duration(seconds: 24))
+              .then((value) => outcome = value),
+        );
+        connectWait();
+        expect(deadlineReadHeld, isTrue);
+        expect(status(), SessionStatus.connected);
+        async.elapse(const Duration(seconds: 1));
+        expect(outcome, BackgroundRefreshOutcome.deadline);
+        expect(status(), isNot(SessionStatus.connected));
+        final socketsBeforeDeadlineOpen = relay.sockets.length;
+        final readsBeforeDeadlineOpen = membershipReads();
+        open();
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        expect(relay.sockets, hasLength(socketsBeforeDeadlineOpen + 1));
+        expect(membershipReads(), readsBeforeDeadlineOpen + 1);
+        deadlineRead.complete();
+        settle();
+
         // Buzz is left while its socket is down, so no presence goes out
         // then, and a refresh 20 minutes later publishes none either.
         open();
