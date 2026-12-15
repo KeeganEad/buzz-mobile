@@ -110,10 +110,11 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
   ) -> BuzzGenericNotificationMarker? {
     guard let raw = userInfo[userInfoKey] as? [String: Any],
       Set(raw.keys) == ["version", "reason", "received_at", "waiting_on"],
-      raw["version"] as? Int == version,
+      integer(raw["version"]) == version,
       let reason = (raw["reason"] as? String).flatMap(Reason.init(rawValue:)),
-      let receivedAt = raw["received_at"] as? Int,
-      receivedAt > 0,
+      let seconds = integer(raw["received_at"]),
+      seconds > 0,
+      let receivedAt = date(wholeSeconds: seconds),
       let waitingOn = raw["waiting_on"] as? [String],
       waitingOn.count <= BuzzPushPresentationCacheStore.maximumCommunities,
       waitingOn.allSatisfy({ !$0.isEmpty }),
@@ -122,9 +123,25 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
       return nil
     }
     return BuzzGenericNotificationMarker(
-      reason: reason,
-      receivedAt: Date(timeIntervalSince1970: TimeInterval(receivedAt)),
-      waitingOn: waitingOn
-    )
+      reason: reason, receivedAt: receivedAt, waitingOn: waitingOn)
+  }
+
+  /// A property-list integer. A cast to `Int` is not enough: once `userInfo` has been
+  /// through serialization its numbers are `NSNumber`s, and the cast also takes a
+  /// boolean and a floating-point number with a whole value.
+  private static func integer(_ value: Any?) -> Int? {
+    guard let number = value as? NSNumber,
+      CFGetTypeID(number as CFTypeRef) != CFBooleanGetTypeID(),
+      !CFNumberIsFloatType(number as CFNumber)
+    else { return nil }
+    return number as? Int
+  }
+
+  /// The date `seconds` after 1970, or nil when a date can't hold that second
+  /// exactly. Such a marker could not be written again as it was read: the second
+  /// would change, or be too large for an integer at all.
+  private static func date(wholeSeconds seconds: Int) -> Date? {
+    let date = Date(timeIntervalSince1970: TimeInterval(seconds))
+    return Int(exactly: date.timeIntervalSince1970) == seconds ? date : nil
   }
 }

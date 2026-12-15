@@ -68,6 +68,9 @@ private func delivered(_ userInfo: [AnyHashable: Any]) throws -> [AnyHashable: A
     ("newer version", ["version": 2]),
     ("version as text", ["version": "1"]),
     ("fractional version", ["version": 1.5]),
+    // Once delivered, a boolean and a whole floating-point number both cast to 1.
+    ("boolean version", ["version": true]),
+    ("floating-point version", ["version": 1.0]),
     ("missing version", ["version": NSNull()]),
     ("unknown reason", ["reason": "unknown"]),
     ("reason of the wrong type", ["reason": 1]),
@@ -75,6 +78,11 @@ private func delivered(_ userInfo: [AnyHashable: Any]) throws -> [AnyHashable: A
     ("zero arrival time", ["received_at": 0]),
     ("negative arrival time", ["received_at": -1]),
     ("fractional arrival time", ["received_at": 1_700_000_000.5]),
+    ("boolean arrival time", ["received_at": true]),
+    ("floating-point arrival time", ["received_at": 1_700_000_000.0]),
+    // Writing either again would give another second, or overflow.
+    ("an arrival time past what an integer of seconds holds", ["received_at": Int.max]),
+    ("an arrival time a date can't hold to the second", ["received_at": (1 << 62) + 1]),
     ("arrival time as text", ["received_at": "1700000000"]),
     ("missing arrival time", ["received_at": NSNull()]),
     ("communities of the wrong type", ["waiting_on": "community-a"]),
