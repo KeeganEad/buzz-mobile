@@ -182,15 +182,15 @@ class ActivityHeal {
       // A mark still in flight or owed a resend may leave its row read:
       // wait until the relay has answered it rather than count it done.
       if (_store.marksPending) return true;
+      // A read held or failed hasn't covered the last pass: back off rather
+      // than put more than [healPassIntents] marks in one `since` window.
+      if (_store.refreshOwed) return true;
       final (:full, :unknown, :applied) = await _sendPass();
-      if (!_due) return false;
       // Waited for, so the next pass's writes come after it in the window
       // the next `since` read covers.
       if (applied) await _store.refresh();
       if (!_due) return false;
-      // A read held or failed hasn't covered this pass: another now would
-      // put more than [healPassIntents] marks in one `since` window.
-      if (unknown || (applied && _store.refreshOwed)) return true;
+      if (unknown) return true;
       if (!full) break;
     }
     _store.settleHeal();

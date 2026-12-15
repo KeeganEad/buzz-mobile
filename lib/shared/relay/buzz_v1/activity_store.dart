@@ -428,10 +428,10 @@ class ActivityStore extends ChangeNotifier {
   bool get refreshOwed => _owed;
 
   /// Reads `since` once, as an applied write sent with `refresh: true`
-  /// asks; completes when that read has run, or at once while it is held
-  /// ([refreshOwed] then stays true).
+  /// asks; completes when that read has run, or at once while it is held,
+  /// paused included ([refreshOwed] then stays true).
   Future<void> refresh() {
-    if (_closed || _paused) return Future.value();
+    if (_closed) return Future.value();
     _wantRefresh();
     return _reading ?? Future.value();
   }

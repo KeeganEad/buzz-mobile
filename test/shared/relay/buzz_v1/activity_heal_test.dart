@@ -532,6 +532,41 @@ void main() {
     });
   });
 
+  test('a since read still held when the heal tries again holds the next '
+      'pass until it has read', () async {
+    await carriedEarlier();
+    for (var i = 0; i < 1000; i++) {
+      relay.put(channelRow('c$i', at: 1000, unread: true));
+    }
+    final source = _Source({for (var i = 0; i < 1000; i++) 'c$i': 1000});
+    fakeAsync((async) {
+      final run = start(async, source);
+      trigger(async, run);
+      final before = relay.requests.length;
+      // The pass's 9 writes, then the relay asks for 10 minutes before its
+      // since read: past several of the heal's backoffs.
+      relay.failAfter(
+        9,
+        http.Response('', 429, headers: {'retry-after': '600'}),
+      );
+      wait(async, healJitter);
+      wait(async, const Duration(minutes: 5));
+      // Nothing more queued behind the wait.
+      expect(run.store.marksPending, isFalse);
+      expect(posts(), [for (var i = 0; i < 9; i++) 100]);
+
+      wait(async, const Duration(minutes: 15));
+      expect(methods().skip(before), [
+        for (var i = 0; i < 9; i++) 'POST 100',
+        'GET',
+        'GET',
+        'POST 100',
+        'GET',
+      ]);
+      expect(run.store.healed, isTrue);
+    });
+  });
+
   test('a request that leaves a mark unknown ends the pass: no more '
       'requests go until the relay has answered it', () async {
     await carriedEarlier();

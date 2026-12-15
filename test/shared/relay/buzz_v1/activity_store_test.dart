@@ -1217,6 +1217,21 @@ void main() {
           async.flushMicrotasks();
           expect(gets(), before + 1);
           expect(relay.requests.last.url.queryParameters.keys, ['since']);
+          expect(store.refreshOwed, isFalse);
+
+          // Asked while paused, it stays owed until the resume reads.
+          store
+            ..pause()
+            ..refresh();
+          async.flushMicrotasks();
+          expect(gets(), before + 1);
+          expect(store.refreshOwed, isTrue);
+          store
+            ..unpause()
+            ..sync();
+          async.flushMicrotasks();
+          expect(gets(), before + 2);
+          expect(store.refreshOwed, isFalse);
         });
       },
     );
