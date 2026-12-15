@@ -14,7 +14,7 @@ When the app is in the foreground and its relay session for the active community
 
 On iOS the app records the time for that community in the app group and removes each marked generic notification once, since it arrived, the app has been open and connected to every community in the account snapshot that its message may be in. Those are the communities it waits on. For one that names none they are every community in the snapshot, and that includes one delivered after every community answered with nothing new: a visit to one community says nothing about a message in another. A community that has left the snapshot no longer counts, and one whose communities have all left goes once the app has been open in any community. While the snapshot can't be read nothing is removed. The app adds no notification: what is unread shows in the app.
 
-A report covers only the generic notifications delivered before it. One delivered while the app is already open and connected stays until the next connection or return to the foreground.
+A report covers only the generic notifications delivered before it. Both times are kept in whole seconds, so a report covers a notification only when it is made in a later second than the one the push arrived in: one made in the same second can't be told from one made just before the push. One delivered while the app is already open and connected stays until the next connection or return to the foreground, and so does one whose push arrived in the second of a report.
 
 ## Considered options
 

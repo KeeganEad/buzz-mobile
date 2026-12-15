@@ -11,9 +11,12 @@ public struct BuzzForegroundSeen: Equatable, Sendable {
   /// The record of an app that has never been opened.
   public static let never = BuzzForegroundSeen(seenAt: [:])
 
-  /// Whether the app has been open and connected to `communityID` at or after `date`.
+  /// Whether the app has been open and connected to `communityID` after `date`: in a
+  /// later second than the one `date` falls in. Both times are kept in whole seconds,
+  /// so a visit in the same second can't be told from one made just before, and
+  /// counts as before.
   public func hasSeen(_ communityID: String, since date: Date) -> Bool {
-    seenAt[communityID].map { $0 >= Int(date.timeIntervalSince1970.rounded(.down)) } ?? false
+    seenAt[communityID].map { $0 > Int(date.timeIntervalSince1970.rounded(.down)) } ?? false
   }
 
   /// Whether the app has taken over from a generic notification: since it arrived,

@@ -19,8 +19,11 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
     app.record(communityID: "")
     let seen = reader.load()
     XCTAssertEqual(seen.seenAt, ["a": 1_700_000_000], "in whole seconds, as a marker's arrival is")
-    // A notification that arrived in the same second counts as before the visit.
-    XCTAssertTrue(seen.hasSeen("a", since: date(1_700_000_000)))
+    // A notification that arrived in the same second may have come after the visit,
+    // which was at .9 here, so only one from an earlier second counts as before it.
+    XCTAssertTrue(seen.hasSeen("a", since: date(1_699_999_999)))
+    XCTAssertFalse(seen.hasSeen("a", since: date(1_700_000_000)))
+    XCTAssertFalse(seen.hasSeen("a", since: Date(timeIntervalSince1970: 1_700_000_000.95)))
     XCTAssertFalse(seen.hasSeen("a", since: date(1_700_000_001)))
     XCTAssertFalse(seen.hasSeen("b", since: date(1)))
 
@@ -75,7 +78,9 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
         openInApp: [String: Int], takenOver: Bool
       )] = [
         ("open in its community since", .relayFailed, ["a"], ["a", "b"], ["a": 5], true),
-        ("open in its community in the second it arrived", .relayFailed, ["a"], ["a", "b"], ["a": 0], true),
+        ("open in its community in the second it arrived", .relayFailed, ["a"], ["a", "b"], ["a": 0], false),
+        ("open in its community in the second after it arrived", .relayFailed, ["a"], ["a", "b"], ["a": 1], true),
+        ("open in both of its communities, one in the second it arrived", .relayFailed, ["a", "b"], ["a", "b"], ["a": 0, "b": 9], false),
         ("last open in its community before", .relayFailed, ["a"], ["a", "b"], ["a": -1], false),
         ("open in another community only", .relayFailed, ["a"], ["a", "b"], ["b": 5], false),
         ("never open", .relayFailed, ["a"], ["a", "b"], [:], false),
@@ -170,12 +175,13 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
       containerURL: { nil }, selectedCommunityID: { nil }, foregroundSeenDefaults: defaults,
       now: { Date(timeIntervalSince1970: TimeInterval(clock)) })
     let center = NotificationCenterFake()
-    /// A generic notification arrives, five seconds after whatever came before.
+    /// A generic notification arrives, five seconds after whatever came before unless
+    /// `after` says otherwise.
     func generic(
       _ identifier: String, _ reason: BuzzGenericNotificationMarker.Reason,
-      waitingOn: [String] = []
+      waitingOn: [String] = [], after seconds: Int = 5
     ) {
-      clock += 5
+      clock += seconds
       center.deliver(
         identifier,
         marker: BuzzGenericNotificationMarker(
@@ -229,6 +235,16 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
     XCTAssertEqual(openApp(connectedTo: "community-a").removed, [])
     XCTAssertEqual(center.showing, ["message", "nothing-new"])
     XCTAssertEqual(openApp(connectedTo: "community-b").removed, ["nothing-new"])
+    XCTAssertEqual(center.showing, ["message"])
+
+    // The app is open in A, and later in that second a push for A arrives that can't
+    // reach A's relay. The visit came first, but both times are whole seconds, so it
+    // must not count: a visit to B would otherwise remove A's notification.
+    XCTAssertEqual(openApp(connectedTo: "community-a").removed, [])
+    generic("same-second", .relayFailed, waitingOn: ["community-a"], after: 0)
+    XCTAssertEqual(openApp(connectedTo: "community-b").removed, [])
+    XCTAssertEqual(center.showing, ["message", "same-second"])
+    XCTAssertEqual(openApp(connectedTo: "community-a").removed, ["same-second"])
     XCTAssertEqual(center.showing, ["message"])
 
     // Without the account snapshot the app can't tell which communities a
