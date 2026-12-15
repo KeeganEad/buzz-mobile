@@ -1348,8 +1348,31 @@ void main() {
         expect(membershipReads(), readsBeforeDeadlineOpen + 1);
         expect(metadataReqs(), metadataReqsBeforeOpen + 1);
 
-        // Buzz is left while its socket is down, so no presence goes out
-        // then, and a refresh 20 minutes later publishes none either.
+        // Buzz is left while its socket reconnects. A reconnect that lands
+        // within the grace period publishes away.
+        for (final reconnectAfter in const [
+          Duration(seconds: 1),
+          Duration(seconds: 3),
+        ]) {
+          open();
+          connectWait();
+          expect(status(), SessionStatus.connected);
+          final reconnectingAuth = relay.holdAuth();
+          relay.drop();
+          settle();
+          expect(status(), isNot(SessionStatus.connected));
+          final presenceBeforeLeave = presence().length;
+          leave();
+          async.elapse(reconnectAfter);
+          reconnectingAuth.complete();
+          settle();
+          expect(status(), SessionStatus.connected);
+          expect(presence().skip(presenceBeforeLeave), ['away']);
+          async.elapse(const Duration(seconds: 6));
+        }
+
+        // Left while the socket stays down, no presence goes out then, and a
+        // refresh 20 minutes later publishes none either.
         open();
         connectWait();
         expect(status(), SessionStatus.connected);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clock/clock.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/crypto/nip_oa.dart';
@@ -277,13 +278,18 @@ final profileProvider = AsyncNotifierProvider<ProfileNotifier, UserProfile?>(
 class PresenceNotifier extends AsyncNotifier<String> {
   static const _heartbeatInterval = Duration(seconds: 60);
   static const _preferenceKeyPrefix = 'buzz_presence_preference_';
+  // As long as the relay session keeps its socket after the app leaves the
+  // foreground.
+  static const _backgroundGrace = Duration(seconds: 5);
 
   Timer? _heartbeatTimer;
   String? _preferencePubkey;
   String? _manualPresence;
   // Set in the foreground, so leaving it publishes the status for the
-  // background once, when connected then, and no later connect does.
+  // background once, when connected within the grace period, and no later
+  // connect does.
   bool _backgroundStatusOwed = false;
+  DateTime? _leftForegroundAt;
 
   @override
   Future<String> build() {
@@ -310,15 +316,24 @@ class PresenceNotifier extends AsyncNotifier<String> {
     final manualPresence = _manualPresence;
     if (foreground) {
       _backgroundStatusOwed = true;
+      _leftForegroundAt = null;
     } else {
       _heartbeatTimer?.cancel();
       _heartbeatTimer = null;
       final status = manualPresence ?? 'away';
-      // A connect in the background, such as for a background refresh,
-      // publishes nothing.
       if (!_backgroundStatusOwed) return Future.value(status);
-      _backgroundStatusOwed = false;
-      return _setPresence(status);
+      // A reconnect that lands within the grace period still publishes it.
+      // A connect after that, such as for a background refresh, publishes
+      // nothing. The wall clock counts, since iOS may suspend the app first.
+      final leftAt = _leftForegroundAt ??= clock.now();
+      if (clock.now().difference(leftAt) >= _backgroundGrace) {
+        _backgroundStatusOwed = false;
+      } else if (ref.read(relaySessionProvider).status ==
+          SessionStatus.connected) {
+        _backgroundStatusOwed = false;
+        return _setPresence(status);
+      }
+      return Future.value(status);
     }
     if (manualPresence != null) {
       _heartbeatTimer?.cancel();
