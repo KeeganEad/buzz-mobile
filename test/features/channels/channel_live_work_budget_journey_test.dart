@@ -14,6 +14,7 @@ import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
+import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/identity_names/identity_names_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
@@ -547,9 +548,16 @@ void main() {
       channelsProvider,
       (_, _) => channelsPublishes++,
     );
+    // Activity re-reads edits when these targets name its rows.
+    var editTargetPublishes = 0;
+    final editTargetsSub = container.listen(
+      liveEditTargetsProvider,
+      (_, _) => editTargetPublishes++,
+    );
     addTearDown(() {
       timelineSub.close();
       channelsSub.close();
+      editTargetsSub.close();
     });
 
     final previousRebuildHook = debugOnRebuildDirtyWidget;
@@ -837,6 +845,7 @@ void main() {
       previewIndexBuilds = 0;
       timelinePublishes = 0;
       channelsPublishes = 0;
+      editTargetPublishes = 0;
       composeBuilds = 0;
       headerBuilds = 0;
       messageListBuilds = 0;
@@ -854,6 +863,11 @@ void main() {
         timelinePublishes,
         lessThanOrEqualTo(scenario.maxTimelinePublishes),
         reason: '${scenario.name}: timeline publishes per flush',
+      );
+      expect(
+        editTargetPublishes,
+        lessThanOrEqualTo(1),
+        reason: '${scenario.name}: live edit targets publish per flush',
       );
       expect(
         openerDeletionChanges,

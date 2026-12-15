@@ -569,6 +569,54 @@ void main() {
     ]);
   });
 
+  test('a full page of edits keeps the edits already shown', () async {
+    final mention = 'b' * 64;
+    var clock = 1_700_000_001;
+    NostrEvent edit(String pubkey, String text) => NostrEvent(
+      id: '$clock'.padLeft(64, 'e'),
+      pubkey: pubkey,
+      createdAt: ++clock,
+      kind: EventKind.streamMessageEdit,
+      tags: [
+        ['h', 'channel-1'],
+        ['e', mention],
+      ],
+      content: text,
+      sig: '',
+    );
+    final session = _RecordingSessionNotifier()
+      ..seed(_mentionEvent(mention, clock))
+      ..seed(edit('other_pk', 'Edited hello'));
+    final container = ProviderContainer(
+      overrides: [
+        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+        myPubkeyProvider.overrideWithValue('me_pk'),
+        relaySessionProvider.overrideWith(() => session),
+        channelsProvider.overrideWith(
+          () => _FixedChannelsNotifier(const <Channel>[]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    final sub = container.listen(activityProvider, (_, _) {});
+    addTearDown(sub.close);
+    await container.read(channelsProvider.future);
+    String text() =>
+        container.read(activityProvider).requireValue.mentions.single.content;
+    await container.read(activityProvider.future);
+    await _waitFor(() => text() == 'Edited hello');
+
+    // 500 newer edits push the shown one out of the read's page.
+    for (var i = 0; i < 500; i++) {
+      session.seed(edit('stranger_pk', 'Not the author'));
+    }
+    final before = session.editReads;
+    container.read(liveEditTargetsProvider.notifier).edited({mention});
+    await _waitFor(() => session.editReads > before);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(text(), 'Edited hello');
+  });
+
   test('falls back to websocket history when the HTTP batch fails', () async {
     final session = _RecordingSessionNotifier()
       ..seed(_mentionEvent('fallback-mention', 1_700_000_001))

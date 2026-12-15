@@ -9,10 +9,8 @@ import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
-import '../channels/edit_authority.dart'
-    show EditAuthority, editRelayKeyProvider;
-import '../channels/timeline_message.dart'
-    show editAuthorityNeeds, formatTimeline;
+import '../../shared/channels/edit_authority.dart';
+import '../../shared/channels/message_edits.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/verified_profile_owner.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
@@ -807,6 +805,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     }());
   }
 
+  static const _editReadLimit = 500;
+
   Future<void> _foldEdits(int generation, HomeFeedResponse feed) async {
     final originals = [for (final item in feed.all) ?_originals[item.id]];
     if (originals.isEmpty) return;
@@ -817,7 +817,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         tags: {
           '#e': [for (final event in originals) event.id],
         },
-        limit: 500,
+        limit: _editReadLimit,
       ),
     ]);
     final removed = edits.events.isEmpty
@@ -828,12 +828,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
               tags: {
                 '#e': [for (final edit in edits.events) edit.id],
               },
-              limit: 500,
+              limit: _editReadLimit,
             ),
           ]);
     if (generation != _subscriptionGeneration) return;
     final read = [...edits.events, ...removed.events];
-    _editEvents = edits.complete && removed.complete
+    // A full page may have left out some row's edits: keep those known.
+    final whole =
+        edits.complete &&
+        removed.complete &&
+        edits.events.length < _editReadLimit &&
+        removed.events.length < _editReadLimit;
+    _editEvents = whole
         ? read
         : {
             for (final event in [..._editEvents, ...read]) event.id: event,
@@ -846,12 +852,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final events = [..._originals.values, ..._editEvents];
     final authority = _watchAuthority(events);
     _editedContent = {
-      for (final message in formatTimeline(
+      for (final MapEntry(:key, :value) in latestMessageEdits(
         events,
+        deletedEventIds(events),
         agentOwners: authority.owners,
         relayPubkey: authority.relayKey,
-      ))
-        if (message.edited) message.id: message.content,
+      ).entries)
+        key: value.content,
     };
     // A fetch in flight applies [_editedContent] itself.
     final current = state.value;
@@ -877,7 +884,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   /// The verified owners and relay key the cross-signer edits in [events]
-  /// need, as the timeline's `useEditAuthority` reads them. Listens to that
+  /// need, as `useEditAuthority` reads them for the timeline. Listens to that
   /// evidence, so a profile or key that arrives later folds again.
   EditAuthority _watchAuthority(List<NostrEvent> events) {
     final needs = editAuthorityNeeds(events);

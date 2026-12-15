@@ -1,0 +1,79 @@
+import 'dart:async';
+
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
+
+import '../profile/user_cache_provider.dart';
+import '../profile/verified_profile_owner.dart';
+import '../relay/relay.dart';
+import '../relay/relay_author_provider.dart';
+import 'message_edits.dart';
+import 'saved_message_store.dart';
+
+/// The signed evidence [latestMessageEdits] judges cross-signer edits with:
+/// verified owners by author, and the relay's trusted signing key.
+typedef EditAuthority = ({Map<String, String> owners, String? relayKey});
+
+/// The timeline's `useEditAuthority` for code that formats once, such as a notifier or an
+/// action handler: reads the evidence held now through [read] (`ref.read`),
+/// requests missing profiles without waiting for them, and starts no relay
+/// key lookup.
+EditAuthority readEditAuthority(
+  T Function<T>(ProviderListenable<T> provider) read,
+  List<NostrEvent> events,
+) {
+  final needs = editAuthorityNeeds(events);
+  if (needs.owners.isNotEmpty) {
+    unawaited(read(userCacheProvider.notifier).preload(needs.owners));
+  }
+  final profiles = read(userCacheProvider);
+  return (
+    owners: {
+      for (final author in needs.owners)
+        if (profiles[author]?.ownerEvidence case final evidence?)
+          author: ?verifiedEvidenceOwner(evidence, author),
+    },
+    relayKey: needs.relayKey
+        ? read(_learnedRelayKeyProvider).value ??
+              read(savedRelayAuthorProvider).value
+        : null,
+  );
+}
+
+/// The relay key last read live for this identity and relay.
+class _LearnedRelayKey {
+  String? value;
+}
+
+/// One per identity and relay, so a key never outlives its community.
+final _learnedRelayKeyProvider = Provider<_LearnedRelayKey>((ref) {
+  ref.watch(
+    relayConfigProvider.select((config) => (config.baseUrl, config.nsec)),
+  );
+  return _LearnedRelayKey();
+});
+
+/// The relay signing key trusted for edit attribution.
+///
+/// While connected, asks the relay (NIP-11); a key it returns replaces any
+/// earlier one at once, as the saved-message store does on rotation. While
+/// offline, reconnecting or reloading, keeps the key last read for this
+/// identity and relay, else the key the saved-message store holds. Watch it
+/// only when an edit needs it: watching while connected costs a request.
+final editRelayKeyProvider = Provider.autoDispose<String?>((ref) {
+  final learned = ref.watch(_learnedRelayKeyProvider);
+  final saved = ref.watch(savedRelayAuthorProvider).value;
+  final connected = ref.watch(
+    relaySessionProvider.select(
+      (session) => session.status == SessionStatus.connected,
+    ),
+  );
+  if (connected) {
+    final relay = ref.watch(
+      relayConfigProvider.select((config) => config.baseUrl),
+    );
+    final live = ref.watch(relayAuthorProvider(relay)).value;
+    if (live != null) learned.value = live;
+  }
+  return learned.value ?? saved;
+});
