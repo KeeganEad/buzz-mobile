@@ -1,0 +1,31 @@
+# Generic notifications are repaired
+
+A [wake signal](../../CONTEXT.md#wake-signal) carries nothing about any event, so a device has to fetch a message from its relay before it can show one. When it can't, it shows a [generic notification](../../CONTEXT.md#generic-notification): "You have a new message." on iOS, "New activity" on Android. On iOS nothing ever revisited one: it stayed, although the app had since shown the message, until the person tapped or dismissed it. iOS now [repairs](../../CONTEXT.md#notification-repair) it when the person opens the app and the app connects to the relay the notification was waiting on. Android's generic notification is described in [ADR 0006](0006-android-notifications-run-app-dart-code.md) and is not changed here.
+
+Because a wake signal names no message, a generic notification can't be matched to its own. A repair goes by which community's relay failed and by when.
+
+## iOS: what a generic notification waits on
+
+The notification service extension marks each generic notification in its `userInfo`, under `buzz_generic`, with when the push arrived, why no message was shown and the communities that gave no usable answer: those whose relay failed, and those whose key could not be read while other communities were asked or by the time their answer came to be used. One delivered because the extension ran out of time, or because no community could be asked, waits on every community. One delivered after every community answered with nothing new waits on none. Everything else carries no marker and is left alone: a notification that shows a message, the "Open Buzz to view this message." notification that withholds one on purpose, a generic notification whose message was claimed but had nothing to show, and generic notifications from a version without the marker. The delivered notifications are the only list of what needs repair, so one the person dismissed is simply no longer in it.
+
+## Opening the app
+
+When the app is in the foreground and its relay session for the active community is connected, it reports `communitySeenInForeground` on the push channel: once per connection, and once per return to the foreground with the connection still open. The platform decides whether the app is really on screen, because a launch in the background, as for a [notification reply](../../CONTEXT.md#notification-reply), starts Flutter in its resumed state. When the platform says it is not, the report is repeated the next time the app is resumed. Only iOS handles the report, so only iOS is sent it.
+
+On iOS the app records the time for that community in the app group and removes each marked generic notification once, since it arrived, the app has been open and connected to every community in the account snapshot that it waits on. One that waits on nothing goes once any community has been. A community that has left the snapshot is no longer waited on, and while the snapshot can't be read nothing is removed. The app adds no notification: what is unread shows in the app.
+
+A report covers only the generic notifications delivered before it. One delivered while the app is already open and connected stays until the next connection or return to the foreground.
+
+## Considered options
+
+- **Replacing generic notifications when the app opens, instead of removing them.** Rejected: it posts notifications for conversations the person is looking at, and nothing removes a notification once its message is read.
+- **Removing them as soon as the app opens.** Rejected: with the relay still out of reach the app shows nothing new, and the only sign of the missed message would be gone.
+
+## Consequences
+
+The report is made when the relay accepts the connection, and not once the app has loaded what is unread there: the generic notification goes although the app may still be loading.
+
+Some generic notifications are still not repaired:
+
+- One for a community other than the active one, when the app is opened. It waits for a switch to that community. One that never learned which relay failed waits on every community in the account snapshot, so it goes only once the app has been open and connected to each of them since it arrived.
+- Any, while the app stays closed. Nothing replaces a generic notification with the message it stood for.

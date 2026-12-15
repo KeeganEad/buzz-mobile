@@ -104,6 +104,7 @@ void main() {
           'startRegistration' ||
           'syncPushSnapshot' ||
           'takePendingNotificationResponse' => null,
+          'communitySeenInForeground' => true,
           _ => throw StateError('Unexpected native call ${call.method}'),
         },
       );
@@ -428,6 +429,7 @@ void main() {
           'startRegistration' ||
           'syncPushSnapshot' ||
           'takePendingNotificationResponse' => null,
+          'communitySeenInForeground' => true,
           _ => throw StateError('Unexpected native call ${call.method}'),
         },
       );
