@@ -675,7 +675,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         }
 
         if (roots == null) {
-          _homeRoots.retry.schedule(retryRoots);
+          if (!fence.forBackgroundRun) _homeRoots.retry.schedule(retryRoots);
           return;
         }
         for (final event in candidates) {
@@ -697,7 +697,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
 
       if (_homeRoots.pending.isEmpty) {
         _homeRoots.retry.cancel();
-      } else {
+      } else if (!fence.forBackgroundRun) {
         _homeRoots.retry.schedule(retryRoots);
       }
       if (recoveredInterest) _writeThreadInterestStores(myPk);
@@ -746,6 +746,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       if (changed.isNotEmpty) _publishUnreadCatchUp(changed);
     } catch (error) {
       if (_lifecycleRef.mounted &&
+          !fence.forBackgroundRun &&
           !_isCatchUpRetired(fence, subscriptionGeneration)) {
         _homeRoots.retry.schedule(retryRoots);
       }

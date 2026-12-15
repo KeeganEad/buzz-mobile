@@ -10,6 +10,7 @@ import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/shared/background_refresh/background_refresh.dart';
 import 'package:buzz/shared/background_refresh/background_refresh_provider.dart';
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';
+import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -1966,6 +1967,165 @@ void main() {
       expect(metadataReqs(), metadataBefore + 1);
     });
   });
+
+  // A background run's reads leave the app's retry backoffs alone (five
+  // seconds for the first retry, doubling after each). After three runs whose
+  // read failed, an open whose first read fails still retries after about
+  // five seconds rather than after the fourth step.
+  for (final read in [
+    'latest messages',
+    'unread catch-up',
+    'thread root lookup',
+    'thread root lookup deadline',
+  ]) {
+    test('failed background runs leave the retry of the $read to '
+        'the app', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      fakeAsync((async) {
+        var now = DateTime(2026, 10, 20, 12);
+        final relay = FakeRelay(now: () => now);
+        void addChannel(String id, String name) => relay.seed([
+          relay.sign(
+            kind: 39002,
+            tags: [
+              ['d', id],
+              ['p', relay.pubkey],
+            ],
+          ),
+          relay.sign(
+            kind: 39000,
+            tags: [
+              ['d', id],
+              ['name', name],
+              ['t', 'stream'],
+              ['public'],
+            ],
+          ),
+        ]);
+        addChannel(_channel, 'general');
+        final container = ProviderContainer(
+          overrides: [
+            ...relay.overrides,
+            savedPrefsProvider.overrideWithValue(prefs),
+            ageSignalProvider.overrideWith(_AgeSignal.new),
+            // The thread root lookup is for the signed-in user's own roots.
+            activeCommunityProvider.overrideWith(
+              (ref) async => Community(
+                id: 'test',
+                name: 'Test',
+                relayUrl: 'https://relay.test',
+                pubkey: relay.pubkey,
+                nsec: relay.keys.nsec,
+                addedAt: DateTime(2026),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.listen(presenceProvider, (_, _) {});
+        final channels = container.listen(channelsProvider, (_, _) {});
+        final background = container.read(backgroundRefreshRunProvider);
+        Iterable<Map<String, dynamic>> queries() =>
+            relay.queries.expand((filters) => filters);
+        bool isMembershipRead(Map<String, dynamic> f) =>
+            f.containsKey('#p') &&
+            f['kinds'].contains(39002) &&
+            f['until'] == null;
+        bool isLatest(Map<String, dynamic> f) =>
+            f.containsKey('#h') &&
+            f['limit'] == 20 &&
+            f['since'] == null &&
+            f['until'] == null;
+        bool isUnread(Map<String, dynamic> f) =>
+            f.containsKey('#h') && f['limit'] == 1000;
+        final root = 'a' * 64;
+        bool isRoot(Map<String, dynamic> f) =>
+            (f['ids'] as List?)?.contains(root) == true;
+        void lifecycle(AppLifecycleState state) =>
+            binding.handleAppLifecycleStateChanged(state);
+        void settle() => async.elapse(const Duration(milliseconds: 50));
+
+        // Each run, and then the open, has its read of this kind fail. A relay
+        // deadline ends a read without a websocket fallback. The thread root
+        // read also fails when its fallback does.
+        var channelCount = 0;
+        void failRead() {
+          switch (read) {
+            case 'latest messages':
+              addChannel(
+                '${++channelCount}0000000-0000-4000-8000-000000000000',
+                'new $channelCount',
+              );
+              relay.failQuery(isLatest, body: '{"error":"query timed out"}');
+            case 'unread catch-up':
+              relay.failQuery(isUnread, body: '{"error":"query timed out"}');
+            case 'thread root lookup':
+              relay.failQuery(isRoot);
+              relay.refuseReq(isRoot, 'error: unavailable');
+            default:
+              relay.failQuery(isRoot, body: '{"error":"query timed out"}');
+          }
+        }
+
+        // The retries of the first two reads read the channel list again.
+        int reads() => switch (read) {
+          'thread root lookup' ||
+          'thread root lookup deadline' => queries().where(isRoot).length,
+          _ => queries().where(isMembershipRead).length,
+        };
+
+        settle();
+        expect(channels.read().requireValue.map((c) => c.name), ['general']);
+        lifecycle(AppLifecycleState.inactive);
+        lifecycle(AppLifecycleState.hidden);
+        lifecycle(AppLifecycleState.paused);
+        async.elapse(const Duration(minutes: 20));
+        now = now.add(const Duration(minutes: 20));
+        // An unread reply to a root outside the unread window.
+        relay.seed([
+          relay.sign(
+            kind: 9,
+            tags: [
+              ['h', _channel],
+              ['e', root, '', 'reply'],
+            ],
+            content: 'a reply',
+            createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 1,
+          ),
+        ]);
+
+        for (var run = 0; run < 3; run++) {
+          failRead();
+          final readsBefore = reads();
+          unawaited(background.run());
+          settle();
+          async.elapse(const Duration(seconds: 2));
+          expect(reads(), greaterThan(readsBefore), reason: 'run $run');
+          async.elapse(const Duration(minutes: 15));
+          now = now.add(const Duration(minutes: 15));
+        }
+
+        failRead();
+        final readsBeforeOpen = reads();
+        lifecycle(AppLifecycleState.hidden);
+        lifecycle(AppLifecycleState.inactive);
+        lifecycle(AppLifecycleState.resumed);
+        settle();
+        expect(reads(), readsBeforeOpen + 1);
+        final opened = async.elapsed;
+        while (reads() < readsBeforeOpen + 2 &&
+            async.elapsed < opened + const Duration(minutes: 2)) {
+          async.elapse(const Duration(milliseconds: 50));
+        }
+        expect(reads(), readsBeforeOpen + 2);
+        expect(
+          async.elapsed - opened,
+          lessThanOrEqualTo(const Duration(milliseconds: 6250 + 50)),
+        );
+      });
+    });
+  }
 }
 
 class _AgeSignal extends AgeSignalNotifier {
