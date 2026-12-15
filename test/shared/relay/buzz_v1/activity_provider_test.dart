@@ -507,6 +507,95 @@ void main() {
     expect(gets(), before + 1);
   });
 
+  test('a mark applied after a recheck answers during a resume reads its own '
+      'follow-up, before the session reconnects', () async {
+    final container = start();
+    settled.set(true);
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    int gets() => relay.requests.where((r) => r.method == 'GET').length;
+
+    // The list read is refused; the recheck spans a background and answers
+    // after the resume, before the session reconnects.
+    relay.queued.add(http.Response('', 403));
+    discoveryHold = Completer<void>();
+    await notifier.syncActivity();
+    await pumpEventQueue();
+    expect(discovered, hasLength(2));
+    session.set(SessionStatus.reconnecting);
+    lifecycle.set(AppLifecycleState.paused);
+    await pumpEventQueue();
+    lifecycle.set(AppLifecycleState.resumed);
+    await pumpEventQueue();
+    final before = gets();
+    discoveryHold!.complete();
+    discoveryHold = null;
+    await pumpEventQueue();
+    expect(gets(), before);
+
+    expect(
+      await notifier.sendReadState([
+        ReadIntent.markThrough('general', hex('1')),
+      ]),
+      [IntentOutcome.applied],
+    );
+    await pumpEventQueue();
+    expect(gets(), before + 1);
+
+    session.set(SessionStatus.connected);
+    await pumpEventQueue();
+    expect(gets(), before + 2);
+  });
+
+  test('a mark made after a resume that waits on a discovery started before '
+      'the app left discovers again when it fails in transit', () async {
+    advertised = Nip11StatusException(
+      503,
+      Uri.parse('https://relay.example.org'),
+    );
+    discoveryHold = Completer<void>();
+    final container = start();
+    settled.set(true);
+    await pumpEventQueue();
+    lifecycle
+      ..set(AppLifecycleState.paused)
+      ..set(AppLifecycleState.resumed);
+    await pumpEventQueue();
+    final sent = container.read(buzzV1ActivityProvider.notifier).sendReadState([
+      ReadIntent.markThrough('general', hex('1')),
+    ]);
+    await pumpEventQueue();
+    advertised = true;
+    discoveryHold!.complete();
+    discoveryHold = null;
+    expect(await sent, [IntentOutcome.applied]);
+    expect(discovered, hasLength(2));
+  });
+
+  test('a relay refusal of discovery that spans a leave is shared by the '
+      'marks waiting on it: one NIP-11 read', () async {
+    advertised = Nip11StatusException(
+      403,
+      Uri.parse('https://relay.example.org'),
+    );
+    discoveryHold = Completer<void>();
+    final container = start();
+    settled.set(true);
+    await pumpEventQueue();
+    final sent = container.read(buzzV1ActivityProvider.notifier).sendReadState([
+      ReadIntent.markThrough('general', hex('1')),
+    ]);
+    await pumpEventQueue();
+    lifecycle.set(AppLifecycleState.paused);
+    await pumpEventQueue();
+    discoveryHold!.complete();
+    discoveryHold = null;
+    await pumpEventQueue();
+    lifecycle.set(AppLifecycleState.resumed);
+    expect(await sent, [IntentOutcome.unknown]);
+    expect(discovered, hasLength(1));
+  });
+
   test('a refusal that lands in the background, with a write applied while '
       'it was out, is read once at the resume', () async {
     final container = start();
