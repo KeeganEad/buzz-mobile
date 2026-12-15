@@ -30,9 +30,20 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
   // tell whether that connect made a new one.
   var connectionsBefore = 0;
   final run = BackgroundRefresh(
-    holdSession: (maxHold) => ref
-        .read(relaySessionProvider.notifier)
-        .holdForBackgroundWork(maxHold, keepSocket: false),
+    holdSession: (maxHold) {
+      final session = ref.read(relaySessionProvider.notifier);
+      final release = session.holdForBackgroundWork(maxHold, keepSocket: false);
+      return ({disconnect = false}) {
+        // What the cut-off run's list read would still send has no one
+        // waiting for it, so it stops with the run.
+        if (disconnect &&
+            session.backgrounded &&
+            ref.exists(channelsProvider)) {
+          ref.read(channelsProvider.notifier).retireBackgroundRead();
+        }
+        release(disconnect: disconnect);
+      };
+    },
     prepare: () async {
       // Only an app that has been opened and has its list loaded refreshes.
       // A launch in the background can load the list without opening, as the

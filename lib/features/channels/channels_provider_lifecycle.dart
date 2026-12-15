@@ -616,6 +616,14 @@ extension ChannelsNotifierBackgroundWork on ChannelsNotifier {
   /// before connecting, for [settleListForBackgroundWork].
   int get connections => _connections;
 
+  /// Retires the background list read in flight, as when background work
+  /// that started it is cut off. A fetchFresh read that background work only
+  /// joined keeps running.
+  void retireBackgroundRead() {
+    if (_backgroundRefreshConnection == null || _freshReadRunning) return;
+    _refreshCoordinator.retireInFlight();
+  }
+
   /// Reads the list once over a socket that stayed open since background work
   /// noted [connectionsBefore]: what that connection settled may be out of
   /// date. A new connection read it on connect. A fetchFresh read already

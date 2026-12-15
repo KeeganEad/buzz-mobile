@@ -940,6 +940,19 @@ void main() {
             f.containsKey('#p') &&
             f['kinds'].contains(39002) &&
             f['until'] == null;
+        // Websocket requests for channel metadata.
+        int metadataReqs() => relay.reqs
+            .where(
+              (m) => m
+                  .skip(2)
+                  .any(
+                    (f) =>
+                        ((f as Map<String, dynamic>)['kinds'] as List?)
+                            ?.contains(39000) ==
+                        true,
+                  ),
+            )
+            .length;
         // Requests for the latest messages of [id], among others.
         int latestQueries(String id) => relay.queries
             .expand((filters) => filters)
@@ -1318,15 +1331,22 @@ void main() {
         async.elapse(const Duration(seconds: 1));
         expect(outcome, BackgroundRefreshOutcome.deadline);
         expect(status(), isNot(SessionStatus.connected));
+        // The cut-off read stops with the run. Its membership answer, in
+        // while Buzz is still in the background, asks for no further page and
+        // leaves no metadata request queued for the next connection.
+        final pagesBeforeLateAnswer = membershipPages();
+        deadlineRead.complete();
+        settle();
+        expect(membershipPages(), pagesBeforeLateAnswer);
         final socketsBeforeDeadlineOpen = relay.sockets.length;
         final readsBeforeDeadlineOpen = membershipReads();
+        final metadataReqsBeforeOpen = metadataReqs();
         open();
         connectWait();
         expect(status(), SessionStatus.connected);
         expect(relay.sockets, hasLength(socketsBeforeDeadlineOpen + 1));
         expect(membershipReads(), readsBeforeDeadlineOpen + 1);
-        deadlineRead.complete();
-        settle();
+        expect(metadataReqs(), metadataReqsBeforeOpen + 1);
 
         // Buzz is left while its socket is down, so no presence goes out
         // then, and a refresh 20 minutes later publishes none either.
