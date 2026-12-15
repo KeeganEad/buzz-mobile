@@ -217,6 +217,14 @@ class RankedChannels {
   /// The rows are the [searchChannelResultLimit] best matches, kept in order
   /// as the pass goes: a match costs one comparison when it is not among
   /// them and at most that limit when it is. The matches are never sorted.
+  ///
+  /// Once there are [searchChannelResultLimit] rows and each holds the text
+  /// as a part of its name, a name that holds only the text's letters cannot
+  /// be a row: it ranks [MatchRank.wordRuns] at best, behind all of them.
+  /// From then on such a name is matched without the word-run search, which
+  /// for text of whole BMP characters is a read of its UTF-16 units. It is
+  /// still one of [matched], and the rows only get better, so the search is
+  /// not wanted again in this pass.
   factory RankedChannels.of(
     Iterable<Channel> channels,
     MatchNeedle needle, {
@@ -246,7 +254,13 @@ class RankedChannels {
           : channel.visibility == 'open' || channel.isMember;
       if (!visible) continue;
       debugSearchChannelNamesMatched++;
-      final match = matchNeedleRank(channel.name, needle);
+      final match = matchNeedleRank(
+        channel.name,
+        needle,
+        wordRuns:
+            best.length < searchChannelResultLimit ||
+            best.last.rank >= MatchRank.wordRuns,
+      );
       if (match == null) continue;
       final order = matched.length;
       matched.add(channel);

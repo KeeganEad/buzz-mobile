@@ -226,6 +226,93 @@ void main() {
       lessThanOrEqualTo(bestLast.length * searchChannelResultLimit),
     );
 
+    // Once the eight rows all hold the text as a part of their names, a name
+    // that holds only its letters cannot be a row: it would rank behind
+    // every one of them. It is matched without the word-run search, and so
+    // is not split. Until then each such name is split and searched.
+    final loose = [
+      for (var i = 0; i < 2000; i++)
+        _channel('tools-events-$i', isMember: false),
+    ];
+    final parts = [
+      for (var i = 0; i < 8; i++) _channel('team-$i', isMember: false),
+    ];
+    final bound = <(String, List<Channel>, int, List<String>)>[
+      (
+        'eight names hold the text: only the three before them are split',
+
+        [...loose.take(3), ...parts, ...loose.skip(3)],
+
+        3,
+
+        names(parts),
+      ),
+      (
+        'the worst row holds the text mid-word and is archived',
+
+        [
+          ...parts.take(7),
+          _channel('notes-old', isMember: true, archived: true),
+          ...loose,
+        ],
+
+        0,
+
+        [...names(parts.take(7)), 'notes-old'],
+      ),
+      (
+        'seven names hold the text, so a later name can still be the eighth',
+
+        [
+          ...parts.take(7),
+          ...loose,
+          _channel('tools-events-joined', isMember: true),
+        ],
+
+        loose.length + 1,
+
+        [...names(parts.take(7)), 'tools-events-joined'],
+      ),
+    ];
+    for (final (reason, list, split, rows) in bound) {
+      late RankedChannels te;
+      expect(
+        counted(
+          () => debugMatchNamesSplit,
+          () => te = RankedChannels.of(list, MatchNeedle('te')),
+        ),
+        split,
+        reason: reason,
+      );
+      expect(names(te.rows), rows, reason: reason);
+      // A name matched without the search is still a match, which the next
+      // key narrows from: "tee" finds only such names.
+      expect(te.matched.length, list.length, reason: reason);
+      final tee = RankedChannels.of(list, MatchNeedle('tee'), narrowing: te);
+      expect(tee.rows.length, searchChannelResultLimit, reason: reason);
+      expect(
+        names(tee.rows),
+        everyElement(startsWith('tools-events-')),
+        reason: reason,
+      );
+      expect(
+        names(tee.rows),
+        names(RankedChannels.of(list, MatchNeedle('tee')).rows),
+        reason: reason,
+      );
+    }
+    // Text with an astral character is matched by character with or without
+    // the search: a name that holds halves of two other characters where
+    // the text has one is no match, though it holds the text's UTF-16 units
+    // in order.
+    final faces = [
+      for (var i = 0; i < 8; i++) _channel('x😀-$i', isMember: true),
+      _channel('x\u{1F601}\u{1FA00}', isMember: true),
+    ];
+    final face = RankedChannels.of(faces, MatchNeedle('x😀'));
+    expect(names(face.rows), names(faces.take(8)));
+    expect(face.matched.length, 8);
+
     // Text typed on to the last text matches only the names that text
     // matched: a name that matches the longer text matched the shorter.
     final mixed = [
