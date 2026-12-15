@@ -73,8 +73,13 @@ extension on RelaySessionNotifier {
         maxInflatedBytes: 64 * 1024,
       ),
     );
-    final descriptor = info is Map<String, dynamic>
-        ? info['read_state_snapshot']
+    // A document that isn't an object can't say the relay offers nothing,
+    // nor can one whose descriptor is there but null: only one without the
+    // key does.
+    final descriptor = info is! Map<String, dynamic>
+        ? const <String, dynamic>{}
+        : info.containsKey('read_state_snapshot')
+        ? info['read_state_snapshot'] ?? const <String, dynamic>{}
         : null;
     final community = readStateSnapshotCommunity(descriptor);
     final url = origin.resolve('/query');

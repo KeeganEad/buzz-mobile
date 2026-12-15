@@ -34,6 +34,10 @@ class FakeBuzzV1Relay {
   /// Responses sent instead of the next requests' answers, oldest first.
   final queued = <http.Response>[];
 
+  /// Responses sent instead of the next writes' answers, oldest first, so
+  /// a list read between them gets the relay's own answer.
+  final queuedWrites = <http.Response>[];
+
   /// Errors thrown instead of the next requests' answers, as a dropped
   /// connection does, oldest first and before [queued].
   final thrown = <Object>[];
@@ -41,6 +45,7 @@ class FakeBuzzV1Relay {
   /// While set, every request waits for it after it is recorded: a slow
   /// relay, or a client closed while its request is in flight.
   Completer<void>? hold;
+  final _failAt = <int, http.Response>{};
   final requests = <http.Request>[];
   final authEventIds = <String>[];
   final intents = <Object?>[];
@@ -64,6 +69,10 @@ class FakeBuzzV1Relay {
     _removedAt[key] = (entry: {'kind': kind, 'id': id}, version: _version);
   }
 
+  /// Answers the request after the next [skip] with [response].
+  void failAfter(int skip, http.Response response) =>
+      _failAt[requests.length + skip] = response;
+
   late final client = MockClient(_handle);
 
   Future<http.Response> _handle(http.Request request) async {
@@ -77,6 +86,12 @@ class FakeBuzzV1Relay {
       });
     }
     if (queued.isNotEmpty) return queued.removeAt(0);
+    if (request.method == 'POST' && queuedWrites.isNotEmpty) {
+      return queuedWrites.removeAt(0);
+    }
+    if (_failAt.remove(requests.length - 1) case final response?) {
+      return response;
+    }
     final path = request.url.path;
     if (request.method == 'GET' && path == '/buzz/v1/me/activity') {
       return _json(200, _activity(request.url.queryParameters));

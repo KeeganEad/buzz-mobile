@@ -33,9 +33,28 @@ extension ReadStateRetry on ReadStateManager {
       !_followsLoaded &&
       !_remoteUnsupported;
 
-  /// Whether the newest snapshot read succeeded. Unlike [syncError], which
-  /// publish and capacity failures set too, only a snapshot moves it.
-  bool get snapshotRead => _lastSnapshotSucceeded;
+  /// Whether the newest snapshot read succeeded and each of the account's
+  /// own read-state and unread records in it decrypted and decoded. Unlike
+  /// [syncError], which publish and capacity failures set too, only a
+  /// snapshot moves it.
+  bool get snapshotRead => _lastSnapshotSucceeded && _snapshotComplete;
+
+  /// Whether each of the account's own read-state and unread records in
+  /// [events] decrypts and decodes. One that doesn't holds state this device
+  /// never loaded.
+  bool _ownRecordsDecode(List<NostrEvent> events, ReadStateDecrypt decrypt) =>
+      events.every(
+        (event) =>
+            event.pubkey.toLowerCase() != pubkey.toLowerCase() ||
+            !_isRecord(event) ||
+            decodeReadStateEvent(
+                  event,
+                  pubkey: pubkey,
+                  decrypt: decrypt,
+                  blobMemo: _crypto.memoBlob,
+                ) !=
+                null,
+      );
 
   /// Retry now after a failed sync: the remote snapshot again if the last one
   /// failed, else any unpublished state. Does nothing while in sync.
@@ -65,6 +84,7 @@ extension ReadStateRetry on ReadStateManager {
       return _scheduleSnapshotRetry();
     }
     _remoteUnsupported = true;
+    _remoteAbsent = isReadStateNotOfferedError(error);
     _applySeedBaseline();
   }
 
@@ -196,3 +216,8 @@ extension ReadStateRetry on ReadStateManager {
     return false;
   }
 }
+
+/// A read-state or unread record, as opposed to a follow slot or another
+/// application's event.
+bool _isRecord(NostrEvent event) =>
+    hasValidReadStateTags(event) || hasValidUnreadStateTags(event);

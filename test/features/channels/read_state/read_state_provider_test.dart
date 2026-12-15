@@ -407,16 +407,26 @@ void main() {
   });
 
   // Relay marks wait for NIP-RS: a snapshot that read, or a relay that
-  // refused read state outright, settles it; a failed one does not, and a
-  // publish failure after a good snapshot says nothing about it.
+  // doesn't offer read state, settles it; a failed one does not, nor one
+  // the relay holds but can't serve, and a publish failure after a good
+  // snapshot says nothing about it.
   for (final (name, error, settled) in <(String, Object?, bool)>[
     ('reads', null, true),
     (
-      'is refused for good',
+      'is not offered',
       const FormatException('Atomic read-state snapshot not discovered'),
       true,
     ),
     ('times out', TimeoutException('offline'), false),
+    ('is too large to serve', RelayException(413, ''), false),
+    (
+      'is unreadable',
+      RelayException(
+        503,
+        jsonEncode({'error': 'read_state_snapshot_unreadable'}),
+      ),
+      false,
+    ),
   ]) {
     test('NIP-RS is settled only once its snapshot $name', () async {
       final notifier = await pumpNotifier();
@@ -457,6 +467,73 @@ void main() {
     session.snapshotError = null;
     await notifier.retrySync();
     await flushMicrotasks();
+    expect(state().nipRsSettled, isTrue);
+  });
+
+  test('a snapshot a changed connection throws away unmerged leaves NIP-RS '
+      'unsettled after a failed one', () async {
+    final notifier = await pumpNotifier();
+    session.snapshotError = TimeoutException('offline');
+    session.setStatus(SessionStatus.connected);
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isFalse);
+
+    // A flush's own snapshot reads, but the socket changed while it was out.
+    session
+      ..snapshotError = null
+      ..connectionChanges = true;
+    notifier.markContextRead(channelId, now);
+    await notifier.flush().catchError((Object _) {});
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isFalse);
+
+    session.connectionChanges = false;
+    await notifier.retrySync();
+    await flushMicrotasks();
+    expect(state().nipRsSettled, isTrue);
+  });
+
+  test('a snapshot with an own record that does not decrypt leaves NIP-RS '
+      'unsettled until one that does', () async {
+    final notifier = await pumpNotifier();
+    notifier.markContextRead(channelId, now);
+    await notifier.flush();
+    await flushMicrotasks();
+    final published = session.retained.values.firstWhere(
+      (event) => event.tags.any(
+        (tag) => tag.first == 'd' && tag[1].startsWith('read-state:'),
+      ),
+    );
+    NostrEvent garbled(String slot, {String? pubkey}) => NostrEvent(
+      id: 'f' * 64,
+      pubkey: pubkey ?? published.pubkey,
+      createdAt: published.createdAt,
+      kind: published.kind,
+      tags: [
+        for (final tag in published.tags)
+          tag.first == 'd' ? ['d', 'read-state:$slot'] : tag,
+      ],
+      content: 'not a ciphertext',
+      sig: published.sig,
+    );
+    Future<void> reread() async {
+      session.setStatus(SessionStatus.disconnected);
+      session.setStatus(SessionStatus.connected);
+      await flushMicrotasks();
+    }
+
+    // Another account's record says nothing about this one's state.
+    session.retained['read-state:theirs'] = garbled('theirs', pubkey: 'b' * 64);
+    await reread();
+    expect(state().nipRsSettled, isTrue);
+
+    // Another device of this account wrote state this one can't read.
+    session.retained['read-state:peer'] = garbled('peer');
+    await reread();
+    expect(state().nipRsSettled, isFalse);
+
+    session.retained.remove('read-state:peer');
+    await reread();
     expect(state().nipRsSettled, isTrue);
   });
 
@@ -737,6 +814,17 @@ class _FakeRelaySession extends RelaySessionNotifier {
 
   /// Makes every publish fail.
   bool failPublishes = false;
+
+  /// Makes every connection fence captured from now on throw, as when the
+  /// socket changes while a snapshot is out.
+  bool connectionChanges = false;
+
+  @override
+  void Function() captureConnectionFence() => () {
+    if (connectionChanges) {
+      throw StateError('Relay connection changed; fresh snapshot required');
+    }
+  };
 
   @override
   Future<NostrEvent> publish(
