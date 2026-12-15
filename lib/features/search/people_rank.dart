@@ -9,6 +9,10 @@
 /// order (`rivera sam` for `Sam Rivera`). A relay row that only a hidden
 /// profile name matches scores 5 plus that tier, after every shown name.
 ///
+/// A verified display name takes a row's title, so the profile name it
+/// replaces is not shown. On a relay row it is a hidden name, since the relay
+/// may have found the person by it. A cached person is not found by it.
+///
 /// An exact name leads. Every other match is ordered by relationship band
 /// ([PeopleBands]) first, then tier: the person the viewer DMs comes before
 /// a stranger with the same name.
@@ -80,14 +84,23 @@ int? _better(int? best, String? name, _Needle needle) {
   return tier != null && (best == null || tier < best) ? tier : best;
 }
 
-/// The best tier over the names a row shows: its display name and its
-/// verified display name, full name and username.
+/// Whether [verified] names a row in place of the person's profile name. A
+/// row's title is the verified display name whenever there is one
+/// (`IdentityNameSources.factFor`).
+bool _replacesProfileName(VerifiedProfile? verified) =>
+    verified != null && verified.displayName.trim().isNotEmpty;
+
+/// The best tier over the names a row shows: its verified display name, full
+/// name and username, and [displayName] unless the verified name replaces
+/// it.
 int? _shownTier(
   String? displayName,
   VerifiedProfile? verified,
   _Needle needle,
 ) {
-  var best = _better(null, displayName, needle);
+  var best = _replacesProfileName(verified)
+      ? null
+      : _better(null, displayName, needle);
   if (verified != null) {
     best = _better(best, verified.displayName, needle);
     best = _better(best, verified.fullName, needle);
@@ -99,7 +112,11 @@ int? _shownTier(
 int _relayTier(DirectoryUser user, VerifiedProfile? verified, _Needle needle) {
   final shown = _shownTier(user.displayName, verified, needle);
   if (shown != null) return shown;
-  int? hidden;
+  // A replaced profile name is matched, though not shown, whether or not the
+  // row lists it among the names the relay found it by.
+  var hidden = _replacesProfileName(verified)
+      ? _better(null, user.displayName, needle)
+      : null;
   for (final name in user.searchNames) {
     hidden = _better(hidden, name, needle);
   }
@@ -118,8 +135,9 @@ Future<Int8List> Function(Int8List Function() match) debugRunCachedPeopleMatch =
 /// within a few milliseconds; a larger cache is matched off the UI isolate.
 const cachedPeopleInlineNames = 1000;
 
-/// The names matched per cached person: the display name and the verified
-/// display name, full name and username.
+/// The names matched per cached person: the profile's display name, and the
+/// verified display name, full name and username. The first is null when the
+/// verified display name replaces it.
 const _namesPerPerson = 4;
 
 /// The cached people a search may list, and [_namesPerPerson] names for each,
@@ -150,7 +168,11 @@ _Candidates _candidates({
 
   void add(String pubkey, String? displayName, VerifiedProfile? verified) {
     pubkeys.add(pubkey);
-    addName(displayName);
+    // A cached person is found by a name their row shows. The verified
+    // display name is its title, so the profile name it replaces matches
+    // nothing here, as in desktop search, whose cache keeps only the
+    // verified names of such a person.
+    addName(_replacesProfileName(verified) ? null : displayName);
     addName(verified?.displayName);
     addName(verified?.fullName);
     addName(verified?.username);
@@ -218,7 +240,9 @@ List<CachedPersonMatch> _matches(
     matches.add((
       user: DirectoryUser(
         pubkey: pubkey,
-        // The profile's name, or the verified display name without one.
+        // The name the row shows, which its initial is taken from: the
+        // profile's, or the verified display name where that replaces it or
+        // there is none.
         displayName: candidates.names[first] ?? candidates.names[first + 1],
         avatarUrl: profile?.avatarUrl,
         nip05Handle: profile?.nip05Handle,

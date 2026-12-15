@@ -57,6 +57,9 @@ final _sam = 'a1' * 32;
 final _sriv = 'a2' * 32;
 final _verifiedSam = 'a3' * 32;
 final _agent = 'a4' * 32;
+// Cached too, with the profile name "Sriv". Their community verified them as
+// Alex Jones, and that is the name their row shows.
+final _alex = 'a5' * 32;
 
 // More archived matches than search keeps, each a better match for "rivera"
 // than Sam Rivera.
@@ -147,6 +150,14 @@ void main() {
                 checked: true,
                 multipleIssuers: false,
               ),
+              _alex: const VerifiedProfile(
+                displayName: 'Alex Jones',
+                username: 'ajones',
+                issuerLabel: 'Example Org',
+                verifiedAt: 1,
+                checked: true,
+                multipleIssuers: false,
+              ),
             }),
           ),
           savedPrefsProvider.overrideWithValue(prefs),
@@ -179,6 +190,7 @@ void main() {
       )
       ..put(UserProfile(pubkey: _sriv, displayName: 'Sriv Patel'))
       ..put(UserProfile(pubkey: _verifiedSam, displayName: 'Sam'))
+      ..put(UserProfile(pubkey: _alex, displayName: 'Sriv'))
       ..put(UserProfile(pubkey: viewer.public, displayName: 'Rivera Viewer'))
       ..put(
         UserProfile(
@@ -244,16 +256,33 @@ void main() {
     // The relay finds Ace by a profile name the row does not show, and Zed by
     // something that is no name at all. Both stay, after the cached person
     // whose shown name matches; Zed, whom the relay ranked first, goes last.
+    // The relay ranked Alex Jones above them all, since their profile name is
+    // exactly "Sriv". Their row reads Alex Jones, so that name is not shown
+    // either: they follow the cached person too, and do not lead as someone
+    // whose row reads "Sriv" would.
     session.answers['sriv'] = [
+      _profile(_alex, {'display_name': 'Sriv'}),
       _profile(_zed, {'display_name': 'Zed', 'nip05': 'sriv@example.org'}),
       _profile(_ace, {'display_name': 'Ace', 'name': 'sriv'}),
     ];
     await search('sriv');
     double top(String pubkey) => tester.getTopLeft(_row(pubkey)).dy;
-    expect(top(_sriv), lessThan(top(_ace)));
+    expect(_inRow(_alex, 'Alex Jones'), findsOneWidget);
+    expect(top(_sriv), lessThan(top(_alex)));
+    expect(top(_alex), lessThan(top(_ace)));
     expect(top(_ace), lessThan(top(_zed)));
     // Without a NIP-05 handle the cached row shows the short key.
     expect(_inRow(_sriv, shortPubkey(_sriv)), findsOneWidget);
+    // The relay does not return Alex Jones for "sri". This device finds its
+    // cached people by the names their rows show, so the replaced profile
+    // name does not list them, and their verified name does. The avatar's
+    // initial is then the shown name's.
+    await search('sri');
+    expectListed([_sriv], gone: [_alex]);
+    await search('jones');
+    expect(_inRow(_alex, 'Alex Jones'), findsOneWidget);
+    expect(_inRow(_alex, 'A'), findsOneWidget);
+    expect(_inRow(_alex, 'S'), findsNothing);
 
     // A surname that is only in a verified name still finds its person.
     await search('sam r');
@@ -390,6 +419,8 @@ void main() {
     expect(session.searches, [
       'rivera',
       'sriv',
+      'sri',
+      'jones',
       'sam r',
       'sam',
       'sam r',

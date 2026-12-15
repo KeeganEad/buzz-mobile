@@ -221,6 +221,43 @@ void main() {
         ),
         (
           name:
+              'a profile name the verified name replaces in the row is a '
+              'hidden name: an exact one does not lead',
+          query: 'sam',
+          relay: [
+            // Titled "Alex Jones": no name the row shows matches.
+            _relay('replaced', shown: 'Sam'),
+            _relay('replaced-prefix', shown: 'Samir'),
+            _relay('partner', shown: 'Sam Rivera'),
+            _relay('later', shown: 'Ana Samson'),
+            // The verified name is the one shown, and it matches.
+            _relay('verified-exact', shown: 'Zed'),
+          ],
+          // An earlier row is kept by the replaced name too, though it was
+          // not among the names the relay found the row by.
+          stale: [
+            DirectoryUser(pubkey: _key('stale-replaced'), displayName: 'Sam'),
+            DirectoryUser(pubkey: _key('stale-gone'), displayName: 'Zed'),
+          ],
+          cached: const [],
+          verified: {
+            _key('replaced'): _verified('Alex Jones'),
+            _key('replaced-prefix'): _verified('Bo Lee'),
+            _key('verified-exact'): _verified('Sam'),
+            _key('stale-replaced'): _verified('Cy Park'),
+            _key('stale-gone'): _verified('Di Roe'),
+          },
+          expected: [
+            'verified-exact',
+            'partner',
+            'later',
+            'replaced',
+            'stale-replaced',
+            'replaced-prefix',
+          ],
+        ),
+        (
+          name:
               "a name's words in any order match a query of several words, "
               'after a name that starts with it; every word but the last '
               'must be whole',
@@ -735,8 +772,9 @@ void main() {
         'sam',
         [
           (_key('named'), 'Sam Rivera', 1),
-          // The verified display name is exactly "Sam".
-          (_key('verified-profile'), 'Sammy', 0),
+          // The verified display name is exactly "Sam", and it is the name
+          // the row carries, in place of the profile's "Sammy".
+          (_key('verified-profile'), 'Sam', 0),
           // A blank profile name shows the verified display name; the
           // username starts with the query.
           (_key('verified-blank'), 'Riv', 1),
@@ -748,7 +786,7 @@ void main() {
         'rivera',
         [
           (_key('named'), 'Sam Rivera', 2),
-          (_key('verified-profile'), 'Sammy', 2),
+          (_key('verified-profile'), 'Sam', 2),
         ],
       ),
       (
@@ -759,7 +797,7 @@ void main() {
           // them: a name of those words matches, after one that starts
           // with the text as typed.
           (_key('named'), 'Sam Rivera', 4),
-          (_key('verified-profile'), 'Sammy', 1),
+          (_key('verified-profile'), 'Sam', 1),
         ],
       ),
       (
@@ -767,14 +805,20 @@ void main() {
         'rivera sam',
         [
           (_key('named'), 'Sam Rivera', 4),
-          (_key('verified-profile'), 'Sammy', 4),
+          (_key('verified-profile'), 'Sam', 4),
         ],
       ),
       ('no match lists nobody', 'zed', []),
+      ('a profile name the verified name replaces finds nobody', 'sammy', []),
       (
         'a typed public key finds its person by key, whatever their name',
         _key('named').toUpperCase(),
         [(_key('named'), 'Sam Rivera', 0)],
+      ),
+      (
+        'a typed key finds a verified person under the verified name',
+        _key('verified-profile'),
+        [(_key('verified-profile'), 'Sam', 0)],
       ),
       (
         'a typed key finds a verified person with no profile',
@@ -852,7 +896,8 @@ void main() {
       };
       await findCachedPeople('jose', profiles: atLimit, verified: const {});
       expect(crossed, 1);
-      // A verified person's two more names take them over it.
+      // A verified person's two names, in place of the profile name they
+      // replace, take them over it.
       await findCachedPeople(
         'jose',
         profiles: atLimit,
