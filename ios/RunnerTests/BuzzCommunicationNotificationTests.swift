@@ -79,6 +79,73 @@ final class BuzzCommunicationNotificationTests: XCTestCase {
     XCTAssertEqual(failed.body, "Hello Buzz")
   }
 
+  /// The extension prepares a fallback for running out of time, and another thread
+  /// may hand it back while the outcome is being written. Each outcome's content is
+  /// a copy, and the fallback stays as it was prepared.
+  func testOutcomeContentIsACopyThatLeavesThePreparedFallbackAsItWas() throws {
+    let receivedAt = Date(timeIntervalSince1970: 1_700_000_000)
+    let expired = BuzzGenericNotificationMarker.expired(receivedAt: receivedAt)
+    let fallback = UNMutableNotificationContent()
+    fallback.title = "Buzz"
+    fallback.body = "You have a new message."
+    fallback.userInfo = BuzzGenericNotificationMarker.setting(
+      expired, in: ["aps": ["mutable-content": 1]])
+    let message = communicationResolution()
+    let target = try XCTUnwrap(message.navigationTarget)
+    let both = ["community-a", "community-b"]
+    // (name, outcome, body, reason the content is marked with, waiting on)
+    let cases:
+      [(String, BuzzPushResolveOutcome, String, BuzzGenericNotificationMarker.Reason?, [String])] =
+        [
+          (
+            "a message is shown",
+            BuzzPushResolveOutcome(
+              resolution: message, eligibleCommunityIDs: both,
+              failedCommunityIDs: ["community-b"], claimedMessage: true),
+            "Hello Buzz", nil, []
+          ),
+          (
+            "a relay failed",
+            BuzzPushResolveOutcome(
+              resolution: nil, eligibleCommunityIDs: both, failedCommunityIDs: ["community-b"]),
+            "You have a new message.", .relayFailed, ["community-b"]
+          ),
+          (
+            "every relay answered with nothing new",
+            BuzzPushResolveOutcome(resolution: nil, eligibleCommunityIDs: both),
+            "You have a new message.", .nothingNew, []
+          ),
+          (
+            "a claimed message had nothing to show",
+            BuzzPushResolveOutcome(
+              resolution: nil, eligibleCommunityIDs: both, claimedMessage: true),
+            "You have a new message.", nil, []
+          ),
+        ]
+    for (name, outcome, body, reason, waitingOn) in cases {
+      let content = outcome.content(
+        replacing: fallback, receivedAt: receivedAt, selectedCommunityID: nil)
+
+      XCTAssertFalse(content === fallback, name)
+      XCTAssertEqual(content.body, body, name)
+      let marker = BuzzGenericNotificationMarker.decodeIfPresent(from: content.userInfo)
+      XCTAssertEqual(marker?.reason, reason, name)
+      XCTAssertEqual(marker?.waitingOn ?? [], waitingOn, name)
+      XCTAssertEqual(
+        BuzzPushNavigationTarget.decodeIfPresent(from: content.userInfo),
+        outcome.resolution == nil ? nil : target, name)
+      XCTAssertNotNil(content.userInfo["aps"], name)
+
+      XCTAssertEqual(fallback.title, "Buzz", name)
+      XCTAssertEqual(fallback.body, "You have a new message.", name)
+      XCTAssertEqual(fallback.subtitle, "", name)
+      XCTAssertEqual(fallback.threadIdentifier, "", name)
+      XCTAssertEqual(
+        BuzzGenericNotificationMarker.decodeIfPresent(from: fallback.userInfo), expired, name)
+      XCTAssertNil(BuzzPushNavigationTarget.decodeIfPresent(from: fallback.userInfo), name)
+    }
+  }
+
   private func communicationResolution(
     displayName: String = "Alice",
     groupName: String? = "General",
