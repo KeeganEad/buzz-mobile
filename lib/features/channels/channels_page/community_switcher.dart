@@ -92,6 +92,16 @@ class CommunitySwitcherPage extends HookConsumerWidget {
     final communitiesAsync = ref.watch(communityListProvider);
     final known = ref.watch(knownCommunitiesProvider);
     final knownAsync = known.isReloading ? known.unwrapPrevious() : known;
+    useEffect(() {
+      // The account list may have changed on another device while the app was
+      // away. onShow fires only after the app was hidden, not when a system
+      // sheet or Control Centre briefly made it inactive. The refresh runs
+      // behind the current rows.
+      final lifecycle = AppLifecycleListener(
+        onShow: () => ref.invalidate(knownCommunitiesProvider),
+      );
+      return lifecycle.dispose;
+    }, const []);
     final activeId = ref.watch(activeCommunityProvider).value?.id;
     final isEditing = useState(false);
     final openingAccountCommunity = useState(false);

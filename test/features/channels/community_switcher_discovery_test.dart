@@ -51,8 +51,9 @@ void main() {
   testWidgets('shows account destinations alongside saved communities once', (
     tester,
   ) async {
-    final discovery = Completer<List<AddCommunityDeepLink>>();
-    await tester.pumpWidget(_page(() => discovery.future));
+    final loads = <Completer<List<AddCommunityDeepLink>>>[];
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(_page(() => (loads..add(Completer())).last.future));
     await tester.pump();
     expect(find.text('Saved community'), findsOneWidget);
     // Loading adds nothing above the grid, so the grid does not move when the
@@ -60,7 +61,7 @@ void main() {
     expect(find.bySemanticsLabel('Loading account communities'), findsNothing);
     final savedTop = tester.getTopLeft(find.text('Saved community'));
     expect(find.byKey(const Key('community-switcher-add')), findsOneWidget);
-    discovery.complete([
+    loads.single.complete([
       AddCommunityDeepLink(name: 'Duplicate', relayUrl: '${_saved.relayUrl}/'),
       _discovered,
     ]);
@@ -70,6 +71,69 @@ void main() {
     expect(find.text('Duplicate'), findsNothing);
     expect(tester.getTopLeft(find.text('Saved community')), savedTop);
     expect(find.text('Find my communities'), findsNothing);
+
+    // A system sheet or Control Centre makes the app inactive without hiding
+    // it; that is not a return to the foreground.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(loads, hasLength(1));
+
+    // Returning from the background re-reads the list behind the current rows.
+    void background() {
+      for (final state in const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    void foreground() {
+      for (final state in const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    background();
+    await tester.pump();
+    expect(loads, hasLength(1));
+    foreground();
+    await tester.pump();
+    expect(loads, hasLength(2));
+    expect(find.text('Account community'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Saved community')), savedTop);
+    loads.last.complete([
+      _discovered,
+      const AddCommunityDeepLink(
+        name: 'Joined elsewhere',
+        relayUrl: 'wss://elsewhere.communities.buzz.xyz',
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Account community'), findsOneWidget);
+    expect(find.text('Joined elsewhere'), findsOneWidget);
+
+    // A refresh that fails keeps the rows it could not replace.
+    background();
+    foreground();
+    await tester.pump();
+    expect(loads, hasLength(3));
+    loads.last.completeError(StateError('offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Account community'), findsOneWidget);
+    expect(find.text('Joined elsewhere'), findsOneWidget);
+    expect(
+      find.text('Could not load your account communities.'),
+      findsOneWidget,
+    );
+    expect(find.text('Try again'), findsOneWidget);
+
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
     // Edit exposes removal for both local and account-saved destinations.
