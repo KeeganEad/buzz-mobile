@@ -71,6 +71,24 @@ public struct BuzzNotificationRepairPlaceholder: Equatable, Sendable {
     self.identifier = identifier
     self.marker = marker
   }
+
+  /// Names this notification in a saved answer to the repair's request: its
+  /// identifier and the second it arrived. A notification that is delivered later
+  /// under an identifier another one had is not taken for the one the request
+  /// covered.
+  public var savedAnswerKey: String {
+    "\(Int(marker.receivedAt.timeIntervalSince1970)):\(identifier)"
+  }
+}
+
+/// One community's answer to the repair's request, as the extension saved it.
+public struct BuzzNotificationRepairAnswer: Equatable, Sendable {
+  /// The generic notifications the request covered, each by its
+  /// ``BuzzNotificationRepairPlaceholder/savedAnswerKey``.
+  public let covers: Set<String>
+  /// The messages the relay returned. They were verified, and matched to one of the
+  /// community's policies as they stood then, before they were saved.
+  public let events: [VerifiedNostrEvent]
 }
 
 /// A placeholder and the message that replaces it.
@@ -150,6 +168,8 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   private let root: URL
   private let now: () -> Date
   private let standing: (BuzzNotificationCacheScope) -> BuzzNotificationCacheStanding
+  private let repairAnswerRoot: () -> URL?
+  private let ifAllowed: (() -> Void) -> Bool
 
   private struct State: Codable {
     var version = 1
@@ -178,6 +198,15 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     /// `createdAt` capped at the time it was shown, so a future-dated event can't hold
     /// back later messages.
     let watermark: Int
+  }
+
+  /// One community's answer to the repair's request, as its file holds it.
+  private struct SavedRepairAnswer: Codable {
+    var version = 1
+    /// When the answer was saved, in whole seconds.
+    let savedAt: Int
+    let placeholders: [String]
+    let events: [VerifiedNostrEvent]
   }
 
   private struct RepairedMessage: Codable {
@@ -245,13 +274,28 @@ public final class BuzzNotificationCache: @unchecked Sendable {
 
   /// A cache that can also be told a scope's key can't be read for now. `standing`
   /// is asked before and after each use of a scope's store.
+  ///
+  /// - Parameters:
+  ///   - repairAnswerRoot: Where answers to the repair's request are saved, which
+  ///     ``BuzzNotificationStorage/repairAnswerRoot(containerURL:)`` gives. Without
+  ///     one nothing is saved, and every pass asks its relays as if nothing were.
+  ///   - ifAllowed: The age-restriction gate each saved answer is written and read
+  ///     through, as each notification is delivered through it. It runs its closure
+  ///     synchronously and returns true, or returns false.
   public init(
     directory: URL,
     now: @escaping () -> Date = Date.init,
+    repairAnswerRoot: @escaping () -> URL? = { nil },
+    ifAllowed: @escaping (() -> Void) -> Bool = { action in
+      action()
+      return true
+    },
     standing: @escaping (BuzzNotificationCacheScope) -> BuzzNotificationCacheStanding
   ) {
     root = directory
     self.now = now
+    self.repairAnswerRoot = repairAnswerRoot
+    self.ifAllowed = ifAllowed
     self.standing = standing
   }
 
@@ -652,8 +696,144 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     return ledgers
   }
 
-  /// Deletes abandoned sign-ins on the extension's next execution.
+  /// How long a saved answer to the repair's request is used. After that its
+  /// community is asked again, so a relay that was behind when it answered, or has
+  /// had a message deleted since, is not believed for longer.
+  public static let repairAnswerLifetime: TimeInterval = 60 * 60
+  /// The most one saved answer's file may hold: what its request may return.
+  static let maximumRepairAnswerBytes = BuzzPushNotificationResolver.maximumRepairResponseBytes
+
+  /// Saves `events`, what `scope`'s relay returned to a repair's request that
+  /// covered `placeholders`, in place of whatever was saved for `scope`. An answer
+  /// with no events is saved too: it says the relay has nothing for them.
+  ///
+  /// Nothing is saved, and nothing thrown, while an age restriction holds or when
+  /// the cache was given nowhere to save. An answer whose file would be larger than
+  /// ``maximumRepairAnswerBytes`` is not saved and throws.
+  ///
+  /// The cache's lock is not taken here or in the two functions below. A saved
+  /// answer is one file, replaced whole and never read to be changed, so nothing
+  /// needs to be kept from another run between a read and a write, and a push's own
+  /// claim never waits on this.
+  public func saveRepairAnswer(
+    _ events: [VerifiedNostrEvent], covering placeholders: Set<String>,
+    scope: BuzzNotificationCacheScope
+  ) throws {
+    guard let directory = repairAnswerRoot() else { return }
+    try requireCurrent(scope)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    let data = try encoder.encode(
+      SavedRepairAnswer(
+        savedAt: Int(now().timeIntervalSince1970.rounded(.down)),
+        placeholders: placeholders.sorted(), events: events))
+    guard data.count <= Self.maximumRepairAnswerBytes else {
+      throw BuzzNotificationCacheError.oversizedRecord
+    }
+    let file = directory.appendingPathComponent(
+      BuzzNotificationStorage.repairAnswerFileName(scope))
+    var failure: Error?
+    // The app's age-restriction purge deletes these files once no hand-off is in
+    // flight, so a write inside one is either finished before the purge or refused.
+    _ = ifAllowed {
+      do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // The app group's container is backed up, unlike the Caches directory the
+        // cache's stores are in.
+        var excluded = URLResourceValues()
+        excluded.isExcludedFromBackup = true
+        var backedUp = directory
+        try? backedUp.setResourceValues(excluded)
+        // The protection the cache's stores have, which is the default one, and that
+        // the account snapshot in this container is given by name: readable once the
+        // device has been unlocked after a restart, since a push arrives while it
+        // is locked. Named here so the file never has another, even briefly.
+        try data.write(
+          to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      } catch {
+        failure = error
+      }
+    }
+    do {
+      if let failure { throw failure }
+      // The app replaces the snapshot before it removes a signed-out community's
+      // answer, so a write that came after that removal is found here.
+      try requireCurrent(scope)
+    } catch {
+      try? FileManager.default.removeItem(at: file)
+      throw error
+    }
+  }
+
+  /// The answers saved for `scopes`, by community, for those that have one a pass
+  /// may use. None is returned while an age restriction holds.
+  ///
+  /// A file that can't be read, is larger than ``maximumRepairAnswerBytes``, was
+  /// saved ``repairAnswerLifetime`` ago or longer, or carries a time later than now
+  /// is deleted and reads as no answer, and so does the file of a revoked scope. One
+  /// whose key can't be read for now is kept and not returned.
+  public func repairAnswers(
+    for scopes: [BuzzNotificationCacheScope]
+  ) -> [String: BuzzNotificationRepairAnswer] {
+    guard let directory = repairAnswerRoot() else { return [:] }
+    var answers: [String: BuzzNotificationRepairAnswer] = [:]
+    let allowed = ifAllowed {
+      for scope in scopes {
+        let file = directory.appendingPathComponent(
+          BuzzNotificationStorage.repairAnswerFileName(scope))
+        // Usually nothing is saved, and then no key is read to find that out.
+        guard FileManager.default.fileExists(atPath: file.path) else { continue }
+        switch standing(scope) {
+        case .keyUnavailable: continue
+        case .revoked:
+          try? FileManager.default.removeItem(at: file)
+          continue
+        case .current: break
+        }
+        let latest = Int(now().timeIntervalSince1970.rounded(.down))
+        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+          size <= Self.maximumRepairAnswerBytes,
+          let saved = try? JSONDecoder().decode(
+            SavedRepairAnswer.self, from: Data(contentsOf: file)),
+          saved.version == 1, saved.savedAt <= latest,
+          TimeInterval(latest - saved.savedAt) < Self.repairAnswerLifetime
+        else {
+          try? FileManager.default.removeItem(at: file)
+          continue
+        }
+        guard standing(scope) == .current else { continue }
+        answers[scope.communityID] = BuzzNotificationRepairAnswer(
+          covers: Set(saved.placeholders), events: saved.events)
+      }
+    }
+    return allowed ? answers : [:]
+  }
+
+  /// Deletes every saved answer but those of `scopes`: the ones no delivered generic
+  /// notification may be replaced from any more. While an age restriction holds all
+  /// of them are deleted.
+  public func removeRepairAnswers(keeping scopes: [BuzzNotificationCacheScope]) {
+    guard let directory = repairAnswerRoot() else { return }
+    let restricted = !ifAllowed {}
+    do {
+      try BuzzNotificationStorage.removeRepairAnswers(
+        in: directory, keeping: restricted ? [] : scopes)
+    } catch {
+      NSLog("Saved repair answers not removed: %@", String(describing: error))
+    }
+  }
+
+  /// Deletes abandoned sign-ins on the extension's next execution, with the answers
+  /// saved for them.
   public func removeRevokedScopes(keeping scopes: [BuzzNotificationCacheScope]) throws {
+    if let directory = repairAnswerRoot() {
+      // Outside the lock, and whether or not the lock can be had.
+      do {
+        try BuzzNotificationStorage.removeRepairAnswers(in: directory, keeping: scopes)
+      } catch {
+        NSLog("Saved repair answers not removed: %@", String(describing: error))
+      }
+    }
     try locked {
       let retained = Set(scopes.map(\.directoryName))
       for url in try FileManager.default.contentsOfDirectory(

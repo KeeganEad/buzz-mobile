@@ -219,6 +219,14 @@ struct BuzzGenericRepairPlan: Equatable {
 /// transfer completes. It is still sent while the push's own query is out, not
 /// after its answer: sent later, its answer would nearly always come after the
 /// push's own content is ready, and the pass would repair nothing.
+///
+/// A community is sent the repair's request once for each generic notification, not
+/// once for each push. Its answer is saved when it arrives, whether or not the pass
+/// is still running, and names the generic notifications the request covered. A
+/// later pass sends the community nothing while that answer names every delivered
+/// generic notification that may be replaced from it, and repairs from what was
+/// saved, once the community has answered the pass's own query. The saved answer
+/// goes when no delivered generic notification may be replaced from its community.
 public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   /// What a pass changed in Notification Center.
   public struct Report: Equatable, Sendable {
@@ -267,10 +275,30 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   // Read and written on `queue` only.
   private var completion: ((Report) -> Void)?
   private var report = Report()
-  /// What the repair's request returned, once it has. The pass repairs from it only
-  /// if it is here when the push's own content is ready. Read and written on `queue`
-  /// only. Not private, so a test can tell which of the pass's two answers came first.
-  private(set) var repairAnswer: BuzzPushCandidates?
+  /// What a pass repairs from.
+  struct RepairAnswer {
+    /// What the repair's request returned, from the communities that were sent it.
+    let fetched: BuzzPushCandidates
+    /// What earlier passes saved for the communities that were not, by community,
+    /// newest first: the messages each would still be offered.
+    let saved: [String: [VerifiedNostrEvent]]
+  }
+
+  /// What the repair's request returned and what was saved, once both are known.
+  /// The pass repairs from it only if it is here when the push's own content is
+  /// ready. Read and written on `queue` only. Not private, so a test can tell which
+  /// of the pass's two answers came first.
+  private(set) var repairAnswer: RepairAnswer?
+  /// The communities a delivered generic notification may be replaced from, each
+  /// with those notifications, as the pass found them: the ones it may ask, and
+  /// the ones whose key can't be read for now. Nil until the delivered list has
+  /// arrived. Read and written on `repairQueue` only.
+  private var needs: [Need]?
+
+  private typealias Need = (
+    community: PushLeaseCommunity, scope: BuzzNotificationCacheScope,
+    placeholders: [BuzzNotificationRepairPlaceholder]
+  )
 
   /// - Parameters:
   ///   - cache: Records the pairings. Without one nothing is repaired.
@@ -331,14 +359,21 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
           return
         }
         listed = (delivered, placeholders)
-        // Set up away from `queue`: each key read and each signature made here would
-        // come before the push's own content, which is handed back on `queue`.
+        // Set up away from `queue`: each file read, key read and signature made here
+        // would come before the push's own content, which is handed back on `queue`.
         repairQueue.async { [self] in
-          resolver.fetchRepairCandidates(covering: placeholders, from: eligible) {
-            [self] fetched in
+          let saved = savedAnswers(for: placeholders, from: eligible)
+          resolver.fetchRepairCandidates(
+            covering: placeholders, from: eligible, except: Set(saved.keys)
+          ) { [self] fetched in
+            // Saved whether or not the pass is still running, so that an answer too
+            // late for this pass is there for the next and is not asked for again.
+            // Queued before the pass is given the answer, and so before the pass can
+            // end with it and look at what it left saved.
+            repairQueue.async { [self] in save(fetched) }
             // Kept for the moment the push's own content is ready. An answer that
-            // arrives after that is not used.
-            queue.async { [self] in repairAnswer = fetched }
+            // arrives after that is not used by this pass.
+            queue.async { [self] in repairAnswer = RepairAnswer(fetched: fetched, saved: saved) }
           }
         }
       }
@@ -395,7 +430,83 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
     guard let completion else { return }
     let active = isActive
     self.completion = nil
+    let removed = Set(report.removed)
+    // What the pass removed may have been the last a saved answer was kept for.
+    if !removed.isEmpty { repairQueue.async { [self] in forgetAnswers(after: removed) } }
     if active { completion(report) }
+  }
+
+  /// Reads what earlier passes saved, on `repairQueue`, and returns the messages of
+  /// each community that need not be asked again: one whose saved answer names every
+  /// one of `placeholders` that may stand for a message in it. A saved answer that
+  /// misses one is left where it is until the answer to this pass's request
+  /// replaces it.
+  ///
+  /// First it deletes what is no longer needed: the saved answer of every community
+  /// that none of `placeholders` may stand for a message in, or that the pass may
+  /// not ask, having no account, stored key or policy.
+  private func savedAnswers(
+    for placeholders: [BuzzNotificationRepairPlaceholder],
+    from eligible: BuzzPushEligibleCommunities
+  ) -> [String: [VerifiedNostrEvent]] {
+    guard let cache else { return [:] }
+    let askable = eligible.communities.compactMap { need(of: $0, among: placeholders) }
+    // A community whose key can't be read for now keeps what it has saved, and is
+    // neither read nor asked until the key can be.
+    let needs = askable + eligible.deferred.compactMap { need(of: $0, among: placeholders) }
+    self.needs = needs
+    cache.removeRepairAnswers(keeping: needs.map(\.scope))
+    let answers = cache.repairAnswers(for: askable.map(\.scope))
+    var saved: [String: [VerifiedNostrEvent]] = [:]
+    for need in askable {
+      guard let answer = answers[need.community.id],
+        Set(need.placeholders.map(\.savedAnswerKey)).isSubset(of: answer.covers)
+      else { continue }
+      saved[need.community.id] = BuzzPushNotificationResolver.savedMessages(
+        answer.events, in: need.community)
+    }
+    return saved
+  }
+
+  /// `community` with the `placeholders` that may stand for a message in it, or nil
+  /// when none may.
+  private func need(
+    of community: PushLeaseCommunity, among placeholders: [BuzzNotificationRepairPlaceholder]
+  ) -> Need? {
+    let waiting = placeholders.filter { $0.marker.mayStandFor(messageIn: community.id) }
+    guard !waiting.isEmpty, let scope = BuzzNotificationCacheScope(community: community) else {
+      return nil
+    }
+    return (community, scope, waiting)
+  }
+
+  /// Saves what each community answered the repair's request with, on `repairQueue`,
+  /// under the generic notifications that request covered. A community that gave no
+  /// answer has nothing saved, and what it had saved stays.
+  private func save(_ fetched: BuzzPushCandidates) {
+    guard let cache, let needs else { return }
+    let asked = Set(fetched.eligibleCommunityIDs).subtracting(fetched.failedCommunityIDs)
+    for need in needs where asked.contains(need.community.id) {
+      do {
+        try cache.saveRepairAnswer(
+          fetched.newestFirst.filter { $0.community.id == need.community.id }.map(\.event),
+          covering: Set(need.placeholders.map(\.savedAnswerKey)), scope: need.scope)
+      } catch {
+        // The community is asked again by the next pass.
+        NSLog("Repair answer not saved: %@", String(describing: error))
+      }
+    }
+  }
+
+  /// Deletes, on `repairQueue`, the saved answer of each community whose generic
+  /// notifications this pass asked to have removed, every one of them. A removal
+  /// that does not take effect costs that community one more request.
+  private func forgetAnswers(after removed: Set<String>) {
+    guard let cache, let needs else { return }
+    cache.removeRepairAnswers(
+      keeping: needs.filter { need in
+        !need.placeholders.allSatisfy { removed.contains($0.identifier) }
+      }.map(\.scope))
   }
 
   /// Asks for the delivered notifications and answers on `queue`, whenever the list
@@ -413,8 +524,13 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
   /// Asks the cache which message each generic notification gets and how each of
   /// those messages is shown, then hands both to `apply`. `own` is what the push's
   /// own query returned, which says here only which communities answered, and
-  /// `ranged` what the repair's request did, which is where every replacement comes
-  /// from. `claimed` is the message the pass claimed for its own push, if any.
+  /// `ranged` what the repair's request returned and what earlier passes saved,
+  /// which is where every replacement comes from. `claimed` is the message the pass
+  /// claimed for its own push, if any.
+  ///
+  /// A community with a saved answer was not sent the repair's request, so it has
+  /// answered when the push's own query did, and only then are its saved messages
+  /// used: a pass that can't reach a relay shows nothing from it.
   ///
   /// The push's content is ready and is held until the pass ends, so nothing here
   /// asks a relay. The budget is already running and ends the pass on `queue`. The
@@ -424,14 +540,14 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
     _ placeholders: [BuzzNotificationRepairPlaceholder],
     delivered: [BuzzDeliveredNotification],
     own: BuzzPushCandidates,
-    ranged: BuzzPushCandidates,
+    ranged: RepairAnswer,
     claimed: BuzzPushCandidate?
   ) {
     guard let cache, isActive else {
       finish()
       return
     }
-    let failed = BuzzGenericRepairPlan.failed(own: own, ranged: ranged)
+    let failed = BuzzGenericRepairPlan.failed(own: own, ranged: ranged.fetched)
     let answered = Set(own.eligibleCommunityIDs).subtracting(failed)
     let configured = Set(own.configuredCommunityIDs)
     // The rest of the snapshot has no account, stored key or policy. No pass can ask
@@ -444,7 +560,16 @@ public final class BuzzGenericNotificationRepair: @unchecked Sendable {
     // left to the app: it is not what a generic notification still stands for.
     // Neither is the push's own message, which the push is about to show. The cache
     // keeps a claimed message from being paired only when it could record the claim.
-    let candidates = ranged.newestFirst.filter {
+    // A saved message is shown under the organization assertion its community
+    // answered this pass with, as a fetched one is under its own.
+    let saved = own.communities.filter { answered.contains($0.id) }.flatMap { community in
+      (ranged.saved[community.id] ?? []).map {
+        BuzzPushCandidate(
+          event: $0, community: community, assertion: own.assertions[community.id])
+      }
+    }
+    // The cache puts them in order itself.
+    let candidates = (ranged.fetched.newestFirst + saved).filter {
       $0.event.id != claimed?.event.id
         && !seen.hasSeen(messageCreatedAt: $0.event.createdAt, in: $0.community.id)
     }.compactMap { candidate in

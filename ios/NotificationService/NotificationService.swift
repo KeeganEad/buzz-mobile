@@ -150,6 +150,8 @@ final class NotificationService: UNNotificationServiceExtension {
       let center = UNUserNotificationCenter.current()
       center.removeAllDeliveredNotifications()
       center.removeAllPendingNotificationRequests()
+      // The answers saved from the repair's request hold message text.
+      Self.environment.removeSavedRepairAnswers()
       interactionCleanup.request { error in
         if error != nil { NSLog("Notification cleanup failed; age access is unchanged.") }
         center.removeAllDeliveredNotifications()

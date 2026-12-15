@@ -1222,8 +1222,15 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
         communitiesData: try snapshotData([community(relayUrl: "wss://relay.org.example")]),
         now: Date(timeIntervalSince1970: TimeInterval(Self.now)), assertionIssuer: issuer))
     }
-    XCTAssertEqual(try repairsRequest().newestFirst.map(\.event.content), ["Enforced hello"])
+    let repairsAnswer = try repairsRequest()
+    XCTAssertEqual(repairsAnswer.newestFirst.map(\.event.content), ["Enforced hello"])
     XCTAssertEqual(issuerBodies.count, 1)
+    // The answer names the assertion its community answered with. A message saved
+    // from an earlier answer is shown under that one.
+    XCTAssertNotNil(repairsAnswer.assertions["community-id"])
+    XCTAssertEqual(
+      repairsAnswer.assertions["community-id"]?.header,
+      repairsAnswer.newestFirst.first?.assertion?.header)
 
     // A redirecting relay is refused, so its target never sees the assertion.
     URLProtocolStub.redirect = { request in

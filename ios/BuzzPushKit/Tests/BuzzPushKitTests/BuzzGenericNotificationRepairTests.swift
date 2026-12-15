@@ -197,6 +197,13 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       gate.wait()
     }
 
+    /// Whether a read is stopped now, or the next one will be.
+    var isHolding: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return reached != nil || gate != nil
+    }
+
     /// The read that was stopped goes on, and none is stopped after it.
     func release() {
       lock.lock()
@@ -445,6 +452,19 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       selectedCommunityID: { nil },
       foregroundSeenDefaults: groupDefaults,
       now: { Date(timeIntervalSince1970: TimeInterval(clock)) })
+    // Where the extension saves each community's answer to the repair's request.
+    let savedAnswers = try XCTUnwrap(
+      BuzzNotificationStorage.repairAnswerRoot(containerURL: container))
+    let scopeA = try XCTUnwrap(BuzzNotificationCacheScope(community: communities[0]))
+    let scopeB = try XCTUnwrap(BuzzNotificationCacheScope(community: communities[1]))
+    /// The communities that have an answer saved, by host.
+    func saved() -> Set<String> {
+      Set(
+        [("a.example", scopeA), ("b.example", scopeB)].filter {
+          FileManager.default.fileExists(
+            atPath: savedAnswers.appendingPathComponent($0.1.directoryName + ".json").path)
+        }.map(\.0))
+    }
     let center = NotificationCenterFake()
     let relays = RelaysFake()
     Relays.handler = relays.answer
@@ -525,12 +545,13 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       XCTFail(otherwise, file: file, line: line)
       keyReadHold.release()
     }
-    /// The answer a step kept back reaches the last pass, which has ended by then,
-    /// and whatever that leads the pass to do has been done.
+    /// The answer a step kept back reaches the last pass, which has ended by then.
+    /// It has been saved, and whatever else it leads the pass to do has been done.
     func repairAnswerArrives(file: StaticString = #filePath, line: UInt = #line) {
       relays.release()
       guard let lastPass else { return }
       waitForRepairAnswer(lastPass, file: file, line: line)
+      lastPass.repairQueue.sync {}
       lastPass.claimQueue.sync {}
       lastPass.queue.sync {}
     }
@@ -633,6 +654,9 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
       // apart from a claim that is waiting for a lock the step still holds.
       if heldCacheLock == nil { repair.claimQueue.sync {} }
       repair.queue.sync {}
+      // So has what it saves and deletes, which waits for neither. A step that is
+      // holding a key read on that queue looks only once it has let go.
+      if !keyReadHold.isHolding { repair.repairQueue.sync {} }
       guard let outcome = own else {
         XCTFail("the pass finished without resolving its push", file: file, line: line)
         return nil
@@ -757,18 +781,28 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.generics, ["push-7"])
     XCTAssertEqual(center.addAttempts, 4, "the one add iOS did not answer")
     XCTAssertFalse(center.messages.contains("Late again"))
+    // That pass asked both relays for the time the notification arrived, since its
+    // message could be in either, and saved what each answered. While the
+    // notification waits, no later pass sends either relay that request again.
+    XCTAssertEqual(saved(), ["a.example", "b.example"])
+    let whileLateAgainWaits = (
+      a: relays.requests(.timeRange, at: "a.example"),
+      b: relays.requests(.timeRange, at: "b.example")
+    )
     // B's relay then fails. The notification waits on no community, but the message
     // it is paired with is B's and no push will show that message, so it stays.
     relays.setUnreachable(["b.example"])
     _ = try send("With B away")
     XCTAssertEqual(push(), "With B away")
     XCTAssertEqual(center.generics, ["push-7"], "its message is still to come from B")
+    XCTAssertEqual(center.addAttempts, 4, "what B saved is not shown while B gives no answer")
     // It stays too while B's key can't be read, and with it what B has paired.
     relays.setUnreachable([])
     keyReads["community-b"] = .unavailable
     _ = try send("With B locked")
     XCTAssertEqual(push(), "With B locked")
     XCTAssertEqual(center.generics, ["push-7"], "it may be paired where nothing can be read")
+    XCTAssertEqual(saved(), ["a.example", "b.example"], "B's answer is kept for when it can be")
     // Once B answers, the pass that was cut short is finished.
     keyReads["community-b"] = nil
     _ = try send("B is back")
@@ -776,6 +810,11 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Late again")
     XCTAssertEqual(center.generics, [])
     XCTAssertEqual(center.addAttempts, 5)
+    XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), whileLateAgainWaits.a)
+    XCTAssertEqual(
+      relays.requests(.timeRange, at: "b.example"), whileLateAgainWaits.b,
+      "the message came from what B answered three pushes earlier")
+    XCTAssertEqual(saved(), [], "nothing is kept once no generic notification is left")
 
     // B's relay goes away for a message, and the new generic notification waits on B
     // alone.
@@ -803,6 +842,9 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.generics, ["push-15"], "the one waiting on nothing is cleared again")
     relays.setUnreachable([])
     // The pass runs out of time while iOS has the add, and iOS never answers it.
+    // It is the first push since the notification was delivered, and sends A the
+    // repair's request for it. A's answer is saved.
+    let beforeSlowToPost = relays.requests(.timeRange, at: "a.example")
     center.addNeverAnswered = { runOutOfBudget?() }
     _ = try send("Out of time")
     XCTAssertEqual(push(), "Out of time")
@@ -810,12 +852,19 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.addAttempts, 6)
     XCTAssertFalse(center.messages.contains("Slow to post"))
     XCTAssertEqual(center.generics, ["push-15"])
+    XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), beforeSlowToPost + 1)
+    XCTAssertEqual(saved(), ["a.example"])
     // iOS refuses the add, with and without communication styling.
     center.refusesAdds = true
     _ = try send("Refused")
     XCTAssertEqual(push(), "Refused")
     XCTAssertEqual(center.addAttempts, 8, "tried once with each styling")
     XCTAssertEqual(center.generics, ["push-15"], "a failed add removes nothing")
+    // That was the second push while the same notification waits. Its pass tried
+    // the add again from what the first one saved, and sent A no repair's request.
+    XCTAssertEqual(
+      relays.requests(.timeRange, at: "a.example"), beforeSlowToPost + 1,
+      "a second push asks A for nothing but its own query")
     // iOS refuses communication styling only, so the message is added without it.
     center.refusesAdds = false
     center.refusesStyledAdds = true
@@ -824,6 +873,11 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Slow to post")
     XCTAssertEqual(center.replacements.last?.communicationStyle, false)
     XCTAssertEqual(center.generics, [])
+    // The third push sent none either. Three pushes, and one repair's request.
+    XCTAssertEqual(
+      relays.requests(.timeRange, at: "a.example"), beforeSlowToPost + 1,
+      "a third push asks A for nothing but its own query")
+    XCTAssertEqual(saved(), [])
     // The second try is checked like the first, since iOS takes time to refuse the
     // first. Here A's key is removed before the refusal comes back, as when its
     // account is signed out: the message is not added and its generic notification
@@ -873,6 +927,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.generics.count, 12)
     relays.setUnreachable([])
     let before = center.replacements.count
+    let beforeTheOutageEnds = relays.requests(.timeRange, at: "a.example")
     _ = try send("After the outage")
     XCTAssertEqual(push(), "After the outage")
     XCTAssertEqual(
@@ -887,6 +942,9 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(push(), "Missed 11")
     XCTAssertEqual(center.generics, [], "nothing unshown is left for the last two to stand for")
     XCTAssertEqual(center.replacements.count, before + 10)
+    XCTAssertEqual(
+      relays.requests(.timeRange, at: "a.example"), beforeTheOutageEnds + 1,
+      "one request covers all twelve, and the two passes that finish send none")
     for text in missed {
       XCTAssertEqual(center.messages.filter { $0 == text }.count, 1, text)
     }
@@ -898,18 +956,37 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     _ = try send("Held back")
     XCTAssertNil(push())
     relays.setUnreachable([])
+    // A's answer for it arrives after the next pass has ended, and is saved. It
+    // holds the text of A's messages.
+    repairAnswerIsLate = true
+    _ = try send("Before the restriction")
+    XCTAssertEqual(push(), "Before the restriction")
+    repairAnswerIsLate = false
+    repairAnswerArrives()
+    XCTAssertEqual(saved(), ["a.example"])
     let restriction = BuzzAgeRestrictionSession()
     try restriction.restrict(containerURL: container)
+    // The extension's clean-up, which it runs when the restriction refuses its
+    // notification, deletes what was saved, as the app's purge does.
+    environment.removeSavedRepairAnswers()
+    XCTAssertEqual(saved(), [])
     let attempts = center.addAttempts
+    let underRestriction = relays.requests(.timeRange, at: "a.example")
     _ = try send("Under restriction")
     XCTAssertNil(push())
     XCTAssertEqual(center.addAttempts, attempts, "a restricted session posts nothing")
     XCTAssertEqual(center.generics.count, 1)
+    // That pass asked A and had its answer in time. It is not saved.
+    XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), underRestriction + 1)
+    XCTAssertEqual(saved(), [], "nothing is saved while the restriction holds")
     restriction.release()
     _ = try send("Restriction lifted")
     XCTAssertEqual(push(), "Restriction lifted")
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Held back")
     XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(
+      relays.requests(.timeRange, at: "a.example"), underRestriction + 2,
+      "with nothing saved, A is asked again")
 
     // Two generic notifications wait on A. The person swipes the older one away
     // while the next push's pass is running, after the pass listed them. The pass
@@ -1055,7 +1132,6 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertNil(push())
     XCTAssertEqual(center.generics.count, 1)
     relays.setUnreachable([])
-    let scopeA = try XCTUnwrap(BuzzNotificationCacheScope(community: communities[0]))
     try Data("{damaged".utf8).write(
       to: root.appendingPathComponent("cache", isDirectory: true)
         .appendingPathComponent(scopeA.directoryName, isDirectory: true)
@@ -1124,23 +1200,100 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     let behindASlowRequest = center.generics
     XCTAssertEqual(behindASlowRequest.count, 1)
     relays.setUnreachable([])
+    let slowRequests = relays.requests(.timeRange, at: "a.example")
     repairAnswerIsLate = true
     _ = try send("Not kept waiting")
     XCTAssertEqual(push(), "Not kept waiting")
     repairAnswerIsLate = false
     XCTAssertEqual(center.generics, behindASlowRequest)
     XCTAssertEqual(center.addAttempts, total + 4)
-    // The answer then arrives, to a pass that has ended, and changes nothing.
+    XCTAssertEqual(saved(), [])
+    // The answer then arrives, to a pass that has ended. It changes nothing in
+    // Notification Center, and is saved under the generic notification it was
+    // asked for.
     repairAnswerArrives()
     XCTAssertEqual(center.generics, behindASlowRequest, "a pass that has ended repairs nothing")
     XCTAssertEqual(center.addAttempts, total + 4)
-    // The next pass has both answers when its push's own content is ready, and
-    // replaces the notification.
-    _ = try send("Answered in time")
-    XCTAssertEqual(push(), "Answered in time")
-    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Behind a slow request")
+    XCTAssertEqual(saved(), ["a.example"])
+    XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), slowRequests + 1)
+    // A's relay fails the next push's own query, for another message in A. The saved
+    // answer names the one generic notification there is, so A is not sent the
+    // repair's request. Nor is anything shown from what was saved: A has given this
+    // pass no answer, so the pass has reached no relay that could have the message.
+    relays.setFailing(.newest, at: ["a.example"])
+    _ = try send("While A gave no answer")
+    XCTAssertNil(push())
+    relays.setFailing(nil)
+    XCTAssertEqual(center.generics.count, 2)
+    XCTAssertEqual(center.addAttempts, total + 4, "nothing saved is shown without A's answer")
+    XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), slowRequests + 1)
+    // That push left a second generic notification, which the saved answer does not
+    // name. So the next pass asks A once more, for both. The answer is late again,
+    // and replaces what was saved.
+    repairAnswerIsLate = true
+    _ = try send("Asked for the new one")
+    XCTAssertEqual(push(), "Asked for the new one")
+    repairAnswerIsLate = false
+    repairAnswerArrives()
+    XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), slowRequests + 2)
+    XCTAssertEqual(center.generics.count, 2)
+    XCTAssertEqual(center.addAttempts, total + 4)
+    // The pass after that finds both named in what was saved. It sends A the push's
+    // own query and nothing else, and replaces both, oldest first. With no generic
+    // notification left to replace from A, what was saved is deleted.
+    _ = try send("From what was saved")
+    XCTAssertEqual(push(), "From what was saved")
+    XCTAssertEqual(
+      relays.requests(.timeRange, at: "a.example"), slowRequests + 2,
+      "a generic notification is asked for once")
+    XCTAssertEqual(
+      center.replacements.suffix(2).map(\.replacement.resolution.body),
+      ["Behind a slow request", "While A gave no answer"])
     XCTAssertEqual(center.generics, [])
-    XCTAssertEqual(center.addAttempts, total + 5)
+    XCTAssertEqual(center.addAttempts, total + 6)
+    XCTAssertEqual(saved(), [])
+
+    // What is saved goes with the generic notification it was saved for, however
+    // that one goes. Each time, a push leaves one that waits on A, and the answer
+    // for it is late and so is saved.
+    func leftWithASavedAnswer(_ body: String) throws -> String {
+      relays.setUnreachable(["a.example"])
+      _ = try send(body)
+      XCTAssertNil(push())
+      relays.setUnreachable([])
+      repairAnswerIsLate = true
+      _ = try send("After: \(body)")
+      XCTAssertEqual(push(), "After: \(body)")
+      repairAnswerIsLate = false
+      repairAnswerArrives()
+      XCTAssertEqual(saved(), ["a.example"])
+      XCTAssertEqual(center.generics.count, 1)
+      return try XCTUnwrap(center.generics.last)
+    }
+    // The person swipes it away, which iOS tells nobody. The next push finds no
+    // generic notification, asks for nothing and deletes what was saved.
+    center.dismiss(try leftWithASavedAnswer("Swiped before a push"))
+    let afterTheSwipe = relays.requests(.timeRange, at: "a.example")
+    _ = try send("Nothing left to replace")
+    XCTAssertEqual(push(), "Nothing left to replace")
+    XCTAssertEqual(saved(), [])
+    XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), afterTheSwipe)
+    // The person opens the app. Connected to B, it leaves the notification and what
+    // was saved. Connected to A, it removes the notification, and deletes what was
+    // saved because no generic notification is left.
+    _ = try leftWithASavedAnswer("Opened before a push")
+    XCTAssertEqual(openApp(connectedTo: "community-b"), 1)
+    XCTAssertEqual(center.generics.count, 1)
+    XCTAssertEqual(saved(), ["a.example"])
+    XCTAssertEqual(openApp(connectedTo: "community-a"), 1)
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(saved(), [])
+    // The person swipes it away and then opens the app, which finds no generic
+    // notification. It reads no snapshot, and deletes what was saved.
+    center.dismiss(try leftWithASavedAnswer("Swiped before the app"))
+    XCTAssertEqual(openApp(connectedTo: "community-a"), 0)
+    XCTAssertEqual(saved(), [])
+    XCTAssertEqual(center.addAttempts, total + 6)
 
     // A's relay is out of reach for a message from someone else, whose push is left
     // generic and waits on A. I then send ten messages in A from another device, so
@@ -1166,7 +1319,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     )
     XCTAssertNil(push(), "a message only the repair's request returned is not the push's own")
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Under ten of mine")
-    XCTAssertEqual(center.addAttempts, total + 6)
+    XCTAssertEqual(center.addAttempts, total + 7)
     let waitingOnB = center.generics
     XCTAssertEqual(waitingOnB.count, 1)
     XCTAssertEqual(waitingOnB.first.flatMap(center.marker)?.reason, .relayFailed)
@@ -1182,7 +1335,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     relays.setUnreachable([])
     XCTAssertEqual(push(), "In B meanwhile")
     XCTAssertEqual(center.generics, [])
-    XCTAssertEqual(center.addAttempts, total + 6)
+    XCTAssertEqual(center.addAttempts, total + 7)
 
     // One relay can answer one of a pass's two requests and fail the other. A
     // generic notification waits on A.
@@ -1199,14 +1352,14 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     _ = try send("Own query answered")
     XCTAssertEqual(push(), "Own query answered")
     XCTAssertEqual(center.generics, betweenRequests, "A has not answered for that time")
-    XCTAssertEqual(center.addAttempts, total + 6)
+    XCTAssertEqual(center.addAttempts, total + 7)
     // The other way round: A fails the push's own query and answers the repair's
     // request. The push is left generic, and the earlier one gets its message.
     relays.setFailing(.newest, at: ["a.example"])
     _ = try send("Repair's request answered")
     XCTAssertNil(push())
     XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Between two requests")
-    XCTAssertEqual(center.addAttempts, total + 7)
+    XCTAssertEqual(center.addAttempts, total + 8)
     XCTAssertEqual(center.generics.count, 1)
     XCTAssertFalse(center.generics.contains(betweenRequests[0]))
     // With both answered, a push with nothing newer shows the message the last one
@@ -1247,7 +1400,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertNil(whenOwnContentIsReady)
     XCTAssertTrue(FileManager.default.isWritableFile(atPath: storeA.path))
     XCTAssertEqual(center.generics, [])
-    XCTAssertEqual(center.addAttempts, total + 7, "the push's own message replaces nothing")
+    XCTAssertEqual(center.addAttempts, total + 8, "the push's own message replaces nothing")
     XCTAssertEqual(center.messages.filter { $0 == "Claim not recorded" }.count, 1)
     // The claim is still not on record, so a later push or pass could take the
     // message again, as before repairs existed. It is deleted here so that the
@@ -1263,15 +1416,23 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertNil(push())
     XCTAssertEqual(center.generics.count, 1)
     relays.setUnreachable([])
+    // A's answer for it is saved first, by a pass it arrives too late for.
+    repairAnswerIsLate = true
+    _ = try send("While A is signed in", to: "b.example")
+    XCTAssertEqual(push(), "While A is signed in")
+    repairAnswerIsLate = false
+    repairAnswerArrives()
+    XCTAssertEqual(saved(), ["a.example"])
     keyReads["community-a"] = .missing
     asked.rangeA = relays.requests(.timeRange, at: "a.example")
     asked.rangeB = relays.requests(.timeRange, at: "b.example")
     _ = try send("From B alone", to: "b.example")
     XCTAssertEqual(push(), "From B alone")
     XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(saved(), [], "what A had saved goes with its sign-in")
     XCTAssertEqual(relays.requests(.timeRange, at: "a.example"), asked.rangeA)
     XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), asked.rangeB)
-    XCTAssertEqual(center.addAttempts, total + 7)
+    XCTAssertEqual(center.addAttempts, total + 8)
 
     // B's relay can't be reached for a message, whose push is left generic and waits
     // on B.
@@ -1294,7 +1455,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(relays.requests(.newest, at: "b.example"), asked.newestB + 1)
     XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), asked.rangeB)
     XCTAssertEqual(center.generics, withoutTheList)
-    XCTAssertEqual(center.addAttempts, total + 7)
+    XCTAssertEqual(center.addAttempts, total + 8)
 
     // iOS answers the next pass's request only once the push's own content is ready.
     // B had the push's own query before that. The list is too late for this pass:
@@ -1310,7 +1471,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(push(), "Shown before the list")
     XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), asked.rangeB)
     XCTAssertEqual(center.generics, withoutTheList)
-    XCTAssertEqual(center.addAttempts, total + 7)
+    XCTAssertEqual(center.addAttempts, total + 8)
 
     // The next pass has its list while the relay is still answering, and replaces
     // the generic notification.
@@ -1321,7 +1482,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(
       center.replacements.last?.replacement.resolution.body, "Before the list went quiet")
     XCTAssertEqual(center.generics, [])
-    XCTAssertEqual(center.addAttempts, total + 8)
+    XCTAssertEqual(center.addAttempts, total + 9)
 
     // A replacement shows its sender and conversation as the extension's cache has
     // them, since looking them up would hold the push for the network. From here B's
@@ -1380,7 +1541,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(center.replacements.last?.replacement.resolution.title, "")
     XCTAssertEqual(relays.profileLookups(of: stranger), 0)
     XCTAssertEqual(center.generics, [])
-    XCTAssertEqual(center.addAttempts, total + 11)
+    XCTAssertEqual(center.addAttempts, total + 12)
 
     // B's relay is behind for a message once more, and the pass that pairs the
     // generic notification with it runs out of time before the message is added.
@@ -1396,7 +1557,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(push(), "Cut short before the key locked")
     center.addNeverAnswered = nil
     XCTAssertEqual(center.generics, pairedInB)
-    XCTAssertEqual(center.addAttempts, total + 12, "the one add iOS did not answer")
+    XCTAssertEqual(center.addAttempts, total + 13, "the one add iOS did not answer")
     // B's key can be read as the next pass begins, so B is asked and answers, and
     // the push shows its message. The key then stops being readable, before the pass
     // asks the cache. B's store can't be read, which is not B signed out: the
@@ -1407,7 +1568,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(push(), "As the key locks")
     XCTAssertNil(whenOwnContentIsReady)
     XCTAssertEqual(center.generics, pairedInB, "it is paired where nothing can be read now")
-    XCTAssertEqual(center.addAttempts, total + 12)
+    XCTAssertEqual(center.addAttempts, total + 13)
     // Once the key can be read again, the pass that was cut short is finished.
     keyReads["community-b"] = nil
     _ = try send("The key is back", to: "b.example")
@@ -1415,7 +1576,7 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     XCTAssertEqual(
       center.replacements.last?.replacement.resolution.body, "Late before the key locked")
     XCTAssertEqual(center.generics, [])
-    XCTAssertEqual(center.addAttempts, total + 13)
+    XCTAssertEqual(center.addAttempts, total + 14)
 
     // The repair's request shares nothing with the push's own query. A generic
     // notification waits on B, the one community still signed in, for the steps that
@@ -1437,7 +1598,8 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     relays.setPadded([])
     XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), rangeRequests + 1)
     XCTAssertEqual(center.generics, behindItsOwnRequest, "an answer over the limit is none")
-    XCTAssertEqual(center.addAttempts, total + 13)
+    XCTAssertEqual(center.addAttempts, total + 14)
+    XCTAssertEqual(saved(), [], "and none is saved")
     // Setting the repair's request up reads B's key, to sign it. Here that read is
     // held, once the push's own query is with the relay and iOS has answered with
     // the delivered list. The push is not held with it: its own answer arrives, its
@@ -1458,13 +1620,29 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     center.listAnswer = .atOnce
     XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), rangeRequests)
     XCTAssertEqual(center.generics, behindItsOwnRequest)
-    XCTAssertEqual(center.addAttempts, total + 13)
+    XCTAssertEqual(center.addAttempts, total + 14)
     // The read is let go. The request is sent and answered, to a pass that has
-    // ended, and changes nothing.
+    // ended. It changes nothing in Notification Center, and the answer is saved.
     keyReadHold.release()
     repairAnswerArrives()
     XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), rangeRequests + 1)
     XCTAssertEqual(center.generics, behindItsOwnRequest, "a pass that has ended repairs nothing")
+    XCTAssertEqual(saved(), ["b.example"])
+    // The next pass repairs from it and sends B no second request.
+    _ = try send("After the set-up", to: "b.example")
+    XCTAssertEqual(push(), "After the set-up")
+    XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), rangeRequests + 1)
+    XCTAssertEqual(
+      center.replacements.last?.replacement.resolution.body, "Behind a request of its own")
+    XCTAssertEqual(center.generics, [])
+    XCTAssertEqual(center.addAttempts, total + 15)
+    // Another generic notification waits on B, for the step that holds the check.
+    relays.setUnreachable(["b.example"])
+    _ = try send("Behind a held check", to: "b.example")
+    XCTAssertNil(push())
+    let behindAHeldCheck = center.generics
+    XCTAssertEqual(behindAHeldCheck.count, 1)
+    relays.setUnreachable([])
     // Checking the answer starts with another read of B's key, before the events
     // are decoded and their signatures checked. Here B's answer to the repair's
     // request arrives first and that read is held, and with it the queue the answer
@@ -1483,20 +1661,28 @@ final class BuzzGenericNotificationRepairTests: XCTestCase {
     }
     _ = try send("Not held by the check", to: "b.example")
     XCTAssertEqual(push(), "Not held by the check")
-    XCTAssertEqual(center.generics, behindItsOwnRequest)
-    XCTAssertEqual(center.addAttempts, total + 13)
-    // The read is let go, and the answer is checked for a pass that has ended.
+    XCTAssertEqual(center.generics, behindAHeldCheck)
+    XCTAssertEqual(center.addAttempts, total + 15)
+    XCTAssertEqual(saved(), [], "an answer is saved once it has been checked, not before")
+    // The read is let go, and the answer is checked for a pass that has ended, and
+    // saved.
     keyReadHold.release()
     repairAnswerArrives()
-    XCTAssertEqual(center.generics, behindItsOwnRequest, "a pass that has ended repairs nothing")
-    XCTAssertEqual(center.addAttempts, total + 13)
-    // With nothing held, the next pass replaces the notification.
+    XCTAssertEqual(center.generics, behindAHeldCheck, "a pass that has ended repairs nothing")
+    XCTAssertEqual(center.addAttempts, total + 15)
+    XCTAssertEqual(saved(), ["b.example"])
+    // With nothing held, the next pass replaces the notification, from what was
+    // saved.
     _ = try send("Nothing held", to: "b.example")
     XCTAssertEqual(push(), "Nothing held")
-    XCTAssertEqual(
-      center.replacements.last?.replacement.resolution.body, "Behind a request of its own")
+    XCTAssertEqual(relays.requests(.timeRange, at: "b.example"), rangeRequests + 1)
+    XCTAssertEqual(center.replacements.last?.replacement.resolution.body, "Behind a held check")
     XCTAssertEqual(center.generics, [])
-    XCTAssertEqual(center.addAttempts, total + 14)
+    XCTAssertEqual(center.addAttempts, total + 16)
+
+    // No generic notification is left, and nothing is left saved.
+    XCTAssertEqual(saved(), [])
+    XCTAssertFalse(FileManager.default.fileExists(atPath: savedAnswers.path))
 
     XCTAssertEqual(
       relays.requestsForBothAtOnce, 0, "the push's own query never asks for a range of time")

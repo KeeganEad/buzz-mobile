@@ -134,7 +134,15 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
         key: readPrivateKey(scope.communityID))
     }
     notificationCache = cacheRoot.map {
-      BuzzNotificationCache(directory: $0, now: now, standing: standing)
+      BuzzNotificationCache(
+        directory: $0, now: now,
+        repairAnswerRoot: {
+          BuzzNotificationStorage.repairAnswerRoot(containerURL: containerURL())
+        },
+        ifAllowed: {
+          BuzzAgeRestrictionSession.handoffIfAllowed(containerURL: containerURL(), deliver: $0)
+        },
+        standing: standing)
     }
     avatarLoader = cacheRoot.map {
       BuzzNotificationAvatarLoader(
@@ -167,6 +175,18 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
     let scopes = communities().compactMap(BuzzNotificationCacheScope.init(community:))
     do { try notificationCache.removeRevokedScopes(keeping: scopes) } catch {
       NSLog("Notification cache cleanup failed: %@", String(describing: error))
+    }
+  }
+
+  /// Deletes every answer saved from the repair's request. They hold message text, so
+  /// the extension calls this when an age restriction has refused its notification,
+  /// as the app's purge deletes them from its side. The app's hand-off calls it once
+  /// no generic notification is left for a saved answer to replace.
+  public func removeSavedRepairAnswers() {
+    do {
+      try BuzzNotificationStorage.removeRepairAnswers(containerURL: loadContainerURL())
+    } catch {
+      NSLog("Saved repair answers not removed: %@", String(describing: error))
     }
   }
 
@@ -207,7 +227,8 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
   public func makeForegroundHandoff(center: BuzzGenericRepairCenter) -> BuzzForegroundHandoff {
     BuzzForegroundHandoff(
       store: foregroundSeen, center: center,
-      configuredCommunityIDs: { [self] in communities().map(\.id) })
+      configuredCommunityIDs: { [self] in communities().map(\.id) },
+      removeSavedAnswers: { [self] in removeSavedRepairAnswers() })
   }
 
   private static func isCurrent(

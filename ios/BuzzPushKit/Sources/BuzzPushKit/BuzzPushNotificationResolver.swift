@@ -104,7 +104,9 @@ struct BuzzPushEligibleCommunities {
   /// Communities that are left out only because their key could not be read for
   /// now. They have an account and a policy, so they are asked once it can be. A
   /// community without an account, a stored key or a policy is in neither list.
-  let deferredCommunityIDs: [String]
+  let deferred: [PushLeaseCommunity]
+
+  var deferredCommunityIDs: [String] { deferred.map(\.id) }
 }
 
 /// What the communities offered in answer to one request each, before any message is
@@ -121,6 +123,11 @@ struct BuzzPushCandidates {
   /// As in ``BuzzPushEligibleCommunities``.
   let deferredCommunityIDs: [String]
   let newestFirst: [BuzzPushCandidate]
+  /// The organization assertion each community's request was answered with, for
+  /// those that needed one. A message saved from an earlier answer is shown under
+  /// the assertion of this pass's own query, so it too stops being shown when the
+  /// organization session changes.
+  var assertions: [String: BuzzRelayAssertion] = [:]
 
   var eligibleCommunityIDs: [String] { communities.map(\.id) }
 }
@@ -232,20 +239,19 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   func eligibleCommunities() -> BuzzPushEligibleCommunities {
     let configured = loadCommunities()
     var communities: [PushLeaseCommunity] = []
-    var deferred: [String] = []
+    var deferred: [PushLeaseCommunity] = []
     for community in configured
     where community.pubkey?.isEmpty == false && !community.policies.isEmpty {
       guard let scope = BuzzNotificationCacheScope(community: community) else { continue }
       switch readPrivateKey(community.id) {
       case .key(let key):
         if scope.matchesAccountKey(key) { communities.append(community) }
-      case .unavailable: deferred.append(community.id)
+      case .unavailable: deferred.append(community)
       case .missing: break
       }
     }
     return BuzzPushEligibleCommunities(
-      communities: communities, configuredCommunityIDs: configured.map(\.id),
-      deferredCommunityIDs: deferred)
+      communities: communities, configuredCommunityIDs: configured.map(\.id), deferred: deferred)
   }
 
   /// The push's own query: asks every eligible community for its newest messages,
@@ -264,8 +270,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// The repair's request: asks each eligible community that one of `placeholders`
   /// may stand for a message in for the messages created around the time those
   /// notifications arrived, which its newest few may no longer include. A community
-  /// none of them may stand for is sent nothing, and with no such community this
-  /// completes at once. What comes back is for a repair only, never for a push.
+  /// none of them may stand for is sent nothing, and neither is one of `saved`,
+  /// the communities whose saved answer already covers those notifications. With no
+  /// community left to ask this completes at once. What comes back is for a repair
+  /// only, never for a push.
   ///
   /// It shares nothing with the push's own query. Each community's request is a
   /// transfer of its own, at low priority and limited to
@@ -277,10 +285,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   func fetchRepairCandidates(
     covering placeholders: [BuzzNotificationRepairPlaceholder],
     from eligible: BuzzPushEligibleCommunities,
+    except saved: Set<String> = [],
     completion: @escaping (BuzzPushCandidates) -> Void
   ) {
     var windows: [String: ClosedRange<Int>] = [:]
-    for community in eligible.communities {
+    for community in eligible.communities where !saved.contains(community.id) {
       windows[community.id] = Self.repairQueryWindow(for: community.id, placeholders: placeholders)
     }
     fetch(
@@ -314,6 +323,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     let lock = NSLock()
     var candidates: [BuzzPushCandidate] = []
     var failedIDs: Set<String> = []
+    var assertions: [String: BuzzRelayAssertion] = [:]
     for community in communities {
       group.enter()
       query(community, filters: filters(community), by: transfer) { answer, assertion in
@@ -323,6 +333,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
           candidates += messages.map {
             BuzzPushCandidate(event: $0, community: community, assertion: assertion)
           }
+          assertions[community.id] = assertion
         case .failed:
           failedIDs.insert(community.id)
         }
@@ -339,8 +350,20 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
           newestFirst: candidates.sorted {
             $0.event.createdAt == $1.event.createdAt
               ? $0.event.id < $1.event.id : $0.event.createdAt > $1.event.createdAt
-          }))
+          }, assertions: assertions))
     }
+  }
+
+  /// The messages of a saved answer that `community` would still be offered, newest
+  /// first: those that match one of its policies as they stand now. Their ids and
+  /// signatures were checked before they were saved and are not checked again.
+  static func savedMessages(
+    _ events: [VerifiedNostrEvent], in community: PushLeaseCommunity
+  ) -> [VerifiedNostrEvent] {
+    messages(
+      events: events.filter { event in
+        community.policies.contains { PushLeaseMatcher.matches(event: event, policy: $0) }
+      }, community: community)
   }
 
   /// The `created_at` range that covers every one of `placeholders` that may stand

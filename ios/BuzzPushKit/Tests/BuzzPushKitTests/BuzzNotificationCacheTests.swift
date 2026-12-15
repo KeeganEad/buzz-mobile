@@ -607,6 +607,247 @@ struct BuzzNotificationCacheTests {
     }
   }
 
+  @Test("A saved repair answer is read back whole or not at all, and every removal deletes it")
+  func savedRepairAnswers() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let container = root.appendingPathComponent("group", isDirectory: true)
+    let answers = try #require(BuzzNotificationStorage.repairAnswerRoot(containerURL: container))
+    let scope = try scope()
+    let other = try self.scope(community: "elsewhere")
+    var current = [scope, other]
+    var locked: Set<String> = []
+    var restricted = false
+    var clock = Self.start
+    // Runs once, inside the age-restriction gate, after a save has written its file.
+    var afterTheWrite: (() -> Void)?
+    let cache = BuzzNotificationCache(
+      directory: root.appendingPathComponent("cache", isDirectory: true),
+      now: { Date(timeIntervalSince1970: TimeInterval(clock)) },
+      repairAnswerRoot: { answers },
+      ifAllowed: { action in
+        guard !restricted else { return false }
+        action()
+        afterTheWrite?()
+        afterTheWrite = nil
+        return true
+      },
+      standing: {
+        locked.contains($0.communityID)
+          ? .keyUnavailable : current.contains($0) ? .current : .revoked
+      })
+    func file(_ scope: BuzzNotificationCacheScope) -> URL {
+      answers.appendingPathComponent(scope.directoryName + ".json")
+    }
+    func isSaved(_ scope: BuzzNotificationCacheScope) -> Bool {
+      FileManager.default.fileExists(atPath: file(scope).path)
+    }
+    /// The community `scope` is the sign-in of, as the account snapshot holds it.
+    func community(_ scope: BuzzNotificationCacheScope) -> PushLeaseCommunity {
+      PushLeaseCommunity(
+        id: scope.communityID, name: "Test", relayUrl: "wss://relay.example", pubkey: "account",
+        policies: [], notificationSessionID: scope.sessionID)
+    }
+    let first = message("first", at: Self.start - 60)
+    let second = message("second", at: Self.start - 30)
+
+    // An answer comes back as it was saved, an empty one too, each under its own
+    // community. The directory is in the app group's container and out of backups.
+    #expect(cache.repairAnswers(for: [scope, other]).isEmpty)
+    try cache.saveRepairAnswer([second, first], covering: ["p"], scope: scope)
+    try cache.saveRepairAnswer([], covering: ["p", "q"], scope: other)
+    #expect(
+      cache.repairAnswers(for: [scope, other]) == [
+        "community": BuzzNotificationRepairAnswer(covers: ["p"], events: [second, first]),
+        "elsewhere": BuzzNotificationRepairAnswer(covers: ["p", "q"], events: []),
+      ])
+    #expect(
+      answers
+        == container.appendingPathComponent("notification-repair-answers-v1", isDirectory: true))
+    #expect(
+      try answers.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    // A later answer replaces the earlier one whole: nothing of it is kept.
+    try cache.saveRepairAnswer([second], covering: ["q"], scope: scope)
+    #expect(
+      cache.repairAnswers(for: [scope])
+        == ["community": BuzzNotificationRepairAnswer(covers: ["q"], events: [second])])
+
+    // An answer names each generic notification by its identifier and the second it
+    // arrived, so one delivered later under the same identifier is not covered.
+    #expect(placeholder("p", at: Self.start).savedAnswerKey == "\(Self.start):p")
+    #expect(
+      placeholder("p", at: Self.start).savedAnswerKey
+        != placeholder("p", at: Self.start + 1).savedAnswerKey)
+    // What a saved answer offers is decided when it is read: the messages its
+    // community's policies match as they stand then, none of the account's own, each
+    // once, newest first.
+    func said(_ id: String, in channel: String, by pubkey: String = "sender", at createdAt: Int)
+      -> VerifiedNostrEvent
+    {
+      VerifiedNostrEvent(
+        id: id, pubkey: pubkey, createdAt: createdAt, kind: 9, tags: [["h", channel]],
+        content: id, sig: "")
+    }
+    let subscribed = PushLeaseCommunity(
+      id: "community", name: "Test", relayUrl: "wss://relay.example", pubkey: "account",
+      policies: [PushResolutionPolicy(filter: PushLeaseFilter(kinds: [9], hTags: ["kept"]))],
+      notificationSessionID: "login-one")
+    #expect(
+      BuzzPushNotificationResolver.savedMessages(
+        [
+          said("older", in: "kept", at: 1), said("in a channel since left", in: "left", at: 2),
+          said("mine", in: "kept", by: "account", at: 3), said("newer", in: "kept", at: 4),
+          said("newer", in: "kept", at: 4),
+        ], in: subscribed
+      ).map(\.id) == ["newer", "older"])
+
+    // What keeps a saved answer from being used, and whether its file is deleted
+    // for it. `read` are the communities whose answer is still returned.
+    let padded =
+      Data(#"{"version":1,"savedAt":\#(Self.start),"placeholders":["p"],"events":[]}"#.utf8)
+      + Data(repeating: 0x20, count: BuzzPushNotificationResolver.maximumRepairResponseBytes)
+    let rows: [(name: String, spoil: () throws -> Void, read: [String], kept: Bool)] = [
+      ("nothing", {}, ["community", "elsewhere"], true),
+      ("its community is signed out", { current = [other] }, ["elsewhere"], false),
+      ("its community's key can't be read yet", { locked = ["community"] }, ["elsewhere"], true),
+      ("an age restriction holds", { restricted = true }, [], true),
+      (
+        "it is a second short of an hour old",
+        { clock += Int(BuzzNotificationCache.repairAnswerLifetime) - 1 },
+        ["community", "elsewhere"], true
+      ),
+      (
+        "it is an hour old", { clock += Int(BuzzNotificationCache.repairAnswerLifetime) }, [],
+        false
+      ),
+      ("it was saved later than now", { clock -= 1 }, [], false),
+      ("it can't be decoded", { try Data("{".utf8).write(to: file(scope)) }, ["elsewhere"], false),
+      (
+        "it is another version",
+        {
+          try Data(
+            #"{"version":2,"savedAt":\#(Self.start),"placeholders":["p"],"events":[]}"#.utf8
+          ).write(to: file(scope))
+        }, ["elsewhere"], false
+      ),
+      (
+        "it is larger than the repair's answer may be", { try padded.write(to: file(scope)) },
+        ["elsewhere"], false
+      ),
+    ]
+    for row in rows {
+      current = [scope, other]
+      locked = []
+      restricted = false
+      clock = Self.start
+      try cache.saveRepairAnswer([first], covering: ["p"], scope: scope)
+      try cache.saveRepairAnswer([second], covering: ["p"], scope: other)
+      try row.spoil()
+      #expect(cache.repairAnswers(for: [scope, other]).keys.sorted() == row.read, "\(row.name)")
+      #expect(isSaved(scope) == row.kept, "\(row.name)")
+      // One that was kept is used again once what held it back has passed.
+      current = [scope, other]
+      locked = []
+      restricted = false
+      clock = Self.start
+      #expect((cache.repairAnswers(for: [scope])["community"] != nil) == row.kept, "\(row.name)")
+    }
+
+    // What keeps an answer from being saved. None of these leaves a file.
+    try cache.removeRevokedScopes(keeping: [])
+    #expect(!FileManager.default.fileExists(atPath: answers.path))
+    current = [other]
+    #expect(throws: BuzzNotificationCacheError.self) {
+      try cache.saveRepairAnswer([first], covering: ["p"], scope: scope)
+    }
+    current = [scope, other]
+    locked = ["community"]
+    #expect(throws: BuzzNotificationCacheError.self) {
+      try cache.saveRepairAnswer([first], covering: ["p"], scope: scope)
+    }
+    locked = []
+    // The community is signed out while its answer is being written.
+    afterTheWrite = { current = [other] }
+    #expect(throws: BuzzNotificationCacheError.self) {
+      try cache.saveRepairAnswer([first], covering: ["p"], scope: scope)
+    }
+    current = [scope, other]
+    // An age restriction refuses the save without an error.
+    restricted = true
+    try cache.saveRepairAnswer([first], covering: ["p"], scope: scope)
+    restricted = false
+    // An answer that would not fit in what the repair's request may return.
+    let long = VerifiedNostrEvent(
+      id: "long", pubkey: "sender", createdAt: Self.start, kind: 9, tags: [],
+      content: String(
+        repeating: "a", count: BuzzPushNotificationResolver.maximumRepairResponseBytes),
+      sig: "")
+    #expect(throws: BuzzNotificationCacheError.self) {
+      try cache.saveRepairAnswer([long], covering: ["p"], scope: scope)
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: answers.path).isEmpty)
+    // A cache that was given nowhere to save saves nothing and reads nothing.
+    let nowhere = BuzzNotificationCache(
+      directory: root.appendingPathComponent("cache", isDirectory: true), isCurrent: { _ in true })
+    try nowhere.saveRepairAnswer([first], covering: ["p"], scope: scope)
+    #expect(nowhere.repairAnswers(for: [scope]).isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: answers.path).isEmpty)
+
+    // Every removal. Each row saves both answers, leaves a file an interrupted
+    // write might, and names what is left afterwards.
+    let stray = answers.appendingPathComponent(".dat.nosync0001.abcdef")
+    typealias Removal = (
+      name: String, remove: () throws -> Void, left: [BuzzNotificationCacheScope]
+    )
+    let removals: [Removal] = [
+      ("a pass that needs one of them", { cache.removeRepairAnswers(keeping: [other]) }, [other]),
+      ("a pass that needs neither", { cache.removeRepairAnswers(keeping: []) }, []),
+      (
+        "a pass while an age restriction holds",
+        {
+          restricted = true
+          cache.removeRepairAnswers(keeping: [scope, other])
+        }, []
+      ),
+      (
+        "the extension's next push after a sign-out",
+        { try cache.removeRevokedScopes(keeping: [other]) }, [other]
+      ),
+      (
+        "the app's sync of a snapshot that community has left",
+        {
+          // The store names each sign-in itself, so the two are put in the
+          // snapshot first, under the names the answers were saved with.
+          let store = BuzzPushPresentationCacheStore(containerURL: container)
+          try BuzzPushPresentationCacheStore.encodedBoundedSnapshot(
+            BuzzPushPresentationCacheSnapshot(communities: [community(scope), community(other)])
+          ).write(to: container.appendingPathComponent(BuzzPushPresentationCacheStore.fileName))
+          try store.replaceCommunities([community(scope), community(other)])
+          #expect(isSaved(scope) && isSaved(other), "a sync that keeps both keeps their answers")
+          try store.replaceCommunities([community(other)])
+        }, [other]
+      ),
+      (
+        "the age restriction's purge",
+        { try BuzzNotificationStorage.removeRepairAnswers(containerURL: container) }, []
+      ),
+    ]
+    for row in removals {
+      restricted = false
+      try cache.saveRepairAnswer([first], covering: ["p"], scope: scope)
+      try cache.saveRepairAnswer([second], covering: ["p"], scope: other)
+      try Data("left behind".utf8).write(to: stray)
+      try row.remove()
+      #expect(isSaved(scope) == row.left.contains(scope), "\(row.name)")
+      #expect(isSaved(other) == row.left.contains(other), "\(row.name)")
+      #expect(!FileManager.default.fileExists(atPath: stray.path), "\(row.name)")
+    }
+    // With nothing saved, and no directory, a removal is not an error.
+    try BuzzNotificationStorage.removeRepairAnswers(containerURL: container)
+    try BuzzNotificationStorage.removeRepairAnswers(containerURL: container, keeping: [other])
+    try BuzzNotificationStorage.removeRepairAnswers(containerURL: nil)
+  }
+
   @Test("The cache stays where earlier versions wrote it")
   func cacheLocation() throws {
     let caches = try #require(
