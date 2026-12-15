@@ -84,21 +84,28 @@ final channelDirectoryLoadStatusProvider =
       ChannelDirectoryLoadNotifier.new,
     );
 
+/// The member lists naming [pubkey] that [relay] signed. A list signed by
+/// any other key is dropped, so it can't add or remove a membership.
 Future<List<NostrEvent>> _fetchChannelMemberships(
   RelaySessionNotifier session,
   String pubkey, {
+  required String relay,
   void Function()? ensureCurrent,
   bool strong = false,
-}) => _fetchPaginatedChannelEvents(
-  session,
-  kind: 39002,
-  tags: {
-    '#p': [pubkey],
-  },
-  operation: 'Channel memberships',
-  ensureCurrent: ensureCurrent,
-  strong: strong,
-);
+}) async => [
+  for (final event in await _fetchPaginatedChannelEvents(
+    session,
+    kind: 39002,
+    authors: [relay],
+    tags: {
+      '#p': [pubkey],
+    },
+    operation: 'Channel memberships',
+    ensureCurrent: ensureCurrent,
+    strong: strong,
+  ))
+    if (isRelayMemberList(event, relay)) event,
+];
 
 Future<List<NostrEvent>> _fetchChannelDirectoryMetas(
   RelaySessionNotifier session, {
@@ -588,6 +595,7 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
   RelaySessionNotifier session, {
   required int kind,
   required String operation,
+  List<String>? authors,
   Map<String, List<String>> tags = const {},
   void Function()? ensureCurrent,
   bool strong = false,
@@ -602,6 +610,7 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
     final page = await session.queryRelay([
       NostrFilter(
         kinds: [kind],
+        authors: authors,
         tags: tags,
         limit: _channelDirectoryPageSize,
         since: since,

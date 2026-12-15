@@ -98,7 +98,8 @@ class AppJourney {
     await settle();
     _semantics?.dispose();
     _semantics = null;
-    final next = FakeRelay(keys: relay.keys)..seed(relay.stored);
+    final next = FakeRelay(keys: relay.keys, relayKeys: relay.relayKeys)
+      ..seed(relay.stored);
     relay = next;
   }
 

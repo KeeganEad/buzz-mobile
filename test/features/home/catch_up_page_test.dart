@@ -182,6 +182,7 @@ Future<void> _openHome(
         if (reactions != null)
           channelActionsProvider.overrideWithValue(reactions),
         if (relay != null) relaySessionProvider.overrideWith(() => relay),
+        relaySignerProvider.overrideWith((ref) async => _relayKey),
         if (relay == null && liveReady != null)
           relaySessionProvider.overrideWith(_ConnectingRelay.new),
         if (relay != null)
