@@ -36,7 +36,7 @@ _Avoid_: Fallback notification
 
 ### Notification repair
 
-Putting a [generic notification](#generic-notification) right after the fact. Opening the app and connecting to the relay it was waiting on removes it, since the app then shows what is unread. See [ADR 0010](docs/adr/0010-generic-notifications-are-repaired.md).
+Putting a [generic notification](#generic-notification) right after the fact. On iOS, opening the app and connecting to the relay it was waiting on removes it, since the app then shows what is unread. On Android, a later [wake signal](#wake-signal) that reads the relay it was waiting on removes it and posts the messages found there. See [ADR 0010](docs/adr/0010-generic-notifications-are-repaired.md).
 
 _Avoid_: Notification sync, retry
 

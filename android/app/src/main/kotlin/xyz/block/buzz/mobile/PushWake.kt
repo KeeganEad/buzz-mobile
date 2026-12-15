@@ -28,9 +28,11 @@ import java.util.concurrent.TimeUnit
  * If nothing has been posted after [GENERIC_AFTER_MS] the handler posts a
  * generic notification in the "Other" channel, which the result then replaces
  * silently, or removes when it finds nothing. It stays, beside any named ones,
- * when the result reports a message it lost track of. A watchdog ends the work
- * at [WATCHDOG_MS] whatever Dart does, inside the time FCM gives a handler, and
- * leaves the generic notification when no result came.
+ * when the result reports a message it lost track of, and while a community
+ * it is waiting on still can't be read (see [PendingGenericStore]).
+ * A watchdog ends the work at [WATCHDOG_MS] whatever Dart does, inside the
+ * time FCM gives a handler, and leaves the generic notification when no
+ * result came.
  *
  * One run exists per process. A wake that arrives while it runs is passed to
  * the Dart code, which folds it into the run in progress.
@@ -207,6 +209,7 @@ internal object PushWake {
             if (map["joined"] == true) return
             log("dart_result")
             val notifications = (map["notifications"] as List<*>).map { WakeNotification.fromDart(it) }
+            val failed = failedCommunities(map)
             answered = true
             if (notifications.isNotEmpty()) {
                 val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
@@ -221,27 +224,48 @@ internal object PushWake {
                 // for it, beside any named ones, until the user clears it.
                 map["unreported"] == true -> {
                     val silent = genericShown || notifications.isNotEmpty()
-                    if (notifier.keepGeneric(genericShown, silent)) genericShown = true
+                    if (notifier.keepGeneric(genericShown, silent, failed)) genericShown = true
                 }
-                notifications.isEmpty() && map["incomplete"] == true -> showGeneric()
+                notifications.isEmpty() && map["incomplete"] == true -> showGeneric(failed)
                 // A busy relay turned a community away, so it may have a
                 // message no named notification covers. The generic stays,
                 // silently, until a later wake reads that community.
-                map["relayBusy"] == true -> showGeneric(silent = true)
-                else -> removeGeneric()
+                map["relayBusy"] == true -> showGeneric(failed, silent = true)
+                else -> removeGeneric(failed)
             }
         }
 
-        private fun showGeneric(silent: Boolean = false) {
-            if (genericShown) return
-            genericShown = true
-            notifier.postGeneric(silent)
+        /**
+         * The communities the result could not read, or null when it missed
+         * some it can't name: a pass that failed before it looked anywhere
+         * is incomplete and names none.
+         */
+        private fun failedCommunities(result: Map<*, *>): Set<String>? {
+            val failed = (result["failedCommunityIds"] as List<*>).map { it as String }.toSet()
+            return if (failed.isEmpty() && result["incomplete"] == true) null else failed
         }
 
-        /** Also clears the generic notification an earlier run left behind. */
-        private fun removeGeneric() {
-            genericShown = false
-            notifier.cancelGeneric()
+        /**
+         * [failed] are the communities the wake could not read, which the
+         * generic notification then waits on, or null when the wake can't
+         * say which it missed.
+         */
+        private fun showGeneric(failed: Set<String>? = null, silent: Boolean = false) {
+            if (genericShown) {
+                // Posted before the result said what the wake missed.
+                if (failed != null) notifier.genericWaitsOn(failed)
+                return
+            }
+            genericShown = true
+            notifier.postGeneric(silent = silent, failedCommunityIds = failed)
+        }
+
+        /**
+         * Also clears the generic notification an earlier run left behind.
+         * Either stays while a community it waits on is among [failed].
+         */
+        private fun removeGeneric(failed: Set<String>?) {
+            if (!notifier.cancelGeneric(failed)) genericShown = false
         }
 
         private fun finish(why: String) {
