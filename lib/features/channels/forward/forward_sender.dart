@@ -1,7 +1,6 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
-import '../../../shared/outbox/text_outbox_store.dart' show TextOutboxScope;
 import '../../../shared/relay/relay_session_types.dart';
 import '../channel.dart';
 import '../channel_management_provider.dart';
@@ -21,30 +20,32 @@ import 'forward_models.dart';
 ///
 /// One sender serves one Forward sheet. It remembers the DM it opened and
 /// the Solo chat it began for a target, so a second try after a failure
-/// finishes the first rather than making another. It also keeps the
-/// community the sheet opened in, and refuses to send once the app has
-/// switched to another, so a forward never lands in the wrong community.
+/// finishes the first rather than making another. It refuses to send once
+/// the app has left the community the message was long-pressed in
+/// ([stillCurrent]), so a forward never lands in another community.
 class AppForwardSender implements ForwardSender {
-  AppForwardSender(this._ref)
-    : _container = ProviderScope.containerOf(_ref.context, listen: false) {
-    _scope = _container.read(textOutboxScopeProvider);
-  }
+  AppForwardSender(this._ref, {required bool Function() stillCurrent})
+    : _stillCurrent = stillCurrent,
+      _container = ProviderScope.containerOf(_ref.context, listen: false);
 
   /// The sheet's ref, which a new Solo chat is made through.
   final WidgetRef _ref;
+  final bool Function() _stillCurrent;
   final ProviderContainer _container;
-  late final TextOutboxScope? _scope;
 
   final Map<String, Channel> _opened = {};
   final Map<String, String> _soloIds = {};
 
   @override
   Future<ForwardDelivery> send(ForwardRequest request) async {
-    if (_container.read(textOutboxScopeProvider) != _scope) {
+    if (!_stillCurrent()) {
       throw ActiveCommunityChangedError(
-        'You switched communities. Forward it again from there.',
+        'The community changed, so this wasn’t forwarded.',
       );
     }
+    // Read once, before anything is opened or created: the enqueue refuses
+    // if the community changes while the destination is resolved.
+    final scope = _container.read(textOutboxScopeProvider);
     final target = request.target;
     final tags = request.event.tags;
     if (target is ForwardNewSoloTarget) {
@@ -66,7 +67,7 @@ class AppForwardSender implements ForwardSender {
     final content = request.event.content;
     if (_container.read(textOutboxSupportedProvider)) {
       await _container.read(queueConversationTextProvider)(
-        scope: _scope,
+        scope: scope,
         id: const Uuid().v4(),
         channelId: channel.id,
         channel: channel,

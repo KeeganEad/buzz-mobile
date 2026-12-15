@@ -83,6 +83,46 @@ Future<void> _until(AppJourney app, bool Function() ready) async {
   expect(ready(), isTrue, reason: 'timed out waiting');
 }
 
+/// Switches the app to another community, as a notification for one does:
+/// the relay and the outbox scope both change.
+Future<TextOutboxScope> _switchCommunity(
+  AppJourney app,
+  ProviderContainer container,
+) async {
+  final config = container.read(relayConfigProvider);
+  final pubkey = container.read(textOutboxScopeProvider)!.pubkey;
+  container
+      .read(relayConfigProvider.notifier)
+      .update(baseUrl: 'https://other.test', nsec: config.nsec);
+  container.read(_community.notifier).set('elsewhere');
+  await app.settle();
+  return (communityId: 'elsewhere', pubkey: pubkey);
+}
+
+/// Fails unless nothing was opened, forwarded or saved in either outbox.
+Future<void> _expectNothingForwarded(
+  AppJourney app,
+  ProviderContainer container,
+  List<TextOutboxScope> scopes,
+) async {
+  expect(app.sent(41010), isEmpty, reason: 'no DM is opened');
+  expect(
+    app
+        .sent(EventKind.streamMessage)
+        .where((e) => e.tags.any((t) => t.first == forwardTagName)),
+    isEmpty,
+  );
+  for (final scope in scopes) {
+    final saved = container.listen(
+      textOutboxMessagesProvider(scope),
+      (_, _) {},
+    );
+    await _until(app, () => saved.read().hasValue);
+    expect(saved.read().value, isEmpty);
+    saved.close();
+  }
+}
+
 void main() {
   testWidgets('forward a message to another channel with a note: the sheet '
       'closes once it is saved, and a refusal leaves it to retry in that '
@@ -301,29 +341,39 @@ void main() {
       tester.element(find.byKey(const Key('forward-destination'))),
     );
     final before = container.read(textOutboxScopeProvider)!;
-    container.read(_community.notifier).set('elsewhere');
-    await app.settle();
-    final after = container.read(textOutboxScopeProvider)!;
+    final after = await _switchCommunity(app, container);
 
     await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-    await _until(app, () => app.sees('You switched communities.'));
+    await _until(app, () => app.sees('The community changed'));
     expect(find.byKey(const Key('forward-destination')), findsOneWidget);
-    expect(app.sent(41010), isEmpty, reason: 'no DM is opened');
-    expect(
-      app
-          .sent(EventKind.streamMessage)
-          .where((e) => e.tags.any((t) => t.first == forwardTagName)),
-      isEmpty,
+    await _expectNothingForwarded(app, container, [before, after]);
+    await app.quit();
+  });
+
+  testWidgets('a long-press menu left open across a community switch '
+      'forwards nothing: Forward opens no sheet', (tester) async {
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general', _random: 'random'},
+      overrides: _outbox(),
     );
-    for (final scope in [before, after]) {
-      final saved = container.listen(
-        textOutboxMessagesProvider(scope),
-        (_, _) {},
-      );
-      await _until(app, () => saved.read().hasValue);
-      expect(saved.read().value, isEmpty);
-      saved.close();
-    }
+    app.teammatePosts(_general, 'stay in this community');
+    await app.openTab('Messages');
+    await app.tapText('general');
+    await tester.longPress(find.text('stay in this community'));
+    await app.settle();
+    app.expectSees(['Forward']);
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.text('Forward')),
+    );
+    final before = container.read(textOutboxScopeProvider)!;
+    final after = await _switchCommunity(app, container);
+    await app.tapText('Forward');
+
+    expect(find.byKey(const Key('forward-search')), findsNothing);
+    expect(app.sees('Forward to'), isFalse);
+    await _expectNothingForwarded(app, container, [before, after]);
     await app.quit();
   });
 
@@ -343,7 +393,7 @@ void main() {
             AgentDirectoryEntry(pubkey: bestie, displayName: 'Bestie'),
           ],
         ),
-        forwardSenderProvider.overrideWithValue((_) => sent),
+        forwardSenderProvider.overrideWithValue((_, _) => sent),
       ],
     );
     app.teammatePosts(_general, 'worth a second look');
@@ -410,7 +460,7 @@ void main() {
     final app = await AppJourney.start(
       tester,
       channels: {_general: 'general', _random: 'random'},
-      overrides: [forwardSenderProvider.overrideWithValue((_) => sender)],
+      overrides: [forwardSenderProvider.overrideWithValue((_, _) => sender)],
     );
     app.teammatePosts(_general, 'keep this one');
     await app.openTab('Messages');

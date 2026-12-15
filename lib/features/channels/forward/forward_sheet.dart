@@ -24,23 +24,32 @@ import 'forward_picker.dart';
 import 'forward_sender.dart';
 import 'forward_source.dart';
 
-/// How the Forward sheet gets its [ForwardSender]. The app sends through its
-/// own relay session; a host that sends another way replaces this.
-final forwardSenderProvider = Provider<ForwardSender Function(WidgetRef)>(
-  (ref) => AppForwardSender.new,
-);
+/// How the Forward sheet gets its [ForwardSender], given the sheet's ref and
+/// whether the app is still in the community the forward began in. The app
+/// sends through its own relay session; a host that sends another way
+/// replaces this.
+final forwardSenderProvider =
+    Provider<ForwardSender Function(WidgetRef, bool Function() stillCurrent)>(
+      (ref) =>
+          (sheetRef, stillCurrent) =>
+              AppForwardSender(sheetRef, stillCurrent: stillCurrent),
+    );
 
 /// Opens the Send to sheet for [message] and, once it is on its way, says
 /// where it is going.
 ///
 /// [context] and [container] belong to the page, not the long-pressed row:
 /// a new message can rebuild the row away while the sheet is up.
+/// [stillCurrent] says whether the app is still in the community the message
+/// was long-pressed in; nothing opens or sends once it isn't.
 Future<void> showForwardSheet(
   BuildContext context,
   ProviderContainer container, {
   required String channelId,
   required TimelineMessage message,
+  required bool Function() stillCurrent,
 }) async {
+  if (!stillCurrent()) return;
   final messenger = ScaffoldMessenger.maybeOf(context);
   final ForwardPayload payload;
   try {
@@ -75,6 +84,7 @@ Future<void> showForwardSheet(
         sourcePrivate:
             source == null || source.isPrivate || source.isDm || source.isSolo,
         draftKey: 'forward-note:${message.id}',
+        stillCurrent: stillCurrent,
       ),
     ),
   );
@@ -94,12 +104,14 @@ class ForwardSheet extends HookConsumerWidget {
     required this.sourceChannelId,
     required this.sourcePrivate,
     required this.draftKey,
+    required this.stillCurrent,
   });
 
   final ForwardPayload payload;
   final String sourceChannelId;
   final bool sourcePrivate;
   final String draftKey;
+  final bool Function() stillCurrent;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -110,8 +122,10 @@ class ForwardSheet extends HookConsumerWidget {
     final error = useState<String?>(null);
     final me = ref.watch(myPubkeyProvider);
     // Made once, through the sheet's own ref, so a rebuilt sheet keeps the
-    // DM or Solo chat a first try made and the community it opened in.
-    final sender = useMemoized(() => ref.read(forwardSenderProvider)(ref));
+    // DM or Solo chat a first try made.
+    final sender = useMemoized(
+      () => ref.read(forwardSenderProvider)(ref, stillCurrent),
+    );
 
     // The forward's note is kept while the destination changes and dropped
     // with the sheet.

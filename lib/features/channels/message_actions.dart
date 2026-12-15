@@ -210,6 +210,7 @@ Future<void> showMessageActions({
                                 pageContainer,
                                 channelId: channelId,
                                 message: message,
+                                stillCurrent: stillCurrent,
                               ),
                             );
                           },
