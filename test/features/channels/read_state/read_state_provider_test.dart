@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_heal.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_switch.dart';
 import 'package:buzz/shared/read_state/read_state_manager.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/read_state/read_state_time.dart';
@@ -649,6 +650,9 @@ void main() {
 
   test('the relay heal reads only this device\'s own reads, and honors its '
       'own hand marks', () async {
+    // Own reads are kept only with relay unreads built in.
+    BuzzV1ActivitySwitch.debugEnabledOverride = true;
+    addTearDown(() => BuzzV1ActivitySwitch.debugEnabledOverride = null);
     final notifier = await pumpNotifier();
     session.setStatus(SessionStatus.connected);
     await flushMicrotasks();

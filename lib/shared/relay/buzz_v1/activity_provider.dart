@@ -23,27 +23,17 @@ import '../relay_http_query_client.dart';
 import '../relay_provider.dart';
 import '../relay_session.dart' show relaySessionProvider;
 import '../relay_session_types.dart' show SessionStatus;
+import '../../theme/theme_provider.dart' show savedPrefsProvider;
 import 'activity_api.dart';
 import 'activity_carryover.dart';
 import 'activity_client.dart';
+import 'activity_flags.dart';
 import 'activity_heal.dart';
 import 'activity_mute_follower.dart';
 import 'activity_store.dart';
+import 'activity_switch.dart';
 
-/// Relay unreads are built in only with `--dart-define=BUZZ_V1_ACTIVITY=true`.
-///
-/// Off by default because the relay starts a person's unread tracking at
-/// their first list read and counts nothing older as unread: a background
-/// read before any screen shows relay unreads would hide what is unread on
-/// NIP-RS today when a later build switches over.
-class BuzzV1ActivitySwitch {
-  static const _built = bool.fromEnvironment('BUZZ_V1_ACTIVITY');
-
-  @visibleForTesting
-  static bool? debugEnabledOverride;
-
-  static bool get enabled => debugEnabledOverride ?? _built;
-}
+export 'activity_switch.dart';
 
 /// Whether the relay at [origin] advertises `buzz_v1` version 2 in its
 /// NIP-11 document. Throws when the document can't be read: a
@@ -85,8 +75,15 @@ final buzzV1ActivityStorageProvider =
                   (root) =>
                       root == null ? null : activityStorageFile(root, key),
                 ),
-            scope: key,
           ),
+    );
+
+/// Where the one-time flags for a [activityStorageKey] are kept: the app's
+/// preferences, beside the NIP-RS journal, not the caches directory.
+final buzzV1ActivityFlagsProvider =
+    Provider<ActivityFlagStorage Function(String key)>(
+      (ref) =>
+          (key) => PrefsActivityFlagStorage(ref.read(savedPrefsProvider), key),
     );
 
 /// Jitter for reconnect waits and read backoff.
@@ -157,14 +154,14 @@ class BuzzV1ActivityNotifier extends Notifier<ActivityState?> {
             ),
           ),
         );
+        final key = activityStorageKey(pubkey, config.baseUrl);
         store = ActivityStore(
           read: client.activity,
           write: client.readState,
           gates: [settled],
           onRefused: onRefused,
-          storage: ref.read(buzzV1ActivityStorageProvider)(
-            activityStorageKey(pubkey, config.baseUrl),
-          ),
+          storage: ref.read(buzzV1ActivityStorageProvider)(key),
+          flags: ref.read(buzzV1ActivityFlagsProvider)(key),
           random: random,
         );
         return _ActivityParts(
@@ -335,11 +332,16 @@ class _ActivityBinding {
   Timer? _rediscover;
   int _discoveryFailures = 0;
 
-  /// Opens that failed in the foreground, counted so the [send] calls
-  /// already waiting share that outcome rather than each discovering again.
-  /// One the app left before it answered isn't counted, even if it is back
-  /// by then: it is asked again in the foreground.
+  /// Opens that failed, counted so the [send] calls already waiting share
+  /// that outcome rather than each discovering again. A transport failure
+  /// or timeout the app left before it answered isn't counted, even if it
+  /// is back by then: it is asked again in the foreground. An answer from
+  /// the relay or the account counts wherever the app was.
   int _failedOpens = 0;
+
+  /// [_leaves] when the open under way started: every call waiting on it
+  /// judges whether the app left it against the same count.
+  int _openLeaves = 0;
 
   /// Discovers once. A discovery that failed in a way that may clear by
   /// itself runs again after about 5 s, doubling to about 5 min, or sooner
@@ -347,29 +349,23 @@ class _ActivityBinding {
   /// as not offering `buzz_v1`; any other refusal, or an account signed out
   /// or denied, waits for the next trigger.
   Future<ActivityStore?> _open() => _opening ??= () async {
-    final leaves = _leaves;
+    final leaves = _openLeaves = _leaves;
     final bool advertised;
     try {
       advertised = await discover();
     } on Object catch (error) {
       debugPrint('buzz_v1 discovery failed: $error');
       _opening = null;
-      if (!_background && leaves == _leaves) _failedOpens++;
-      switch (error) {
-        case Nip11StatusException(statusCode: 404 || 410):
-          _waitForTrigger();
-          _absent = true;
-          _wakeForeground();
-        case Nip11StatusException(:final statusCode)
-            when statusCode != 408 && statusCode != 429 && statusCode < 500:
-          _waitForTrigger();
-        case AccountFailure() when error != AccountFailure.unavailable:
-          _waitForTrigger();
-        case FormatException():
-          // A document that isn't NIP-11 JSON won't fix itself.
-          _waitForTrigger();
-        default:
-          _retryDiscovery();
+      final mayClear = _mayClear(error);
+      if (!mayClear || (!_background && leaves == _leaves)) _failedOpens++;
+      if (error case Nip11StatusException(statusCode: 404 || 410)) {
+        _waitForTrigger();
+        _absent = true;
+        _wakeForeground();
+      } else if (mayClear) {
+        _retryDiscovery();
+      } else {
+        _waitForTrigger();
       }
       return null;
     }
@@ -406,6 +402,18 @@ class _ActivityBinding {
     onState(store.state);
     return store;
   }();
+
+  /// Whether a failed discovery may clear by itself: a transport error or
+  /// timeout, a 408, 429 or 5xx, or an account briefly unavailable. Any
+  /// other answer (a refusal, a document that isn't NIP-11 JSON, an account
+  /// signed out or denied) waits for the next trigger.
+  static bool _mayClear(Object error) => switch (error) {
+    Nip11StatusException(:final statusCode) =>
+      statusCode == 408 || statusCode == 429 || statusCode >= 500,
+    AccountFailure() => error == AccountFailure.unavailable,
+    FormatException() => false,
+    _ => true,
+  };
 
   /// The first read, unless the app started in the background: then the
   /// first resume reads.
@@ -465,10 +473,11 @@ class _ActivityBinding {
   /// The store, opened if need be, and whether this call opened it. An
   /// open already under way reads when it ends. Discovery waits for the
   /// foreground, as every request does: a mark made in the background with
-  /// no store yet is held until the resume, as is one whose discovery the
-  /// app left before it answered. Null when the relay is gone or offers
-  /// nothing, or when an open failed in the foreground after the call was
-  /// made ([failedOpens] is the count it saw then): it shares that outcome.
+  /// no store yet is held until the resume, as is one whose discovery
+  /// failed in transit after the app left it. Null when the relay is gone or
+  /// offers nothing, or when an open failed after the call was made in a way
+  /// [_failedOpens] counts ([failedOpens] is the count it saw then): it
+  /// shares that outcome.
   Future<({ActivityStore? store, bool opening})> _storeForSend(
     int failedOpens,
   ) async {
@@ -478,7 +487,8 @@ class _ActivityBinding {
       }
       final opening = _store == null && _opening == null;
       final shared = _store == null && _failedOpens != failedOpens;
-      final leaves = _leaves;
+      // One already under way is judged by when it started.
+      final leaves = _opening != null ? _openLeaves : _leaves;
       final store = _closed || _absent || shared
           ? null
           : _store ?? await _open();
@@ -502,8 +512,9 @@ class _ActivityBinding {
   /// asked while the refused read was out. A discovery that fails waits for
   /// the next trigger.
   /// In the background it asks nothing: [_recheck] stays set for the next
-  /// foreground [sync]. While resuming it reads nothing itself: the
-  /// resume's own read follows.
+  /// foreground [sync]. While resuming it ends the store's wait but reads
+  /// nothing itself: the resume's own read follows, and a mark applied
+  /// before it reads its own.
   Future<void> _recheckAccess() async {
     if (_rechecking || _closed) return;
     _rechecking = true;
@@ -519,8 +530,8 @@ class _ActivityBinding {
         if (!identical(_store, store)) continue;
         if (!advertised) {
           _goDark();
-        } else if (!_resuming) {
-          store?.accessConfirmed();
+        } else {
+          store?.accessConfirmed(pump: !_resuming);
         }
       }
     } on Object catch (error) {

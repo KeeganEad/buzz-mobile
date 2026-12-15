@@ -16,61 +16,26 @@ import 'activity_client.dart' show runBuzzV1OffIsolate;
 import 'activity_store.dart' show activityFillPages;
 
 /// One community's list and marker as saved: rows without preview text,
-/// which this client never parses, and the one-time flags.
+/// which this client never parses.
 @immutable
 class SavedActivity {
   SavedActivity({
     required Iterable<ActivityRow> rows,
     required String marker,
     ActivityTotals? totals,
-    bool mutesMoved = false,
-    bool carried = false,
-    bool healed = false,
   }) : this.keyed(
          {for (final row in rows) row.key: row},
          marker: marker,
          totals: totals,
-         mutesMoved: mutesMoved,
-         carried: carried,
-         healed: healed,
        );
 
   /// Holds [byKey] itself rather than a copy; nothing changes it after.
-  const SavedActivity.keyed(
-    this.byKey, {
-    required String this.marker,
-    this.totals,
-    this.mutesMoved = false,
-    this.carried = false,
-    this.healed = false,
-  });
-
-  /// The one-time flags with no list: kept when the list goes (a [clear],
-  /// or a store that hasn't read one yet), as forgetting them would run
-  /// the carryover or the heal again.
-  const SavedActivity.flags({
-    this.mutesMoved = false,
-    required this.carried,
-    required this.healed,
-  }) : byKey = const {},
-       marker = null,
-       totals = null;
+  const SavedActivity.keyed(this.byKey, {required this.marker, this.totals});
 
   /// Rows by [ActivityRow.key].
   final Map<String, ActivityRow> byKey;
-
-  /// Null for [SavedActivity.flags]: no list to read `since`.
-  final String? marker;
+  final String marker;
   final ActivityTotals? totals;
-
-  /// Mutes went to the relay as `set_state`, the carryover's first step.
-  final bool mutesMoved;
-
-  /// The one-time carryover from NIP-RS has settled on this installation.
-  final bool carried;
-
-  /// The one-time heal has a known outcome for every mark it sent.
-  final bool healed;
 
   Iterable<ActivityRow> get rows => byKey.values;
 }
@@ -89,10 +54,6 @@ class ActivityChanges {
 
 /// Where one community's list and marker survive restarts.
 abstract interface class ActivityStorage {
-  /// Names the record, so a settled carryover is known across the stores one
-  /// process builds over it.
-  String get scope;
-
   /// The saved list, or null when there is none or it is unusable.
   Future<SavedActivity?> load();
 
@@ -129,7 +90,7 @@ const _refusedCooldown = Duration(minutes: 10);
 
 /// The database layout. A database of any other version reads as no saved
 /// list and is replaced by the next whole save.
-const _schemaVersion = 3;
+const _schemaVersion = 1;
 
 /// The saved list's key: one per person per relay, as the relay keeps one
 /// list per person. `wss://` folds to `https://` as in [RelayConfig.baseUrl],
@@ -201,7 +162,6 @@ Future<void> removeOrphanActivityLists(
 class SqliteActivityStorage implements ActivityStorage {
   SqliteActivityStorage(
     Future<File?> file, {
-    this.scope = '',
     this.maxRows = maxActivitySavedRows,
     this.maxPages = maxActivitySavedPages,
     @visibleForTesting this.openTimeout = const Duration(seconds: 3),
@@ -212,10 +172,6 @@ class SqliteActivityStorage implements ActivityStorage {
        });
 
   final Future<File?> _place;
-
-  /// The record's [activityStorageKey].
-  @override
-  final String scope;
 
   /// How long each operation waits for the caches directory.
   final Duration openTimeout;
@@ -343,21 +299,10 @@ class SqliteActivityStorage implements ActivityStorage {
           rows[row.key] = row;
         }
       }
-      final marker = raw.marker;
-      if (marker == null) {
-        return SavedActivity.flags(
-          mutesMoved: raw.mutesMoved,
-          carried: raw.carried,
-          healed: raw.healed,
-        );
-      }
       return SavedActivity.keyed(
         rows,
-        marker: marker,
+        marker: raw.marker,
         totals: _totalsFrom(raw.totals),
-        mutesMoved: raw.mutesMoved,
-        carried: raw.carried,
-        healed: raw.healed,
       );
     } on FormatException {
       await _discard(path);
@@ -428,35 +373,42 @@ class SqliteActivityStorage implements ActivityStorage {
   @override
   void close() => _closed = true;
 
-  Future<void> _write(
-    SavedActivity saved,
-    ActivityChanges? changes,
-  ) => _onFile(null, (path) async {
-    if (_closed) return;
-    final generation = _generation;
-    final limits = (maxRows: maxRows, maxPages: maxPages);
-    var written = _Written.needsWhole;
-    if (changes != null) {
-      final merge = (changes: changes, list: _listOf(saved), trim: _trimDue);
-      written = await _mergeOffIsolate(path, merge, limits);
-    }
-    if (written == _Written.needsWhole && !_closed) {
-      final (:result, :created) = await _replaceOffIsolate(path, saved, limits);
-      written = result;
-      // Closed meanwhile, as when the person or relay changes: a list
-      // this write created, perhaps after cleanup swept the old one, is
-      // removed. A store opened since for the same list waits for this.
-      if (_closed && created) await _discard(path);
-    }
-    // A write that a clear overtook leaves the storage as the clear did.
-    if (generation != _generation) return;
-    if (written == _Written.refused) {
-      debugPrint('buzz_v1 activity storage is full; saving waits');
-      _refusedUntil = clock.now().add(_refusedCooldown);
-    }
-    _inSync = written == _Written.done;
-    if (_inSync) _trimDue = false;
-  });
+  Future<void> _write(SavedActivity saved, ActivityChanges? changes) =>
+      _onFile(null, (path) async {
+        if (_closed) return;
+        final generation = _generation;
+        final limits = (maxRows: maxRows, maxPages: maxPages);
+        var written = _Written.needsWhole;
+        if (changes != null) {
+          final merge = (
+            changes: changes,
+            marker: saved.marker,
+            totals: saved.totals,
+            trim: _trimDue,
+          );
+          written = await _mergeOffIsolate(path, merge, limits);
+        }
+        if (written == _Written.needsWhole && !_closed) {
+          final (:result, :created) = await _replaceOffIsolate(
+            path,
+            saved,
+            limits,
+          );
+          written = result;
+          // Closed meanwhile, as when the person or relay changes: a list
+          // this write created, perhaps after cleanup swept the old one, is
+          // removed. A store opened since for the same list waits for this.
+          if (_closed && created) await _discard(path);
+        }
+        // A write that a clear overtook leaves the storage as the clear did.
+        if (generation != _generation) return;
+        if (written == _Written.refused) {
+          debugPrint('buzz_v1 activity storage is full; saving waits');
+          _refusedUntil = clock.now().add(_refusedCooldown);
+        }
+        _inSync = written == _Written.done;
+        if (_inSync) _trimDue = false;
+      });
 }
 
 /// What a write did: [needsWhole] when the database held no list to merge
@@ -472,35 +424,16 @@ typedef _LoadLimits = ({int maxRows, int slice});
 
 /// A saved list as the other isolate reads it: its rows as JSON slices,
 /// each an array of row arrays in [_rowColumns] order.
-typedef _RawList = ({
-  String? marker,
-  String? totals,
-  bool mutesMoved,
-  bool carried,
-  bool healed,
-  List<String> slices,
-});
-
-/// The list row: the marker, totals and one-time flags.
-typedef _ListRow = ({
-  String? marker,
-  ActivityTotals? totals,
-  bool mutesMoved,
-  bool carried,
-  bool healed,
-});
-
-_ListRow _listOf(SavedActivity saved) => (
-  marker: saved.marker,
-  totals: saved.totals,
-  mutesMoved: saved.mutesMoved,
-  carried: saved.carried,
-  healed: saved.healed,
-);
+typedef _RawList = ({String marker, String? totals, List<String> slices});
 
 /// A save's changes, with the marker and totals they bring, and whether
 /// the rows past the bound a load left out are trimmed first.
-typedef _Merge = ({ActivityChanges changes, _ListRow list, bool trim});
+typedef _Merge = ({
+  ActivityChanges changes,
+  String marker,
+  ActivityTotals? totals,
+  bool trim,
+});
 
 // Top level, so the closure sent to the other isolate holds only its
 // arguments: one made inside a [SqliteActivityStorage] method would carry
@@ -651,15 +584,9 @@ bool _drops(SqliteException error) => const {
 
 /// The database holds a list of this layout: a schema version and its
 /// marker row.
-bool _holdsList(Database db, {bool withMarker = false}) =>
+bool _holdsList(Database db) =>
     db.userVersion == _schemaVersion &&
-    db
-        .select(
-          withMarker
-              ? 'SELECT 1 FROM list WHERE marker IS NOT NULL'
-              : 'SELECT 1 FROM list',
-        )
-        .isNotEmpty;
+    db.select('SELECT 1 FROM list').isNotEmpty;
 
 /// The saved list, newest rows first up to the bound, or null. Reads only:
 /// rows past the bound stay until a write trims them, so a load never
@@ -669,16 +596,11 @@ _RawList? _loadDatabase(String path, _LoadLimits limits) => _withDatabase(
   (missing: null, dropped: null, refused: null),
   work: (db) {
     if (!_holdsList(db)) return null;
-    final [list] = db.select(
-      'SELECT marker, totals, mutes_moved, carried, healed FROM list',
-    );
+    final [list] = db.select('SELECT marker, totals FROM list');
     final slices = db.select(_slicesQuery, [limits.slice, limits.maxRows]);
     return (
-      marker: list['marker'] as String?,
+      marker: list['marker'] as String,
       totals: list['totals'] as String?,
-      mutesMoved: list['mutes_moved'] == 1,
-      carried: list['carried'] == 1,
-      healed: list['healed'] == 1,
       slices: [for (final slice in slices) slice['slice'] as String],
     );
   },
@@ -733,13 +655,12 @@ _Written _mergeDatabase(String path, _Merge merge, _Limits limits) =>
       ),
       maxPages: limits.maxPages,
       work: (db) {
-        // Flags alone hold no rows to merge into.
-        if (!_holdsList(db, withMarker: true)) return _Written.needsWhole;
+        if (!_holdsList(db)) return _Written.needsWhole;
         db.execute('BEGIN');
         if (merge.trim) _trim(db, limits.maxRows);
         _deleteRows(db, merge.changes.removed);
         _insertRows(db, merge.changes.upserts, limits.maxRows);
-        _setList(db, merge.list);
+        _setList(db, merge.marker, merge.totals);
         db.execute('COMMIT');
         return _Written.done;
       },
@@ -769,7 +690,7 @@ _Written _mergeDatabase(String path, _Merge merge, _Limits limits) =>
       _createSchema(db);
       db.execute('DELETE FROM rows');
       _insertRows(db, saved.rows, limits.maxRows);
-      _setList(db, _listOf(saved));
+      _setList(db, saved.marker, saved.totals);
       db.execute('COMMIT');
       return _Written.done;
     },
@@ -788,11 +709,8 @@ void _createSchema(Database db) {
   db.execute('''
     CREATE TABLE IF NOT EXISTS list (
       id INTEGER PRIMARY KEY CHECK (id = 0),
-      marker TEXT,
-      totals TEXT,
-      mutes_moved INTEGER NOT NULL DEFAULT 0,
-      carried INTEGER NOT NULL DEFAULT 0,
-      healed INTEGER NOT NULL DEFAULT 0
+      marker TEXT NOT NULL,
+      totals TEXT
     );
     CREATE TABLE IF NOT EXISTS rows (
       key TEXT PRIMARY KEY,
@@ -811,17 +729,9 @@ void _createSchema(Database db) {
   db.userVersion = _schemaVersion;
 }
 
-void _setList(Database db, _ListRow list) => db.execute(
-  'INSERT OR REPLACE INTO list '
-  '(id, marker, totals, mutes_moved, carried, healed) '
-  'VALUES (0, ?, ?, ?, ?, ?)',
-  [
-    list.marker,
-    if (list.totals case final totals?) jsonEncode(totals.toWire()) else null,
-    list.mutesMoved ? 1 : 0,
-    list.carried ? 1 : 0,
-    list.healed ? 1 : 0,
-  ],
+void _setList(Database db, String marker, ActivityTotals? totals) => db.execute(
+  'INSERT OR REPLACE INTO list (id, marker, totals) VALUES (0, ?, ?)',
+  [marker, totals == null ? null : jsonEncode(totals.toWire())],
 );
 
 void _deleteRows(Database db, List<String> keys) {

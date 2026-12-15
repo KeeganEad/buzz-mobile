@@ -196,9 +196,11 @@ class ActivityCarryover {
   int _unready = 0;
   bool _closed = false;
 
-  /// The mutes, once the carryover can run; null until then.
+  /// The mutes, once the carryover can run; null until then, and for good
+  /// while the store's flags can't be read: they may say it has run.
   Set<String>? get _readyMutes {
-    if (_closed || _store.carried || !_store.listLoaded) return null;
+    if (_closed || !_store.flagsKnown || _store.carried) return null;
+    if (!_store.listLoaded) return null;
     if (!_settled.value) return null;
     return _source.muted();
   }

@@ -14,8 +14,10 @@ const healJitter = Duration(seconds: 10);
 
 /// The marks one pass sends before the `since` read that brings their
 /// rows. The relay answers `reset` to a `since` read with more than 1,000
-/// changed rows; this leaves room for other changes in the same window.
-const healPassIntents = 900;
+/// changed rows or 1 MiB: 450 thread rows with 256-character CJK previews
+/// come to about 550 KB, which leaves room for other changes in the same
+/// window.
+const healPassIntents = 450;
 
 /// What the heal reads of this device's NIP-RS state.
 abstract interface class HealSource {
@@ -57,17 +59,49 @@ List<ReadIntent> healIntents(
   HealSource source, {
   Set<String> skip = const {},
   int? limit,
+}) => [
+  for (final (:intent, row: _) in healRows(
+    rows,
+    source,
+    skip: skip,
+    limit: limit,
+  ))
+    intent,
+];
+
+/// [healIntents] with each one's [ActivityRow.key]. A row in [held] (by
+/// key) sends its held intent again, as it was, while the row still needs
+/// one: listed unread or muted, with no hand-made unread in force. A held
+/// row that no longer does is passed to [onDropped].
+List<({String row, ReadIntent intent})> healRows(
+  Iterable<ActivityRow> rows,
+  HealSource source, {
+  Map<String, ReadIntent> held = const {},
+  void Function(String row)? onDropped,
+  Set<String> skip = const {},
+  int? limit,
 }) {
   final own = source.own();
   final marked = source.marks();
-  final intents = <ReadIntent>[];
+  final slice = <({String row, ReadIntent intent})>[];
   for (final row in rows) {
-    if (limit != null && intents.length >= limit) break;
-    final intent = _intentFor(row, own, marked);
-    if (intent != null && !skip.contains(healKey(intent))) intents.add(intent);
+    if (limit != null && slice.length >= limit) break;
+    final ReadIntent? intent;
+    if (held[row.key] case final kept?) {
+      intent = _stillNeeded(row, marked) ? kept : null;
+      if (intent == null) onDropped?.call(row.key);
+    } else {
+      intent = _intentFor(row, own, marked);
+    }
+    if (intent != null && !skip.contains(healKey(intent))) {
+      slice.add((row: row.key, intent: intent));
+    }
   }
-  return intents;
+  return slice;
 }
+
+bool _stillNeeded(ActivityRow row, HandMarks marked) =>
+    (row.unread || row.muted) && !marked(row.channelId, row.rootId);
 
 /// One heal mark's identity across passes: its target and message.
 String healKey(ReadIntent intent) =>
@@ -95,11 +129,16 @@ ReadIntent? _intentFor(
 /// heal is saved as done once every outcome is known.
 ///
 /// The marks go out [activityMaxIntents] at a time, one request after
-/// another, rows chosen again before each, so a mark the person makes
-/// meanwhile goes first and a row read or marked unread since is left out.
-/// They don't ask for the `since` read each applied write does: one read
-/// follows each pass of up to [healPassIntents]. An intent whose outcome the
-/// relay named is not sent again on a later pass.
+/// another, rows chosen again before each, so a row read or marked unread
+/// since is left out. A slice is chosen only while no mark the person made
+/// is pending: one made meanwhile goes out, and is answered, first. They
+/// don't ask for the `since` read each applied write does: one read follows
+/// each pass of up to [healPassIntents], and the next pass waits until a
+/// read that covers it has applied. An intent whose outcome the relay named
+/// is not sent again on a later pass. One the relay answered without an
+/// outcome isn't resent in place, holding the person's marks behind it: a
+/// later pass sends it again as it was, until its outcome is known or its
+/// row no longer needs it.
 ///
 /// Safe to call [run] on every trigger: one run at a time, none once
 /// healed, and a run with an unknown outcome waits out a backoff and looks
@@ -124,6 +163,14 @@ class ActivityHeal {
 
   /// The intents whose outcome the relay named, by [healKey].
   final _settled = <String>{};
+
+  /// The intents the relay answered without an outcome, by row key: sent
+  /// again as they were, never replaced by a mark for a newer message.
+  final _unresolved = <String, ReadIntent>{};
+
+  /// The [ActivityStore.refresh] ticket of the last pass that applied a
+  /// mark, until a list read that covers it has applied.
+  int? _readOwed;
 
   /// The heal has not run, and can now: the carryover settled in an earlier
   /// start, a list read has answered this start, and NIP-RS has settled.
@@ -168,15 +215,24 @@ class ActivityHeal {
       // A mark still in flight or owed a resend may leave its row read:
       // wait until the relay has answered it rather than count it done.
       if (_store.marksPending) return true;
-      // A read held or failed hasn't covered the last pass: back off rather
-      // than put more than [healPassIntents] marks in one `since` window.
+      // A read held, refused or failed hasn't covered the last pass: back
+      // off rather than put more than [healPassIntents] marks in one
+      // `since` window.
+      if (_readOwed case final ticket? when !_store.readCovered(ticket)) {
+        // Asked again: a refusal or failure retired it, and one still held
+        // reads once when the hold ends.
+        final again = _readOwed = await _store.refresh();
+        if (!_store.readCovered(again)) return true;
+        if (!_due) return false;
+      }
+      _readOwed = null;
       if (_store.refreshOwed) return true;
-      final (:full, :unknown, :applied) = await _sendPass();
+      final (:full, :unknown, :held, :applied) = await _sendPass();
       // Waited for, so the next pass's writes come after it in the window
       // the next `since` read covers.
-      if (applied) await _store.refresh();
+      if (applied) _readOwed = await _store.refresh();
       if (!_due) return false;
-      if (unknown) return true;
+      if (unknown || held) return true;
       if (!full) break;
     }
     _store.settleHeal();
@@ -184,39 +240,60 @@ class ActivityHeal {
   }
 
   /// Sends up to [healPassIntents] marks, a request at a time, stopping
-  /// after a request that left a mark unknown. [full] when it stopped at
-  /// that limit, with rows perhaps left.
-  Future<({bool full, bool unknown, bool applied})> _sendPass() async {
+  /// after a request that left a mark unknown, or before choosing a slice
+  /// while a mark the person made is pending ([held]). [full] when it
+  /// stopped at that limit, with rows perhaps left.
+  Future<({bool full, bool unknown, bool held, bool applied})>
+  _sendPass() async {
     final tried = Set.of(_settled);
     var sent = 0;
     var unknown = false;
+    var held = false;
     var applied = false;
     while (sent < healPassIntents) {
-      final slice = healIntents(
+      // Chosen from the rows as the person's mark leaves them, not before.
+      if (_store.marksPending) {
+        held = true;
+        break;
+      }
+      final slice = healRows(
         _store.state.rows.values,
         _source,
+        held: _unresolved,
+        onDropped: _unresolved.remove,
         skip: tried,
         limit: math.min(activityMaxIntents, healPassIntents - sent),
       );
       if (slice.isEmpty) break;
-      final outcomes = await _store.send(slice, refresh: false);
+      final outcomes = await _store.send(
+        [for (final (:intent, row: _) in slice) intent],
+        refresh: false,
+        resendAnswered: false,
+      );
       if (!_due) break;
       sent += slice.length;
-      for (final (index, intent) in slice.indexed) {
+      for (final (index, (:row, :intent)) in slice.indexed) {
         final key = healKey(intent);
         tried.add(key);
         final outcome = outcomes[index];
         if (outcome == IntentOutcome.unknown) {
           unknown = true;
+          _unresolved[row] = intent;
           continue;
         }
+        _unresolved.remove(row);
         _settled.add(key);
         applied |= outcome == IntentOutcome.applied;
       }
       // The relay left a mark unknown: send no more until it has answered.
       if (unknown) break;
     }
-    return (full: sent >= healPassIntents, unknown: unknown, applied: applied);
+    return (
+      full: sent >= healPassIntents,
+      unknown: unknown,
+      held: held,
+      applied: applied,
+    );
   }
 
   void _later(Duration wait) {

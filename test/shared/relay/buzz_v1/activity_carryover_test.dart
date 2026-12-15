@@ -8,6 +8,7 @@ import 'package:buzz/shared/relay/buzz_v1/activity_api.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_backoff.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_carryover.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_flags.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_mute_follower.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/relay_http_query_client.dart';
@@ -89,6 +90,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late FakeBuzzV1Relay relay;
+  late MemoryActivityFlagStorage flags;
 
   /// The saved record, as each start finds it.
   var storage = MemoryActivityStorage();
@@ -98,6 +100,7 @@ void main() {
   setUp(() async {
     debugSimulateProcessRestart();
     storage = MemoryActivityStorage();
+    flags = MemoryActivityFlagStorage();
     relay = FakeBuzzV1Relay(pubkey: _keys.public);
   });
 
@@ -116,6 +119,7 @@ void main() {
       write: client.readState,
       // Each start reads what the last one saved.
       storage: storage = MemoryActivityStorage(storage.saved),
+      flags: flags,
       gates: [gate],
       random: _Fixed(0),
     );
@@ -433,7 +437,7 @@ void main() {
 
     // The next start boots from the saved list, mutes moved, not carried.
     final saved = storage.saved!;
-    expect([saved.mutesMoved, saved.carried], [true, false]);
+    expect(flags.flags, const ActivityFlags(mutesMoved: true));
     expect(saved.rows, hasLength(2));
     relay.requests.clear();
     source.confirmed = true;
@@ -451,8 +455,8 @@ void main() {
   });
 
   test('a carryover saved in an earlier start lets marks go at once', () async {
-    storage = MemoryActivityStorage(
-      const SavedActivity.flags(mutesMoved: true, carried: true, healed: false),
+    flags = MemoryActivityFlagStorage(
+      const ActivityFlags(mutesMoved: true, carried: true),
     );
     relay.put(channelRow('general', at: 1, unread: true));
     final run = start(_Source(channels: [unreadGeneral]));
@@ -465,6 +469,26 @@ void main() {
     expect(posts(), [
       [markThrough('general')],
     ]);
+  });
+
+  test('flags that can\'t be read run no carryover, as they may say it has '
+      'run, and hold no marks', () async {
+    flags = MemoryActivityFlagStorage(null);
+    relay
+      ..put(channelRow('general', at: 1, unread: true))
+      ..put(channelRow('quiet', at: 1));
+    final run = start(_Source(mutes: {'quiet'}, channels: [unreadGeneral]));
+    await trigger(run);
+    expect(relay.intents, isEmpty);
+    expect(
+      await run.store.send([ReadIntent.markThrough('general', hex('1'))]),
+      [IntentOutcome.applied],
+    );
+    expect(posts(), [
+      [markThrough('general')],
+    ]);
+    expect([run.store.mutesMoved, run.store.carried], [false, false]);
+    expect(flags.saves, 0);
   });
 
   test('incomplete unread history holds the carryover, then after '

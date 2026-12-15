@@ -390,7 +390,9 @@ void main() {
     'settled, from this device\'s own reads and not past its Inbox marks',
     () async {
       final key = activityStorageKey(_keys.public, 'https://relay.example.org');
-      saved[key] = const SavedActivity.flags(carried: true, healed: false);
+      // Kept in preferences, as an earlier start that carried left them.
+      final steps = 'buzz-v1-activity-steps.v1:$key';
+      await prefs.setStringList(steps, ['carried']);
       relay
         ..put(channelRow('news', at: 1, unread: true))
         ..put(channelRow('held', at: 1, unread: true))
@@ -429,35 +431,38 @@ void main() {
           {'channel_id': 'general'},
           {'channel_id': 'news'},
         ]);
-        expect(saved[key]!.healed, isTrue);
+        expect(prefs.getStringList(steps), ['carried', 'healed']);
       });
     },
   );
 
-  test('the heal follows NIP-RS live: while it reloads, the heal waits', () {
-    final key = activityStorageKey(_keys.public, 'https://relay.example.org');
-    saved[key] = const SavedActivity.flags(carried: true, healed: false);
-    relay.put(channelRow('news', at: 1, unread: true));
-    ownReads = {'news': 5};
-    fakeAsync((async) {
-      start();
-      // The list answers first.
-      async.elapse(const Duration(seconds: 20));
-      // Settled for a moment (a tick, so the provider passes it on), then
-      // reloading before the heal's jitter is up.
-      settled.set(true);
-      async.elapse(const Duration(milliseconds: 1));
-      settled.set(false);
-      async.elapse(const Duration(seconds: 20));
-      expect(relay.intents, isEmpty, reason: 'NIP-RS is reloading');
+  test(
+    'the heal follows NIP-RS live: while it reloads, the heal waits',
+    () async {
+      final key = activityStorageKey(_keys.public, 'https://relay.example.org');
+      await prefs.setStringList('buzz-v1-activity-steps.v1:$key', ['carried']);
+      relay.put(channelRow('news', at: 1, unread: true));
+      ownReads = {'news': 5};
+      fakeAsync((async) {
+        start();
+        // The list answers first.
+        async.elapse(const Duration(seconds: 20));
+        // Settled for a moment (a tick, so the provider passes it on), then
+        // reloading before the heal's jitter is up.
+        settled.set(true);
+        async.elapse(const Duration(milliseconds: 1));
+        settled.set(false);
+        async.elapse(const Duration(seconds: 20));
+        expect(relay.intents, isEmpty, reason: 'NIP-RS is reloading');
 
-      settled.set(true);
-      async.elapse(const Duration(seconds: 10));
-      expect(relay.intents.map((i) => (i as Map)['target']), [
-        {'channel_id': 'news'},
-      ]);
-    });
-  });
+        settled.set(true);
+        async.elapse(const Duration(seconds: 10));
+        expect(relay.intents.map((i) => (i as Map)['target']), [
+          {'channel_id': 'news'},
+        ]);
+      });
+    },
+  );
 
   test('a refusal of the list read asks discovery again, and a relay that '
       'dropped buzz_v1 goes dark', () {
@@ -658,6 +663,95 @@ void main() {
     session.set(SessionStatus.connected);
     await pumpEventQueue();
     expect(gets(), before + 1);
+  });
+
+  test('a mark applied after a recheck answers during a resume reads its own '
+      'follow-up, before the session reconnects', () async {
+    final container = start();
+    settled.set(true);
+    await pumpEventQueue();
+    final notifier = container.read(buzzV1ActivityProvider.notifier);
+    int gets() => relay.requests.where((r) => r.method == 'GET').length;
+
+    // The list read is refused; the recheck spans a background and answers
+    // after the resume, before the session reconnects.
+    relay.queued.add(http.Response('', 403));
+    discoveryHold = Completer<void>();
+    await notifier.syncActivity();
+    await pumpEventQueue();
+    expect(discovered, hasLength(2));
+    session.set(SessionStatus.reconnecting);
+    lifecycle.set(AppLifecycleState.paused);
+    await pumpEventQueue();
+    lifecycle.set(AppLifecycleState.resumed);
+    await pumpEventQueue();
+    final before = gets();
+    discoveryHold!.complete();
+    discoveryHold = null;
+    await pumpEventQueue();
+    expect(gets(), before);
+
+    expect(
+      await notifier.sendReadState([
+        ReadIntent.markThrough('general', hex('1')),
+      ]),
+      [IntentOutcome.applied],
+    );
+    await pumpEventQueue();
+    expect(gets(), before + 1);
+
+    session.set(SessionStatus.connected);
+    await pumpEventQueue();
+    expect(gets(), before + 2);
+  });
+
+  test('a mark made after a resume that waits on a discovery started before '
+      'the app left discovers again when it fails in transit', () async {
+    advertised = Nip11StatusException(
+      503,
+      Uri.parse('https://relay.example.org'),
+    );
+    discoveryHold = Completer<void>();
+    final container = start();
+    settled.set(true);
+    await pumpEventQueue();
+    lifecycle
+      ..set(AppLifecycleState.paused)
+      ..set(AppLifecycleState.resumed);
+    await pumpEventQueue();
+    final sent = container.read(buzzV1ActivityProvider.notifier).sendReadState([
+      ReadIntent.markThrough('general', hex('1')),
+    ]);
+    await pumpEventQueue();
+    advertised = true;
+    discoveryHold!.complete();
+    discoveryHold = null;
+    expect(await sent, [IntentOutcome.applied]);
+    expect(discovered, hasLength(2));
+  });
+
+  test('a relay refusal of discovery that spans a leave is shared by the '
+      'marks waiting on it: one NIP-11 read', () async {
+    advertised = Nip11StatusException(
+      403,
+      Uri.parse('https://relay.example.org'),
+    );
+    discoveryHold = Completer<void>();
+    final container = start();
+    settled.set(true);
+    await pumpEventQueue();
+    final sent = container.read(buzzV1ActivityProvider.notifier).sendReadState([
+      ReadIntent.markThrough('general', hex('1')),
+    ]);
+    await pumpEventQueue();
+    lifecycle.set(AppLifecycleState.paused);
+    await pumpEventQueue();
+    discoveryHold!.complete();
+    discoveryHold = null;
+    await pumpEventQueue();
+    lifecycle.set(AppLifecycleState.resumed);
+    expect(await sent, [IntentOutcome.unknown]);
+    expect(discovered, hasLength(1));
   });
 
   test('a refusal that lands in the background, with a write applied while '
@@ -1503,9 +1597,6 @@ class _SharedStorage implements ActivityStorage {
   void save(SavedActivity saved, {ActivityChanges? changes}) {
     if (!_closed) _saved[_key] = saved;
   }
-
-  @override
-  String get scope => _key;
 
   @override
   void clear() {

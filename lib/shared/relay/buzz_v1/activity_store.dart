@@ -9,6 +9,7 @@ import '../../hosted/hosted_relay_auth.dart' show HostedRequestExpired;
 import 'activity_api.dart';
 import 'activity_backoff.dart';
 import 'activity_client.dart';
+import 'activity_flags.dart';
 import 'activity_intent_queue.dart';
 import 'activity_storage.dart';
 
@@ -175,17 +176,10 @@ class _ActivityList {
 
   /// The list as saved, sharing its rows, or null without a marker: nothing
   /// to read `since`.
-  SavedActivity? toSaved(_Flags flags) {
+  SavedActivity? toSaved() {
     final marker = this.marker;
     if (marker == null) return null;
-    return SavedActivity.keyed(
-      rows,
-      marker: marker,
-      totals: totals,
-      mutesMoved: flags.mutesMoved,
-      carried: flags.carried,
-      healed: flags.healed,
-    );
+    return SavedActivity.keyed(rows, marker: marker, totals: totals);
   }
 }
 
@@ -198,45 +192,6 @@ final _carriedThisProcess = <String>{};
 /// starts', as a restart does.
 @visibleForTesting
 void debugSimulateProcessRestart() => _carriedThisProcess.clear();
-
-/// The one-time steps that have settled on this installation, saved with
-/// the list. An older record without one reads it as unset.
-@immutable
-class _Flags {
-  const _Flags({
-    this.mutesMoved = false,
-    this.carried = false,
-    this.healed = false,
-  });
-
-  _Flags.of(SavedActivity? saved)
-    : mutesMoved = saved?.mutesMoved ?? false,
-      carried = saved?.carried ?? false,
-      healed = saved?.healed ?? false;
-
-  /// Mutes went to the relay as `set_state`, the carryover's first step.
-  final bool mutesMoved;
-  final bool carried;
-  final bool healed;
-
-  bool get any => mutesMoved || carried || healed;
-
-  _Flags merge(_Flags other) => _Flags(
-    mutesMoved: mutesMoved || other.mutesMoved,
-    carried: carried || other.carried,
-    healed: healed || other.healed,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      other is _Flags &&
-      other.mutesMoved == mutesMoved &&
-      other.carried == carried &&
-      other.healed == healed;
-
-  @override
-  int get hashCode => Object.hash(mutesMoved, carried, healed);
-}
 
 /// Thrown in place of a request asked for while the store is paused.
 class _Paused implements Exception {
@@ -255,7 +210,8 @@ class _Held implements Exception {
 /// survive restarts so a start is a `since` read. The saved copy loads
 /// first, off the UI isolate; [loaded] completes once it has. [send] queues
 /// read-state marks, which go out once a list read has answered, every one
-/// of [gates] is true and the carryover has settled; [carry] queues the
+/// of [gates] is true and the carryover has settled (or won't run, as the
+/// flags that would say it had can't be read); [carry] queues the
 /// carryover's own intents, which go ahead of them and wait only for the
 /// first two. While [pause]d, as in the background, it starts no request:
 /// reads wait for [unpause], and marks are held until then.
@@ -271,15 +227,22 @@ class ActivityStore extends ChangeNotifier {
     required ActivityRead read,
     required ActivityWrite write,
     required ActivityStorage storage,
+    required ActivityFlagStorage flags,
     Iterable<ValueListenable<bool>> gates = const [],
     VoidCallback? onRefused,
     math.Random? random,
     bool awaitCarryover = true,
   }) : _read = read,
        _storage = storage,
+       _flagStorage = flags,
        _gates = List.of(gates),
        _onRefused = onRefused,
        _random = random ?? math.Random() {
+    final saved = flags.load();
+    _flagsKnown = saved != null;
+    _flags = saved ?? const ActivityFlags();
+    _carriedBefore =
+        _flags.carried && !_carriedThisProcess.contains(flags.scope);
     loaded = _load();
     _queue = ActivityIntentQueue(
       write: (intents) {
@@ -290,7 +253,7 @@ class ActivityStore extends ChangeNotifier {
           !_paused &&
           _answered &&
           _gates.every((gate) => gate.value) &&
-          (carry || _flags.carried || !awaitCarryover),
+          (carry || _flags.carried || !_flagsKnown || !awaitCarryover),
       onRows: _applyEchoed,
       onApplied: _wantRefresh,
       onRefused: () => _onRefused?.call(),
@@ -304,6 +267,7 @@ class ActivityStore extends ChangeNotifier {
 
   final ActivityRead _read;
   final ActivityStorage _storage;
+  final ActivityFlagStorage _flagStorage;
   final List<ValueListenable<bool>> _gates;
   final VoidCallback? _onRefused;
   final math.Random _random;
@@ -352,6 +316,10 @@ class ActivityStore extends ChangeNotifier {
   /// What the read now out will cover once it applies.
   int _covers = 0;
 
+  /// The refreshes a list read that applied has covered: unlike [_covered],
+  /// never moved by a refusal or failure.
+  int _readCovered = 0;
+
   /// A refresh is owed.
   bool get _owed => _covered < _wanted;
 
@@ -382,12 +350,12 @@ class ActivityStore extends ChangeNotifier {
   bool _answered = false;
 
   /// The one-time steps settled on this installation: mutes moved, the
-  /// carryover from NIP-RS, the heal. Read from the saved copy as it loads.
-  _Flags _flags = const _Flags();
+  /// carryover from NIP-RS, the heal. Read from the flag storage as the
+  /// store is made.
+  ActivityFlags _flags = const ActivityFlags();
 
-  /// The saved copy has loaded, or proved missing: saves may now replace
-  /// it.
-  bool _loadDone = false;
+  /// The flags were readable: while they aren't, neither one-time step runs.
+  bool _flagsKnown = false;
 
   /// Set by [pause]: no request starts, and nothing wakes the read loop.
   bool _paused = false;
@@ -407,14 +375,19 @@ class ActivityStore extends ChangeNotifier {
   /// Bumped by [clear], so a read begun before it is dropped when it lands.
   int _epoch = 0;
 
-  /// The carryover had settled when the saved copy loaded, and in an
-  /// earlier start of the app, not this process (even by another store).
+  /// The carryover had settled when the store was made, and in an earlier
+  /// start of the app, not this process (even by another store). False
+  /// while the flags can't be read.
   bool get carriedBefore => _carriedBefore;
   bool _carriedBefore = false;
 
   bool get mutesMoved => _flags.mutesMoved;
   bool get carried => _flags.carried;
   bool get healed => _flags.healed;
+
+  /// The flags were readable when the store was made: unknown flags run
+  /// neither one-time step.
+  bool get flagsKnown => _flagsKnown;
 
   /// A list read has answered since this store was made or last cleared:
   /// its rows are the relay's now, not only the saved copy.
@@ -425,24 +398,26 @@ class ActivityStore extends ChangeNotifier {
   /// Opens [send]'s marks, held until now.
   void settleCarryover() {
     if (_closed || _flags.carried) return;
-    _carriedThisProcess.add(_storage.scope);
-    _setFlags(const _Flags(carried: true));
+    _carriedThisProcess.add(_flagStorage.scope);
+    _setFlags(const ActivityFlags(carried: true));
     _queue.gateOpened();
   }
 
   /// Every mute the carryover sent has a known outcome.
-  void settleMutes() => _setFlags(const _Flags(mutesMoved: true));
+  void settleMutes() => _setFlags(const ActivityFlags(mutesMoved: true));
 
   /// The heal's outcome is known for every mark it sent.
-  void settleHeal() => _setFlags(const _Flags(healed: true));
+  void settleHeal() => _setFlags(const ActivityFlags(healed: true));
 
-  void _setFlags(_Flags set) {
+  void _setFlags(ActivityFlags set) {
     final next = _flags.merge(set);
     if (_closed || next == _flags) return;
     _flags = next;
-    // Before the saved copy loads, a save would replace it: [_load] merges
-    // the flag in and saves it then.
-    if (_loadDone) _persist(ActivityChanges.none);
+    // Saved at once, apart from the list: a clear, a close or a list the
+    // caches directory lost leaves them. Flags that couldn't be read are
+    // never saved over, as they may say a step has run.
+    if (!_flagsKnown) return;
+    _flagStorage.save(_flags);
   }
 
   /// A new value per change, so listeners can compare by identity.
@@ -468,11 +443,15 @@ class ActivityStore extends ChangeNotifier {
   /// given up on, an outcome is [IntentOutcome.unknown].
   ///
   /// With [refresh] false, an applied mark asks for no `since` read: the
-  /// caller asks once for many with [refresh].
+  /// caller asks once for many with [refresh]. With [resendAnswered] false,
+  /// a mark the relay answered without an outcome is left unknown at once,
+  /// for the caller to send again later, rather than resent ahead of what
+  /// is queued behind it.
   Future<List<IntentOutcome>> send(
     List<ReadIntent> intents, {
     bool refresh = true,
-  }) => _queue.send(intents, refresh: refresh);
+    bool resendAnswered = true,
+  }) => _queue.send(intents, refresh: refresh, resendAnswered: resendAnswered);
 
   /// A refresh is asked and no read has applied that covers it: held by a
   /// wait, a pause or an access check, or failed.
@@ -480,11 +459,13 @@ class ActivityStore extends ChangeNotifier {
 
   /// Reads `since` once, as an applied write sent with `refresh: true`
   /// asks; completes when that read has run, or at once while it is held,
-  /// paused included ([refreshOwed] then stays true).
-  Future<void> refresh() {
-    if (_closed) return Future.value();
+  /// paused included ([refreshOwed] then stays true). Returns its ticket
+  /// for [readCovered].
+  Future<int> refresh() async {
     _wantRefresh();
-    return _reading ?? Future.value();
+    final wanted = _wanted;
+    await (_reading ?? Future<void>.value());
+    return wanted;
   }
 
   /// As [send], for the carryover's own `set_state` and `carry_unread`
@@ -492,6 +473,10 @@ class ActivityStore extends ChangeNotifier {
   /// the carryover to settle.
   Future<List<IntentOutcome>> carry(List<ReadIntent> intents) =>
       _queue.send(intents, carry: true);
+
+  /// A list read that covers the refresh [ticket] names has applied: not
+  /// one held, refused or failed, which brings none of the relay's rows.
+  bool readCovered(int ticket) => _readCovered >= ticket;
 
   /// The relay's current rows for applied targets, as a write echoed them.
   ///
@@ -530,25 +515,17 @@ class ActivityStore extends ChangeNotifier {
     } on Object catch (error) {
       debugPrint('buzz_v1 activity saved list failed to load: $error');
     }
-    if (_closed) return;
-    _loadDone = true;
-    final savedFlags = _Flags.of(saved);
-    _carriedBefore =
-        savedFlags.carried && !_carriedThisProcess.contains(_storage.scope);
-    // A flag settled while it loaded is newer than the saved copy.
-    final flagsAhead = _flags.merge(savedFlags) != savedFlags;
-    _flags = _flags.merge(savedFlags);
-    // Cleared while it loaded: the list goes, the one-time flags stay.
-    if (epoch != _epoch) return _saveFlags();
-    final marker = saved?.marker;
-    if (saved == null || marker == null) {
+    if (_closed || epoch != _epoch) return;
+    if (saved == null) {
       _status = ActivityStatus.empty;
-      if (flagsAhead) _saveFlags();
       return _emit();
     }
-    _list = _ActivityList.of(saved.byKey, totals: saved.totals, marker: marker);
+    _list = _ActivityList.of(
+      saved.byKey,
+      totals: saved.totals,
+      marker: saved.marker,
+    );
     _status = ActivityStatus.ready;
-    if (flagsAhead) _persist(ActivityChanges.none);
     _emit();
   }
 
@@ -556,23 +533,11 @@ class ActivityStore extends ChangeNotifier {
   /// null after a fill, which replaces it.
   void _persist(ActivityChanges? changes) {
     if (_closed) return;
-    final saved = _list.toSaved(_flags);
-    if (saved == null) return _saveFlags();
+    final saved = _list.toSaved();
+    if (saved == null) return;
     _storage.save(saved, changes: _withEchoed(changes));
     _echoed.clear();
     _savedAt = clock.now();
-  }
-
-  /// With no list to save, the flags alone.
-  void _saveFlags() {
-    if (!_flags.any) return;
-    _storage.save(
-      SavedActivity.flags(
-        mutesMoved: _flags.mutesMoved,
-        carried: _flags.carried,
-        healed: _flags.healed,
-      ),
-    );
   }
 
   /// [changes] plus the rows writes echoed since the last save.
@@ -780,6 +745,7 @@ class ActivityStore extends ChangeNotifier {
       if (dropped()) return false;
       _list = list;
       if (_covers > _covered) _covered = _covers;
+      if (_covers > _readCovered) _readCovered = _covers;
       _failures = 0;
       _retryAt = null;
       _status = ActivityStatus.ready;
@@ -872,11 +838,13 @@ class ActivityStore extends ChangeNotifier {
   }
 
   /// Discovery after the relay refused a read says it still offers
-  /// `buzz_v1`: a refresh asked while that read was out reads now.
-  void accessConfirmed() {
+  /// `buzz_v1`: a refresh asked while that read was out reads now, unless
+  /// [pump] is false (a resume whose own read follows). Either way the wait
+  /// is over, so a write applied after it reads its own follow-up.
+  void accessConfirmed({bool pump = true}) {
     if (!_awaitingAccess) return;
     _awaitingAccess = false;
-    _pump();
+    if (pump) _pump();
   }
 
   /// The app went to the background: no new request starts, and nothing
@@ -900,13 +868,10 @@ class ActivityStore extends ChangeNotifier {
   /// Access changed: forget the list, saved copy included, and every mark
   /// not yet answered (they complete as unknown). A read in flight is
   /// dropped when it lands, and the next read starts from page one. Whether
-  /// the carryover and the heal ran is kept, saved too: they are already on
-  /// the relay, and running them again would carry or heal stale unread.
-  /// Only removing the community or account, which drops the saved record
-  /// (see [removeOrphanActivityLists]), runs them again once it is back.
-  /// That second carryover changes nothing on the relay, but the NIP-RS
-  /// journal is not dropped with the record, so the second heal can mark
-  /// through a row marked unread on the relay since its old reads.
+  /// the carryover and the heal ran is kept, in the flag storage: they are
+  /// already on the relay, and running them again would carry or heal stale
+  /// unread. Removing the community or account, which drops the saved list
+  /// (see [removeOrphanActivityLists]), leaves them too.
   void clear() {
     _epoch++;
     _answered = false;
@@ -919,7 +884,6 @@ class ActivityStore extends ChangeNotifier {
     _awaitingAccess = false;
     _status = ActivityStatus.empty;
     _storage.clear();
-    _saveFlags();
     _failures = 0;
     _retryAt = null;
     _wake?.cancel();

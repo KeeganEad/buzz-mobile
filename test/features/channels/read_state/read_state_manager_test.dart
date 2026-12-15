@@ -567,6 +567,7 @@ void main() {
         remoteEnabled: true,
         onChanged: () {},
         now: () => now,
+        recordProof: true,
       );
       final first = create();
       first.markContextRead('old', now - readStateHorizonSeconds - 1);
@@ -1444,6 +1445,7 @@ void main() {
       remoteEnabled: true,
       onChanged: () {},
       now: () => 2000,
+      recordProof: true,
     );
     final key =
         'buzz.nip-rs.journal.v1:${keys.public}:'
@@ -1478,6 +1480,68 @@ void main() {
     older.markContextRead('peer', 92);
     expect(older.ownContexts, {'peer': 92});
     older.dispose(flushPending: false);
+  });
+
+  test('reopening a conversation already read after the upgrade records proof '
+      'only with relay unreads built in, and never notifies or publishes for '
+      'it', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final keys = nostr.Keys.generate();
+    final crypto = ReadStateCrypto.tryCreate(
+      nsec: keys.nsec,
+      pubkey: keys.public,
+    )!;
+    final relay = _FakeSignedEventRelay();
+    var changes = 0;
+    ReadStateManager create({required bool proof}) => ReadStateManager(
+      pubkey: keys.public,
+      relayUrl: 'https://relay.example',
+      prefs: prefs,
+      crypto: crypto,
+      relaySession: null,
+      signedEventRelay: relay,
+      remoteEnabled: true,
+      onChanged: () => changes++,
+      now: () => 2000,
+      recordProof: proof,
+    );
+    final key =
+        'buzz.nip-rs.journal.v1:${keys.public}:'
+        '${Uri.encodeComponent('https://relay.example')}';
+    Map<String, Object?> journal() =>
+        jsonDecode(prefs.getString(key)!) as Map<String, Object?>;
+
+    // Read on a build from before own reads were kept apart.
+    final before = create(proof: false);
+    before.markContextRead('room', 90);
+    await before.flush();
+    before.dispose(flushPending: false);
+    await prefs.setString(key, jsonEncode(journal()..remove('proven')));
+    final submits = relay.submitCount;
+
+    // Built without relay unreads: nothing at all.
+    final off = create(proof: false);
+    await pumpEventQueue();
+    final saved = prefs.getString(key);
+    changes = 0;
+    off.markContextRead('room', 90);
+    await pumpEventQueue();
+    expect(off.ownContexts, isEmpty);
+    expect(prefs.getString(key), saved);
+    off.dispose();
+    await pumpEventQueue();
+    expect([changes, relay.submitCount], [0, submits]);
+
+    // Built with them: the proof is saved, and that is all.
+    final on = create(proof: true);
+    on.markContextRead('room', 90);
+    await pumpEventQueue();
+    expect(on.ownContexts, {'room': 90});
+    expect(journal()['proven'], {'room': 90});
+    on.dispose();
+    await pumpEventQueue();
+    expect([changes, relay.submitCount], [0, submits]);
   });
 
   test('signing waits for durable journal callback before sending', () async {

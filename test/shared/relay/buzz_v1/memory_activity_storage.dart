@@ -1,3 +1,4 @@
+import 'package:buzz/shared/relay/buzz_v1/activity_flags.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 
 /// A saved list kept in memory, loaded as soon as asked, for tests that
@@ -25,11 +26,30 @@ class MemoryActivityStorage implements ActivityStorage {
   }
 
   @override
-  String get scope => '';
-
-  @override
   void clear() => saved = null;
 
   @override
   void close() => closed = true;
+}
+
+/// One-time flags kept in memory, as preferences keep them: a store built
+/// again over the same instance reads what the last one saved.
+class MemoryActivityFlagStorage implements ActivityFlagStorage {
+  MemoryActivityFlagStorage([this.flags = const ActivityFlags()]);
+
+  /// Null reads as flags that can't be read.
+  ActivityFlags? flags;
+  int saves = 0;
+
+  @override
+  String get scope => '';
+
+  @override
+  ActivityFlags? load() => flags;
+
+  @override
+  void save(ActivityFlags value) {
+    flags = value;
+    saves++;
+  }
 }
