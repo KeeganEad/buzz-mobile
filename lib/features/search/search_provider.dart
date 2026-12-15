@@ -329,9 +329,10 @@ class SearchNotifier extends Notifier<SearchState> {
   // longer wanted, so a read of it still in flight stops downloading.
   Completer<void>? _peopleRead;
 
-  // Bumped by every new query, clear and rebuild. A lookup writes its result
-  // only while its generation is current, so a late reply to an earlier query,
-  // even one with the same text, cannot settle the current spinner.
+  // Bumped by every new query, clear, rebuild and dispose. A lookup writes
+  // its result only while its generation is current, so a late reply to an
+  // earlier query, even one with the same text, cannot settle the current
+  // spinner.
   int _generation = 0;
 
   @override
@@ -384,6 +385,11 @@ class SearchNotifier extends Notifier<SearchState> {
     // Runs before each rebuild too, so a community or identity switch also
     // aborts the read still in flight.
     ref.onDispose(() {
+      // First, and not left to the rebuild: a switch runs this at once and
+      // rebuilds later, and until then the notifier still counts as mounted.
+      // The read aborted below ends in between, and would otherwise publish
+      // the last community's people into the next one's state.
+      _generation++;
       _debounce?.cancel();
       _endRetryWait(retry: false);
       _abortPeopleRead();

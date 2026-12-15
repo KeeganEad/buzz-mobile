@@ -933,14 +933,19 @@ void main() {
     expectListed([_sam, _sams[_teammate], _sams[_newTeammate]]);
     final community =
         container.read(relayConfigProvider.notifier) as _Community;
-    // The switch aborts the last community's read still in flight.
-    session.holds['sam q'] = Completer<void>();
-    await type('sam q');
+    // The switch aborts the last community's read still in flight. The text
+    // read is one that community's page matches, so the people kept for it
+    // are listed when the switch comes: the aborted read must not carry
+    // them into the new community.
+    session.holds['sam p'] = Completer<void>();
+    await type('sam p');
     await tester.pump(const Duration(milliseconds: 300));
+    expectListed([_sams[_teammate], _sams[_newTeammate]]);
     community.switchTo('https://other.test');
     await tester.pump();
-    expect(session.aborted.last, 'sam q');
-    await type('sam p');
+    expect(session.aborted.last, 'sam p');
+    expect(container.read(searchProvider).userResults, isEmpty);
+    await type('sam pe');
     expectListed(const [], gone: [..._sams, _sam, _verifiedSam]);
     // The viewer's key reads nothing here either, where no profile of theirs
     // is cached: they are never listed.
