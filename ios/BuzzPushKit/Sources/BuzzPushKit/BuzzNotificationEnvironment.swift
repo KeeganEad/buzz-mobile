@@ -156,9 +156,15 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
   }
 
   /// Deletes what the cache holds for sign-ins that are no longer in the snapshot.
+  ///
+  /// A snapshot that can't be read or decoded, as between a restart and the first
+  /// unlock, says nothing about who is signed in, so nothing is deleted for it: the
+  /// record of what was shown has to outlast it. One that reads as holding no
+  /// sign-in deletes them all.
   public func removeRevokedAccounts() {
-    guard let notificationCache else { return }
-    let scopes = communities().compactMap(BuzzNotificationCacheScope.init(community:))
+    guard let notificationCache, let communities = Self.decodedCommunities(in: loadSnapshot())
+    else { return }
+    let scopes = communities.compactMap(BuzzNotificationCacheScope.init(community:))
     do { try notificationCache.removeRevokedScopes(keeping: scopes) } catch {
       NSLog("Notification cache cleanup failed: %@", String(describing: error))
     }
@@ -197,11 +203,17 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
       ? .keyUnavailable : .revoked
   }
 
+  /// The snapshot's communities, with none for a snapshot that can't be read: no
+  /// community is current then, so nothing is shown from it.
   private static func communities(in snapshot: Data?) -> [PushLeaseCommunity] {
-    guard let snapshot,
-      let decoded = try? JSONDecoder().decode(PushLeaseSnapshot.self, from: snapshot)
-    else { return [] }
-    return decoded.communities
+    decodedCommunities(in: snapshot) ?? []
+  }
+
+  /// The snapshot's communities, or nil when it can't be read or decoded. That is
+  /// not the same as a snapshot with no communities in it.
+  private static func decodedCommunities(in snapshot: Data?) -> [PushLeaseCommunity]? {
+    guard let snapshot else { return nil }
+    return (try? JSONDecoder().decode(PushLeaseSnapshot.self, from: snapshot))?.communities
   }
 
   /// An account session the app shares for NIP-FI assertion issuance.

@@ -645,6 +645,22 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     keyAtTheCachesCheck = [:]
     XCTAssertEqual(push(), "While A was locked")
     XCTAssertNil(push())
+
+    // A snapshot that can't be read, as between a restart and the first unlock, says
+    // nothing about who is signed in. The push shows nothing and asks no relay, and
+    // what was shown before it stays shown after it.
+    for unreadable in [nil, Data("not a snapshot".utf8)] {
+      let requests = URLProtocolStub.requests.count
+      storedSnapshot = unreadable
+      XCTAssertEqual(pushOutcome(), BuzzPushResolveOutcome(resolution: nil))
+      XCTAssertEqual(URLProtocolStub.requests.count, requests)
+      storedSnapshot = snapshot
+      XCTAssertNil(push(), "an unreadable snapshot does not forget what was shown")
+    }
+    // A snapshot that reads as holding no sign-in clears every one of them.
+    storedSnapshot = try snapshotData([])
+    XCTAssertEqual(pushOutcome(), BuzzPushResolveOutcome(resolution: nil))
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["cache.lock"])
   }
 
   func testExtremeTimestampsDoNotCrashTheClaim() throws {
