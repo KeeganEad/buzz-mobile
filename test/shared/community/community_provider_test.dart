@@ -1005,6 +1005,56 @@ void main() {
       },
     );
 
+    test(
+      'removal does not wait for the caches root to drop saved relay unreads',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final mediaRoot = await Directory.systemTemp.createTemp('media_root');
+        addTearDown(() => mediaRoot.delete(recursive: true));
+        final keys = nostr.Keys.generate();
+        final community = Community.create(
+          name: 'Stored',
+          relayUrl: 'wss://cached.example.com:443',
+          nsec: keys.nsec,
+        );
+        await communityStorage.save(community);
+        await communityStorage.saveActiveId(community.id);
+        final activityFile = activityStorageFile(
+          mediaRoot,
+          activityStorageKey(
+            keys.public,
+            RelayConfig(baseUrl: community.relayUrl).baseUrl,
+          ),
+        );
+        await activityFile.parent.create(recursive: true);
+        await activityFile.writeAsString('{}');
+        // The caches root resolves only after the removal, as when the
+        // platform's path lookup is slow at sign-out.
+        final root = Completer<Directory?>();
+        container = createContainer(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            mediaCacheRootProvider.overrideWith((ref) => root.future),
+          ],
+        );
+        await container.read(communityListProvider.future);
+
+        await container
+            .read(communityListProvider.notifier)
+            .removeCommunity(community.id)
+            .timeout(const Duration(seconds: 5));
+        expect(await communityStorage.loadAll(), isEmpty);
+        expect(await activityFile.exists(), isTrue);
+
+        root.complete(mediaRoot);
+        for (var i = 0; i < 100 && await activityFile.exists(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(await activityFile.exists(), isFalse);
+      },
+    );
+
     test('startup and removal purge saved messages from disk', () async {
       final root = await Directory.systemTemp.createTemp('saved_root');
       addTearDown(() => root.delete(recursive: true));

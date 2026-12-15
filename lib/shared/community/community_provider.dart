@@ -612,10 +612,6 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         for (final scope in scopes)
           HomeFeedSnapshotStorage.key(scope.pubkey, scope.relay),
       }),
-      _removeOrphanActivityLists({
-        for (final scope in scopes)
-          activityStorageKey(scope.pubkey, scope.relay),
-      }),
       ref.read(savedMessageStoreProvider).removeOrphans({
         for (final community in communities)
           if (_channelSnapshotPubkey(community) case final pubkey?)
@@ -624,16 +620,9 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
     ]);
   }
 
-  /// Deletes the saved relay unread lists not in [retained]. With no caches
-  /// root there are none.
-  Future<void> _removeOrphanActivityLists(Set<String> retained) async {
-    final root = await ref.read(mediaCacheRootProvider.future);
-    if (root != null) await removeOrphanActivityLists(root, retained);
-  }
-
-  /// Deletes the image caches and saved channel directories of communities no
-  /// longer in the list. A failure, or a write that lands after the delete, is
-  /// swept on the next launch.
+  /// Deletes the image caches, saved channel directories and saved relay
+  /// unread lists of communities no longer in the list. A failure, or a write
+  /// that lands after the delete, is swept on the next launch.
   ///
   /// Sweeps run one at a time, each keeping what the community list holds
   /// when it starts, so an older sweep can never delete a newer community's
@@ -660,6 +649,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         };
       }
 
+      await removeOrphanActivityLists(root, _activityKeys(communities!));
       await MediaDiskCache.removeOrphans(root, retained);
     } catch (error, stackTrace) {
       developer.log(
@@ -670,6 +660,13 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       );
     }
   }
+
+  /// The saved relay unread lists [communities] keep.
+  Set<String> _activityKeys(List<Community> communities) => {
+    for (final community in communities)
+      if (_channelSnapshotPubkey(community) case final pubkey?)
+        activityStorageKey(pubkey, community.relayUrl),
+  };
 
   /// Names [community]'s member on reports from now on. The providers that
   /// derive the member from the active community settle a frame later, and a
