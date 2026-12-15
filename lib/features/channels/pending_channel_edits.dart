@@ -85,9 +85,10 @@ Channel? applyPendingChannelEdits(
   return shown;
 }
 
-/// A rejected save's name and description, offered again when the editor
-/// reopens.
-typedef ChannelDetailsDraft = ({String name, String description});
+/// The fields a rejected save changed, offered again when the editor reopens.
+/// A field it left alone is null, so the retry takes that field's current
+/// value (such as a rename from another device).
+typedef ChannelDetailsDraft = ({String? name, String? description});
 
 /// Edits sent from this client that the relay list doesn't reflect yet, by
 /// channel.
@@ -159,16 +160,30 @@ class PendingChannelEdits
       channelId: [...?state[channelId], edit],
     };
     final previous = _queues[channelId] ?? Future<void>.value();
-    final next = previous.catchError((Object _) {}).then((_) {
-      // A write queued before a relay or signer switch is never sent after it.
-      if (scope != _scope || !ref.mounted) {
-        throw ActiveCommunityChangedError(
-          'The community or identity changed before this write was sent.',
-        );
-      }
-      edit._baseline = _relayChannel(channelId)?.metadataAt;
-      return write();
-    });
+    final next = previous
+        .catchError((Object _) {})
+        .then((_) {
+          // A write queued before a relay or signer switch is never sent after it.
+          if (scope != _scope || !ref.mounted) {
+            throw ActiveCommunityChangedError(
+              'The community or identity changed before this write was sent.',
+            );
+          }
+          edit._baseline = _relayChannel(channelId)?.metadataAt;
+          return write();
+        })
+        .catchError((Object error, StackTrace stackTrace) {
+          // A write that fails after a switch belongs to the scope the user left.
+          if (scope != _scope || !ref.mounted) {
+            Error.throwWithStackTrace(
+              ActiveCommunityChangedError(
+                'The community or identity changed while this write was sent.',
+              ),
+              stackTrace,
+            );
+          }
+          Error.throwWithStackTrace(error, stackTrace);
+        });
     final settled = next.then(
       (_) {
         if (scope != _scope || !ref.mounted) return;
@@ -324,10 +339,12 @@ final listedChannelsProvider = Provider<AsyncValue<List<Channel>>>((ref) {
   );
 });
 
-/// [channel] as a screen opened on it shows it now: the relay list's entry
-/// for it when that is at least as new as relay-backed [channel], with this
-/// client's pending edits on top. A screen holding a snapshot uses this so a rejected
-/// edit or another device's change replaces what the snapshot captured.
+/// [channel] as a screen opened on it shows it now: its name, description
+/// and archived state from the relay list's entry when the list has one, then
+/// this client's pending edits on top. The rest comes from [channel], which
+/// may know more than the list (such as a DM that just grew). A screen
+/// holding a snapshot uses this so a rejected edit or another device's change
+/// replaces what the snapshot captured.
 Channel watchShownChannel(WidgetRef ref, Channel channel) {
   final listed = ref.watch(
     channelsProvider.select((channels) {
@@ -337,14 +354,13 @@ Channel watchShownChannel(WidgetRef ref, Channel channel) {
       return null;
     }),
   );
-  // A snapshot with no relay time (built locally, such as a DM that just
-  // grew) is newer than anything the list knows.
-  final base =
-      listed != null &&
-          channel.metadataAt != null &&
-          !_newer(channel.metadataAt, listed.metadataAt)
-      ? listed
-      : channel;
+  final base = listed == null
+      ? channel
+      : channel.copyWith(
+          name: listed.name,
+          description: listed.description,
+          archivedAt: listed.archivedAt,
+        );
   return applyPendingChannelEdits(
         base,
         ref.watch(pendingChannelEditsProvider.select((e) => e[channel.id])),

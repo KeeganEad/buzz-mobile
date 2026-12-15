@@ -162,13 +162,20 @@ void _saveDetailsInstantly(
   String description,
 ) {
   final toastContext = Navigator.of(context, rootNavigator: true).context;
+  final canonicalName = _channelName(name);
+  final trimmedDescription = description.trim();
   unawaited(
     _saveDetails(actions, channel, name, description).catchError((
       Object error,
     ) {
       debugPrint('Conversation edit failed: $error');
       if (error is ActiveCommunityChangedError) return;
-      edits.keepFailedDraft(channel.id, (name: name, description: description));
+      edits.keepFailedDraft(channel.id, (
+        name: canonicalName != channel.name.trim() ? name : null,
+        description: trimmedDescription != channel.description.trim()
+            ? description
+            : null,
+      ));
       if (!toastContext.mounted) return;
       showBuzzToast(
         toastContext,

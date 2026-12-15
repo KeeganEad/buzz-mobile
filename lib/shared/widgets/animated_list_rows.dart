@@ -121,25 +121,19 @@ final class AnimatedRowKey extends ValueKey<Object?> {
 /// leaving row ignores touches and is hidden from screen readers. A row at
 /// rest is [child] alone, so idle rows carry no animation state; a global key
 /// moves [child] in and out of the animation without rebuilding its state.
-class AnimatedListRow extends StatefulWidget {
+class AnimatedListRow extends HookWidget {
   const AnimatedListRow({super.key, required this.motion, required this.child});
 
   final RowMotion motion;
   final Widget child;
 
   @override
-  State<AnimatedListRow> createState() => _AnimatedListRowState();
-}
-
-class _AnimatedListRowState extends State<AnimatedListRow> {
-  final _childKey = GlobalKey();
-
-  @override
   Widget build(BuildContext context) {
-    final child = KeyedSubtree(key: _childKey, child: widget.child);
-    return widget.motion == RowMotion.none
-        ? child
-        : _MovingRow(motion: widget.motion, child: child);
+    final childKey = useMemoized(GlobalKey.new);
+    final keyed = KeyedSubtree(key: childKey, child: child);
+    return motion == RowMotion.none
+        ? keyed
+        : _MovingRow(motion: motion, child: keyed);
   }
 }
 

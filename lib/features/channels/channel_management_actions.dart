@@ -671,10 +671,11 @@ class ChannelActions {
           content: '',
           tags: buildDeleteChannelTags(channelId),
         );
+        // Before the write settles, so the list read it triggers already
+        // leaves the channel out.
+        await _noteConfirmedRemoval(channelId, scope);
       },
     );
-    _ensureCommunityValid();
-    await _noteConfirmedRemoval(channelId, scope);
   }
 
   Future<void> _finishConfirmedRemoval(
