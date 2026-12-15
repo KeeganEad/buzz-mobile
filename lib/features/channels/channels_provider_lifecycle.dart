@@ -320,12 +320,13 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
       run.connection = null;
       forRun = true;
     }
+    final runRead = forRun ? run.pending : null;
     final generation = _buildGeneration;
     _backgroundRefreshConnection = connection;
     Future<void> read() =>
         _needsSnapshotRevalidation ? refresh() : _readListInBackground();
     try {
-      await (forRun ? run.start(read) : read());
+      await (runRead == null ? read() : run.start(runRead, read));
     } finally {
       // A retired read leaves the in-flight state to the newer connection's.
       if (generation == _buildGeneration &&
@@ -340,9 +341,11 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
         } else if (queued) {
           // The queued read still waits out the gap after the read before it.
           _readListIfChanged();
-        } else {
+        } else if (runRead?.fence == null) {
           // The read failed or was incomplete. Nothing else would retry it
-          // before the next change, resume or reconnect.
+          // before the next change, resume or reconnect. A background run's
+          // own read leaves the backoff to the app's reads: the next open
+          // reads the list anyway.
           _listReadRetry.schedule(_readListIfChanged);
         }
         _endListRead();
@@ -692,7 +695,7 @@ class _BackgroundRunReads {
   // Set while a run is live and hasn't begun its read. Its read runs in a
   // zone holding it, so the fence that read begins can be told apart from one
   // another read begins meanwhile.
-  Object? _token;
+  _RunRead? _read;
 
   /// The connection the run's own connect is opening.
   int? connection;
@@ -701,32 +704,39 @@ class _BackgroundRunReads {
   _ChannelRefreshFence? fence;
 
   void begin() {
-    _token = Object();
+    _read = _RunRead();
     connection = null;
     fence = null;
   }
 
   void end() {
-    _token = null;
+    _read = null;
     connection = null;
     fence = null;
   }
 
-  /// Runs [read] as the run's read.
-  Future<void> start(Future<void> Function() read) {
-    final token = _token;
-    if (token == null) return read();
-    return runZoned(read, zoneValues: {_zoneKey: token});
-  }
+  /// The run's read, until it begins its fence.
+  _RunRead? get pending => _read;
+
+  /// Runs [body] as [read].
+  Future<void> start(_RunRead read, Future<void> Function() body) =>
+      runZoned(body, zoneValues: {_zoneKey: read});
 
   /// Marks [fence] when the run's read begins it.
   void claim(_ChannelRefreshFence fence) {
-    final token = _token;
-    if (token == null || !identical(Zone.current[_zoneKey], token)) return;
-    _token = null;
+    final read = _read;
+    if (read == null || !identical(Zone.current[_zoneKey], read)) return;
+    _read = null;
     fence.forBackgroundRun = true;
+    read.fence = fence;
     this.fence = fence;
   }
+}
+
+/// A background run's read. Its [fence] stays null when the read joined one
+/// already running.
+class _RunRead {
+  _ChannelRefreshFence? fence;
 }
 
 /// Reads [filters] one by one after their batch failed, at most the request

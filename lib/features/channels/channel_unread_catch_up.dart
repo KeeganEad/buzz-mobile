@@ -562,10 +562,11 @@ extension _UnreadCatchUp on ChannelsNotifier {
             .setIncomplete(incomplete);
         _settledUnreadGeneration = subscriptionGeneration;
         _notifyUnreadReadinessChanged();
-        if (incomplete) {
-          _unreadCatchUpRetry.schedule(_retryUnreadCatchUp);
-        } else {
+        // A background run's catch-up leaves the backoff to the app's.
+        if (!incomplete) {
           _unreadCatchUpRetry.cancel();
+        } else if (!fence.forBackgroundRun) {
+          _unreadCatchUpRetry.schedule(_retryUnreadCatchUp);
         }
       }
     }

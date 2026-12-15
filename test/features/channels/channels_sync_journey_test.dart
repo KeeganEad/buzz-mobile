@@ -30,6 +30,7 @@ const _dm = '44444444-4444-4444-8444-444444444444';
 const _fifth = '66666666-6666-4666-8666-666666666666';
 const _sixth = '77777777-7777-4777-8777-777777777777';
 const _seventh = '88888888-8888-4888-8888-888888888888';
+const _eighth = '99999999-9999-4999-8999-999999999999';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -1442,6 +1443,156 @@ void main() {
         settle();
         expect(callerSettled, isTrue);
         releaseReply();
+
+        // A background run's own reads leave the list read's backoff to the
+        // app's reads. After runs whose reads failed or were cut off, an open
+        // whose first reads fail retries as soon as after any first failure:
+        // the backoff starts at 5 s, with up to 25% jitter.
+        Duration awaitMembershipRead(int count) {
+          final giveUp = async.elapsed + const Duration(minutes: 5);
+          while (membershipReads() < count && async.elapsed < giveUp) {
+            async.elapse(const Duration(milliseconds: 50));
+          }
+          return async.elapsed;
+        }
+
+        Duration retryAfterOpen() {
+          relay.failQuery(isMembershipRead);
+          relay.failQuery(isMembershipRead);
+          final reads = membershipReads();
+          open();
+          final first = awaitMembershipRead(reads + 1);
+          final second = awaitMembershipRead(reads + 2);
+          // The third read succeeds, and the backoff starts over.
+          awaitMembershipRead(reads + 3);
+          connectWait();
+          expect(membershipReads(), reads + 3);
+          return second - first;
+        }
+
+        void failedRuns(void Function() before) {
+          for (var i = 0; i < 2; i++) {
+            before();
+            relay.failQuery(isMembershipRead);
+            runRefresh();
+            connectWait();
+            expect(outcome, BackgroundRefreshOutcome.incomplete);
+          }
+          before();
+          var cutOffReadHeld = false;
+          final cutOffRead = relay.holdQuery(
+            match: (f) {
+              if (cutOffReadHeld || !isMembershipRead(f)) return false;
+              return cutOffReadHeld = true;
+            },
+          );
+          outcome = null;
+          unawaited(
+            background
+                .run(elapsed: const Duration(seconds: 24))
+                .then((value) => outcome = value),
+          );
+          connectWait();
+          expect(cutOffReadHeld, isTrue);
+          async.elapse(const Duration(seconds: 1));
+          expect(outcome, BackgroundRefreshOutcome.deadline);
+          cutOffRead.complete();
+          settle();
+        }
+
+        const firstRetry = Duration(milliseconds: 6250 + 50);
+        open();
+        connectWait();
+        async.elapse(const Duration(seconds: 15));
+        leave();
+        failedRuns(() {
+          async.elapse(const Duration(minutes: 3));
+          now = now.add(const Duration(minutes: 3));
+          expect(status(), isNot(SessionStatus.connected));
+        });
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        expect(retryAfterOpen(), lessThanOrEqualTo(firstRetry));
+
+        // The same holds for runs on a socket a reply keeps open.
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        final releaseReplies = session.holdForBackgroundWork(
+          const Duration(minutes: 1),
+        );
+        unawaited(
+          session.connectForBackgroundWork(timeout: const Duration(seconds: 5)),
+        );
+        connectWait();
+        failedRuns(() {
+          async.elapse(const Duration(seconds: 7));
+          expect(status(), SessionStatus.connected);
+        });
+        releaseReplies();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        expect(status(), isNot(SessionStatus.connected));
+        expect(retryAfterOpen(), lessThanOrEqualTo(firstRetry));
+
+        // A reply 20 minutes after the leave connects, and a refresh starts on
+        // its socket within the grace that follows. Opening Buzz then keeps
+        // that socket, as any open within the grace does, and reads the list
+        // once: the refresh's read, which the open retires, sets off no retry
+        // that would retire the open's slow read in turn.
+        leave();
+        async.elapse(const Duration(minutes: 20));
+        now = now.add(const Duration(minutes: 20));
+        final releaseLateReply = session.holdForBackgroundWork(
+          const Duration(seconds: 30),
+        );
+        unawaited(
+          session.connectForBackgroundWork(timeout: const Duration(seconds: 5)),
+        );
+        connectWait();
+        expect(status(), SessionStatus.connected);
+        releaseLateReply();
+        addChannel(_eighth, 'eighth');
+        var graceRunReadHeld = false;
+        final graceRunRead = relay.holdQuery(
+          match: (f) {
+            if (graceRunReadHeld || !isMembershipRead(f)) return false;
+            return graceRunReadHeld = true;
+          },
+        );
+        runRefresh();
+        expect(graceRunReadHeld, isTrue);
+        final socketsBeforeGraceOpen = relay.sockets.length;
+        final readsBeforeGraceOpen = membershipReads();
+        var graceOpenBatchHeld = false;
+        final graceOpenBatch = relay.holdQuery(
+          match: (f) {
+            final latest =
+                f.containsKey('#h') &&
+                f['limit'] == 20 &&
+                f['since'] == null &&
+                f['until'] == null;
+            if (graceOpenBatchHeld || !latest) return false;
+            return graceOpenBatchHeld = true;
+          },
+        );
+        open();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.opened);
+        expect(relay.sockets, hasLength(socketsBeforeGraceOpen));
+        expect(graceOpenBatchHeld, isTrue);
+        expect(membershipReads(), readsBeforeGraceOpen + 1);
+        graceRunRead.complete();
+        settle();
+        async.elapse(const Duration(seconds: 7));
+        graceOpenBatch.complete();
+        connectWait();
+        expect(
+          membershipReads(),
+          readsBeforeGraceOpen + 1,
+          reason: 'A retry the refresh set off retired the open\'s read',
+        );
+        expect(names(), contains('eighth'));
 
         // Buzz is left while its socket reconnects. A reconnect that lands
         // within the grace period publishes away.

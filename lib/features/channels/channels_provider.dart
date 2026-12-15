@@ -688,7 +688,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _needsSnapshotRevalidation =
         latestEvents == null ||
         (!fetchLastMessage && _needsSnapshotRevalidation);
-    if (latestEvents == null) _listReadRetry.schedule(_readListIfChanged);
+    if (latestEvents == null && !fence.forBackgroundRun) {
+      _listReadRetry.schedule(_readListIfChanged);
+    }
     if (hiddenDmIds != null) {
       _channelListChangesRead = max(_channelListChangesRead, listChanges);
     } else {
