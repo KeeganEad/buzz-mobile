@@ -2724,6 +2724,17 @@ void main() {
           listener.close();
         }
       });
+      // What a list of channels watches instead of one provider per row.
+      var wholeListChanges = 0;
+      final wholeList = container.listen(
+        channelFilterActivitiesProvider,
+        (_, _) => wholeListChanges++,
+      );
+      addTearDown(wholeList.close);
+      AsyncValue<int?> listed(String id) => wholeList.read().of(id);
+      expect(listed(_channelA), activity(_channelA));
+      expect(listed(_channelB), activity(_channelB));
+      expect(listed('unlisted').isLoading, isTrue);
       final reads = (
         session.historyFilters.length,
         session.queryBatches.length,
@@ -2746,6 +2757,10 @@ void main() {
       );
       await _settle();
       expect(activity(_channelA).value, now - 10);
+      // The burst changes the whole list's activity once.
+      expect(listed(_channelA).value, now - 10);
+      expect(listed(_channelB), activity(_channelB));
+      expect(wholeListChanges, 1);
       // Activity leaves unread and sort time alone, and costs no relay reads.
       expect(
         container
@@ -2759,6 +2774,16 @@ void main() {
         session.historyFilters.length,
         session.queryBatches.length,
       ), reads);
+      // A refresh that reads the same latest messages changes nobody's
+      // activity, so the whole list's does not change either.
+      session.recentMessages = [
+        ...session.recentMessages,
+        message('live', now - 10),
+      ];
+      await container.read(channelsProvider.notifier).refresh();
+      await _settle();
+      expect(listed(_channelA).value, now - 10);
+      expect(wholeListChanges, 1);
 
       // A reconnect reads only new channels' latest messages; the unread
       // catch-up it already sends covers listed ones.
@@ -3010,10 +3035,15 @@ void main() {
     );
     await reconnect();
     expect(notifier.activityFor(_channelA).known, isFalse);
+    // What a list of channels reads for all its rows at once agrees.
+    AsyncValue<int?> listed() =>
+        container.read(channelFilterActivitiesProvider).of(_channelA);
+    expect(listed().isLoading, isTrue);
     session.messageBatchError = null;
     await notifier.refresh();
     await notifier.waitForUnreadCatchUp();
     await _waitUntil(() => notifier.activityFor(_channelA).known);
+    expect(listed(), AsyncData<int?>(offline.createdAt));
     expect(notifier.activityFor(_channelA), (
       known: true,
       at: offline.createdAt,

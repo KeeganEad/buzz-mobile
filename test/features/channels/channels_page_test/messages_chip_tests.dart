@@ -33,10 +33,11 @@ void _messagesChipTests(
     channelsProvider.overrideWith(() => _FakeNotifier(channels)),
     channelStarsProvider.overrideWith(() => _ChipStars(starred)),
     if (sort != null) channelSortProvider.overrideWith(() => _FixedSort(sort)),
-    for (final channel in channels)
-      cachedChannelFilterActivityProvider(
-        channel.id,
-      ).overrideWithValue(AsyncData(now - 30 * 86400)),
+    channelFilterActivitiesProvider.overrideWithValue(
+      ChannelFilterActivities({
+        for (final channel in channels) channel.id: now - 30 * 86400,
+      }),
+    ),
   ];
 
   Future<void> pumpMessages(

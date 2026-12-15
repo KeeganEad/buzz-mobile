@@ -337,6 +337,12 @@ class _SliverChannelsList extends HookConsumerWidget {
     final clock = useState(0);
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final activity = <String, AsyncValue<int?>>{};
+    // One watch for every row: a provider per channel made the list's first
+    // build mount hundreds, each a dependent of the channel list.
+    final activities = ref.watch(channelFilterActivitiesProvider);
+    // The rows of explicitly Active sections, whose activity gap the
+    // reconnect catch-up reads.
+    final activityInterest = <String>{};
 
     var nextExpiry = 0;
     for (final MapEntry(key: id, value: key) in sectionKeyOf.entries) {
@@ -344,11 +350,10 @@ class _SliverChannelsList extends HookConsumerWidget {
       if (display.modeFor(filters?.store, group) != ChannelFilterMode.active) {
         continue;
       }
-      final evidence = ref.watch(
-        display.explicitlyActive(filters?.store, group)
-            ? channelFilterActivityProvider(id)
-            : cachedChannelFilterActivityProvider(id),
-      );
+      if (display.explicitlyActive(filters?.store, group)) {
+        activityInterest.add(id);
+      }
+      final evidence = activities.of(id);
       activity[id] = evidence;
       // Solo uses the same evidence and handles its own row expiry.
       if (key == 'solo') continue;
@@ -359,6 +364,10 @@ class _SliverChannelsList extends HookConsumerWidget {
         nextExpiry = expiry;
       }
     }
+    useChannelActivityInterest(
+      ref.watch(channelsProvider.notifier),
+      activityInterest,
+    );
     useEffect(() {
       if (nextExpiry == 0) return null;
       final timer = Timer(

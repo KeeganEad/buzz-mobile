@@ -1680,12 +1680,13 @@ void main() {
             isMember: true,
           ),
       ];
+      final notifier = _FakeNotifier(channels);
       await tester.pumpWidget(
         buildTestable(
           realHome: true,
           overrides: [
             channelFilterProvider.overrideWithValue(manager),
-            channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+            channelsProvider.overrideWith(() => notifier),
           ],
         ),
       );
@@ -1693,6 +1694,27 @@ void main() {
       await manager.refresh();
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.unreads);
+      // The list reads every row's activity from one provider, however many
+      // rows it has, and holds no reconnect interest for a default view.
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChannelsPage)),
+      );
+      void expectNoProviderPerRow() {
+        expect(container.exists(channelFilterActivitiesProvider), isTrue);
+        for (final channel in channels) {
+          expect(
+            container.exists(cachedChannelFilterActivityProvider(channel.id)),
+            isFalse,
+          );
+          expect(
+            container.exists(channelFilterActivityProvider(channel.id)),
+            isFalse,
+          );
+        }
+      }
+
+      expectNoProviderPerRow();
+      expect(notifier.activityInterest, isEmpty);
       await tester.ensureVisible(find.text('See all'));
       await tester.tap(find.text('See all'));
       await tester.pumpAndSettle();
@@ -1726,7 +1748,25 @@ void main() {
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.active);
       expect(manager.store.windowFor('channels'), 7 * 86400);
+      // A chosen Active view holds each of its rows' reconnect interest once,
+      // drops a row's when the row leaves, and drops the rest with the list.
+      expectNoProviderPerRow();
+      expect(notifier.activityInterest, {
+        for (final channel in channels) channel.id: 1,
+      });
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(notifier.activityInterest, {
+        for (final channel in channels) channel.id: 1,
+      });
+      notifier.replaceChannels(channels.sublist(0, 3));
+      await tester.pumpAndSettle();
+      expect(notifier.activityInterest, {
+        for (final channel in channels.sublist(0, 3)) channel.id: 1,
+      });
       await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      expect(notifier.activityInterest, isEmpty);
       manager.dispose();
     },
   );
@@ -6518,6 +6558,25 @@ class _FakeNotifier extends ChannelsNotifier {
   Future<void> waitForUnreadCatchUp() async => await unreadCatchUp;
 
   void replaceChannels(List<Channel> channels) => state = AsyncData(channels);
+
+  /// How many holders [watchActivity] has for each channel it is held for.
+  final activityInterest = <String, int>{};
+
+  @override
+  void Function() watchActivity(String channelId) {
+    final release = super.watchActivity(channelId);
+    activityInterest.update(channelId, (n) => n + 1, ifAbsent: () => 1);
+    var done = false;
+    return () {
+      if (done) return;
+      done = true;
+      release();
+      final left = activityInterest[channelId]! - 1;
+      left == 0
+          ? activityInterest.remove(channelId)
+          : activityInterest[channelId] = left;
+    };
+  }
 
   void addUnread(String channelId, ObservedUnreadEvent event) {
     (_observedEventsByChannel[channelId] ??= {})[event.id] = event;

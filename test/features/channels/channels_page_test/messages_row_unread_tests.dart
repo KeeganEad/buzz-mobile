@@ -195,10 +195,12 @@ void _messagesRowUnreadTests(
         overrides: [
           mobileSectionOrderKeyProvider.overrideWithValue('rows'),
           if (active)
-            for (final c in every)
-              cachedChannelFilterActivityProvider(c.id).overrideWithValue(
-                AsyncData(old.contains(c.id) ? now - 30 * 86400 : now - 60),
-              ),
+            channelFilterActivitiesProvider.overrideWithValue(
+              ChannelFilterActivities({
+                for (final c in every)
+                  c.id: old.contains(c.id) ? now - 30 * 86400 : now - 60,
+              }),
+            ),
           meUnreadChannelIdsProvider.overrideWith(
             () => _RowSoloUnread(soloUnread),
           ),

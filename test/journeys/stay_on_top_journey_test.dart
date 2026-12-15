@@ -5,16 +5,26 @@ import 'app_journey.dart';
 
 const _general = '11111111-1111-4111-8111-111111111111';
 const _launch = '22222222-2222-4222-8222-222222222222';
+const _quiet = '33333333-3333-4333-8333-333333333333';
 
 void main() {
   testWidgets('a teammate posts: the channel shows unread, reading and '
       'replying clears it, and it stays read after a restart', (tester) async {
     final app = await AppJourney.start(
       tester,
-      channels: {_general: 'general', _launch: 'launch'},
+      channels: {_general: 'general', _launch: 'launch', _quiet: 'backlog'},
     );
-    await app.openTab('Messages');
+    // Messages lists what was active in the past week. Nobody has posted
+    // yet, and it knows that by the frame that brings it up.
+    await app.openTab('Messages', firstFrameOnly: true);
+    for (final name in ['general', 'launch', 'backlog']) {
+      expect(app.sees(name), isFalse, reason: name);
+    }
+    await app.settle();
     expect(app.badges, isEmpty);
+    for (final name in ['general', 'launch', 'backlog']) {
+      expect(app.sees(name), isFalse, reason: name);
+    }
 
     app.teammatePosts(_general, 'can someone review the launch plan?');
     await app.settle();
@@ -33,8 +43,11 @@ void main() {
     expect(reply.content, 'on it');
     expect(reply.getTagValue('h'), _general);
 
+    // Read and replied to, it stays listed for its activity alone.
     await app.back();
     expect(app.badges, isEmpty);
+    app.expectSees(['general']);
+    expect(app.sees('backlog'), isFalse);
     expect(app.sent(EventKind.readState), isNotEmpty);
 
     // A teammate posts while the app is closed. The launch catch-up finds it
@@ -44,9 +57,12 @@ void main() {
     await app.launch();
     await app.openTab('Messages', firstFrameOnly: true);
     expect(app.badges, {'launch': 'Unread'});
+    app.expectSees(['general']);
+    expect(app.sees('backlog'), isFalse);
     await app.settle();
     expect(app.badges, {'launch': 'Unread'});
     app.expectSees(['general']);
+    expect(app.sees('backlog'), isFalse);
     await app.tapText('general');
     app.expectSees(['can someone review the launch plan?', 'on it']);
     await app.quit();

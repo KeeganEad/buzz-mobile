@@ -72,6 +72,13 @@ class _ChannelActivity {
     at: _latest[channelId]?.at,
   );
 
+  /// The activity time of every channel whose [lookup] is known, null for a
+  /// known channel with no messages.
+  Map<String, int?> knownActivity() => {
+    for (final channelId in _known)
+      if (lookup(channelId) case (known: true, :final at)) channelId: at,
+  };
+
   /// Forgets the channels whose activity is one of [eventIds], so a deleted
   /// latest post stops counting: each reads as unknown until a later list read
   /// re-reads it. Event ids are unique, so a deletion without an `h` tag finds
@@ -326,6 +333,14 @@ class _ChannelActivity {
     _coveredAt.clear();
     _firstRead = _nextRead;
   }
+}
+
+/// Every channel's activity at once, for a list that would otherwise ask
+/// [ChannelsNotifier.activityFor] about each of its channels.
+extension ChannelActivityOverview on ChannelsNotifier {
+  /// The activity time of every channel [activityFor] knows, null for a known
+  /// channel with no messages.
+  Map<String, int?> knownActivity() => _activity.knownActivity();
 }
 
 extension _ChannelLatestMessages on ChannelsNotifier {
