@@ -128,14 +128,53 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     XCTAssertEqual(URLProtocolStub.requests.count, 1)
   }
 
+  /// Every row resolves to nil. Only the outcome tells a relay that could not be asked
+  /// from one that answered with nothing new, and names a community that was not asked
+  /// because its key could not be read. The second community has no key stored, which
+  /// names nothing, unless the row says its key can't be read.
   func testResolveReturnsNilForNon2xxRelayResponse() throws {
-    URLProtocolStub.handler = { request in
-      Self.response(request, status: 503, data: Data())
-    }
-    let result = resolve(makeResolver(communitiesData: try snapshotData([community()])))
+    let locked = "community-locked"
+    let snapshot = try snapshotData(
+      [community(), community(id: locked, relayUrl: "https://locked.example")])
+    let rows: [(name: String, failed: Bool, unreadableKeys: Set<String>, handler: (URLRequest) throws -> (HTTPURLResponse, Data))] = [
+      ("non-2xx", true, [], { Self.response($0, status: 503, data: Data()) }),
+      ("undecodable", true, [], { Self.response($0, status: 200, data: Data("not events".utf8)) }),
+      ("relay unreachable", true, [], { _ in throw URLError(.cannotConnectToHost) }),
+      ("no messages", false, [], { Self.response($0, status: 200, data: Data("[]".utf8)) }),
+      ("no messages, and another community's key can't be read", false, [locked], { Self.response($0, status: 200, data: Data("[]".utf8)) }),
+      ("relay unreachable, and another community's key can't be read", true, [locked], { _ in throw URLError(.cannotConnectToHost) }),
+    ]
+    for row in rows {
+      URLProtocolStub.reset()
+      URLProtocolStub.handler = row.handler
+      let resolver = makeResolver(communitiesData: snapshot, unreadableKeys: row.unreadableKeys)
 
-    XCTAssertNil(result)
-    XCTAssertEqual(URLProtocolStub.requests.count, 1)
+      XCTAssertEqual(
+        outcome(resolver),
+        BuzzPushResolveOutcome(
+          resolution: nil, eligibleCommunityIDs: ["community-id"],
+          failedCommunityIDs: row.failed ? ["community-id"] : [],
+          deferredCommunityIDs: row.unreadableKeys.sorted()),
+        row.name)
+      XCTAssertEqual(URLProtocolStub.requests.count, 1, row.name)
+      XCTAssertNil(resolve(resolver), row.name)
+    }
+
+    // A message that is shown doesn't hide the community that could not be asked.
+    URLProtocolStub.reset()
+    URLProtocolStub.handler = {
+      Self.response($0, status: 200, data: Data("[\(Self.fixtureEvent)]".utf8))
+    }
+    let shown = outcome(makeResolver(communitiesData: snapshot, unreadableKeys: [locked]))
+    XCTAssertEqual(shown.resolution?.body, "Hello Buzz")
+    XCTAssertEqual(shown.deferredCommunityIDs, [locked])
+
+    // With no community to ask, the outcome names none.
+    URLProtocolStub.reset()
+    XCTAssertEqual(
+      outcome(makeResolver(communitiesData: snapshot, unreadableKeys: ["community-id", locked])),
+      BuzzPushResolveOutcome(resolution: nil))
+    XCTAssertTrue(URLProtocolStub.requests.isEmpty)
   }
 
   func testResolveRetriesStaleConnectionOnceWithFreshProof() throws {
@@ -227,16 +266,6 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     URLProtocolStub.handler = { _ in throw URLError(.notConnectedToInternet) }
 
     XCTAssertNil(resolve(makeResolver(communitiesData: try snapshotData([community()]))))
-    XCTAssertEqual(URLProtocolStub.requests.count, 1)
-  }
-
-  func testResolveReturnsNilForUndecodableRelayResponse() throws {
-    URLProtocolStub.handler = { request in
-      Self.response(request, status: 200, data: Data("not events".utf8))
-    }
-    let result = resolve(makeResolver(communitiesData: try snapshotData([community()])))
-
-    XCTAssertNil(result)
     XCTAssertEqual(URLProtocolStub.requests.count, 1)
   }
 
@@ -467,14 +496,15 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     addTeardownBlock { try? FileManager.default.removeItem(at: root) }
     let scopes = [a, b].compactMap { BuzzNotificationCacheScope(community: $0) }
     var clock = Self.now
-    func push() -> String? {
+    func pushOutcome() -> BuzzPushResolveOutcome {
       let now = Date(timeIntervalSince1970: TimeInterval(clock))
-      return resolve(makeResolver(communitiesData: snapshot,
+      return outcome(makeResolver(communitiesData: snapshot,
         privateKeys: ["community-a": Self.privateKey, "community-b": Self.privateKey],
         cacheOverride: BuzzNotificationCache(
           directory: root, now: { now }, isCurrent: { scopes.contains($0) }),
-        now: now))?.body
+        now: now))
     }
+    func push() -> String? { pushOutcome().resolution?.body }
     var relayEvents: [String: [VerifiedNostrEvent]] = [:]
     var failingHosts: Set<String> = []
     URLProtocolStub.handler = { request in
@@ -493,10 +523,33 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     relayEvents["a.example"] = [mention]
     relayEvents["b.example"] = [try message("B last week", createdAt: clock - 7 * 24 * 3600)]
     XCTAssertEqual(push(), "A mention")
-    XCTAssertNil(push(), "an old message in another community is not new")
+    let nothingNew = pushOutcome()
+    XCTAssertNil(nothingNew.resolution, "an old message in another community is not new")
+    XCTAssertEqual(nothingNew.failedCommunityIDs, [], "a relay with nothing new did not fail")
     failingHosts = ["a.example"]
-    XCTAssertNil(push(), "a failed query doesn't drop its community's history")
+    let unreachable = pushOutcome()
+    XCTAssertNil(unreachable.resolution, "a failed query doesn't drop its community's history")
+    XCTAssertEqual(unreachable.eligibleCommunityIDs, ["community-a", "community-b"])
+    XCTAssertEqual(unreachable.failedCommunityIDs, ["community-a"], "only the failed relay is named")
+    XCTAssertFalse(unreachable.claimedMessage)
+
+    // One community's message is still shown while the other can't be reached.
+    failingHosts = ["b.example"]
+    clock += 1
+    relayEvents["a.example"] = [try message("While B is down", createdAt: clock), mention]
+    let partial = pushOutcome()
+    XCTAssertEqual(partial.resolution?.body, "While B is down")
+    XCTAssertEqual(partial.failedCommunityIDs, ["community-b"])
+    XCTAssertTrue(partial.claimedMessage)
     failingHosts = []
+
+    // A claimed message with nothing to show is told apart from "nothing new".
+    clock += 1
+    relayEvents["a.example"] = [try message(" \n ", createdAt: clock), mention]
+    let unshowable = pushOutcome()
+    XCTAssertNil(unshowable.resolution)
+    XCTAssertEqual(unshowable.failedCommunityIDs, [])
+    XCTAssertTrue(unshowable.claimedMessage, "the message was claimed even though it can't be shown")
 
     // A burst of newer messages doesn't evict one the relay still returns.
     var newest = mention
@@ -1550,6 +1603,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
   func makeResolver(
     communitiesData: Data?,
     privateKeys: [String: String] = ["community-id": privateKey],
+    unreadableKeys: Set<String> = [],
     presentationCacheData: Data? = nil,
     cacheOverride: BuzzNotificationCache? = nil,
     now: Date = Date(),
@@ -1561,7 +1615,10 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     return BuzzPushNotificationResolver(
       session: URLSession(configuration: configuration),
       loadCommunitiesData: { communitiesData },
-      loadPrivateKey: { privateKeys[$0] },
+      readPrivateKey: {
+        unreadableKeys.contains($0)
+          ? .unavailable : privateKeys[$0].map(BuzzSigningKeyRead.key) ?? .missing
+      },
       notificationCache: cacheOverride ?? makeNotificationCache(communitiesData: communitiesData, fixture: presentationCacheData, now: now),
       assertionIssuer: assertionIssuer,
       now: { now },
@@ -1616,6 +1673,17 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       }
     } catch { XCTFail("Cannot seed verified cache: \(error)") }
     return cache
+  }
+
+  func outcome(_ resolver: BuzzPushNotificationResolver) -> BuzzPushResolveOutcome {
+    let completed = expectation(description: "resolver completed")
+    var result = BuzzPushResolveOutcome(resolution: nil)
+    resolver.resolveOutcome {
+      result = $0
+      completed.fulfill()
+    }
+    wait(for: [completed], timeout: 2)
+    return result
   }
 
   func resolve(_ resolver: BuzzPushNotificationResolver) -> BuzzPushResolution? {

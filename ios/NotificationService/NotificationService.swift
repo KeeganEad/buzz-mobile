@@ -1,7 +1,6 @@
 import BuzzPushKit
 import Foundation
 import Intents
-import Security
 import UserNotifications
 
 final class NotificationService: UNNotificationServiceExtension {
@@ -10,7 +9,7 @@ final class NotificationService: UNNotificationServiceExtension {
   private var bestAttemptContent: UNMutableNotificationContent?
   private var restrictedFallbackContent: UNMutableNotificationContent?
   private lazy var interactionCleanup = BuzzInteractionCleanupRetry(
-    containerURL: ageRestrictionContainerURL, deletion: interactionDeletionDeadline)
+    containerURL: Self.environment.containerURL, deletion: interactionDeletionDeadline)
   private let communicationPresenter = BuzzCommunicationNotificationPresenter()
   private let interactionDeletionDeadline = BuzzInteractionDeletionDeadline(
     timeout: 5,
@@ -24,122 +23,20 @@ final class NotificationService: UNNotificationServiceExtension {
       )
     }
   )
-  private lazy var appGroupIdentifier =
-    Bundle.main.object(
-      forInfoDictionaryKey: "BuzzAppGroupIdentifier"
-    ) as? String
+  /// Accounts, keys and cache from the app group and keychain group. Process-wide, so
+  /// consecutive notifications reuse an organization assertion until it nears expiry.
+  private static let environment = BuzzNotificationEnvironment(bundle: .main)
   // A session per notification keeps a long-lived extension process from reusing
   // connections that went stale when the network path changed (for example a VPN
   // coming up or dropping).
   private var session: URLSession?
-  private var resolver: BuzzPushNotificationResolving?
-  private func makeResolver(session: URLSession) -> BuzzPushNotificationResolving {
-    let keychainAccessGroup =
-      Bundle.main.object(
-        forInfoDictionaryKey: "BuzzKeychainAccessGroup"
-      ) as? String
-    return BuzzPushNotificationResolver(
-      session: session,
-      loadCommunitiesData: { [self] in
-        Self.loadPushSnapshotData(appGroupIdentifier: self.appGroupIdentifier)
-      },
-      loadPrivateKey: { communityID in
-        Self.loadPrivateKey(
-          communityID: communityID,
-          keychainAccessGroup: keychainAccessGroup
-        )
-      },
-      notificationCache: notificationCache,
-      avatarLoader: notificationAvatarLoader,
-      assertionIssuer: Self.assertionIssuer
-    )
-  }
-
-  /// Process-wide, so consecutive notifications reuse an assertion until it nears expiry.
-  private static let assertionIssuer: BuzzRelayAssertionIssuer = {
-    let keychainAccessGroup =
-      Bundle.main.object(forInfoDictionaryKey: "BuzzKeychainAccessGroup") as? String
-    return BuzzRelayAssertionIssuer(
-      session: URLSession(configuration: .ephemeral),
-      loadSession: {
-        loadSharedSession(
-          account: BuzzOrganizationSession.keychainAccount,
-          keychainAccessGroup: keychainAccessGroup)
-      },
-      loadHostedSession: {
-        loadSharedSession(
-          account: BuzzOrganizationSession.hostedKeychainAccount,
-          keychainAccessGroup: keychainAccessGroup)
-      }
-    )
-  }()
-
-  /// An account session the app shares for NIP-FI assertion issuance.
-  private static func loadSharedSession(
-    account: String, keychainAccessGroup: String?
-  ) -> BuzzOrganizationSession? {
-    var query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: BuzzOrganizationSession.keychainService,
-      kSecAttrAccount as String: account,
-      kSecReturnData as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
-    if let keychainAccessGroup, !keychainAccessGroup.isEmpty {
-      query[kSecAttrAccessGroup as String] = keychainAccessGroup
-    }
-    var item: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-      let data = item as? Data
-    else { return nil }
-    return try? JSONDecoder().decode(BuzzOrganizationSession.self, from: data)
-  }
-
-  private var notificationCacheRoot: URL? {
-    FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-      .appendingPathComponent("notification-enrichment-v1", isDirectory: true)
-  }
-
-  private lazy var notificationCache: BuzzNotificationCache? = {
-    guard let directory = notificationCacheRoot else { return nil }
-    let cache = BuzzNotificationCache(directory: directory, isCurrent: { [weak self] scope in
-      self?.isCurrent(scope) == true
-    })
-    let scopes = Self.communities(appGroupIdentifier: appGroupIdentifier)
-      .compactMap(BuzzNotificationCacheScope.init(community:))
-    do { try cache.removeRevokedScopes(keeping: scopes) }
-    catch { NSLog("Notification cache cleanup failed: %@", String(describing: error)) }
-    return cache
-  }()
-
-  private lazy var notificationAvatarLoader: BuzzNotificationAvatarLoader? = {
-    guard let directory = notificationCacheRoot else { return nil }
-    let accessGroup = Bundle.main.object(forInfoDictionaryKey: "BuzzKeychainAccessGroup") as? String
-    return BuzzNotificationAvatarLoader(directory: directory,
-      privateKey: { Self.loadPrivateKey(communityID: $0, keychainAccessGroup: accessGroup) },
-      isCurrent: { [weak self] in self?.isCurrent($0) == true },
-      assertionIssuer: Self.assertionIssuer)
-  }()
-
-  private func isCurrent(_ scope: BuzzNotificationCacheScope) -> Bool {
-    let accessGroup = Bundle.main.object(forInfoDictionaryKey: "BuzzKeychainAccessGroup") as? String
-    return Self.communities(appGroupIdentifier: appGroupIdentifier).contains {
-      BuzzNotificationCacheScope(community: $0) == scope
-    } && scope.matchesAccountKey(
-      Self.loadPrivateKey(communityID: scope.communityID, keychainAccessGroup: accessGroup))
-  }
-
-  private static func communities(appGroupIdentifier: String?) -> [PushLeaseCommunity] {
-    guard let data = loadPushSnapshotData(appGroupIdentifier: appGroupIdentifier),
-      let snapshot = try? JSONDecoder().decode(PushLeaseSnapshot.self, from: data)
-    else { return [] }
-    return snapshot.communities
-  }
+  private var resolver: BuzzPushNotificationResolver?
 
   override func didReceive(
     _ request: UNNotificationRequest,
     withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
   ) {
+    let receivedAt = Date()
     resolvedScope = nil
     handoff = BuzzNotificationHandoff(handler: contentHandler)
     guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
@@ -156,7 +53,9 @@ final class NotificationService: UNNotificationServiceExtension {
     var cleanUserInfo = content.userInfo
     cleanUserInfo.removeValue(forKey: BuzzPushNavigationTarget.userInfoKey)
     cleanUserInfo.removeValue(forKey: BuzzNotificationReplyContext.userInfoKey)
-    content.userInfo = cleanUserInfo
+    // Until the outcome is known, this content is delivered only if time runs out.
+    content.userInfo = BuzzGenericNotificationMarker.setting(
+      .expired(receivedAt: receivedAt), in: cleanUserInfo)
     // Only a resolved message offers Reply; the extension sets it below.
     content.categoryIdentifier = ""
 
@@ -166,46 +65,40 @@ final class NotificationService: UNNotificationServiceExtension {
     configuration.httpShouldSetCookies = false
     let session = URLSession(configuration: configuration)
     self.session = session
-    let resolver = makeResolver(session: session)
+    let environment = Self.environment
+    environment.removeRevokedAccounts()
+    let resolver = environment.makeResolver(session: session)
     self.resolver = resolver
-    resolver.resolve { [weak self] resolution in
+    resolver.resolveOutcome { [weak self] outcome in
       guard let self else { return }
-      if let resolution {
-        guard let scope = resolution.notificationScope, self.isCurrent(scope),
-          self.resolver?.isStillAuthorized() == true
-        else {
-          self.finish(Self.restrictedFallback(from: content))
-          return
-        }
-        self.resolvedScope = scope
-        content.title = resolution.title
-        content.body = resolution.body
-        if let subtitle = resolution.subtitle {
-          content.subtitle = subtitle
-        }
-        if let threadIdentifier = resolution.threadIdentifier {
-          content.threadIdentifier = threadIdentifier
-        }
-        if let navigationTarget = resolution.navigationTarget {
-          var userInfo = content.userInfo
-          userInfo[BuzzPushNavigationTarget.userInfoKey] = navigationTarget.userInfoValue
-          if let replyContext = resolution.replyContext,
-            navigationTarget.communityID
-              == BuzzSelectedCommunity.id(in: self.appGroupIdentifier.flatMap(UserDefaults.init(suiteName:)))
-          {
-            userInfo[BuzzNotificationReplyContext.userInfoKey] = replyContext.userInfoValue
-            content.categoryIdentifier = BuzzNotificationReplyContext.categoryIdentifier
-          }
-          content.userInfo = userInfo
-        }
-        self.bestAttemptContent = content
-        // finish re-checks scope, authorization and age restriction.
-        self.finish(
-          self.communicationPresenter.present(ordinaryContent: content, resolution: resolution))
-        return
-      }
-      self.finish(content)
+      // finish re-checks scope, authorization and age restriction.
+      self.finish(self.resolved(outcome, into: content, receivedAt: receivedAt))
     }
+  }
+
+  /// The content for this push now that its outcome is known.
+  private func resolved(
+    _ outcome: BuzzPushResolveOutcome, into content: UNMutableNotificationContent,
+    receivedAt: Date
+  ) -> UNNotificationContent {
+    guard let resolution = outcome.resolution else {
+      // Says what the generic notification is waiting on, or clears the marker when
+      // a message was claimed and no later push will offer it again.
+      content.userInfo = BuzzGenericNotificationMarker.setting(
+        BuzzGenericNotificationMarker(outcome: outcome, receivedAt: receivedAt),
+        in: content.userInfo)
+      return content
+    }
+    guard let scope = resolution.notificationScope, Self.environment.isCurrent(scope),
+      resolver?.isStillAuthorized() == true
+    else { return Self.restrictedFallback(from: content) }
+    resolvedScope = scope
+    // Cleared before anything else, so content that expiry delivers part-way
+    // through never shows a message and still carries the marker.
+    content.userInfo = BuzzGenericNotificationMarker.setting(nil, in: content.userInfo)
+    resolution.apply(to: content, selectedCommunityID: Self.environment.selectedCommunityID)
+    bestAttemptContent = content
+    return communicationPresenter.present(ordinaryContent: content, resolution: resolution)
   }
 
   override func serviceExtensionTimeWillExpire() {
@@ -220,12 +113,14 @@ final class NotificationService: UNNotificationServiceExtension {
     session?.invalidateAndCancel()
     session = nil
     handoff?.finish(
-      resolvedScope.map { isCurrent($0) && resolver?.isStillAuthorized() != false } == false
+      resolvedScope.map {
+        Self.environment.isCurrent($0) && resolver?.isStillAuthorized() != false
+      } == false
         ? Self.restrictedFallback(from: content) : content,
       restrictedFallback: restrictedFallbackContent ?? Self.restrictedFallback(from: content),
       handoffIfAllowed: { deliver in
         BuzzAgeRestrictionSession.handoffIfAllowed(
-          containerURL: ageRestrictionContainerURL, deliver: deliver)
+          containerURL: Self.environment.containerURL, deliver: deliver)
       }
     ) { [self] in
       // The service deadline cannot wait for Intents cleanup. The safe content
@@ -238,12 +133,6 @@ final class NotificationService: UNNotificationServiceExtension {
         center.removeAllDeliveredNotifications()
         center.removeAllPendingNotificationRequests()
       }
-    }
-  }
-
-  private var ageRestrictionContainerURL: URL? {
-    appGroupIdentifier.flatMap {
-      FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
     }
   }
 
@@ -261,56 +150,8 @@ final class NotificationService: UNNotificationServiceExtension {
     var userInfo = fallback.userInfo
     userInfo.removeValue(forKey: BuzzPushNavigationTarget.userInfoKey)
     userInfo.removeValue(forKey: BuzzNotificationReplyContext.userInfoKey)
-    fallback.userInfo = userInfo
+    // Deliberately generic: it is not waiting on a relay, so it carries no marker.
+    fallback.userInfo = BuzzGenericNotificationMarker.setting(nil, in: userInfo)
     return fallback
-  }
-
-  private static func loadPrivateKey(
-    communityID: String,
-    keychainAccessGroup: String?
-  ) -> String? {
-    var query: [String: Any] = [
-      kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "buzz.push.nse.signing",
-      kSecAttrAccount as String: communityID,
-      kSecReturnData as String: true,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-    ]
-    if let keychainAccessGroup, !keychainAccessGroup.isEmpty {
-      query[kSecAttrAccessGroup as String] = keychainAccessGroup
-    }
-    var item: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-      let data = item as? Data
-    else { return nil }
-    return String(data: data, encoding: .utf8)
-  }
-
-  private static func loadPushSnapshotData(appGroupIdentifier: String?) -> Data? {
-    loadAppGroupData(
-      fileName: BuzzPushPresentationCacheStore.fileName,
-      appGroupIdentifier: appGroupIdentifier,
-      maximumBytes: BuzzPushPresentationCacheStore.maximumSnapshotBytes
-    )
-  }
-
-  private static func loadAppGroupData(
-    fileName: String,
-    appGroupIdentifier: String?,
-    maximumBytes: Int? = nil
-  ) -> Data? {
-    guard let appGroupIdentifier,
-      let container = FileManager.default.containerURL(
-        forSecurityApplicationGroupIdentifier: appGroupIdentifier
-      )
-    else { return nil }
-    let fileURL = container.appendingPathComponent(fileName)
-    if let maximumBytes {
-      guard let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey]),
-        let fileSize = values.fileSize,
-        fileSize <= maximumBytes
-      else { return nil }
-    }
-    return try? Data(contentsOf: fileURL)
   }
 }

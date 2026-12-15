@@ -51,9 +51,84 @@ public struct BuzzPushResolution: Decodable, Equatable, Sendable {
   }
 }
 
+/// What one resolve pass learned: the content for its push, if any, and which communities
+/// could not be asked. Without a resolution, this tells "a relay could not be reached"
+/// apart from "every relay answered and had nothing new".
+public struct BuzzPushResolveOutcome: Equatable, Sendable {
+  public let resolution: BuzzPushResolution?
+  /// Communities with an account, key and policy, which are the ones this pass queried,
+  /// in snapshot order.
+  public let eligibleCommunityIDs: [String]
+  /// Eligible communities that gave no usable answer: the request failed, the relay
+  /// refused it or sent something unreadable, or the account changed meanwhile. The
+  /// rest answered, possibly with no messages.
+  public let failedCommunityIDs: [String]
+  /// Communities that were not queried only because their signing key could not be
+  /// read for now, while at least one other community was queried. They have an
+  /// account and a policy, and gave no answer either. Empty when nothing was queried.
+  public let deferredCommunityIDs: [String]
+  /// Whether a message was claimed for this push. True without a resolution means the
+  /// message could not be shown, and no later push will offer it again.
+  public let claimedMessage: Bool
+
+  public init(
+    resolution: BuzzPushResolution?,
+    eligibleCommunityIDs: [String] = [],
+    failedCommunityIDs: [String] = [],
+    deferredCommunityIDs: [String] = [],
+    claimedMessage: Bool = false
+  ) {
+    self.resolution = resolution
+    self.eligibleCommunityIDs = eligibleCommunityIDs
+    self.failedCommunityIDs = failedCommunityIDs
+    self.deferredCommunityIDs = deferredCommunityIDs
+    self.claimedMessage = claimedMessage
+  }
+}
+
+/// A message a community offered for a notification, with what presenting it needs.
+struct BuzzPushCandidate {
+  let event: VerifiedNostrEvent
+  let community: PushLeaseCommunity
+  /// The organization assertion the message was fetched with, if any.
+  let assertion: BuzzRelayAssertion?
+}
+
+/// The communities one pass may ask, worked out from one read of the snapshot and of
+/// each key.
+struct BuzzPushEligibleCommunities {
+  /// Communities with an account, a readable key and a policy, in snapshot order.
+  let communities: [PushLeaseCommunity]
+  /// Every community in the snapshot, eligible or not.
+  let configuredCommunityIDs: [String]
+  /// Communities that are left out only because their key could not be read for
+  /// now. They have an account and a policy, so they are asked once it can be. A
+  /// community without an account, a stored key or a policy is in neither list.
+  let deferredCommunityIDs: [String]
+}
+
+/// What the communities offered in answer to one request each, before any message is
+/// claimed.
+struct BuzzPushCandidates {
+  /// The communities that were sent the request, in snapshot order.
+  let communities: [PushLeaseCommunity]
+  /// Every community in the snapshot, queried or not.
+  let configuredCommunityIDs: [String]
+  /// Communities that were sent the request and gave no usable answer.
+  let failedCommunityIDs: [String]
+  /// As in ``BuzzPushEligibleCommunities``.
+  let deferredCommunityIDs: [String]
+  let newestFirst: [BuzzPushCandidate]
+
+  var eligibleCommunityIDs: [String] { communities.map(\.id) }
+}
+
 /// Resolves the content used to mutate a generic Buzz push notification.
 public protocol BuzzPushNotificationResolving {
   func resolve(completion: @escaping (BuzzPushResolution?) -> Void)
+  /// Like `resolve`, and also reports which communities were queried, which failed and
+  /// which could not be queried because their key could not be read.
+  func resolveOutcome(completion: @escaping (BuzzPushResolveOutcome) -> Void)
   /// Cancels any retry in flight and prevents new ones. Call when the notification is delivered.
   func cancel()
   /// Whether the organization session behind the resolved message, if any, still holds.
@@ -75,7 +150,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private var isCancelled = false
   private var retrySessions: [URLSession] = []
   private let loadCommunitiesData: () -> Data?
-  private let loadPrivateKey: (String) -> String?
+  private let readPrivateKey: (String) -> BuzzSigningKeyRead
   private let assertionLock = NSLock()
   private var resolvedAssertion: BuzzRelayAssertion?
   private let now: () -> Date
@@ -84,10 +159,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private let assertionIssuer: BuzzRelayAssertionIssuer?
 
   /// Creates a resolver around the notification extension's App Group and Keychain I/O.
+  /// `readPrivateKey` says why a community has no key to use, which tells a community
+  /// that will never answer from one that can't be asked yet.
   public init(
     session: URLSession,
     loadCommunitiesData: @escaping () -> Data?,
-    loadPrivateKey: @escaping (String) -> String?,
+    readPrivateKey: @escaping (String) -> BuzzSigningKeyRead,
     notificationCache: BuzzNotificationCache? = nil,
     avatarLoader: BuzzNotificationAvatarLoader? = nil,
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
@@ -100,45 +177,164 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     self.assertionIssuer = assertionIssuer
     self.session = session
     self.loadCommunitiesData = loadCommunitiesData
-    self.loadPrivateKey = loadPrivateKey
+    self.readPrivateKey = readPrivateKey
     self.now = now
   }
 
+  /// A resolver over a key store that can only say whether a key is there. A key it
+  /// does not return is taken to be missing.
+  public convenience init(
+    session: URLSession,
+    loadCommunitiesData: @escaping () -> Data?,
+    loadPrivateKey: @escaping (String) -> String?,
+    notificationCache: BuzzNotificationCache? = nil,
+    avatarLoader: BuzzNotificationAvatarLoader? = nil,
+    assertionIssuer: BuzzRelayAssertionIssuer? = nil,
+    now: @escaping () -> Date = Date.init,
+    makeRetrySession: (() -> URLSession)? = nil
+  ) {
+    self.init(
+      session: session, loadCommunitiesData: loadCommunitiesData,
+      readPrivateKey: { loadPrivateKey($0).map(BuzzSigningKeyRead.key) ?? .missing },
+      notificationCache: notificationCache, avatarLoader: avatarLoader,
+      assertionIssuer: assertionIssuer, now: now, makeRetrySession: makeRetrySession)
+  }
+
   public func resolve(completion: @escaping (BuzzPushResolution?) -> Void) {
-    let communities = loadCommunities().filter {
-      $0.pubkey?.isEmpty == false
-        && accountPrivateKey(for: $0) != nil
-        && !$0.policies.isEmpty
+    resolveOutcome { completion($0.resolution) }
+  }
+
+  public func resolveOutcome(completion: @escaping (BuzzPushResolveOutcome) -> Void) {
+    fetchCandidates(from: eligibleCommunities()) {
+      self.claimNewest(from: $0) { outcome, _ in completion(outcome) }
     }
+  }
+
+  /// How many of its newest messages each policy is asked for, for the push itself.
+  static let newestQueryLimit = 10
+
+  /// The communities with an account, key and policy, which are the ones a pass may
+  /// ask. The snapshot and each key are read once here, so a community is never both
+  /// asked and deferred.
+  func eligibleCommunities() -> BuzzPushEligibleCommunities {
+    let configured = loadCommunities()
+    var communities: [PushLeaseCommunity] = []
+    var deferred: [String] = []
+    for community in configured
+    where community.pubkey?.isEmpty == false && !community.policies.isEmpty {
+      guard let scope = BuzzNotificationCacheScope(community: community) else { continue }
+      switch readPrivateKey(community.id) {
+      case .key(let key):
+        if scope.matchesAccountKey(key) { communities.append(community) }
+      case .unavailable: deferred.append(community.id)
+      case .missing: break
+      }
+    }
+    return BuzzPushEligibleCommunities(
+      communities: communities, configuredCommunityIDs: configured.map(\.id),
+      deferredCommunityIDs: deferred)
+  }
+
+  /// The push's query: asks every eligible community for its newest messages, without
+  /// claiming any.
+  func fetchCandidates(
+    from eligible: BuzzPushEligibleCommunities,
+    completion: @escaping (BuzzPushCandidates) -> Void
+  ) {
+    fetch(from: eligible.communities, of: eligible, completion: completion) { community in
+      community.policies.map { $0.filter.queryFilter(since: nil, limit: Self.newestQueryLimit) }
+    }
+  }
+
+  /// Sends each of `communities` one `/query` with the filters `filters` gives for it.
+  private func fetch(
+    from communities: [PushLeaseCommunity], of eligible: BuzzPushEligibleCommunities,
+    completion: @escaping (BuzzPushCandidates) -> Void,
+    filters: (PushLeaseCommunity) -> [[String: Any]]
+  ) {
     guard !communities.isEmpty else {
-      completion(nil)
+      completion(
+        BuzzPushCandidates(
+          communities: [], configuredCommunityIDs: eligible.configuredCommunityIDs,
+          failedCommunityIDs: [], deferredCommunityIDs: eligible.deferredCommunityIDs,
+          newestFirst: []))
       return
     }
     let group = DispatchGroup()
     let lock = NSLock()
-    var candidates: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)] = []
+    var candidates: [BuzzPushCandidate] = []
+    var failedIDs: Set<String> = []
     for community in communities {
       group.enter()
-      query(community) { messages, assertion in
+      query(community, filters: filters(community)) { answer, assertion in
         lock.lock()
-        candidates += messages.map { ($0, community, assertion) }
+        switch answer {
+        case .answered(let messages):
+          candidates += messages.map {
+            BuzzPushCandidate(event: $0, community: community, assertion: assertion)
+          }
+        case .failed:
+          failedIDs.insert(community.id)
+        }
         lock.unlock()
         group.leave()
       }
     }
     group.notify(queue: .global(qos: .userInitiated)) {
-      let newestFirst = candidates.sorted {
-        $0.0.createdAt == $1.0.createdAt ? $0.0.id < $1.0.id : $0.0.createdAt > $1.0.createdAt
-      }
-      guard let newest = self.firstUnpresented(newestFirst, communities: communities) else {
-        completion(nil)
-        return
-      }
-      self.assertionLock.lock()
-      self.resolvedAssertion = newest.2
-      self.assertionLock.unlock()
-      self.resolvePresentation(event: newest.0, community: newest.1, completion: completion)
+      completion(
+        BuzzPushCandidates(
+          communities: communities, configuredCommunityIDs: eligible.configuredCommunityIDs,
+          failedCommunityIDs: communities.map(\.id).filter(failedIDs.contains),
+          deferredCommunityIDs: eligible.deferredCommunityIDs,
+          newestFirst: candidates.sorted {
+            $0.event.createdAt == $1.event.createdAt
+              ? $0.event.id < $1.event.id : $0.event.createdAt > $1.event.createdAt
+          }))
     }
+  }
+
+  /// Claims the newest of `fetched` not yet shown, for a push, and resolves how to
+  /// present it.
+  ///
+  /// `completion` also gets the message that was claimed, if one was, whether or not
+  /// it could be presented. The cache may not have recorded the claim, since storage
+  /// that can't be written must not hide a message.
+  func claimNewest(
+    from fetched: BuzzPushCandidates,
+    completion: @escaping (BuzzPushResolveOutcome, BuzzPushCandidate?) -> Void
+  ) {
+    guard !fetched.communities.isEmpty else {
+      // Nothing was queried, so the outcome names no community: the notification
+      // stands for all of them.
+      completion(BuzzPushResolveOutcome(resolution: nil), nil)
+      return
+    }
+    let eligible = fetched.eligibleCommunityIDs
+    let failed = fetched.failedCommunityIDs
+    let deferred = fetched.deferredCommunityIDs
+    guard let newest = firstUnpresented(fetched.newestFirst, communities: fetched.communities)
+    else {
+      completion(
+        BuzzPushResolveOutcome(
+          resolution: nil, eligibleCommunityIDs: eligible, failedCommunityIDs: failed,
+          deferredCommunityIDs: deferred), nil)
+      return
+    }
+    assertionLock.lock()
+    resolvedAssertion = newest.assertion
+    assertionLock.unlock()
+    present(newest) { resolution in
+      completion(
+        BuzzPushResolveOutcome(
+          resolution: resolution, eligibleCommunityIDs: eligible, failedCommunityIDs: failed,
+          deferredCommunityIDs: deferred, claimedMessage: true), newest)
+    }
+  }
+
+  /// Whether `candidate` may still be shown: its community is signed in to the account
+  /// it was fetched for, and the organization session behind it, if any, still holds.
+  func isStillAuthorized(_ candidate: BuzzPushCandidate) -> Bool {
+    matchingPrivateKey(for: candidate.community) != nil && isCurrent(candidate.assertion)
   }
 
   /// The push doesn't say which event it is for, so take the newest message not yet
@@ -147,20 +343,19 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// push shows the generic text and the message isn't offered again, which is better
   /// than repeating a message in later notifications.
   private func firstUnpresented(
-    _ newestFirst: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)],
-    communities: [PushLeaseCommunity]
-  ) -> (VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)? {
+    _ newestFirst: [BuzzPushCandidate], communities: [PushLeaseCommunity]
+  ) -> BuzzPushCandidate? {
     guard let notificationCache else { return newestFirst.first }
-    let candidates = newestFirst.compactMap { event, community, assertion in
-      BuzzNotificationCacheScope(community: community).map {
-        (candidate: (event, community, assertion), scope: $0)
+    let candidates = newestFirst.compactMap { candidate in
+      BuzzNotificationCacheScope(community: candidate.community).map {
+        (candidate: candidate, scope: $0)
       }
     }
     do {
       // Every community's history bounds the others, even one whose query failed, so a
       // community with nothing shown yet can't surface its old messages.
       return try notificationCache.claimFirstUnpresented(
-        candidates.map { (event: $0.candidate.0, scope: $0.scope) },
+        candidates.map { (event: $0.candidate.event, scope: $0.scope) },
         scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:))
       ).map { candidates[$0].candidate }
     } catch {
@@ -181,28 +376,34 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   // use matchingPrivateKey to check that the account and session are still current.
   private func accountPrivateKey(for community: PushLeaseCommunity) -> String? {
     guard let scope = BuzzNotificationCacheScope(community: community),
-      let key = loadPrivateKey(community.id), scope.matchesAccountKey(key)
+      let key = readPrivateKey(community.id).key, scope.matchesAccountKey(key)
     else { return nil }
     return key
   }
 
+  /// A community's reply to its message query. `answered` may carry no messages; `failed`
+  /// means nothing was learned about what the community holds.
+  private enum QueryAnswer {
+    case answered([VerifiedNostrEvent])
+    case failed
+  }
+
   private func query(
     _ community: PushLeaseCommunity,
-    completion: @escaping ([VerifiedNostrEvent], BuzzRelayAssertion?) -> Void
+    filters: [[String: Any]],
+    completion: @escaping (QueryAnswer, BuzzRelayAssertion?) -> Void
   ) {
     guard let privateKey = accountPrivateKey(for: community), community.pubkey?.isEmpty == false else {
-      completion([], nil)
+      completion(.failed, nil)
       return
     }
     guard
-      !community.policies.isEmpty,
+      !community.policies.isEmpty, !filters.isEmpty,
       let relayURL = community.relayURL,
       let url = URL(string: "/query", relativeTo: relayURL),
-      let body = try? JSONSerialization.data(
-        withJSONObject: community.policies.map { $0.filter.queryFilter(since: nil, limit: 10) }
-      )
+      let body = try? JSONSerialization.data(withJSONObject: filters)
     else {
-      completion([], nil)
+      completion(.failed, nil)
       return
     }
     withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
@@ -222,19 +423,20 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
         let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
       else {
-        completion([], assertion)
+        completion(.failed, assertion)
         return
       }
       completion(
-        Self.messages(
-          events: events.filter { event in
-            event.hasValidIDAndSignature()
-              && community.policies.contains { policy in
-                PushLeaseMatcher.matches(event: event, policy: policy)
-              }
-          },
-          community: community
-        ), assertion)
+        .answered(
+          Self.messages(
+            events: events.filter { event in
+              event.hasValidIDAndSignature()
+                && community.policies.contains { policy in
+                  PushLeaseMatcher.matches(event: event, policy: policy)
+                }
+            },
+            community: community
+          )), assertion)
     }
   }
 
@@ -354,11 +556,14 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     task.resume()
   }
 
-  private func resolvePresentation(
-    event: VerifiedNostrEvent,
-    community: PushLeaseCommunity,
-    completion: @escaping (BuzzPushResolution?) -> Void
+  /// Resolves how to show `candidate`: its text with the sender and conversation from
+  /// the cache, refreshed within a short deadline. Nil when the message has nothing
+  /// to show or its account or organization session changed meanwhile.
+  func present(
+    _ candidate: BuzzPushCandidate, completion: @escaping (BuzzPushResolution?) -> Void
   ) {
+    let event = candidate.event
+    let community = candidate.community
     guard matchingPrivateKey(for: community) != nil else {
       completion(nil)
       return
@@ -371,9 +576,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       let operation = BuzzNotificationEnrichmentOperation(
         event: event, community: community, scope: scope, cache: notificationCache,
         avatarLoader: avatarLoader, now: now,
-        isCurrent: { [self] in
-          matchingPrivateKey(for: community) != nil && isStillAuthorized()
-        },
+        isCurrent: { [self] in isStillAuthorized(candidate) },
         refresh: { [self] profile, channel, done in
           refreshPresentation(event: event, community: community,
             refreshProfile: profile, refreshChannel: channel, completion: done)
