@@ -35,11 +35,17 @@ class _Source implements HealSource {
 
   static bool _never(String _, String? _) => false;
 
+  /// How many times the hand marks were read: once per scan.
+  int scans = 0;
+
   @override
   Map<String, int> own() => reads;
 
   @override
-  bool marked(String channelId, String? rootId) => mark(channelId, rootId);
+  HandMarks marks() {
+    scans++;
+    return mark;
+  }
 }
 
 class _Fixed implements math.Random {
@@ -426,6 +432,109 @@ void main() {
       wait(async, healJitter);
       expect(posts(), [100, 100, 30]);
       expect(sent().map((i) => (i as Map)['type']).toSet(), {'mark_through'});
+      expect(run.store.healed, isTrue);
+    });
+  });
+
+  List<String> methods() => [
+    for (final request in relay.requests)
+      request.method == 'POST'
+          ? 'POST ${((jsonDecode(request.body) as Map)['intents'] as List).length}'
+          : 'GET',
+  ];
+
+  test(
+    'the heal goes a slice at a time: a mark made while one is out goes '
+    'before the next, and a row marked unread meanwhile is left out',
+    () async {
+      await carriedEarlier();
+      for (var i = 0; i < 150; i++) {
+        relay.put(channelRow('c$i', at: 1000, unread: true));
+      }
+      final held = <String>{};
+      fakeAsync((async) {
+        final run = start(
+          async,
+          _Source({
+            for (var i = 0; i < 150; i++) 'c$i': 1000,
+          }, mark: (channelId, _) => held.contains(channelId)),
+        );
+        trigger(async, run);
+        relay.hold = Completer<void>();
+        wait(async, healJitter);
+        expect(posts(), [100]);
+
+        unawaited(run.store.send([ReadIntent.markThrough('other', hex('f'))]));
+        held.add('c120');
+        async.flushMicrotasks();
+        relay.hold!.complete();
+        relay.hold = null;
+        wait(async, const Duration(seconds: 1));
+        expect(posts(), [100, 1, 49]);
+        expect(
+          sent()
+              .skip(101)
+              .map((i) => ((i as Map)['target'] as Map)['channel_id']),
+          isNot(contains('c120')),
+        );
+        expect(run.store.healed, isTrue);
+      });
+    },
+  );
+
+  test('one since read follows each pass of up to 900 marks, not each '
+      'request, and hand marks are read once a scan', () async {
+    await carriedEarlier();
+    for (var i = 0; i < 1000; i++) {
+      relay.put(channelRow('c$i', at: 1000, unread: true));
+    }
+    final source = _Source({for (var i = 0; i < 1000; i++) 'c$i': 1000});
+    fakeAsync((async) {
+      final run = start(async, source);
+      trigger(async, run);
+      final before = relay.requests.length;
+      source.scans = 0;
+      wait(async, healJitter);
+      expect(methods().skip(before), [
+        for (var i = 0; i < 9; i++) 'POST 100',
+        'GET',
+        'POST 100',
+        'GET',
+      ]);
+      // A scan per request, and one that found nothing left.
+      expect(source.scans, 11);
+      expect(run.store.healed, isTrue);
+    });
+  });
+
+  test('a pass with an outcome still unknown sends only that intent again: '
+      'a muted row that applied is not resent', () async {
+    await carriedEarlier();
+    relay
+      ..put({...channelRow('quiet', at: 1000), 'state': 'muted'})
+      ..put(channelRow('general', at: 1000, unread: true))
+      ..put(channelRow('news', at: 1000, unread: true));
+    fakeAsync((async) {
+      final run = start(
+        async,
+        _Source({'quiet': 1000, 'general': 1000, 'news': 1000}),
+      );
+      trigger(async, run);
+      relay.queued.add(answer(['applied', 'applied', 'unknown']));
+      // The queue resends the unknown one three times, then gives up.
+      for (var i = 0; i < 3; i++) {
+        relay.queued.add(answer(['unknown']));
+      }
+      wait(async, healJitter ~/ 2);
+      wait(async, const Duration(milliseconds: 3500));
+      expect(posts(), [3, 1, 1, 1]);
+      expect(run.store.healed, isFalse);
+      final last = (sent().last! as Map)['target'];
+
+      // The relay still lists all three: only the unknown one goes again.
+      wait(async, const Duration(seconds: 2));
+      expect(posts(), [3, 1, 1, 1, 1]);
+      expect((sent().last! as Map)['target'], last);
       expect(run.store.healed, isTrue);
     });
   });

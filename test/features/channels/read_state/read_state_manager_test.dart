@@ -578,6 +578,7 @@ void main() {
       final restarted = create();
       expect(restarted.getEffectiveTimestamp('old'), isNull);
       expect(restarted.effectiveContexts.length, 1200);
+      expect(restarted.ownContexts, hasLength(1200));
       restarted.dispose(flushPending: false);
     },
   );
@@ -1421,6 +1422,59 @@ void main() {
       });
     }
     restarted.dispose(flushPending: false);
+  });
+
+  test('own reads are only those this installation\'s actions made, kept '
+      'across restart; a journal\'s local values from older builds don\'t '
+      'count', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final keys = nostr.Keys.generate();
+    final crypto = ReadStateCrypto.tryCreate(
+      nsec: keys.nsec,
+      pubkey: keys.public,
+    )!;
+    ReadStateManager create() => ReadStateManager(
+      pubkey: keys.public,
+      relayUrl: 'https://relay.example',
+      prefs: prefs,
+      crypto: crypto,
+      relaySession: null,
+      signedEventRelay: _FakeSignedEventRelay(),
+      remoteEnabled: true,
+      onChanged: () {},
+      now: () => 2000,
+    );
+    final key =
+        'buzz.nip-rs.journal.v1:${keys.public}:'
+        '${Uri.encodeComponent('https://relay.example')}';
+    Map<String, Object?> journal() =>
+        jsonDecode(prefs.getString(key)!) as Map<String, Object?>;
+
+    final first = create();
+    first.markContextRead('room', 90);
+    first.seedContextsRead({'seeded': 80});
+    expect(first.ownContexts, {'room': 90});
+    await first.flush();
+    first.dispose(flushPending: false);
+
+    // An older build saved a peer's position as its own.
+    await prefs.setString(
+      key,
+      jsonEncode({
+        ...journal(),
+        'local': {...journal()['local']! as Map, 'peer': 95},
+      }),
+    );
+    final restarted = create();
+    expect(restarted.ownContexts, {'room': 90});
+    restarted.dispose(flushPending: false);
+
+    // A journal saved before own reads were kept apart: none count.
+    await prefs.setString(key, jsonEncode(journal()..remove('proven')));
+    final older = create();
+    expect(older.ownContexts, isEmpty);
+    older.dispose(flushPending: false);
   });
 
   test('signing waits for durable journal callback before sending', () async {

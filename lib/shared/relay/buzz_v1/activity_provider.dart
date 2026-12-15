@@ -582,17 +582,18 @@ class _ReadStateHealSource implements HealSource {
   Map<String, int> own() => _ref.read(readStateProvider.notifier).ownContexts;
 
   /// A synced channel unread or a `msg:` force on this device, or an Inbox
-  /// mark unread on the scope. An Inbox mark saved before scopes existed
-  /// names none, so it can't be matched to a row. An Inbox entry counts as
-  /// in force whenever it exists: stale ones are pruned only while the inbox
-  /// provider is watched, so this errs toward not healing.
+  /// mark unread on the scope, each read once per scan. An Inbox mark saved
+  /// before scopes existed names none, so it can't be matched to a row. An
+  /// Inbox entry counts as in force whenever it exists: stale ones are
+  /// pruned only while the inbox provider is watched, so this errs toward
+  /// not healing.
   @override
-  bool marked(String channelId, String? rootId) {
-    final readState = _ref.read(readStateProvider.notifier);
-    if (readState.hasHandMarkedUnread(channelId, threadRootId: rootId)) {
-      return true;
-    }
-    final scope = rootId == null ? channelId : threadContextKey(rootId);
-    return _ref.read(inboxLocalStateProvider).unreadScopes.containsValue(scope);
+  HandMarks marks() {
+    final hand = _ref.read(readStateProvider.notifier).handMarkedUnread();
+    final inbox = _ref.read(inboxLocalStateProvider).unreadScopes.values;
+    final scopes = inbox.toSet();
+    return (channelId, rootId) =>
+        hand.covers(channelId, rootId) ||
+        scopes.contains(rootId == null ? channelId : threadContextKey(rootId));
   }
 }

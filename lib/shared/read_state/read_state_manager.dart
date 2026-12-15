@@ -268,6 +268,11 @@ class ReadStateManager {
 
   final Map<String, int> _effectiveState = {};
   final Map<String, int> _localContexts = {};
+
+  /// The reads this installation's own actions advanced, a subset of
+  /// [_localContexts]: never a value carried from legacy storage or an own
+  /// slot, which builds up to v0.27.0-rc.15 filled with peers' positions.
+  final Map<String, int> _provenContexts = {};
   final List<String> _slots = [];
   List<Map<String, int>> _placement = [];
   final Map<String, Map<String, int>> _published = {};
@@ -636,7 +641,10 @@ class ReadStateManager {
     final localAdvanced = publishable && unixTimestamp > local;
     if (unixTimestamp <= current && !localAdvanced) return false;
     _effectiveState[contextId] = max(current, unixTimestamp);
-    if (localAdvanced) _localContexts[contextId] = unixTimestamp;
+    if (localAdvanced) {
+      _localContexts[contextId] = unixTimestamp;
+      _provenContexts[contextId] = unixTimestamp;
+    }
     return true;
   }
 
@@ -1040,6 +1048,9 @@ class ReadStateManager {
       }
       if (_disposed && !allowDisposed) return;
       _localContexts.removeWhere(
+        (key, value) => value < _now() - readStateHorizonSeconds,
+      );
+      _provenContexts.removeWhere(
         (key, value) => value < _now() - readStateHorizonSeconds,
       );
       _discardOverrides();

@@ -412,8 +412,21 @@ class ActivityStore extends ChangeNotifier {
   /// unknown outcome is sent again with the same operands before any later
   /// mark, so the future may wait out a failing relay. Cleared, disposed or
   /// given up on, an outcome is [IntentOutcome.unknown].
-  Future<List<IntentOutcome>> send(List<ReadIntent> intents) =>
-      _queue.send(intents);
+  ///
+  /// With [refresh] false, an applied mark asks for no `since` read: the
+  /// caller asks once for many with [refresh].
+  Future<List<IntentOutcome>> send(
+    List<ReadIntent> intents, {
+    bool refresh = true,
+  }) => _queue.send(intents, refresh: refresh);
+
+  /// Reads `since` once, as an applied write sent with `refresh: true`
+  /// asks; completes when that read has run, or at once while it is held.
+  Future<void> refresh() {
+    if (_closed || _paused) return Future.value();
+    _wantRefresh();
+    return _reading ?? Future.value();
+  }
 
   /// The relay's current rows for applied targets, as a write echoed them.
   ///

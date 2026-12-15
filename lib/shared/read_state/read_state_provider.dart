@@ -153,6 +153,22 @@ class ReadStateState {
   }
 }
 
+/// The hand-made unreads in force at one moment; see
+/// [ReadStateNotifier.hasHandMarkedUnread], which [covers] answers alike.
+class HandMarkedUnread {
+  const HandMarkedUnread({required this.channels, required this.threads});
+
+  /// Channels with a live synced mark or a `msg:` force in any thread.
+  final Set<String> channels;
+
+  /// `(channel, root)` of each thread with a `msg:` force.
+  final Set<(String, String)> threads;
+
+  bool covers(String channelId, String? rootId) => rootId == null
+      ? channels.contains(channelId)
+      : threads.contains((channelId, rootId));
+}
+
 class ReadStateNotifier extends Notifier<ReadStateState> {
   ReadStateManager? _manager;
   bool _isInitialized = false;
@@ -376,6 +392,22 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   /// The read positions this device wrote itself, keyed as [ReadStateState]
   /// keys them; never a peer's. Empty before the manager exists.
   Map<String, int> get ownContexts => _manager?.ownContexts ?? const {};
+
+  /// Every hand-made unread in force now, read once: [hasHandMarkedUnread]
+  /// for many conversations without building the override set for each.
+  HandMarkedUnread handMarkedUnread() {
+    final forces = _forcedUnreadContexts.values;
+    return HandMarkedUnread(
+      channels: {
+        ...?_manager?.activeChannelOverrides,
+        for (final force in forces) force.channelId,
+      },
+      threads: {
+        for (final force in forces)
+          if (force.threadRootId case final rootId?) (force.channelId, rootId),
+      },
+    );
+  }
 
   /// Whether a hand-made unread is in force on a channel, or with
   /// [threadRootId] on that thread: a live synced channel mark (channels

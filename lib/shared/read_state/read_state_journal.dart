@@ -5,10 +5,12 @@ const _viewportReadByteLimit = 32 * 1024;
 
 /// The local journal: this installation's durable read-state copy.
 extension ReadStateJournal on ReadStateManager {
-  /// The read positions this installation wrote itself (its own slots and
-  /// local writes), never a peer's merged in. Seeded baselines and `msg:`
-  /// reads that were not published are not among them.
-  Map<String, int> get ownContexts => Map.unmodifiable(_localContexts);
+  /// The read positions this installation's own actions wrote, saved with
+  /// the journal: never a peer's merged in, and never a value from its own
+  /// slots or legacy storage, which older builds filled with peers'
+  /// positions. Seeded baselines and `msg:` reads that were not published
+  /// are not among them.
+  Map<String, int> get ownContexts => Map.unmodifiable(_provenContexts);
 
   /// Baseline the first channel-list landing once per identity/community.
   /// The journal persists even an empty scope: later channels remain unread
@@ -52,6 +54,11 @@ extension ReadStateJournal on ReadStateManager {
       _clientId = journal['clientId'] as String;
       _effectiveState.addAll(contexts(journal['observed']));
       _localContexts.addAll(contexts(journal['local']));
+      // A journal saved before this build has none: what it holds as local
+      // can't be told from a peer's.
+      if (journal['proven'] case final Map proven) {
+        _provenContexts.addAll(contexts(proven));
+      }
       _expiryWatermark = _savedExpiryWatermark =
           (journal['expiryWatermark'] as int?) ?? 0;
       // Overrides from before the unread record are not v2 intent (no
@@ -255,6 +262,7 @@ extension ReadStateJournal on ReadStateManager {
         'clientId': _clientId,
         'observed': observed,
         'local': _localContexts,
+        'proven': _provenContexts,
         'overrides': canonicalOverrideEntries(
           _overrides,
           _frontierOf,

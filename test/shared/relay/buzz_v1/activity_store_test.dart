@@ -1188,6 +1188,31 @@ void main() {
       });
     });
 
+    test(
+      'a mark sent without refresh asks for no read; refresh reads once',
+      () {
+        fakeAsync((async) {
+          relay.put(channelRow('general', at: 1, unread: true));
+          final store = open();
+          store.sync();
+          async.flushMicrotasks();
+          int gets() => relay.requests.where((r) => r.method == 'GET').length;
+          final before = gets();
+
+          List<IntentOutcome>? outcomes;
+          store.send([mark(1)], refresh: false).then((o) => outcomes = o);
+          async.elapse(const Duration(minutes: 1));
+          expect(outcomes, [IntentOutcome.applied]);
+          expect(gets(), before);
+
+          store.refresh();
+          async.flushMicrotasks();
+          expect(gets(), before + 1);
+          expect(relay.requests.last.url.queryParameters.keys, ['since']);
+        });
+      },
+    );
+
     test('a store callback that throws neither strands the head job nor '
         'sends settled marks again', () async {
       relay.put(channelRow('general', at: 1, unread: true));

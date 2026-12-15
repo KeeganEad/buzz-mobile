@@ -725,8 +725,7 @@ class _NotifierHealSource implements HealSource {
   Map<String, int> own() => _notifier.ownContexts;
 
   @override
-  bool marked(String channelId, String? rootId) =>
-      _notifier.hasHandMarkedUnread(channelId, threadRootId: rootId);
+  HandMarks marks() => _notifier.handMarkedUnread().covers;
 }
 
 class _FakeRelayConfig extends RelayConfigNotifier {

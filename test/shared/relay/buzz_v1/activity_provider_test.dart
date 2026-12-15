@@ -1177,7 +1177,8 @@ class _ReadState extends ReadStateNotifier {
   Map<String, int> get ownContexts => _reads();
 
   @override
-  bool hasHandMarkedUnread(String channelId, {String? threadRootId}) => false;
+  HandMarkedUnread handMarkedUnread() =>
+      const HandMarkedUnread(channels: {}, threads: {});
 }
 
 class _Lifecycle extends AppLifecycleNotifier {

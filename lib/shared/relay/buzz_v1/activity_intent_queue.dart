@@ -84,9 +84,14 @@ class ActivityIntentQueue {
   /// each one's outcome in order, once all are known. An outcome that stays
   /// [IntentOutcome.unknown] (an answer that never names it after a few
   /// resends, or the queue closed first) is not sent again.
-  Future<List<IntentOutcome>> send(List<ReadIntent> intents) {
+  ///
+  /// With [refresh] false, its applied intents don't run [onApplied].
+  Future<List<IntentOutcome>> send(
+    List<ReadIntent> intents, {
+    bool refresh = true,
+  }) {
     if (_closed || intents.isEmpty) return Future.value(_unknown(intents));
-    final job = _Job(List.of(intents));
+    final job = _Job(List.of(intents), refresh: refresh);
     _jobs.add(job);
     unawaited(_pump());
     return job.done.future;
@@ -260,7 +265,7 @@ class ActivityIntentQueue {
       settled = true;
       applied |= outcome == IntentOutcome.applied;
     }
-    _owesRead |= applied;
+    _owesRead |= applied && job.refresh;
     return settled;
   }
 
@@ -288,8 +293,11 @@ class ActivityIntentQueue {
 enum _Step { done, paused, dropped }
 
 class _Job {
-  _Job(this.intents)
+  _Job(this.intents, {required this.refresh})
     : outcomes = [for (final _ in intents) IntentOutcome.unknown];
+
+  /// An applied intent asks for the store's `since` read.
+  final bool refresh;
 
   final List<ReadIntent> intents;
   final List<IntentOutcome> outcomes;
