@@ -338,8 +338,10 @@ class _SliverChannelsList extends HookConsumerWidget {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final activity = <String, AsyncValue<int?>>{};
     // One watch for every row: a provider per channel made the list's first
-    // build mount hundreds, each a dependent of the channel list.
-    final activities = ref.watch(channelFilterActivitiesProvider);
+    // build mount hundreds, each a dependent of the channel list. The first
+    // row of an Active section starts the watch, so a list with no such row
+    // (every section on All chats) watches no activity.
+    late final activities = ref.watch(channelFilterActivitiesProvider);
     // The rows of explicitly Active sections, whose activity gap the
     // reconnect catch-up reads.
     final activityInterest = <String>{};

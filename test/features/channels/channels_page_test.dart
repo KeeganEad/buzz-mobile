@@ -1754,6 +1754,24 @@ void main() {
       expect(notifier.activityInterest, {
         for (final channel in channels) channel.id: 1,
       });
+      // All chats reads no row's activity: the list stops watching the shared
+      // provider and lets go of the rows' interest. Active brings both back.
+      await openOptions();
+      await _chooseSectionOption(tester, 'View', 'All chats');
+      await tester.tap(find.byTooltip('Apply changes'));
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('channels'), ChannelFilterMode.all);
+      expect(container.exists(channelFilterActivitiesProvider), isFalse);
+      expect(notifier.activityInterest, isEmpty);
+      await openOptions();
+      await _chooseSectionOption(tester, 'View', 'Active');
+      await tester.tap(find.byTooltip('Apply changes'));
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('channels'), ChannelFilterMode.active);
+      expectNoProviderPerRow();
+      expect(notifier.activityInterest, {
+        for (final channel in channels) channel.id: 1,
+      });
       await tester.pageBack();
       await tester.pumpAndSettle();
       expect(notifier.activityInterest, {
