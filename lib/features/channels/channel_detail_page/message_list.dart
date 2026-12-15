@@ -184,7 +184,7 @@ class _MessageList extends HookConsumerWidget {
         useListenable(composerDockHeight);
         final child = builder(timelineBottomInset());
         if (landing == null) return child;
-        return _Concealed(landing: landing, child: child);
+        return LandingHighlightScope(tint: landing.tint, child: child);
       },
     );
     // A landscape keyboard can hide the header, leaving only the status bar.
@@ -806,7 +806,6 @@ class _MessageList extends HookConsumerWidget {
       viewportHeight: () => timelineViewportHeight.value,
       headerHeight: () => headerHeight.value,
       headerYielded: headerYielded,
-      bottom: timelineBottomInset,
     );
 
     useEffect(() {
@@ -965,6 +964,7 @@ class _MessageList extends HookConsumerWidget {
             child: withTimelineInset(
               (bottom) => ScrollablePositionedList.builder(
                 key: const ValueKey('channel-message-list'),
+                physics: landing.physics,
                 // Rows are keyed by message id; no id can equal the loader's key.
                 itemKeyBuilder: (index) {
                   final chron = displayEntries.length - 1 - index;

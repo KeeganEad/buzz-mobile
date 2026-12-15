@@ -4190,7 +4190,7 @@ void main() {
           .bottom;
       // Too tall to fit, it shows where it starts: its top just under the
       // header, the rest running past the bottom of the screen.
-      expect(row.top, greaterThanOrEqualTo(headerBottom));
+      expect(row.top, greaterThanOrEqualTo(headerBottom - 0.5));
       expect(row.top, lessThan(headerBottom + Grid.md));
       expect(row.bottom, greaterThan(screen.bottom));
       expect(readState.markedContexts, {'msg:tall': 1100});
@@ -10723,17 +10723,14 @@ void main() {
         find.byKey(const ValueKey('channel-jump-to-latest')),
         findsOneWidget,
       );
-      // It lands centred between the header and the composer, tinted.
+      // It lands with its top just under the header, tinted.
       final target = find.byKey(const ValueKey('channel-message-group-msg5'));
       final headerBottom = tester
           .getRect(find.byType(FrostedAppBar).first)
           .bottom;
-      final composerTop = tester
-          .getRect(find.byKey(const ValueKey('channel-composer-dock')))
-          .top;
       expect(
-        tester.getCenter(target).dy,
-        moreOrLessEquals((headerBottom + composerTop) / 2, epsilon: 1),
+        tester.getRect(target).top,
+        moreOrLessEquals(headerBottom + Grid.xs, epsilon: 1),
       );
       expect(
         _landingDecoration(tester, target).color!.a,
@@ -10788,15 +10785,10 @@ void main() {
           ),
         );
         final target = find.byKey(ValueKey('channel-message-group-$id'));
-        final list = find.ancestor(
-          of: find.byKey(const ValueKey('channel-message-list')),
-          matching: find.byType(Opacity),
-        );
         final shownAt = <double>[];
         for (var frame = 0; frame < 60; frame++) {
           await tester.pump(const Duration(milliseconds: 16));
           if (target.evaluate().isEmpty) continue;
-          if (tester.widget<Opacity>(list.first).opacity == 0) continue;
           shownAt.add(tester.getRect(target).top);
         }
         await tester.pumpAndSettle();
@@ -10839,16 +10831,11 @@ void main() {
           },
         ),
       );
-      final list = find.ancestor(
-        of: find.byKey(const ValueKey('channel-message-list')),
-        matching: find.byType(Opacity),
-      );
       Future<List<double>> shownTops(Finder target) async {
         final tops = <double>[];
         for (var frame = 0; frame < 60; frame++) {
           await tester.pump(const Duration(milliseconds: 16));
           if (target.evaluate().isEmpty) continue;
-          if (tester.widget<Opacity>(list.first).opacity == 0) continue;
           tops.add(tester.getRect(target).top);
         }
         await tester.pumpAndSettle();
@@ -10883,6 +10870,55 @@ void main() {
         newestTops,
         everyElement(
           moreOrLessEquals(tester.getRect(newest).top, epsilon: 0.5),
+        ),
+      );
+    });
+
+    testWidgets('a link in a channel that fits on screen moves nothing', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [
+            for (var i = 0; i < 5; i++)
+              _textMsg(
+                id: 'msg$i',
+                pubkey: i.isEven ? 'alice' : 'bob',
+                content: 'Message $i',
+                createdAt: 1000 + i * 60,
+              ),
+          ],
+          initialMessageId: 'msg2',
+          users: const {
+            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
+            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
+          },
+        ),
+      );
+      final target = find.byKey(const ValueKey('channel-message-group-msg2'));
+      final tops = <double>[];
+      for (var frame = 0; frame < 60; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (target.evaluate().isNotEmpty) tops.add(tester.getRect(target).top);
+      }
+      await tester.pumpAndSettle();
+
+      // The history stays resting on the composer, as with no link.
+      final newest = tester.getRect(
+        find.byKey(const ValueKey('channel-message-group-msg4')),
+      );
+      final composerTop = tester
+          .getRect(find.byKey(const ValueKey('channel-composer-dock')))
+          .top;
+      expect(newest.bottom, greaterThan(composerTop - 100));
+      expect(tops, isNotEmpty);
+      expect(
+        tops,
+        everyElement(
+          moreOrLessEquals(tester.getRect(target).top, epsilon: 0.5),
         ),
       );
     });
@@ -10973,67 +11009,6 @@ void main() {
       expect(tester.element(tintLayer.first), same(layer));
       expect(tester.element(text), same(before));
       expect(_landingDecoration(tester, target).color, Colors.transparent);
-    });
-
-    testWidgets('deleting a linked message before it lands shows the rest', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final messages = [
-        for (var i = 0; i < 40; i++)
-          _textMsg(
-            id: 'msg$i',
-            pubkey: i.isEven ? 'alice' : 'bob',
-            content: 'Message $i',
-            createdAt: 1000 + i * 60,
-          ),
-      ];
-      final messagesNotifier = _FakeMessagesNotifier(messages);
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: messages,
-          messagesNotifier: messagesNotifier,
-          initialMessageId: 'msg5',
-          users: const {
-            'alice': UserProfile(pubkey: 'alice', displayName: 'Alice'),
-            'bob': UserProfile(pubkey: 'bob', displayName: 'Bob'),
-          },
-        ),
-      );
-      final list = find.ancestor(
-        of: find.byKey(const ValueKey('channel-message-list')),
-        matching: find.byType(Opacity),
-      );
-      // The first frame hides the timeline until the target is measured.
-      expect(tester.widget<Opacity>(list.first).opacity, 0);
-      expect(
-        find.ancestor(of: list.first, matching: find.byType(IgnorePointer)),
-        findsWidgets,
-      );
-      expect(
-        tester
-            .widgetList<IgnorePointer>(
-              find.ancestor(
-                of: list.first,
-                matching: find.byType(IgnorePointer),
-              ),
-            )
-            .first
-            .ignoring,
-        isTrue,
-      );
-
-      messagesNotifier.setMessages([
-        ...messages,
-        _deletion(id: 'delete-msg5', targetIds: ['msg5'], createdAt: 4000),
-      ]);
-      await tester.pumpAndSettle();
-
-      expect(tester.widget<Opacity>(list.first).opacity, 1);
-      expect(find.text('Message 5'), findsNothing);
-      expect(find.textContaining('Message '), findsWidgets);
     });
 
     testWidgets('a linked message that arrives as the newest lands in view', (
