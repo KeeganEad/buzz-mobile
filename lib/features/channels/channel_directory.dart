@@ -188,11 +188,6 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   void ensureCurrent() {
     if (!isCurrent) throw const StaleChannelRefresh();
   }
-
-  /// What this refresh learned about own-edit records, by channel: the record
-  /// it read and its replacement, or null to drop it. Applied once its list
-  /// is installed. See [ChannelsNotifierEdits].
-  final editUpdates = <String, (_ConfirmedEdit, _ConfirmedEdit?)>{};
 }
 
 /// Whether a detached unread catch-up has been superseded, so it writes nothing.
@@ -1110,7 +1105,11 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
           data.channelType == 'dm') {
         continue;
       }
-      final channel = _channelFromMeta(event, data, isMember: false);
+      final row = _channelFromMeta(event, data, isMember: false);
+      // Own accepted edits show on unjoined rows too.
+      final edit = _confirmedEdits[data.id];
+      final channel = edit == null ? row : edit.applyTo(row);
+      if (channel == null) continue;
       final lastMessageAt = previous[data.id]?.lastMessageAt;
       channels.add(
         lastMessageAt == null

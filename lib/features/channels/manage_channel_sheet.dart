@@ -162,6 +162,8 @@ void _saveDetailsInstantly(
   String description,
 ) {
   final toastContext = Navigator.of(context, rootNavigator: true).context;
+  // A failed save's text belongs to the relay and signer it was typed under.
+  final scope = edits.scope;
   final canonicalName = _channelName(name);
   final trimmedDescription = description.trim();
   unawaited(
@@ -170,7 +172,7 @@ void _saveDetailsInstantly(
     ) {
       debugPrint('Conversation edit failed: $error');
       if (error is ActiveCommunityChangedError) return;
-      edits.keepFailedDraft(channel.id, (
+      edits.keepFailedDraft(channel.id, scope: scope, (
         name: canonicalName != channel.name.trim() ? name : null,
         description: trimmedDescription != channel.description.trim()
             ? description

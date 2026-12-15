@@ -81,8 +81,12 @@ class PendingChannelEdits
   /// The latest write queued for each channel, so writes for one channel
   /// reach the relay in the order they were made (an archive, then its Undo).
   final _queues = <String, Future<void>>{};
-  final _failedDrafts = <String, ChannelDetailsDraft>{};
+  final _failedDrafts = <String, ({int scope, ChannelDetailsDraft draft})>{};
   int _scope = 0;
+
+  /// The current relay and signer, to hand back to [keepFailedDraft] so a
+  /// draft from a save started under another one is dropped.
+  int get scope => _scope;
 
   @override
   Map<String, List<PendingChannelEdit>> build() {
@@ -134,10 +138,7 @@ class PendingChannelEdits
     final settled = next.then(
       (_) {
         if (scope != _scope || !ref.mounted) return;
-        // A later accepted save supersedes a rejected save's text.
-        if (edit.name != null || edit.description != null) {
-          _failedDrafts.remove(channelId);
-        }
+        _supersedeFailedDraft(channelId, edit);
         ref
             .read(channelsProvider.notifier)
             .noteConfirmedEdit(
@@ -166,14 +167,39 @@ class PendingChannelEdits
     return next;
   }
 
-  /// Keeps a rejected save's text so the editor can offer it again.
-  void keepFailedDraft(String channelId, ChannelDetailsDraft draft) {
-    if (ref.mounted) _failedDrafts[channelId] = draft;
+  /// Keeps a rejected save's text so the editor can offer it again, when the
+  /// save started in the current [scope].
+  void keepFailedDraft(
+    String channelId,
+    ChannelDetailsDraft draft, {
+    required int scope,
+  }) {
+    if (ref.mounted && scope == _scope) {
+      _failedDrafts[channelId] = (scope: scope, draft: draft);
+    }
   }
 
   /// The rejected save's text for [channelId], if any, handed over once.
-  ChannelDetailsDraft? takeFailedDraft(String channelId) =>
+  ChannelDetailsDraft? takeFailedDraft(String channelId) {
+    final kept = _failedDrafts.remove(channelId);
+    return kept?.scope == _scope ? kept?.draft : null;
+  }
+
+  /// A later accepted save supersedes the fields of a rejected save's text it
+  /// set; the rest stays for the editor.
+  void _supersedeFailedDraft(String channelId, PendingChannelEdit edit) {
+    final kept = _failedDrafts[channelId];
+    if (kept == null) return;
+    final rest = (
+      name: edit.name == null ? kept.draft.name : null,
+      description: edit.description == null ? kept.draft.description : null,
+    );
+    if (rest.name == null && rest.description == null) {
       _failedDrafts.remove(channelId);
+    } else {
+      _failedDrafts[channelId] = (scope: kept.scope, draft: rest);
+    }
+  }
 
   void _remove(String channelId, PendingChannelEdit edit) {
     final edits = state[channelId];

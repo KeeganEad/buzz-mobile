@@ -19910,6 +19910,35 @@ void main() {
       expect(badge, findsNothing);
     });
 
+    testWidgets('the header takes name, description and archive state from '
+        'the list over an older details read', (tester) async {
+      Channel stream({required String name, DateTime? archivedAt}) => Channel(
+        id: _channelId,
+        name: name,
+        channelType: 'stream',
+        visibility: 'open',
+        description: name == 'renamed' ? 'new topic' : '',
+        createdBy: 'self',
+        createdAt: DateTime(2025),
+        memberCount: 2,
+        isMember: true,
+        archivedAt: archivedAt,
+      );
+      final old = stream(name: 'general');
+      final listed = stream(name: 'renamed', archivedAt: DateTime(2026));
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: old,
+          channelsNotifier: _FakeChannelsNotifier([listed]),
+          channelDetails: () => ChannelDetails.fromChannel(old),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('renamed'), findsWidgets);
+      expect(find.textContaining('general'), findsNothing);
+    });
+
     testWidgets('an idle chat counts its cleanup down each minute', (
       tester,
     ) async {

@@ -13,15 +13,11 @@ final class _ConfirmedEdit {
     this.writer,
   });
 
-  /// The writer pool's answer: its kind:39000 [event] for the channel, or no
-  /// event once the channel is deleted.
+  /// The writer pool's answer: its kind:39000 [event] for the channel, or
+  /// none once the channel is deleted.
   factory _ConfirmedEdit.fromWriter(NostrEvent? event) {
     if (event == null) {
-      return _ConfirmedEdit(
-        deleted: true,
-        archivedAt: DateTime.now(),
-        writer: (event: null),
-      );
+      return _ConfirmedEdit(deleted: true, archivedAt: DateTime.now());
     }
     final data = ChannelData.fromEvent(event);
     return _ConfirmedEdit(
@@ -32,7 +28,7 @@ final class _ConfirmedEdit {
         event.createdAt * 1000,
         isUtc: true,
       ),
-      writer: (event: event),
+      writer: event,
     );
   }
 
@@ -44,9 +40,9 @@ final class _ConfirmedEdit {
   /// Shown as the archive time when the list has none.
   final DateTime archivedAt;
 
-  /// The writer pool's answer these values come from, or null while an
+  /// The writer pool's kind:39000 these values come from, or null while an
   /// accepted edit hasn't been read back from the writer yet.
-  final ({NostrEvent? event})? writer;
+  final NostrEvent? writer;
 
   /// This record with [later]'s accepted fields on top, waiting for the
   /// writer again.
@@ -58,15 +54,14 @@ final class _ConfirmedEdit {
     archivedAt: later.archivedAt,
   );
 
-  /// Whether a replica answer [seen] for the channel has caught up with the
-  /// writer's answer: the same revision, a newer one, or for a deleted
-  /// channel none at all. Without a writer answer nothing has caught up: an
-  /// Undo's value can match the revision from before its archive.
-  bool caughtUpBy(NostrEvent? seen) => switch (writer) {
-    null => false,
-    (event: null) => seen == null,
-    (event: final event?) =>
-      seen != null && (seen.id == event.id || seen.createdAt > event.createdAt),
+  /// Whether the listed revision [seen] has caught up with the writer's
+  /// answer: the same revision or a newer one. Without a writer answer
+  /// nothing has caught up: an Undo's value can match the revision from
+  /// before its archive.
+  bool caughtUpBy(NostrEvent? seen) => switch ((writer, seen)) {
+    (final writer?, final seen?) =>
+      seen.id == writer.id || seen.createdAt > writer.createdAt,
+    _ => false,
   };
 
   /// [channel] with these values, the same object when it already has them,
@@ -96,12 +91,13 @@ final class _ConfirmedEdit {
 ///
 /// The relay sends OK once the edit is on its writer pool, but list reads may
 /// be served by a replica that lags it. So each accepted edit is recorded and
-/// laid over every list this notifier holds. A list read that finds a record
-/// asks the writer pool for that conversation's metadata, and the writer's
-/// answer (the edit itself, or a newer change from elsewhere) replaces the
-/// record's values. The record is dropped once a replica answer has caught
-/// up with that writer answer, so a lagging replica can't bring an old value
-/// back in between.
+/// laid over every list this notifier holds. Each list read settles the
+/// records against the revisions its list shows (member reads and the held
+/// directory): a record is dropped once that revision has caught up with the
+/// writer's answer, or once no row can show it. Records still behind are
+/// then read from the writer pool in one batch, without holding the list,
+/// and take its values (the edit itself, or a newer change
+/// from elsewhere), so a lagging replica can't bring an old value back.
 extension ChannelsNotifierEdits on ChannelsNotifier {
   /// Records an edit the relay accepted for [channelId] and shows it at once.
   /// Fields left null keep any earlier accepted edit's values.
@@ -120,6 +116,9 @@ extension ChannelsNotifierEdits on ChannelsNotifier {
       archivedAt: DateTime.now(),
     );
     _confirmedEdits[channelId] = _confirmedEdits[channelId]?.then(edit) ?? edit;
+    // The saved directory forgets a deleted open channel, so it stays gone
+    // after a relaunch.
+    if (deleted) _forgetDirectoryChannel(channelId);
     // The setter lays the record over the list.
     _listState = _listState;
   }
@@ -151,78 +150,78 @@ extension ChannelsNotifierEdits on ChannelsNotifier {
     return value.whenData((_) => shown);
   }
 
-  /// Kind:39000 metadata for the member channels [ids], from a replica.
+  /// Settles the records against a list read: [memberMetas] is its
+  /// kind:39000 for the member channels [memberIds], and the held directory
+  /// is the list's other source. Then asks the writer pool, in one read,
+  /// about every remaining record that is a member channel's or has no
+  /// writer answer yet.
   ///
-  /// For each recorded edit the replica hasn't caught up with, the channel's
-  /// metadata comes from the writer pool instead. What the read learns about
-  /// the records is noted on [fence] for [_installEditUpdates]. A failed
-  /// writer read leaves those records as they were and keeps the replica's
-  /// metadata, so the rest of the list read still lands.
-  Future<List<NostrEvent>> _readMemberMetas(
-    _ChannelRefreshFence fence,
+  /// A deleted record never goes to the writer: it hides the row until
+  /// neither source lists it. A record the listed revision caught up with, or
+  /// one no row can show, is dropped. A directory row whose writer answer is
+  /// known keeps it until a directory read catches up.
+  void _settleConfirmedEdits(
     RelaySessionNotifier session,
-    List<String> ids,
-  ) async {
-    final metas = ids.isEmpty
-        ? const <NostrEvent>[]
-        : await session.fetchHistory(NostrFilters.channelMetadata(ids));
-    if (_confirmedEdits.isEmpty || !fence.isNewest) return metas;
-    final seen = {
-      for (final event in _latestChannelEvents(metas, kind: 39000))
+    Set<String> memberIds,
+    List<NostrEvent> memberMetas,
+  ) {
+    if (_confirmedEdits.isEmpty) return;
+    final listed = {
+      for (final event in _latestChannelEvents([
+        ...memberMetas,
+        ..._directoryMetas,
+      ], kind: 39000))
         ?event.getTagValue('d'): event,
     };
-    final behind = <String, _ConfirmedEdit>{};
-    for (final MapEntry(key: id, value: edit) in _confirmedEdits.entries) {
-      if (edit.caughtUpBy(seen[id])) {
-        fence.editUpdates[id] = (edit, null);
-      } else {
-        behind[id] = edit;
-      }
-    }
-    if (behind.isEmpty) return metas;
-    final List<NostrEvent> fromWriter;
+    final ask = <String, _ConfirmedEdit>{};
+    _confirmedEdits.removeWhere((id, edit) {
+      final seen = listed[id];
+      if (edit.deleted) return seen == null;
+      if (seen == null && !memberIds.contains(id)) return true;
+      if (edit.caughtUpBy(seen)) return true;
+      final needsWriter = edit.writer == null || memberIds.contains(id);
+      if (needsWriter && !_editsAtWriter.contains(edit)) ask[id] = edit;
+      return false;
+    });
+    if (ask.isNotEmpty) unawaited(_readEditsFromWriter(session, ask));
+  }
+
+  /// Reads [ask]'s channels from the writer pool and gives each record still
+  /// in place the writer's values. A record replaced since (a later edit, or
+  /// a scope switch) is left alone. A failed read leaves the records for the
+  /// next list read.
+  Future<void> _readEditsFromWriter(
+    RelaySessionNotifier session,
+    Map<String, _ConfirmedEdit> ask,
+  ) async {
+    _editsAtWriter.addAll(ask.values);
+    final List<NostrEvent> events;
     try {
-      fromWriter = await session.queryRelay([
+      events = await session.queryRelay([
         NostrFilter(
           kinds: const [39000],
-          tags: {'#d': behind.keys.toList()},
-          limit: behind.length,
+          tags: {'#d': ask.keys.toList()},
+          limit: ask.length,
           extensions: const {'consistency': 'strong'},
         ),
       ]);
     } catch (error) {
       debugPrint('[ChannelsNotifier] writer read for own edits failed: $error');
-      return metas;
+      return;
+    } finally {
+      _editsAtWriter.removeAll(ask.values);
     }
+    if (!_lifecycleRef.mounted) return;
     final writerById = {
-      for (final event in _latestChannelEvents(fromWriter, kind: 39000))
+      for (final event in _latestChannelEvents(events, kind: 39000))
         ?event.getTagValue('d'): event,
     };
-    for (final MapEntry(key: id, value: edit) in behind.entries) {
-      fence.editUpdates[id] = (edit, _ConfirmedEdit.fromWriter(writerById[id]));
+    var changed = false;
+    for (final MapEntry(key: id, value: edit) in ask.entries) {
+      if (!identical(_confirmedEdits[id], edit)) continue;
+      _confirmedEdits[id] = _ConfirmedEdit.fromWriter(writerById[id]);
+      changed = true;
     }
-    final members = ids.toSet();
-    return [
-      for (final event in metas)
-        if (!behind.containsKey(event.getTagValue('d'))) event,
-      for (final MapEntry(key: id, value: event) in writerById.entries)
-        if (members.contains(id)) event,
-    ];
-  }
-
-  /// Applies what [fence]'s read learned about the records, once its list is
-  /// about to be installed: a record a replica caught up with is dropped, and
-  /// one read from the writer takes the writer's values. A record replaced
-  /// since (a later edit accepted while the read was out) stays as it is.
-  void _installEditUpdates(_ChannelRefreshFence fence) {
-    for (final MapEntry(key: id, value: (read, next))
-        in fence.editUpdates.entries) {
-      if (!identical(_confirmedEdits[id], read)) continue;
-      if (next == null) {
-        _confirmedEdits.remove(id);
-      } else {
-        _confirmedEdits[id] = next;
-      }
-    }
+    if (changed) _listState = _listState;
   }
 }

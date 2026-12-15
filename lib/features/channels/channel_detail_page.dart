@@ -328,8 +328,17 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     // Ownership comes from the signing identity, not reloadable profile metadata.
     final currentPubkey = ref.watch(currentPubkeyProvider);
     final baseChannel = listedChannel ?? channel;
-    final relayChannel =
+    final merged =
         detailsAsync.whenData(baseChannel.mergeDetails).value ?? baseChannel;
+    // The list holds this client's accepted edits; a details read from before
+    // the relay caught up can't put the old name back.
+    final relayChannel = listedChannel == null
+        ? merged
+        : merged.copyWith(
+            name: listedChannel.name,
+            description: listedChannel.description,
+            archivedAt: listedChannel.archivedAt,
+          );
     // A rename or archive sent from here shows before the relay confirms it.
     final resolvedChannel =
         applyPendingChannelEdits(

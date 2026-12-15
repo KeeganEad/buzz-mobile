@@ -200,26 +200,67 @@ void main() {
   test('a rejected save keeps its text for the next editor', () {
     fakeAsync((async) {
       start(async);
-      edits().keepFailedDraft(_id, (name: 'general', description: 'draft'));
+      void keep() => edits().keepFailedDraft(_id, (
+        name: 'general',
+        description: 'draft',
+      ), scope: edits().scope);
+      keep();
       expect(edits().takeFailedDraft(_id)?.description, 'draft');
       expect(edits().takeFailedDraft(_id), isNull);
 
-      // A later successful save, or a scope switch, clears it.
-      edits().keepFailedDraft(_id, (name: 'general', description: 'draft'));
+      // A later successful save of those fields, or a scope switch, clears it.
+      keep();
       unawaited(
         edits().run(
           _id,
-          PendingChannelEdit.details(description: 'saved'),
+          PendingChannelEdit.details(name: 'renamed', description: 'saved'),
           () async {},
         ),
       );
       async.flushMicrotasks();
       expect(edits().takeFailedDraft(_id), isNull);
-      edits().keepFailedDraft(_id, (name: 'general', description: 'draft'));
+      keep();
       container
           .read(relayConfigProvider.notifier)
           .update(baseUrl: 'wss://b', nsec: null);
       async.flushMicrotasks();
+      expect(edits().takeFailedDraft(_id), isNull);
+      container.dispose();
+    });
+  });
+
+  test('an accepted rename keeps a rejected description', () {
+    fakeAsync((async) {
+      start(async);
+      edits().keepFailedDraft(_id, (
+        name: null,
+        description: 'draft',
+      ), scope: edits().scope);
+      unawaited(
+        edits().run(
+          _id,
+          PendingChannelEdit.details(name: 'renamed'),
+          () async {},
+        ),
+      );
+      async.flushMicrotasks();
+      expect(edits().takeFailedDraft(_id), (name: null, description: 'draft'));
+      container.dispose();
+    });
+  });
+
+  test('a save started before a scope switch keeps no text after it', () {
+    fakeAsync((async) {
+      start(async);
+      final scope = edits().scope;
+      container
+          .read(relayConfigProvider.notifier)
+          .update(baseUrl: 'wss://b', nsec: null);
+      async.flushMicrotasks();
+      edits().keepFailedDraft(_id, (
+        name: null,
+        description: 'typed under a',
+      ), scope: scope);
       expect(edits().takeFailedDraft(_id), isNull);
       container.dispose();
     });
