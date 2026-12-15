@@ -17,7 +17,8 @@
 /// against the new text and stay where a name still matches it.
 ///
 /// Text that is a public key ([typedPublicKey]) names its person exactly,
-/// though no name matches it: that person is a match at tier 0.
+/// though no name matches it: that person is a match at tier 0. Nobody else
+/// is listed for it, whatever they are named.
 library;
 
 import 'dart:isolate';
@@ -329,8 +330,12 @@ Future<List<CachedPersonMatch>> findCachedPeople(
 /// row stays while a shown or hidden name of it matches [query], and is
 /// dropped otherwise. [verified] names the rows' verified profiles.
 ///
-/// When [query] is a public key, the relay or earlier row of the person it
-/// names leads, as an exact name does.
+/// When [query] is a public key, only the person it names is listed, by
+/// their relay row, earlier row or cached match, in that order of choice.
+/// Every other row is dropped, a relay row included. A profile name is
+/// whatever its owner chose, another person's key among them, and a tap on a
+/// row so named would open a conversation with its owner, under the key the
+/// viewer typed.
 List<DirectoryUser> rankSearchPeople(
   String query, {
   required int limit,
@@ -351,24 +356,26 @@ List<DirectoryUser> rankSearchPeople(
   ];
   final seen = <String>{};
   final key = typedPublicKey(query);
+  // A typed key lists its owner alone: no name is matched against it.
+  bool unlisted(String pubkey) => key != null && pubkey != key;
   int tierOf(DirectoryUser user, String pubkey) =>
       pubkey == key ? 0 : _relayTier(user, verified[pubkey], needle);
   void place(DirectoryUser user, String pubkey, int tier) =>
       ordered[_orderKey(tier, bands.of(pubkey))].add(user);
   for (final user in relay) {
     final pubkey = user.pubkey.toLowerCase();
-    if (!seen.add(pubkey)) continue;
+    if (unlisted(pubkey) || !seen.add(pubkey)) continue;
     place(user, pubkey, tierOf(user, pubkey));
   }
   for (final user in stale) {
     final pubkey = user.pubkey.toLowerCase();
-    if (!seen.add(pubkey)) continue;
+    if (unlisted(pubkey) || !seen.add(pubkey)) continue;
     final tier = tierOf(user, pubkey);
     if (tier != _unmatchedTier) place(user, pubkey, tier);
   }
   for (final (:user, :tier) in cached) {
     final pubkey = user.pubkey.toLowerCase();
-    if (seen.add(pubkey)) place(user, pubkey, tier);
+    if (!unlisted(pubkey) && seen.add(pubkey)) place(user, pubkey, tier);
   }
   return [for (final rows in ordered) ...rows].take(limit).toList();
 }

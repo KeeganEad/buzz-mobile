@@ -70,6 +70,8 @@ final _zed = 'c2' * 32;
 // No name the viewer types finds Pat: only their public key does.
 final _pat = 'c3' * 32;
 final _desmond = 'c4' * 32;
+// Named, by their own profile, as Pat's public key.
+final _namedAsPat = 'c5' * 32;
 
 String _npub(String pubkey) =>
     nostr.Nip19.encode(prefix: nostr.Nip19Prefix.npub, data: pubkey);
@@ -785,6 +787,26 @@ void main() {
     expect(session.keyReads, [_pat, _pat, _sam, viewer.public]);
     expect(session.searches, asked);
 
+    // Someone has named their profile as Pat's key. The start of the key
+    // finds them, as the start of any name does. The keystroke that completes
+    // the key lists only the person the key names: the other row goes at
+    // once. It stays gone when the relay refuses the key's read, which keeps
+    // the rows an earlier search listed, and this device does not know Pat.
+    final keyStart = _pat.substring(0, 63);
+    session.answers[keyStart] = [
+      _profile(_namedAsPat, {'display_name': _pat}),
+    ];
+    await search(keyStart);
+    expect(_inRow(_namedAsPat, _pat), findsOneWidget);
+    session.keyReadFailure = 403;
+    await type(_pat);
+    expect(_row(_namedAsPat), findsNothing);
+    await settle();
+    expect(session.keyReads.last, _pat);
+    expect(_row(_namedAsPat), findsNothing);
+    expect(find.text("No results for '$_pat'"), findsOneWidget);
+    session.keyReadFailure = null;
+
     // Another community has its own people. After a switch, text the last
     // community's page matches lists nobody.
     await search('sam');
@@ -971,6 +993,9 @@ class _PeopleSession extends RecipientDirectorySession {
   final profiles = <String, NostrEvent>{};
   final keyReads = <String>[];
 
+  /// The HTTP status a read of one person's profile fails with.
+  int? keyReadFailure;
+
   @override
   Future<List<NostrEvent>> searchProfiles(
     String query, {
@@ -1007,6 +1032,7 @@ class _PeopleSession extends RecipientDirectorySession {
       NostrFilter(kinds: [0], authors: [final key], search: null),
     ]) {
       keyReads.add(key);
+      if (keyReadFailure case final status?) throw RelayException(status, '');
       // The relay answers with what it holds; only that key's profile may
       // name a row.
       return Future.value([

@@ -318,28 +318,34 @@ void main() {
         ),
         (
           name:
-              'a typed public key names its person exactly, though no name '
-              'matches it',
+              'a typed public key lists its person alone, though no name '
+              'matches it, and nobody whose name is that key',
           query: ' ${_key('keyed').toUpperCase()} ',
           relay: [
             _relay('other', shown: 'Zed'),
+            _relay('named-as-key', shown: _key('keyed')),
             _relay('keyed', shown: 'Pat'),
           ],
           stale: const [],
-          cached: const [],
+          cached: [_cached('cached-as-key', _key('keyed'), 0)],
           verified: const {},
-          expected: ['keyed', 'other'],
+          expected: ['keyed'],
         ),
         (
-          name: "an earlier query's row stays while the typed key is its own",
+          name:
+              "an earlier query's row stays while the typed key is its own, "
+              'and not while the key is only its name',
           query: _key('keyed'),
           relay: const [],
           stale: [
             _relay('gone', shown: 'Sam Lee'),
+            _relay('named-as-key', shown: _key('keyed')),
+            _relay('hidden-as-key', shown: 'Cy', hidden: _key('keyed')),
+            _relay('verified-as-key', shown: 'Di'),
             _relay('keyed', shown: 'Pat'),
           ],
           cached: const [],
-          verified: const {},
+          verified: {_key('verified-as-key'): _verified(_key('keyed'))},
           expected: ['keyed'],
         ),
       ];
