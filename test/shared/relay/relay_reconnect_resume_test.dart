@@ -236,43 +236,6 @@ void main() {
       expect((await published).id, event.id);
       release();
     });
-
-    test('opening the app mid-handshake keeps the connect background work '
-        'started, rather than opening a second socket', () async {
-      final h = await _Harness.start();
-      h.sockets.last.connectSuccessfully();
-      h.session.onAppPaused();
-      h.session.debugPauseNow();
-      final release = h.session.holdForBackgroundWork(
-        const Duration(seconds: 30),
-      );
-      final ready = h.session.connectForBackgroundWork(
-        timeout: const Duration(seconds: 5),
-      );
-      await h.settle();
-      final socketsBefore = h.sockets.length;
-
-      h.session.onAppResumed();
-      await h.settle();
-      expect(h.sockets.length, socketsBefore);
-      h.sockets.last.connectSuccessfully();
-      expect(await ready, isTrue);
-      expect(h.session.state.status, SessionStatus.connected);
-      release();
-
-      // Without a hold, a resume still replaces a stalled attempt at once.
-      h.session.onAppPaused();
-      h.session.debugPauseNow();
-      final unheld = h.session.connectForBackgroundWork(
-        timeout: const Duration(milliseconds: 300),
-      );
-      await h.settle();
-      final attempts = h.sockets.length;
-      h.session.onAppResumed();
-      await h.settle();
-      expect(h.sockets.length, attempts + 1);
-      await unheld;
-    });
   });
 
   group('a session built in the background', () {

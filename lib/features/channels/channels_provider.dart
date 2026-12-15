@@ -1041,10 +1041,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     } on StaleChannelRefresh {
       rethrow;
     } catch (_) {
-      // A background read this one retired left its retry to this read.
-      if (!_listCurrent) _listReadRetry.schedule(_retryListRead);
-      // The list may have changed since the last good read, so background
-      // work joining this one doesn't call it current.
+      // As for a background read: the list may have changed since the last
+      // good read, so background work joining this one doesn't call it current.
       _channelListChanges++;
       rethrow;
     } finally {

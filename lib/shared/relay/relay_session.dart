@@ -96,8 +96,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   static const _replayInterBatchDelay = Duration(milliseconds: 50);
   static const _maxRecentDeliveryKeys = 5000;
   static const _backgroundGraceDuration = Duration(seconds: 5);
-  // How long an open waits on a handshake background work started.
-  static const _keptConnectWait = Duration(seconds: 2);
 
   RelaySocket? _socket;
   final Map<String, _HistorySubscription> _historySubscriptions = {};
@@ -109,7 +107,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   Timer? _reconnectTimer;
   Timer? _flushTimer;
   Timer? _backgroundGraceTimer;
-  Timer? _keptConnectCheck;
   final _liveness = _LivenessProbe();
   DateTime? _backgroundedAt;
   int _pauses = 0;
@@ -135,8 +132,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   final Map<Object, String> _visibleChannelsByOwner = {};
   final Map<Object, Future<void> Function()> _beforePauseCallbacks = {};
   int _backgroundWorkHolds = 0;
-  // The connection generation background work started, if any.
-  int? _backgroundWorkConnection;
   bool _socketConnected = false;
   bool _closedRetryReplayScheduled = false;
   String? _relayUrl;
@@ -174,7 +169,18 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
     ref.onDispose(_dispose);
 
-    _noteBackgroundLaunch();
+    // A launch with no scene (a notification reply while terminated) starts
+    // in the background, and no lifecycle event says so. Without this the
+    // socket would stay open after the work and the first open would skip
+    // its reconnect. Only these two states are background: a foreground
+    // launch can build the session while still `inactive`.
+    if (_backgroundedAt == null &&
+        switch (_lifecycleState()) {
+          AppLifecycleState.detached || AppLifecycleState.paused => true,
+          _ => false,
+        }) {
+      onAppPaused();
+    }
 
     // Auto-connect when authenticated and we have a signing key (NIP-42 AUTH).
     final isAuthenticated = auth.status == AuthStatus.authenticated;
@@ -552,7 +558,24 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   bool get backgrounded => _backgroundedAt != null;
 
   /// Called by the app lifecycle provider when the app goes to background.
-  void onAppPaused() => _pauseForBackground();
+  void onAppPaused() {
+    _backgroundedAt = _now();
+    _pauses++;
+    _backgroundGraceTimer?.cancel();
+    _backgroundGraceTimer = Timer(_backgroundGraceDuration, () {
+      unawaited(_pauseAfterCallbacks());
+    });
+  }
+
+  Future<void> _pauseAfterCallbacks() async {
+    final callbacks = _beforePauseCallbacks.values.toList();
+    try {
+      await Future.wait(callbacks.map((callback) => callback()));
+    } catch (error) {
+      debugPrint('Background cleanup failed: $error');
+    }
+    if (_backgroundedAt != null && _backgroundWorkHolds == 0) _pauseNow();
+  }
 
   void _pauseNow() {
     _paused = true;
@@ -588,7 +611,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     // Whatever connection came before ends here, capped at its last frame.
     _markLiveSubscriptionsClosed();
     _resetLiveness();
-    _keptConnectCheck?.cancel();
     _connectedAt = null;
     _connectStartedAt = _now();
     _authorizationDenied = false;
@@ -664,7 +686,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     // The backoff is not reset here: a client bounced repeatedly must keep
     // backing off. [_handleDisconnected] resets it after a stable connection.
     _noteConnected();
-    _keptConnectCheck?.cancel();
     _connectStartedAt = null;
     _connectedAt = _now();
     _lastInboundAt = _connectedAt;
@@ -1185,7 +1206,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     _endNetworkReconnect();
     _flushTimer?.cancel();
     _backgroundGraceTimer?.cancel();
-    _keptConnectCheck?.cancel();
     _backgroundedAt = null;
     _cancelAllClosedRetries();
     _rateLimitGate.reset();

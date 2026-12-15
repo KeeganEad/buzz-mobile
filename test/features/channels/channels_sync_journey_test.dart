@@ -312,41 +312,6 @@ void main() {
       minutes(10);
       expect(membershipReads(), readsAfterCovered + 2);
 
-      // A pull to refresh retires the read a change started, then fails. The
-      // retired read left its retry to the pull, so the pull's failure
-      // schedules one, and the change still shows up.
-      relay.seed([roster(_fourth), meta(_fourth, 'fourth')]);
-      final readsBeforePull = membershipReads();
-      var changeReadHeld = false;
-      final changeRead = relay.holdQuery(
-        match: (f) {
-          if (changeReadHeld || !isMembership(f)) return false;
-          return changeReadHeld = true;
-        },
-      );
-      relay.deliver(notice(EventKind.memberAddedNotification, _fourth));
-      seconds(3);
-      expect(changeReadHeld, isTrue);
-      relay.failQuery(isMembership);
-      final notifier = container.read(channelsProvider.notifier);
-      unawaited(notifier.refresh());
-      seconds(1);
-      expect(membershipReads(), readsBeforePull + 2);
-      changeRead.complete();
-      seconds(1);
-      expect(names(), isNot(contains('fourth')));
-      seconds(15);
-      expect(membershipReads(), readsBeforePull + 3);
-      expect(names(), contains('fourth'));
-      minutes(10);
-      expect(membershipReads(), readsBeforePull + 3);
-
-      // A failed pull on a list that was current schedules nothing.
-      relay.failQuery(isMembership);
-      unawaited(notifier.refresh());
-      minutes(10);
-      expect(membershipReads(), readsBeforePull + 4);
-
       // On a cold load with no saved list, as after a fresh sign-in, the
       // read doesn't get the hidden DMs. It keeps the DM shown and is
       // retried.
@@ -908,7 +873,7 @@ void main() {
 
   test(
     'a background refresh reads the list once on its own connection, and '
-    'opening the app during one repeats neither handshake nor read',
+    'opening the app during one reads it once more, as any open does',
     () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -1072,49 +1037,6 @@ void main() {
         async.elapse(const Duration(seconds: 6));
         open();
         settle();
-        final readsAfterOpen = membershipReads();
-
-        // Opening Buzz while the refresh is handshaking ends the run, keeps
-        // its socket, and the list is read once after AUTH.
-        leave();
-        async.elapse(const Duration(minutes: 3));
-        now = now.add(const Duration(minutes: 3));
-        addChannel(_fourth, 'fourth');
-        final auth = relay.holdAuth();
-        runRefresh();
-        final sockets = relay.sockets.length;
-        open();
-        settle();
-        expect(outcome, BackgroundRefreshOutcome.opened);
-        expect(relay.sockets, hasLength(sockets));
-        expect(membershipReads(), readsAfterOpen);
-        auth.complete();
-        connectWait();
-        expect(status(), SessionStatus.connected);
-        expect(membershipReads(), readsAfterOpen + 1);
-        expect(
-          names(),
-          unorderedEquals(['general', 'added', 'third', 'fourth']),
-        );
-
-        // When that handshake stalls, the open replaces it soon after rather
-        // than wait out the socket's timeout.
-        leave();
-        async.elapse(const Duration(minutes: 3));
-        now = now.add(const Duration(minutes: 3));
-        final stalledAuth = relay.holdAuth();
-        runRefresh();
-        final socketsBeforeStall = relay.sockets.length;
-        final readsBeforeStall = membershipReads();
-        open();
-        async.elapse(const Duration(milliseconds: 1900));
-        expect(relay.sockets, hasLength(socketsBeforeStall));
-        async.elapse(const Duration(milliseconds: 300));
-        expect(relay.sockets, hasLength(socketsBeforeStall + 1));
-        expect(status(), SessionStatus.connected);
-        expect(membershipReads(), readsBeforeStall + 1);
-        stalledAuth.complete();
-        settle();
 
         // A refresh after a disconnect waits for the read the new connection
         // starts, and ends once that read is in.
@@ -1201,10 +1123,7 @@ void main() {
               'Only the new read asks for the next page; the retired one '
               'stops',
         );
-        expect(
-          names(),
-          unorderedEquals(['general', 'added', 'third', 'fourth']),
-        );
+        expect(names(), unorderedEquals(['general', 'added', 'third']));
 
         // Opening Buzz inside the grace period keeps the socket. A read the
         // ended refresh left out no longer has anyone waiting on it, so the
@@ -1267,9 +1186,8 @@ void main() {
         );
 
         // Opening Buzz while the refresh's reconnect read waits on its
-        // membership query starts the open's own read, which retires the
-        // refresh's. The retired read leaves its retry to the open's read, so
-        // an open's read that is slow to finish is not retired by a third.
+        // membership query ends the run, and the open reads the list once
+        // over the authenticated socket.
         leave();
         async.elapse(const Duration(minutes: 3));
         now = now.add(const Duration(minutes: 3));
@@ -1284,35 +1202,16 @@ void main() {
         runRefresh();
         connectWait();
         expect(grantReadHeld, isTrue);
-        final readsBeforeSlowOpen = membershipReads();
-        var openBatchHeld = false;
-        final openBatch = relay.holdQuery(
-          match: (f) {
-            final latest =
-                f.containsKey('#h') &&
-                f['limit'] == 20 &&
-                f['since'] == null &&
-                f['until'] == null;
-            if (openBatchHeld || !latest) return false;
-            return openBatchHeld = true;
-          },
-        );
+        final socketsBeforeOpen = relay.sockets.length;
+        final readsBeforeOpen = membershipReads();
         open();
-        settle();
+        connectWait();
         expect(outcome, BackgroundRefreshOutcome.opened);
-        expect(openBatchHeld, isTrue);
-        expect(membershipReads(), readsBeforeSlowOpen + 1);
+        expect(relay.sockets, hasLength(socketsBeforeOpen));
+        expect(membershipReads(), readsBeforeOpen + 1);
+        expect(names(), contains('sixth'));
         grantRead.complete();
         settle();
-        async.elapse(const Duration(seconds: 7));
-        openBatch.complete();
-        connectWait();
-        expect(
-          membershipReads(),
-          readsBeforeSlowOpen + 1,
-          reason: 'A third read retired the open\'s',
-        );
-        expect(names(), contains('sixth'));
 
         // Quick Send reopens the socket in the background and, opening the
         // DM, starts a full read of the list. A refresh on that socket joins

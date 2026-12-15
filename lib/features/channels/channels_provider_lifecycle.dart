@@ -298,12 +298,6 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
   bool get _freshReadRunning =>
       _freshRead != null && _freshReadConnection == _connections;
 
-  /// Retries the list read after a failed fetchFresh. A fetchFresh running
-  /// then owns the retry: a read started now would retire it.
-  void _retryListRead() {
-    if (!_freshReadRunning) _readListIfChanged();
-  }
-
   Future<void> _refreshInBackground({bool queueIfBusy = false}) async {
     if (_lifecycleRef.read(relaySessionProvider).status !=
         SessionStatus.connected) {
@@ -317,7 +311,6 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
       return;
     }
     final generation = _buildGeneration;
-    final listGeneration = _refreshCoordinator.generation;
     _backgroundRefreshConnection = connection;
     try {
       if (_needsSnapshotRevalidation) {
@@ -336,10 +329,6 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
           // This read covered everything, including any read queued behind
           // it, so the backoff starts over.
           _listReadRetry.cancel();
-        } else if (_refreshCoordinator.generation > listGeneration + 1) {
-          // A newer read, as opening the app starts, retired this one, and
-          // retrying is that read's: a retry here could start a third read
-          // that retires it.
         } else if (queued) {
           // The queued read still waits out the gap after the read before it.
           _readListIfChanged();
