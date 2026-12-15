@@ -419,8 +419,8 @@ void main() {
   );
 
   test('shows the latest permitted edit of a mention: without holding the '
-      'feed, once late owner evidence arrives, with one read per edit burst, '
-      'when the shown edit is deleted, '
+      'feed, once late owner evidence arrives, from live edits and deletions '
+      'without a read, through a reopen\'s read, '
       'and through a failed read', () async {
     // An agent mentions me; its verified owner may edit the post too.
     final owner = nostr.Keys.generate();
@@ -515,24 +515,17 @@ void main() {
     );
     await _waitFor(() => text() == '@Blake can you take this?');
 
-    // A burst of live edits while a read is held runs one more read after
-    // it, which shows the newest edit.
+    // Live edits apply without reading history: a burst of ten shows the
+    // newest, and deleting it brings back the one before.
     await _waitFor(() => session.heldEditReads.isEmpty);
     final before = session.editReads;
+    final live = container.read(liveEditsProvider.notifier);
     late NostrEvent newest;
     for (var i = 1; i <= 10; i++) {
-      session.seed(newest = edit(agent.public, 'Blake has it ($i).'));
-      container.read(liveEditTargetsProvider.notifier).edited({mention});
-      if (i == 1) await _waitFor(() => session.heldEditReads.length == 1);
+      live.received(newest = edit(agent.public, 'Blake has it ($i).'));
     }
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(session.heldEditReads, hasLength(1), reason: 'one read in flight');
-    await session.releaseEditReads();
     await _waitFor(() => text() == 'Blake has it (10).');
-    expect(session.editReads - before, 2);
-
-    // Deleting the shown edit brings back the one before it.
-    session.seed(
+    live.received(
       NostrEvent(
         id: 'd' * 64,
         pubkey: agent.public,
@@ -545,31 +538,42 @@ void main() {
         sig: '',
       ),
     );
-    container.read(liveEditTargetsProvider.notifier).edited({newest.id});
-    await session.releaseEditReads();
     await _waitFor(() => text() == 'Blake has it (9).');
+    expect(session.editReads, before, reason: 'live edits read no history');
 
-    // A failed read keeps the confirmed edit, also through a refetch.
+    // A live edit during a reopen's held read outlasts that read's result.
+    container.invalidate(activityProvider);
+    await container.read(activityProvider.future);
+    await _waitFor(() => session.heldEditReads.isNotEmpty);
+    live.received(edit(agent.public, 'Blake took it.'));
+    await _waitFor(() => text() == 'Blake took it.');
+    await session.releaseEditReads();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(text(), 'Blake took it.');
+
+    // A failed read keeps the confirmed edit.
     session
       ..holdEditReads = false
       ..failEditReads = true;
-    container.read(liveEditTargetsProvider.notifier).edited({mention});
-    await container.read(activityProvider.notifier).refresh();
+    container.invalidate(activityProvider);
+    await container.read(activityProvider.future);
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(text(), 'Blake has it (9).');
+    expect(text(), 'Blake took it.');
   });
 
-  test('publishes the live edit targets of one flush together', () async {
+  test('publishes the live edits of one flush together', () async {
     final container = ProviderContainer();
     addTearDown(container.dispose);
-    final published = <Set<String>>[];
-    container.listen(liveEditTargetsProvider, (_, next) => published.add(next));
-    container.read(liveEditTargetsProvider.notifier)
-      ..edited({'a'})
-      ..edited({'b'});
+    final published = <List<NostrEvent>>[];
+    container.listen(liveEditsProvider, (_, next) => published.add(next));
+    final a = _mentionEvent('a', 1);
+    final b = _mentionEvent('b', 2);
+    container.read(liveEditsProvider.notifier)
+      ..received(a)
+      ..received(b);
     await Future<void>.delayed(Duration.zero);
     expect(published, [
-      {'a', 'b'},
+      [a, b],
     ]);
   });
 
@@ -615,7 +619,8 @@ void main() {
       session.seed(edit('stranger_pk', 'Not the author'));
     }
     final before = session.editReads;
-    container.read(liveEditTargetsProvider.notifier).edited({mention});
+    container.invalidate(activityProvider);
+    await container.read(activityProvider.future);
     await _waitFor(() => session.editReads > before);
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(text(), 'Edited hello');
@@ -658,21 +663,22 @@ void main() {
     staleGate.complete();
     await _waitFor(() => session.activeMentionFetches == 0);
 
-    session.seed(
-      NostrEvent(
-        id: 'e' * 64,
-        pubkey: 'other_pk',
-        createdAt: 1_700_000_003,
-        kind: EventKind.streamMessageEdit,
-        tags: [
-          ['h', 'channel-1'],
-          ['e', current],
-        ],
-        content: 'Edited hello',
-        sig: '',
-      ),
-    );
-    container.read(liveEditTargetsProvider.notifier).edited({current});
+    container
+        .read(liveEditsProvider.notifier)
+        .received(
+          NostrEvent(
+            id: 'e' * 64,
+            pubkey: 'other_pk',
+            createdAt: 1_700_000_003,
+            kind: EventKind.streamMessageEdit,
+            tags: [
+              ['h', 'channel-1'],
+              ['e', current],
+            ],
+            content: 'Edited hello',
+            sig: '',
+          ),
+        );
     await _waitFor(
       () =>
           container
@@ -685,41 +691,45 @@ void main() {
     );
   });
 
-  test('a refresh reads edits only for rows not read yet', () async {
-    final first = 'c' * 64;
-    final second = 'd' * 64;
-    final session = _RecordingSessionNotifier()
-      ..seed(_mentionEvent(first, 1_700_000_001));
-    final container = ProviderContainer(
-      overrides: [
-        relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
-        myPubkeyProvider.overrideWithValue('me_pk'),
-        relaySessionProvider.overrideWith(() => session),
-        channelsProvider.overrideWith(
-          () => _FixedChannelsNotifier(const <Channel>[]),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    final sub = container.listen(activityProvider, (_, _) {});
-    addTearDown(sub.close);
-    await container.read(channelsProvider.future);
-    await container.read(activityProvider.future);
-    await _waitFor(() => session.editReadTargets.isNotEmpty);
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    final before = session.editReadTargets.length;
+  test(
+    'a live refresh reads edits only for new rows, pull-to-refresh for all',
+    () async {
+      final first = 'c' * 64;
+      final second = 'd' * 64;
+      final session = _RecordingSessionNotifier()
+        ..seed(_mentionEvent(first, 1_700_000_001));
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier(const <Channel>[]),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(activityProvider, (_, _) {});
+      addTearDown(sub.close);
+      await container.read(channelsProvider.future);
+      await container.read(activityProvider.future);
+      await _waitFor(() => session.editReadTargets.isNotEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final before = session.editReadTargets.length;
 
-    await container.read(activityProvider.notifier).refresh();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(session.editReadTargets.length, before, reason: 'no new rows');
+      // A live mention refreshes the feed and reads only its own row's edits.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      session.emit(_mentionEvent(second, 1_700_000_002));
+      await _waitFor(() => session.editReadTargets.length > before);
+      expect(session.editReadTargets.skip(before), [
+        [second],
+      ]);
 
-    session.seed(_mentionEvent(second, 1_700_000_002));
-    await container.read(activityProvider.notifier).refresh();
-    await _waitFor(() => session.editReadTargets.length > before);
-    expect(session.editReadTargets.skip(before), [
-      [second],
-    ]);
-  });
+      await container.read(activityProvider.notifier).refresh();
+      await _waitFor(() => session.editReadTargets.length > before + 1);
+      expect(session.editReadTargets.last, unorderedEquals([first, second]));
+    },
+  );
 
   test('falls back to websocket history when the HTTP batch fails', () async {
     final session = _RecordingSessionNotifier()

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../relay/relay.dart';
 import '../relay/thread_reference.dart';
 
 @immutable
@@ -138,26 +139,26 @@ List<FeedItem> _parseItems(dynamic json) {
       .toList();
 }
 
-/// The messages the latest live edit changed, so Activity can show the new
-/// text.
-final liveEditTargetsProvider = NotifierProvider<LiveEditTargets, Set<String>>(
-  LiveEditTargets.new,
+/// The message edits and deletions the channel list's live subscription
+/// received last, so Activity can show edited text without reading history.
+final liveEditsProvider = NotifierProvider<LiveEdits, List<NostrEvent>>(
+  LiveEdits.new,
 );
 
-class LiveEditTargets extends Notifier<Set<String>> {
+class LiveEdits extends Notifier<List<NostrEvent>> {
   @override
-  Set<String> build() => const {};
+  List<NostrEvent> build() => const [];
 
-  Set<String>? _pending;
+  List<NostrEvent>? _pending;
 
-  /// Publishes the targets of one relay flush together.
-  void edited(Set<String> targets) {
+  /// Publishes the events of one relay flush together.
+  void received(NostrEvent event) {
     final pending = _pending;
     if (pending != null) {
-      pending.addAll(targets);
+      pending.add(event);
       return;
     }
-    _pending = {...targets};
+    _pending = [event];
     scheduleMicrotask(() {
       final flushed = _pending!;
       _pending = null;

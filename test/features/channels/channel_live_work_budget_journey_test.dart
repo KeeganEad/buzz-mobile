@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -434,7 +435,15 @@ void main() {
     final deleteTargets = [
       for (var i = 0; i < 6; i++) post('delete-me-$i', baseTime + 1 + i),
     ];
-    final editTarget = post('original body', baseTime + 20, author: alice);
+    // Mentions me, so Activity shows it and folds its live edits.
+    final editTarget = post(
+      'original body',
+      baseTime + 20,
+      author: alice,
+      extraTags: [
+        ['p', relay.pubkey],
+      ],
+    );
     final untouchedRoot = post('untouched sibling', baseTime + 25, author: bob);
     final threadRoot = post('thread root', baseTime + 30, author: alice);
     final initialSummary = summary(
@@ -548,16 +557,29 @@ void main() {
       channelsProvider,
       (_, _) => channelsPublishes++,
     );
-    // Activity re-reads edits when these targets name its rows.
+    // Activity, held alive as the app holds it, applies live edits and
+    // deletions without reading history.
     var editTargetPublishes = 0;
     final editTargetsSub = container.listen(
-      liveEditTargetsProvider,
+      liveEditsProvider,
       (_, _) => editTargetPublishes++,
     );
+    final activitySub = container.listen(activityProvider, (_, _) {});
+    await tester.runAsync(() => container.read(activityProvider.future));
+    await tester.pumpAndSettle();
+    int editReads() =>
+        [
+          ...relay.queries,
+          ...relay.reqs.map((req) => req.skip(2).cast<Map<String, dynamic>>()),
+        ].expand((filters) => filters).where((filter) {
+          final kinds = filter['kinds'];
+          return kinds is List && kinds.contains(EventKind.streamMessageEdit);
+        }).length;
     addTearDown(() {
       timelineSub.close();
       channelsSub.close();
       editTargetsSub.close();
+      activitySub.close();
     });
 
     final previousRebuildHook = debugOnRebuildDirtyWidget;
@@ -635,6 +657,14 @@ void main() {
         expectUntouchedRowReuse: true,
         verifyVisible: (_) {
           expect(find.textContaining('edited-body-7'), findsOneWidget);
+          expect(
+            container
+                .read(activityProvider)
+                .requireValue
+                .mentions
+                .map((item) => item.content),
+            contains('edited-body-7'),
+          );
         },
       ),
       (
@@ -846,6 +876,7 @@ void main() {
       timelinePublishes = 0;
       channelsPublishes = 0;
       editTargetPublishes = 0;
+      final editReadsBefore = editReads();
       composeBuilds = 0;
       headerBuilds = 0;
       messageListBuilds = 0;
@@ -867,7 +898,12 @@ void main() {
       expect(
         editTargetPublishes,
         lessThanOrEqualTo(1),
-        reason: '${scenario.name}: live edit targets publish per flush',
+        reason: '${scenario.name}: live edits publish per flush',
+      );
+      expect(
+        editReads() - editReadsBefore,
+        0,
+        reason: '${scenario.name}: Activity reads no edit history',
       );
       expect(
         openerDeletionChanges,

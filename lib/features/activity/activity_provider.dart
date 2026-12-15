@@ -11,7 +11,6 @@ import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
 import '../../shared/channels/edit_authority.dart';
 import '../../shared/channels/message_edits.dart';
-import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/profile/verified_profile_owner.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
@@ -87,6 +86,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   bool _editReadAll = false;
   // Rows a complete edit read has covered since the last full read.
   Set<String> _editsReadFor = const {};
+  bool _refreshReadsAllEdits = false;
+  // Live edits and deletions applied while the current read runs, kept when
+  // its result replaces [_editEvents].
+  List<NostrEvent> _liveSinceRead = [];
   // The evidence cross-signer edits need, listened to so evidence that
   // arrives later shows those edits.
   String? _authorityKey;
@@ -116,15 +119,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // A rebuild drops listeners made outside build.
     _authorityKey = null;
     _authority.clear();
-    // Edits carry no `p` tag, so the addressed subscription never sees them.
-    // Targets are shown rows, or edits of them for a deletion.
-    ref.listen(liveEditTargetsProvider, (_, targets) {
-      final feed = state.value;
-      if (feed != null &&
-          (feed.all.any((item) => targets.contains(item.id)) ||
-              _editEvents.any((edit) => targets.contains(edit.id)))) {
-        _readEdits(feed, all: true);
-      }
+    // Edits carry no `p` tag, so the addressed subscription never sees them;
+    // the channel list hands over the edits and deletions it receives.
+    ref.listen(liveEditsProvider, (_, events) {
+      final editIds = {for (final edit in _editEvents) edit.id};
+      bool targets(NostrEvent event, bool Function(String) known) => event.tags
+          .any((tag) => tag.length >= 2 && tag[0] == 'e' && known(tag[1]));
+      final applied = [
+        for (final event in events)
+          if (event.kind == EventKind.streamMessageEdit
+              ? targets(event, _originals.containsKey)
+              : targets(event, editIds.contains))
+            event,
+      ];
+      if (applied.isEmpty) return;
+      _liveSinceRead.addAll(applied);
+      _editEvents = _dedupe([..._editEvents, ...applied]);
+      _applyEdits();
     });
     final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
     final currentScope =
@@ -461,7 +472,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
           state = AsyncData(next);
-          _readEdits(next);
+          _readEdits(next, all: _refreshReadsAllEdits);
+          _refreshReadsAllEdits = false;
         } catch (error) {
           if (generation != _subscriptionGeneration) return;
           debugPrint(
@@ -801,8 +813,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// after the rows publish, so a slow read never holds the feed; a failed
   /// read keeps the edits already confirmed.
   ///
-  /// A refresh reads only rows no earlier read covered; open, reconnect and
-  /// live edits or deletions ([all]) read every row.
+  /// Open, reconnect and pull-to-refresh ([all]) read every row; a refresh
+  /// for a live event reads only rows no earlier read covered. Live edits and deletions are applied without a
+  /// read (see the [liveEditsProvider] listener).
   void _readEdits(HomeFeedResponse feed, {bool all = false}) {
     _editFeed = feed;
     _editReadAll |= all;
@@ -838,6 +851,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ];
     if (originals.isEmpty) return;
     bool current() => generation == _subscriptionGeneration;
+    _liveSinceRead = [];
     final session = ref.read(relaySessionProvider.notifier);
     final edits = await _queryWithWebSocketFallback(session, current: current, [
       NostrFilter(
@@ -870,16 +884,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         removed.events.length < _editReadLimit;
     final ids = {for (final event in originals) event.id};
     if (whole) _editsReadFor = all ? ids : {..._editsReadFor, ...ids};
-    _editEvents = whole && all
-        ? read
-        : {
-            for (final event in [..._editEvents, ...read]) event.id: event,
-          }.values.toList();
+    _editEvents = _dedupe(
+      whole && all ? [...read, ..._liveSinceRead] : [..._editEvents, ...read],
+    );
     _applyEdits();
   }
 
+  static List<NostrEvent> _dedupe(List<NostrEvent> events) =>
+      {for (final event in events) event.id: event}.values.toList();
+
   /// Folds [_editEvents] into the rows with the evidence held now.
   void _applyEdits() {
+    if (_editEvents.isEmpty && _editedContent.isEmpty) return;
     final events = [..._originals.values, ..._editEvents];
     final authority = _watchAuthority(events);
     _editedContent = {
@@ -914,36 +930,28 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (!listEquals(texts(current), texts(next))) state = AsyncData(next);
   }
 
-  /// The verified owners and relay key the cross-signer edits in [events]
-  /// need, as `useEditAuthority` reads them for the timeline. Listens to that
-  /// evidence, so a profile or key that arrives later folds again.
+  /// The evidence cross-signer edits in [events] need, read as notifiers
+  /// read it ([readEditAuthority]: no relay key lookup). Listens to the
+  /// owners' verified profiles, so one that arrives later folds again.
   EditAuthority _watchAuthority(List<NostrEvent> events) {
-    final needs = editAuthorityNeeds(events);
-    final key = '${needs.relayKey}:${(needs.owners.toList()..sort()).join()}';
+    final owners = editAuthorityNeeds(events).owners;
+    final key = owners.join(',');
     if (key != _authorityKey) {
       _authorityKey = key;
       for (final subscription in _authority) {
         subscription.close();
       }
       _authority.clear();
-      void again(Object? _, Object? _) => _applyEdits();
-      for (final author in needs.owners) {
-        _authority.add(ref.listen(verifiedProfileOwnerProvider(author), again));
-      }
-      if (needs.relayKey) {
-        _authority.add(ref.listen(editRelayKeyProvider, again));
-      }
-      if (needs.owners.isNotEmpty) {
-        unawaited(ref.read(userCacheProvider.notifier).preload(needs.owners));
+      for (final author in owners) {
+        _authority.add(
+          ref.listen(
+            verifiedProfileOwnerProvider(author),
+            (_, _) => _applyEdits(),
+          ),
+        );
       }
     }
-    return (
-      owners: {
-        for (final author in needs.owners)
-          author: ?ref.read(verifiedProfileOwnerProvider(author)),
-      },
-      relayKey: needs.relayKey ? ref.read(editRelayKeyProvider) : null,
-    );
+    return readEditAuthority(ref.read, events);
   }
 
   FeedItem _feedItem(NostrEvent event, {required String category}) {
@@ -961,6 +969,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   Future<void> refresh() async {
+    // A pull-to-refresh also retries every row's edits.
+    _refreshReadsAllEdits = true;
     await _queueRefresh(_subscriptionGeneration);
   }
 }
