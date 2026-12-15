@@ -464,6 +464,36 @@ void _slicedCatchUpCases() {
             ],
             afterApplied: true,
           ),
+          // Held as ordinary unread where it lands, as its thread is not yet
+          // the reader's. The refresh retires the catch-up that would have
+          // judged it again, and the one it starts reads the reply too.
+          'a live reply also sent to the channel, in a thread the response '
+              "makes the reader's, then a refresh": (
+            act: (w) {
+              final live = post(
+                'live to all',
+                stream,
+                3,
+                replyTo: ownRoot,
+                tags: const [
+                  ['broadcast', '1'],
+                ],
+              );
+              w.relay
+                ..recentMessages = [...events, live]
+                ..emit(live);
+              unawaited(w.container.read(channelsProvider.notifier).refresh());
+            },
+            anywhere: true,
+            // The newer catch-up's record of it takes the place of the held
+            // one: a mention, with its Home activity.
+            changes: [
+              '  reply to own root=$ownRoot $threadReply\n'
+                  '  live to all root=null $mentioned\n',
+              'activity=[mention, doomed, reply to own, live to all, ',
+            ],
+            afterApplied: false,
+          ),
           'a thread followed': (
             act: (w) => w.follows.choose(followed: {theirs}),
             anywhere: false,

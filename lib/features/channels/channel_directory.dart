@@ -706,7 +706,8 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
 
   /// Keeps [observed], in order, as unread evidence in [channelId];
   /// [newestAt] is when the newest of them was created. True when any was not
-  /// held already. The channel's own state is looked up once, not per event.
+  /// held already, or replaced what was held. The channel's own state is
+  /// looked up once, not per event.
   bool _storeObservedUnreadEvents(
     String channelId,
     List<ObservedUnreadEvent> observed,
@@ -718,6 +719,13 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     );
     var inserted = false;
     for (final event in observed) {
+      // A reply also sent to the channel is held as ordinary unread when it
+      // arrived before its thread was known to be the reader's. Once it is
+      // judged to earn attention, that record takes the place of the held
+      // one; any other event held already stays as it is.
+      if (event.highPriority && eventsById[event.id]?.highPriority == false) {
+        eventsById.remove(event.id);
+      }
       inserted |= insertObservedUnreadEvent(
         eventsById,
         event,
