@@ -5,7 +5,10 @@ import 'dart:math';
 import 'package:clock/clock.dart';
 import 'package:cronet_http/cronet_http.dart' show CronetException;
 import 'package:cupertino_http/cupertino_http.dart' show NSErrorClientException;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
+import 'package:objective_c/objective_c.dart'
+    show NSError$Methods, NSStringToString;
 
 import '../diagnostics/diagnostic_reporter.dart' show NetworkFailure;
 import '../http/app_http_client.dart';
@@ -42,7 +45,9 @@ const readRetryWindow = Duration(seconds: 10);
 /// Nor is a read from a device with no connection: each retry would fail at
 /// once, and the read would only settle later. The transports say so in
 /// different ways. `URLSession` and Cronet name it
-/// ([isOfflineTransportError]). `dart:io` fails with no route to the relay's
+/// ([isOfflineTransportError]), and `URLSession` has two more codes for a
+/// device whose only network is a cellular one it may not send data on
+/// ([isRetryableUrlErrorCode]). `dart:io` fails with no route to the relay's
 /// address or, more often, at the host lookup that comes first. It carries
 /// every request where there is no native session (Android without a Cronet
 /// provider) as well as `http://` relays.
@@ -67,7 +72,12 @@ bool isRetryableRead(Object error) {
   // The native transports say why they failed. One that timed out, was
   // refused as insecure or gives no known reason is not a lost connection,
   // and one that says the device is offline has no connection to try again.
-  if (error is NSErrorClientException || error is CronetException) {
+  if (error is NSErrorClientException) {
+    final cause = error.error;
+    return cause.domain.toDartString() == 'NSURLErrorDomain' &&
+        isRetryableUrlErrorCode(cause.code);
+  }
+  if (error is CronetException) {
     return transportFailure(error) == TransportFailure.unreachable &&
         !isOfflineTransportError(error);
   }
@@ -80,6 +90,27 @@ bool isRetryableRead(Object error) {
   }
   return error is http.ClientException;
 }
+
+/// Whether a read that `URLSession` failed with the `NSURLErrorDomain` [code]
+/// is sent again: only when a connection to the relay was refused (-1004) or
+/// lost (-1005).
+///
+/// The other codes that say the relay was not reached are given before any
+/// connection to it is tried, and a second read a second later would be
+/// given the same:
+///
+/// - -1009, not connected to the internet.
+/// - -1018, international roaming off: the cellular network is a roaming
+///   one, and data roaming is switched off.
+/// - -1020, data not allowed: the cellular network allows no data
+///   connection.
+/// - -1003 and -1006, the relay's name was not resolved
+///   ([isHostLookupFailure]).
+///
+/// The session does not wait for connectivity, so each fails the read at
+/// once. Only a change of network or of the device's settings ends them.
+@visibleForTesting
+bool isRetryableUrlErrorCode(int code) => code == -1004 || code == -1005;
 
 /// The quiet retries of one relay read: at most [readRetryCeilings.length],
 /// each after a jittered wait, and none starting after [readRetryWindow].

@@ -316,5 +316,28 @@ void main() {
         reason: '$error',
       );
     }
+
+    // URLSession, by the NSURLErrorDomain code of its error. Only a
+    // connection to the relay that was refused or lost is read again.
+    const urlCodes = <(int code, bool retried, String name)>[
+      (-1004, true, 'cannot connect to host'),
+      (-1005, true, 'network connection lost'),
+      // The device has no connection it may use: a retry would fail at once.
+      (-1009, false, 'not connected to the internet'),
+      (-1018, false, 'international roaming off'),
+      (-1020, false, 'cellular data not allowed'),
+      // The relay's name was not resolved.
+      (-1003, false, 'cannot find host'),
+      (-1006, false, 'DNS lookup failed'),
+      // A timeout, an insecure connection and codes that give no reason.
+      (-1001, false, 'timed out'),
+      (-1200, false, 'secure connection failed'),
+      (-1202, false, 'server certificate untrusted'),
+      (-1019, false, 'call is active'),
+      (-999, false, 'cancelled'),
+    ];
+    for (final (code, retried, name) in urlCodes) {
+      expect(isRetryableUrlErrorCode(code), retried, reason: '$code, $name');
+    }
   });
 }
