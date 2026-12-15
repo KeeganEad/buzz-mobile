@@ -16,6 +16,28 @@ import 'package:http/http.dart' as http;
 
 const _dropped = SocketException('Connection reset by peer');
 
+/// A socket failure as `dart:io`'s HTTP client throws it: a
+/// [http.ClientException] that is also the [SocketException] it wraps, with
+/// the OS error [code] and its text.
+class _IoFailure extends http.ClientException implements SocketException {
+  _IoFailure(super.message, String osMessage, int code)
+    : osError = OSError(osMessage, code);
+
+  @override
+  final OSError osError;
+
+  @override
+  InternetAddress? get address => null;
+
+  @override
+  int? get port => null;
+
+  @override
+  String toString() =>
+      'ClientException with SocketException: $message '
+      '(OS Error: ${osError.message}, errno = ${osError.errorCode})';
+}
+
 /// Always draws [unit], which is in [0, 1).
 class _Jitter implements Random {
   _Jitter(this.unit);
@@ -189,14 +211,68 @@ void main() {
       (RelayException(500, ''), true),
       (RelayQueryException(503, 'unavailable'), true),
       (RelayException(599, ''), true),
-      // The native transport could not find the host or lost the connection.
-      (_CronetFailure(1), true),
+      // The native transport was refused the connection, or lost it.
+      (_CronetFailure(7), true),
       (_CronetFailure(8), true),
       // The device has no connection: a retry would fail at once.
       (_CronetFailure(2), false),
       // The native transport timed out, or gave no known reason.
       (_CronetFailure(6), false),
       (_CronetFailure(10), false),
+      // dart:io, which carries every request on a device with no native
+      // session, was refused the connection or lost it. The codes are
+      // Linux's (Android) and then Darwin's.
+      (_IoFailure('Connection refused', 'Connection refused', 111), true),
+      (_IoFailure('Connection refused', 'Connection refused', 61), true),
+      (
+        _IoFailure('Connection reset by peer', 'Connection reset by peer', 104),
+        true,
+      ),
+      (
+        _IoFailure('Connection reset by peer', 'Connection reset by peer', 54),
+        true,
+      ),
+      // dart:io with no connection: no route to the relay's address.
+      (_IoFailure('Connection failed', 'Network is unreachable', 101), false),
+      (_IoFailure('Connection failed', 'Network is unreachable', 51), false),
+      (
+        const SocketException(
+          'Connection failed',
+          osError: OSError('Network is unreachable', 101),
+        ),
+        false,
+      ),
+      // dart:io timed out connecting.
+      (_IoFailure('Connection timed out', 'Connection timed out', 110), false),
+      (_IoFailure('Connection failed', 'Operation timed out', 60), false),
+      (const SocketException('HTTP connection timed out after 0:00:08'), false),
+      // The relay's name was not resolved, which is also how dart:io usually
+      // fails with no connection. Not read again, whichever transport says
+      // so: Cronet, then dart:io on Android, on Darwin and unwrapped.
+      (_CronetFailure(1), false),
+      (
+        _IoFailure(
+          "Failed host lookup: 'relay.example.org'",
+          'No address associated with hostname',
+          7,
+        ),
+        false,
+      ),
+      (
+        _IoFailure(
+          "Failed host lookup: 'relay.example.org'",
+          'nodename nor servname provided, or not known',
+          8,
+        ),
+        false,
+      ),
+      (
+        const SocketException(
+          "Failed host lookup: 'relay.example.org'",
+          osError: OSError('Temporary failure in name resolution', -3),
+        ),
+        false,
+      ),
       // The read has already waited out its own deadline.
       (TimeoutException('Relay request timed out'), false),
       (RelayTimeoutException(RelayCall.query, 'Relay query timed out'), false),

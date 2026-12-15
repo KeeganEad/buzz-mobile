@@ -7,6 +7,7 @@ import 'package:cronet_http/cronet_http.dart' show CronetException;
 import 'package:cupertino_http/cupertino_http.dart' show NSErrorClientException;
 import 'package:http/http.dart' as http;
 
+import '../diagnostics/diagnostic_reporter.dart' show NetworkFailure;
 import '../http/app_http_client.dart';
 import 'relay_client.dart';
 
@@ -22,16 +23,29 @@ const readRetryCeilings = [
 const readRetryWindow = Duration(seconds: 10);
 
 /// Whether a relay read that failed with [error] can succeed when sent again
-/// with nobody acting: the connection failed, or the relay answered 408 or
-/// 500 and above.
+/// with nobody acting: a connection to the relay was refused or lost, or the
+/// relay answered 408 or 500 and above.
 ///
-/// A timeout is not retried, since the read has already waited out its own
-/// deadline. Nor is 429, whose pause the session's rate-limit gate owns, any
-/// other refusal (400, 401, 403, 413, 422), an insecure connection, or a
-/// retired session's [StateError]. A read its owner aborted is not wanted
-/// again, as on desktop. Nor is a read from a device with no connection
-/// ([isOfflineTransportError]): each retry would fail at once, and the read
-/// would only settle later.
+/// A timeout is not retried, since the read has already waited out a
+/// deadline: its own, the native transport's or the socket's. Nor is 429,
+/// whose pause the session's rate-limit gate owns, any other refusal (400,
+/// 401, 403, 413, 422), an insecure connection, or a retired session's
+/// [StateError]. A read its owner aborted is not wanted again, as on desktop.
+///
+/// Nor is a read from a device with no connection: each retry would fail at
+/// once, and the read would only settle later. The transports say so in
+/// different ways. `URLSession` and Cronet name it
+/// ([isOfflineTransportError]). `dart:io` fails with no route to the relay's
+/// address or, more often, at the host lookup that comes first. It carries
+/// every request where there is no native session (Android without a Cronet
+/// provider) as well as `http://` relays.
+///
+/// So a failed host lookup is not retried on any transport
+/// ([isHostLookupFailure]). On `dart:io` it cannot be told from no
+/// connection. Where it can, the name still did not resolve after the
+/// system resolver's own attempts, as on a network with no way out or with
+/// a relay that needs a VPN, and a second lookup a second later seldom
+/// differs. The next keystroke reads again.
 bool isRetryableRead(Object error) {
   // A ClientException, like the connection errors below.
   if (error is http.RequestAbortedException) return false;
@@ -39,6 +53,7 @@ bool isRetryableRead(Object error) {
     return error.statusCode == 408 || error.statusCode >= 500;
   }
   if (error is TimeoutException) return false;
+  if (isHostLookupFailure(error)) return false;
   // The native transports say why they failed. One that timed out, was
   // refused as insecure or gives no known reason is not a lost connection,
   // and one that says the device is offline has no connection to try again.
@@ -46,7 +61,14 @@ bool isRetryableRead(Object error) {
     return transportFailure(error) == TransportFailure.unreachable &&
         !isOfflineTransportError(error);
   }
-  return error is SocketException || error is http.ClientException;
+  // `dart:io` says why by OS error code and message. Its HTTP client throws
+  // a socket error that is also a ClientException, so this comes first.
+  if (error is SocketException) {
+    final failure = classifyTransportError(error);
+    return failure != NetworkFailure.offline &&
+        failure != NetworkFailure.timeout;
+  }
+  return error is http.ClientException;
 }
 
 /// The quiet retries of one relay read: at most [readRetryCeilings.length],
