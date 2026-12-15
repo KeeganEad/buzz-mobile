@@ -136,7 +136,8 @@ class HomePage extends HookConsumerWidget {
 
     final communitySurfaceProgress = useState(0.0);
     final voiceScope = ref.watch(meSyncProvider);
-    final selectedTab = useState(
+    final selectedTab = _useSelectedTab(
+      ref,
       !ios && strip != null && !wide ? MobileTab.messages : MobileTab.home,
     );
     final revealMessagesOnOpen = useRef(false);
@@ -336,6 +337,7 @@ class HomePage extends HookConsumerWidget {
       }
       if (!mayDisturb(_LeaveFor(tab))) return false;
       selectedTab.value = tab;
+      _saveSelectedTab(ref, tab);
       return true;
     }
 
@@ -742,7 +744,10 @@ class HomePage extends HookConsumerWidget {
             ),
           ),
         ),
-        if (!ios && strip != null && !wide)
+        // Like Activity and Agents, Home starts its feed once first shown,
+        // so a launch on another tab doesn't wait on it.
+        if ((!ios && strip != null && !wide) ||
+            !visited.contains(MobileTab.home))
           const SizedBox.shrink()
         else
           // A cover pauses each tab only while it shows, so the hidden one's

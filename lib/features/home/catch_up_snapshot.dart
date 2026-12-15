@@ -59,8 +59,13 @@ void useHomeFeedSnapshotWriter(WidgetRef ref, {required bool visible}) {
 void useHomeFeedSnapshotCheckpoint(WidgetRef ref) {
   useEffect(() {
     // A one-time read includes messages that arrived on another tab without
-    // keeping Home's feed providers subscribed there.
-    void checkpoint() => ref.read(_homeSnapshotWriteProvider)?.call();
+    // keeping Home's feed providers subscribed there. Before Home first
+    // shows, its feed hasn't loaded, and reading it would start that work.
+    void checkpoint() {
+      if (!ref.exists(_homeSnapshotWriteProvider)) return;
+      ref.read(_homeSnapshotWriteProvider)?.call();
+    }
+
     final lifecycle = AppLifecycleListener(
       onInactive: checkpoint,
       onHide: checkpoint,

@@ -19,3 +19,26 @@ _useTabMemory(MobileTab current) {
   );
   return (visited: visited, reselections: reselections);
 }
+
+/// The last tab chosen, which a cold launch reopens.
+const _savedTabKey = 'buzz-home-tab.v1';
+
+/// The selected tab, starting on the one chosen last time the app ran, or
+/// [fallback] when none was saved or the saved tab no longer exists.
+ValueNotifier<MobileTab> _useSelectedTab(WidgetRef ref, MobileTab fallback) {
+  final saved = useMemoized(
+    () => MobileTab.values
+        .asNameMap()[ref.read(savedPrefsProvider).getString(_savedTabKey)],
+  );
+  return useState(saved ?? fallback);
+}
+
+/// Remembers [tab] for the next launch. Preferences update in memory at
+/// once, so a failed disk write only means the next launch may open another
+/// tab.
+void _saveSelectedTab(WidgetRef ref, MobileTab tab) => unawaited(
+  ref
+      .read(savedPrefsProvider)
+      .setString(_savedTabKey, tab.name)
+      .catchError((Object _) => false),
+);
