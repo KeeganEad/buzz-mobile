@@ -1093,6 +1093,101 @@ void main() {
       });
     });
 
+    test('a refusal settles only what the refused read covered: a write '
+        'applied while it was out reads once discovery confirms access, and '
+        'not before', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final activity = client().activity;
+        Completer<void>? refuse;
+        var refused = 0;
+        final store = open(
+          onRefused: () => refused++,
+          read: ({since, before}) async {
+            if (refuse case final gate?) {
+              refuse = null;
+              await gate.future;
+              throw const BuzzV1Exception(403, code: 'forbidden');
+            }
+            return activity(since: since, before: before);
+          },
+        );
+        store.sync();
+        async.flushMicrotasks();
+        List<String> reads() => [
+          for (final r in relay.requests)
+            if (r.method == 'GET') r.url.query,
+        ];
+        final before = reads().length;
+        final marker = relay.marker;
+
+        // A read goes out; a write applies meanwhile; then the read is
+        // refused.
+        final gate = refuse = Completer<void>();
+        store.sync();
+        async.flushMicrotasks();
+        List<IntentOutcome>? outcomes;
+        store.send([mark(1)]).then((o) => outcomes = o);
+        async.flushMicrotasks();
+        expect(outcomes, [IntentOutcome.applied]);
+        gate.complete();
+        async.flushMicrotasks();
+        expect(refused, 1);
+
+        // Nothing asks the relay again before discovery answers.
+        async.elapse(const Duration(minutes: 10));
+        expect(reads().skip(before), isEmpty);
+
+        store.accessConfirmed();
+        async.flushMicrotasks();
+        expect(reads().skip(before), ['since=$marker']);
+        store.accessConfirmed();
+        async.flushMicrotasks();
+        expect(reads().skip(before), hasLength(1));
+      });
+    });
+
+    test('a malformed page with a write applied while it was out reads once '
+        'more; a second with nothing newer owed stops', () {
+      fakeAsync((async) {
+        relay.put(channelRow('general', at: 1));
+        final activity = client().activity;
+        Completer<void>? slow;
+        var malformed = 0;
+        var calls = 0;
+        final store = open(
+          read: ({since, before}) async {
+            calls++;
+            if (slow case final gate?) {
+              slow = null;
+              await gate.future;
+            }
+            if (malformed > 0) {
+              malformed--;
+              throw const FormatException('rows');
+            }
+            return activity(since: since, before: before);
+          },
+        );
+        store.sync();
+        async.flushMicrotasks();
+        expect(calls, 1);
+
+        malformed = 2;
+        final gate = slow = Completer<void>();
+        store.sync();
+        async.flushMicrotasks();
+        store.send([mark(1)]);
+        async.flushMicrotasks();
+        gate.complete();
+        async.flushMicrotasks();
+        expect(calls, 3);
+        expect(store.state.status, ActivityStatus.stale);
+        async.elapse(const Duration(minutes: 10));
+        expect(calls, 3);
+      });
+    });
+
     test('a store callback that throws neither strands the head job nor '
         'sends settled marks again', () async {
       relay.put(channelRow('general', at: 1, unread: true));
