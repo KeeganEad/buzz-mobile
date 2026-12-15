@@ -122,6 +122,7 @@ class CatchUpPage extends HookConsumerWidget {
     this.communityIcon,
     this.communityRelay,
     this.communityAvatarKey,
+    this.headerBarKey,
     this.communityActions = const [],
     this.creationActions = const [],
     this.headerActions = const [],
@@ -138,6 +139,10 @@ class CatchUpPage extends HookConsumerWidget {
   final String? communityIcon;
   final String? communityRelay;
   final GlobalKey? communityAvatarKey;
+
+  /// Keeps the header's native bar when Home re-keys this page for another
+  /// community, like [communityAvatarKey] does for the community menu.
+  final GlobalKey? headerBarKey;
   final List<({String label, String symbol, VoidCallback onPressed})>
   communityActions;
   final List<({String label, String symbol, VoidCallback? onPressed})>
@@ -472,6 +477,7 @@ class CatchUpPage extends HookConsumerWidget {
       backgroundColor: colors.background,
       appBar: FrostedAppBar(
         nativeTitle: '',
+        nativeBarKey: headerBarKey,
         automaticallyImplyLeading: pushed,
         alignWithStatusRegion: sharedHeader,
         nativeLargeTitleWithActions: sharedHeader,

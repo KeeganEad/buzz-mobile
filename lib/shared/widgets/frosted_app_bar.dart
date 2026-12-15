@@ -275,6 +275,9 @@ class FrostedAppBar extends StatelessWidget {
   /// Reports when native header images and layout are ready to reveal.
   final ValueChanged<bool>? onNativeReadyChanged;
 
+  /// Keeps the native bar's view when a re-keyed page rebuilds this header.
+  final GlobalKey? nativeBarKey;
+
   /// Uses a composable Flutter header while a backdrop covers the native view.
   final ValueListenable<bool>? nativeViewSuppressed;
 
@@ -306,6 +309,7 @@ class FrostedAppBar extends StatelessWidget {
     this.nativeLeading,
     this.nativeActions,
     this.onNativeReadyChanged,
+    this.nativeBarKey,
     this.nativeViewSuppressed,
     this.railOnly = false,
     this.leading,
@@ -556,7 +560,7 @@ class FrostedAppBar extends StatelessWidget {
           nativeLargeTitleWithActions || (nativePaneSoftEdge && strip != null);
       final nativeBar = IosNavigationBar(
         externalExpandedTitle: centerExpandedTitle,
-        key: ConversationPaneScope.nativeHeaderKeyOf(context),
+        key: nativeBarKey ?? ConversationPaneScope.nativeHeaderKeyOf(context),
         centerTitleInPane:
             (portraitTitleRow != null || strip != null) && !nativeLargeTitle,
         titleInsets: portraitTitleRow != null

@@ -219,7 +219,12 @@ class HomePage extends HookConsumerWidget {
     // rests above it and the keyboard slides over it. One fixed value, so
     // nothing in the chat relays out while the keyboard moves.
     final conversationClearance = barTop + Grid.sm;
+    // The feed is keyed by community, so its state resets on a switch. Its
+    // header's native views keep these keys instead: re-creating them can
+    // empty iOS's accessibility tree.
     final homeCommunityAvatar = useMemoized(GlobalKey.new);
+    final feedHeaderBar = useMemoized(GlobalKey.new);
+    final feedSearch = useMemoized(GlobalKey.new);
     final messagesLayout = useRef<(double, double, EdgeInsets)?>(null);
     // Read by the memoized Messages page, which a tab switch doesn't rebuild.
     final homeShown = useRef(homeSelected)..value = homeSelected;
@@ -569,7 +574,8 @@ class HomePage extends HookConsumerWidget {
           : null,
       // Every other layout has New in its tab bar or rail.
       creationActions: tabless ? creationActions : const [],
-      headerActions: [searchButton()],
+      headerActions: [KeyedSubtree(key: feedSearch, child: searchButton())],
+      headerBarKey: ios ? feedHeaderBar : null,
       mayOpenMenu: mayCover,
       tabReselection: reselections[MobileTab.home],
       communityName: communityName,

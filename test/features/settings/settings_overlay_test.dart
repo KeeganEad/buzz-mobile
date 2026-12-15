@@ -4,6 +4,7 @@ import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
+import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/features/profile/settings_profile_header.dart';
@@ -480,6 +481,23 @@ void _settingsAfterSignInKeepsHomeNativeViews() {
       {for (final id in home) id: ?disposed[id]},
       isEmpty,
       reason: 'Home keeps every native view it created',
+    );
+    // Switching communities starts the feed over, but keeps its header.
+    final feed = tester.element(find.byType(CatchUpPage));
+    final kept = {...created.keys}..removeAll(disposed.keys);
+    stage = 'switching communities';
+    community.value = Community.create(
+      name: 'Other',
+      relayUrl: 'wss://other.test',
+      pubkey: 'b' * 64,
+      nsec: null,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byType(CatchUpPage)), isNot(same(feed)));
+    expect(
+      {for (final id in kept) id: ?disposed[id]},
+      isEmpty,
+      reason: 'the header keeps its native views',
     );
     await tester.pumpWidget(const SizedBox());
     debugDefaultTargetPlatformOverride = null;
