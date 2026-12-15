@@ -30,10 +30,11 @@ public enum BuzzSigningKeyRead: Equatable, Sendable {
   }
 }
 
-/// The stored state a notification is resolved from: the account snapshot in the app
-/// group, the signing keys and organization sessions in the shared keychain group, and
-/// the notification cache. The service extension builds one from its two identifiers;
-/// the app can build the same one from the same two.
+/// The stored state a notification is resolved from: the account snapshot and the
+/// foreground-seen record in the app group, the signing keys and organization sessions
+/// in the shared keychain group, and the notification cache. The service extension
+/// builds one from its two identifiers; the app can build the same one from the same
+/// two.
 public final class BuzzNotificationEnvironment: @unchecked Sendable {
   /// `Info.plist` keys the app and its extensions carry the two identifiers under.
   public static let appGroupInfoKey = "BuzzAppGroupIdentifier"
@@ -46,6 +47,8 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
   /// Nil when the process has nowhere to keep one.
   public let notificationCache: BuzzNotificationCache?
   public let avatarLoader: BuzzNotificationAvatarLoader?
+  /// When the app was last open and connected to each community. The app writes it.
+  public let foregroundSeen: BuzzForegroundSeenStore
   private let loadSnapshot: () -> Data?
   private let readPrivateKey: (String) -> BuzzSigningKeyRead
   private let loadPrivateKey: (String) -> String?
@@ -94,7 +97,8 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
         }),
       cacheRoot: cacheRoot,
       containerURL: containerURL,
-      selectedCommunityID: { BuzzSelectedCommunity.id(in: groupDefaults) })
+      selectedCommunityID: { BuzzSelectedCommunity.id(in: groupDefaults) },
+      foregroundSeenDefaults: groupDefaults)
   }
 
   /// The environment over explicit storage. Tests supply in-memory storage through it.
@@ -105,6 +109,7 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
     cacheRoot: URL?,
     containerURL: @escaping () -> URL?,
     selectedCommunityID: @escaping () -> String?,
+    foregroundSeenDefaults: UserDefaults? = nil,
     now: @escaping () -> Date = Date.init
   ) {
     loadSnapshot = loadSnapshotData
@@ -115,6 +120,7 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
     loadContainerURL = containerURL
     loadSelectedCommunityID = selectedCommunityID
     self.now = now
+    foregroundSeen = BuzzForegroundSeenStore(defaults: foregroundSeenDefaults, now: now)
     let isCurrent: (BuzzNotificationCacheScope) -> Bool = { scope in
       Self.isCurrent(
         scope, communities: Self.communities(in: loadSnapshotData()),
@@ -180,6 +186,14 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
       avatarLoader: avatarLoader,
       assertionIssuer: assertionIssuer,
       now: now)
+  }
+
+  /// The app's hand-off for a community it is open and connected to: it records the
+  /// moment and removes from `center` the generic notifications that waited on it.
+  public func makeForegroundHandoff(center: BuzzGenericRepairCenter) -> BuzzForegroundHandoff {
+    BuzzForegroundHandoff(
+      store: foregroundSeen, center: center,
+      configuredCommunityIDs: { [self] in communities().map(\.id) })
   }
 
   private static func isCurrent(

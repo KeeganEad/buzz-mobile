@@ -254,6 +254,29 @@ Future<void> shareSelectedCommunityWithNotifications(
   }
 }
 
+/// Tells the platform that the app is on screen with [communityId]'s relay
+/// connected. From then on the app shows what is unread there, so the
+/// platform stops its generic notification from standing in for it:
+///
+/// - iOS removes the "You have a new message." notifications that waited on
+///   that community and no other.
+///
+/// Returns false when the platform did nothing because the app is not on
+/// screen. The platform decides that itself: after a launch in the
+/// background the app's own lifecycle state still reads as resumed.
+Future<bool> reportCommunitySeenInForeground(String communityId) async {
+  if (defaultTargetPlatform != TargetPlatform.iOS) return true;
+  try {
+    return await _channel.invokeMethod<bool>('communitySeenInForeground', {
+          'communityId': communityId,
+        }) ??
+        true;
+  } on MissingPluginException {
+    // Flutter tests and non-Runner embeddings do not install the native bridge.
+    return true;
+  }
+}
+
 /// Pulls a notification response that arrived before the Flutter method
 /// handler was installed.
 Future<void> syncPendingBuzzPushNotificationResponse() async {

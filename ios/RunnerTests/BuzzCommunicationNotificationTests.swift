@@ -487,6 +487,107 @@ final class BuzzPushNotificationResponseTests: XCTestCase {
   }
 }
 
+final class GenericNotificationHandoffTests: XCTestCase {
+  /// Notification Center, as the app reaches it.
+  private final class NotificationCenterFake: BuzzGenericRepairCenter {
+    var delivered: [BuzzDeliveredNotification]
+
+    init(delivered: [BuzzDeliveredNotification]) {
+      self.delivered = delivered
+    }
+
+    func deliveredNotifications(completion: @escaping ([BuzzDeliveredNotification]) -> Void) {
+      completion(delivered)
+    }
+
+    func removeDelivered(identifiers: [String]) {
+      delivered.removeAll { identifiers.contains($0.identifier) }
+    }
+  }
+
+  func testGenericNotificationsGoOnceTheAppIsOnScreenAndConnectedToWhatTheyWaitOn() throws {
+    let suite = "generic-handoff-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let arrived = Int(Date().timeIntervalSince1970) - 60
+    func generic(
+      _ identifier: String, waitingOn: [String], arrivingAfter delay: Int = 0
+    ) -> BuzzDeliveredNotification {
+      let marker: [String: Any] = [
+        "version": 1, "reason": "relay_failed", "received_at": arrived + delay,
+        "waiting_on": waitingOn,
+      ]
+      return BuzzDeliveredNotification(
+        identifier: identifier, userInfo: [BuzzGenericNotificationMarker.userInfoKey: marker])
+    }
+    let center = NotificationCenterFake(delivered: [
+      generic("waits-on-a", waitingOn: ["community-a"]),
+      generic("waits-on-b", waitingOn: ["community-b"]),
+      generic("waits-on-both", waitingOn: ["community-a", "community-b"]),
+      generic("arrives-later", waitingOn: ["community-a"], arrivingAfter: 3600),
+      BuzzDeliveredNotification(identifier: "message", userInfo: [:]),
+    ])
+    let everything = center.delivered.map(\.identifier)
+    let store = BuzzForegroundSeenStore(defaults: defaults)
+    var onScreen = false
+    let handoff = GenericNotificationHandoff(
+      handoff: BuzzForegroundHandoff(
+        store: store, center: center,
+        configuredCommunityIDs: { ["community-a", "community-b"] }),
+      isActive: { onScreen })
+    /// Flutter's call, and what it is answered with.
+    func call(_ arguments: Any?) -> Any? {
+      let answered = expectation(description: "answered")
+      var answer: Any?
+      XCTAssertTrue(
+        handoff.handle(
+          FlutterMethodCall(methodName: "communitySeenInForeground", arguments: arguments)
+        ) {
+          answer = $0
+          answered.fulfill()
+        })
+      wait(for: [answered], timeout: 10)
+      return answer
+    }
+
+    // Other calls on the channel are left for whoever handles them.
+    XCTAssertFalse(
+      handoff.handle(
+        FlutterMethodCall(methodName: "setSelectedCommunity", arguments: "community-a")
+      ) { _ in XCTFail("not this handler's call") })
+
+    // Launched in the background, as for a notification reply: Flutter may report a
+    // connected community, but nobody is looking at the app.
+    XCTAssertEqual(call(["communityId": "community-a"]) as? Bool, false)
+    XCTAssertEqual(center.delivered.map(\.identifier), everything)
+    XCTAssertEqual(store.load(), .never)
+
+    onScreen = true
+    let malformed: [Any?] = [nil, "community-a", ["communityId": ""], ["communityId": 1]]
+    for arguments in malformed {
+      XCTAssertEqual((call(arguments) as? FlutterError)?.code, "invalid_arguments")
+    }
+    XCTAssertEqual(center.delivered.map(\.identifier), everything)
+
+    // On screen and connected to A: what waited on A alone goes. What also waits on
+    // B, or arrives after this moment, stays, and so does anything that isn't a
+    // generic notification.
+    XCTAssertEqual(call(["communityId": "community-a"]) as? Bool, true)
+    XCTAssertEqual(
+      center.delivered.map(\.identifier),
+      ["waits-on-b", "waits-on-both", "arrives-later", "message"])
+    XCTAssertEqual(call(["communityId": "community-b"]) as? Bool, true)
+    XCTAssertEqual(center.delivered.map(\.identifier), ["arrives-later", "message"])
+
+    // Another store over the same defaults reads the visits back.
+    let shared = BuzzForegroundSeenStore(defaults: defaults).load()
+    let arrival = Date(timeIntervalSince1970: TimeInterval(arrived))
+    XCTAssertTrue(shared.hasSeen("community-a", since: arrival))
+    XCTAssertTrue(shared.hasSeen("community-b", since: arrival))
+    XCTAssertFalse(shared.hasSeen("community-a", since: arrival.addingTimeInterval(3600)))
+  }
+}
+
 private final class MissingAppGroupDelegate: AppDelegate {
   override var appGroupIdentifier: String? { nil }
 }

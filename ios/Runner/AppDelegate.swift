@@ -788,6 +788,7 @@ import os.log
   ) {
     if pushSnapshotBridge.handle(call, result: result)
       || notificationReplyBridge.handle(call, result: result)
+      || GenericNotificationHandoff.shared.handle(call, result: result)
     {
       return
     }
