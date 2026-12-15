@@ -48,6 +48,7 @@ import 'search_provider.dart';
 
 part 'search_page/centred_above_keyboard.dart';
 part 'search_page/message_tile.dart';
+part 'search_page/people_on_screen.dart';
 
 enum _SearchFilter { all, messages, channels, people }
 
@@ -99,17 +100,6 @@ class SearchPage extends HookConsumerWidget {
         : _searchHeaderFiltersHeight(context);
 
     void activateSearch() => focusNode.requestFocus();
-
-    // A failed people search is retried only while this filter lists People.
-    useEffect(() {
-      final filter = activeFilter.value;
-      ref
-          .read(searchProvider.notifier)
-          .setPeopleShown(
-            filter == _SearchFilter.all || filter == _SearchFilter.people,
-          );
-      return null;
-    }, [activeFilter.value]);
 
     // Opening search as its own route means the user wants to type, so raise
     // the keyboard right away instead of waiting for a tap on the field.
@@ -313,11 +303,16 @@ class SearchPage extends HookConsumerWidget {
                 child: Padding(
                   padding: toolbar?.contentInsets ?? EdgeInsets.zero,
                   child: TopEdgeFade(
-                    child: _SearchBody(
-                      state: searchState,
-                      filter: activeFilter.value,
-                      currentPubkey: currentPubkey,
-                      onRecentSearchSelected: runRecentSearch,
+                    child: _PeopleOnScreen(
+                      listed:
+                          activeFilter.value == _SearchFilter.all ||
+                          activeFilter.value == _SearchFilter.people,
+                      child: _SearchBody(
+                        state: searchState,
+                        filter: activeFilter.value,
+                        currentPubkey: currentPubkey,
+                        onRecentSearchSelected: runRecentSearch,
+                      ),
                     ),
                   ),
                 ),

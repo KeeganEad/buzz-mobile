@@ -236,8 +236,8 @@ class SearchNotifier extends Notifier<SearchState> {
   // still matches stay listed.
   List<DirectoryUser> _peoplePage = const [];
 
-  // Whether the page lists People under its active filter. It does unless
-  // the page says otherwise ([setPeopleShown]).
+  // Whether People is on screen. It is unless the page says otherwise
+  // ([setPeopleShown]).
   bool _peopleShown = true;
 
   // The wait before a failed people search is sent again, while one is
@@ -524,8 +524,9 @@ class SearchNotifier extends Notifier<SearchState> {
   ///
   /// A read the connection or the relay dropped is sent again quietly, as
   /// desktop search does ([ReadRetries]): at most three more requests, and
-  /// only while the page lists People. The spinner stays until the last of
-  /// them ends, so "No results" never shows before rows that are on the way.
+  /// only while People is on screen ([setPeopleShown]). The spinner stays
+  /// until the last of them ends, so "No results" never shows before rows
+  /// that are on the way.
   ///
   /// A keystroke, clearing the field, a community or identity switch and
   /// dispose abort a read still in flight ([_abortPeopleRead]), and an
@@ -561,9 +562,9 @@ class SearchNotifier extends Notifier<SearchState> {
       }
       final cached = await cachedLookup;
       if (!ref.mounted || generation != _generation) return;
-      // Decided after the cached matches, not when the read failed: the page
-      // may have stopped listing People while they were found, and
-      // [setPeopleShown] had no wait to end then.
+      // Decided after the cached matches, not when the read failed: People
+      // may have left the screen while they were found, and [setPeopleShown]
+      // had no wait to end then.
       final wait = failure != null && _peopleShown
           ? retries.waitAfter(failure)
           : null;
@@ -590,7 +591,7 @@ class SearchNotifier extends Notifier<SearchState> {
       final retry = await _waitToRetry(wait);
       if (!ref.mounted || generation != _generation) return;
       if (!retry) {
-        // The page stopped listing People during the wait.
+        // People left the screen during the wait.
         _usersPending = false;
         _publishPeople(state.userResults);
         return;
@@ -607,10 +608,13 @@ class SearchNotifier extends Notifier<SearchState> {
     state = state.copyWith(userResults: people, isLoading: isLoading);
   }
 
-  /// The page reports whether its active filter lists People. A failed
-  /// people search is retried only while it does: under Messages or Channels
-  /// its rows would not show, so no retry is sent, one that is waiting is
-  /// dropped, and the spinner settles without it.
+  /// The page reports whether People is on screen: its active filter lists
+  /// People, no route or conversation covers the page, the page is not
+  /// closing or gone, and the app is in use. A failed people search is
+  /// retried only while it is. Otherwise its rows would not be seen, so no
+  /// retry is sent, one that is waiting is dropped, and the spinner settles
+  /// without it. People coming back on screen does not send the read again:
+  /// the next keystroke does.
   void setPeopleShown(bool shown) {
     _peopleShown = shown;
     if (!shown) _endRetryWait(retry: false);

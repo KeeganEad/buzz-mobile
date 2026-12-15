@@ -18,6 +18,8 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile.dart';
 import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/shared/widgets/bottom_up_page_route.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,11 +37,14 @@ import '../../helpers/widget_helpers.dart';
 // words finds a name by its words in any order. The people text is
 // the typed text without a leading "@"; a "#" asks for no people, and a
 // pasted public key reads that one person. A read the relay or the
-// connection drops is sent again quietly, up to three times, while the page
-// lists People. A read still in flight when its answer stops being wanted is
-// aborted, and not sent again. The page, the search notifier, the channel actions, the
-// channel list and the profile cache are real; only the relay session, the
-// jitter of the retry waits and stored state are faked.
+// connection drops is sent again quietly, up to three times, while People is
+// on screen: listed by the filter, with Search open, uncovered and the app
+// in use. A read still in flight when its answer stops being wanted is
+// aborted, and not sent again. Search opens over a home page as its own
+// route, in the pane a conversation opens in, as it does in the app. The
+// page, the pane, the search notifier, the channel actions, the channel list
+// and the profile cache are real; only the relay session, the jitter of the
+// retry waits and stored state are faked.
 
 // The viewer's channels: a DM with Sam Rivera, a channel they share with
 // one of the relay's Sams, and one named as Desmond's name starts.
@@ -146,10 +151,15 @@ void main() {
           meGroupsProvider.overrideWith((ref) => const Stream.empty()),
           peopleRetryJitterProvider.overrideWithValue(jitter),
         ],
-        child: const SearchPage(),
+        child: const _Home(),
       ),
     );
-    await tester.pumpAndSettle();
+    Future<void> openSearch() async {
+      await tester.tap(find.text('Open search'));
+      await tester.pumpAndSettle();
+    }
+
+    await openSearch();
     final container = ProviderScope.containerOf(
       tester.element(find.byType(SearchPage)),
     );
@@ -179,7 +189,13 @@ void main() {
     final spinner = find.byType(BuzzLoadingIndicator);
     // The keystroke's frame: nothing has been asked of the relay yet.
     Future<void> type(String query) async {
-      await tester.enterText(find.byType(TextField), query);
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(SearchPage),
+          matching: find.byType(TextField),
+        ),
+        query,
+      );
       await tester.pump();
     }
 
@@ -472,6 +488,81 @@ void main() {
     expect(session.searches, ['quiz', 'quizzes']);
     await filter('All');
 
+    // A retry is for people on screen. Each of these takes People off it
+    // during the first wait: a route pushed over Search, the app leaving the
+    // foreground, Search closing, and Search removed. The retry is dropped
+    // there and then, the spinner settles, and nothing more is read, not
+    // even once People is back: the next keystroke reads again.
+    final navigator = Navigator.of(tester.element(find.byType(SearchPage)));
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    const background = [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ];
+    final foreground = [
+      ...background.reversed.skip(1),
+      AppLifecycleState.resumed,
+    ];
+    final offScreen =
+        <String, (Future<void> Function(), Future<void> Function())>{
+          'quad': (
+            () {
+              unawaited(
+                navigator.push(
+                  MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+                ),
+              );
+              return tester.pump();
+            },
+            () async => navigator.pop(),
+          ),
+          // No frame is drawn here: a hidden app draws none, so the page
+          // cannot wait for a rebuild to say that People is off screen.
+          'quay': (
+            () {
+              background.forEach(lifecycle);
+              return tester.idle();
+            },
+            () async => foreground.forEach(lifecycle),
+          ),
+          'queue': (
+            () async {
+              await tester.tap(find.byKey(const Key('search-close')));
+              await tester.pump();
+            },
+            () => tester.tap(find.text('Open search')),
+          ),
+          // Search goes with no transition, as when what it is over is
+          // replaced.
+          'quest': (
+            () {
+              navigator.removeRoute(
+                ModalRoute.of(tester.element(find.byType(SearchPage)))!,
+              );
+              return tester.pump();
+            },
+            () => tester.tap(find.text('Open search')),
+          ),
+        };
+    for (final MapEntry(key: text, value: (leave, comeBack))
+        in offScreen.entries) {
+      session.searches.clear();
+      session.failures[text] = 503;
+      await type(text);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(session.searches, [text], reason: text);
+      expect(container.read(searchProvider).isLoading, isTrue, reason: text);
+      await leave();
+      expect(container.read(searchProvider).isLoading, isFalse, reason: text);
+      await tester.pump(const Duration(seconds: 10));
+      await comeBack();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 10));
+      expect(session.searches, [text], reason: text);
+      expect(find.byType(SearchPage), findsOneWidget, reason: text);
+    }
+
     // Choosing Messages while a failed read still waits for the cached
     // matches drops the retry too. This device knows enough people that they
     // are matched off the UI isolate, and that pass is held here.
@@ -719,11 +810,52 @@ void main() {
           .id,
       _dmId,
     );
+
+    // This screen is wide, so the conversation opened beside Search and
+    // People is still on screen: a read the relay drops is sent again.
+    jitter.unit = 0;
+    session.searches.clear();
+    session.failures['rivers'] = 503;
+    await type('rivers');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches, ['rivers']);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(session.searches, ['rivers', 'rivers']);
+    // Folded to a phone's width during the next wait, the conversation
+    // covers Search, and the retry is dropped.
+    tester.view.physicalSize = const Size(400, 3000);
+    await tester.pump();
+    expect(container.read(searchProvider).isLoading, isFalse);
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['rivers', 'rivers']);
     // Let the channel list's background refresh finish before teardown.
     await tester.pump(Duration.zero);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(Duration.zero);
   });
+}
+
+/// What Search opens over. It opens as Home opens it: as a route of its own,
+/// in the pane where a conversation opens beside it on a wide screen and
+/// over it on a compact one.
+class _Home extends StatelessWidget {
+  const _Home();
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: TextButton(
+      onPressed: () => Navigator.of(context).push(
+        BottomUpPageRoute<void>(
+          builder: (_) => const AdaptiveConversationDestination(
+            listToolbarSlots: 1,
+            child: SearchPage(),
+          ),
+          reducedMotion: false,
+        ),
+      ),
+      child: const Text('Open search'),
+    ),
+  );
 }
 
 class _Community extends RelayConfigNotifier {
@@ -859,6 +991,14 @@ class _PeopleSession extends RecipientDirectorySession {
     }
     return super.queryRelay(filters, timeout: timeout);
   }
+
+  /// The connection is this fake's: the app leaving the foreground does not
+  /// drop it, and coming back opens no socket.
+  @override
+  void onAppPaused() {}
+
+  @override
+  void onAppResumed() {}
 
   /// The viewer has no read state yet.
   @override
