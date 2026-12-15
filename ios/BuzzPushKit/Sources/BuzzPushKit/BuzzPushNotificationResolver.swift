@@ -95,8 +95,8 @@ struct BuzzPushCandidate {
   let assertion: BuzzRelayAssertion?
 }
 
-/// The communities one pass may ask, worked out from one read of the snapshot and of
-/// each key.
+/// The communities one pass may ask, worked out once so that both of its requests go
+/// to the same ones.
 struct BuzzPushEligibleCommunities {
   /// Communities with an account, a readable key and a policy, in snapshot order.
   let communities: [PushLeaseCommunity]
@@ -105,13 +105,17 @@ struct BuzzPushEligibleCommunities {
   /// Communities that are left out only because their key could not be read for
   /// now. They have an account and a policy, so they are asked once it can be. A
   /// community without an account, a stored key or a policy is in neither list.
-  let deferredCommunityIDs: [String]
+  let deferred: [PushLeaseCommunity]
+
+  var deferredCommunityIDs: [String] { deferred.map(\.id) }
 }
 
 /// What the communities offered in answer to one request each, before any message is
-/// claimed.
+/// claimed. A pass makes two: the push's own query, for each community's newest
+/// messages, and the repair's, for the time generic notifications arrived.
 struct BuzzPushCandidates {
-  /// The communities that were sent the request, in snapshot order.
+  /// The communities that were sent the request, in snapshot order. The push's own
+  /// query goes to every eligible community, the repair's only to some.
   let communities: [PushLeaseCommunity]
   /// Every community in the snapshot, queried or not.
   let configuredCommunityIDs: [String]
@@ -120,6 +124,11 @@ struct BuzzPushCandidates {
   /// As in ``BuzzPushEligibleCommunities``.
   let deferredCommunityIDs: [String]
   let newestFirst: [BuzzPushCandidate]
+  /// The organization assertion each community's request was answered with, for
+  /// those that needed one. A message saved from an earlier answer is shown under
+  /// the assertion of this pass's own query, so it too stops being shown when the
+  /// organization session changes.
+  var assertions: [String: BuzzRelayAssertion] = [:]
 
   var eligibleCommunityIDs: [String] { communities.map(\.id) }
 }
@@ -142,6 +151,13 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   // content plus JSON escaping, tags, and envelopes.
   // Each record still passes the cache's separate content and signature checks.
   static let maximumPresentationResponseBytes = 2 * 1_024 * 1_024
+  /// The most one community's answer to the repair's request may hold. The relay is
+  /// asked for 50 messages per policy, but how much it sends is the relay's choice,
+  /// and the answer is held in memory beside the push it arrives with. A larger one
+  /// is dropped unread and counts as no answer.
+  static let maximumRepairResponseBytes = 1_024 * 1_024
+  /// How long the repair's request may go without a byte, as for the push's own query.
+  static let repairRequestTimeout: TimeInterval = 8
 
   private let session: URLSession
   private let makeRetrySession: () -> URLSession
@@ -160,8 +176,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private let assertionIssuer: BuzzRelayAssertionIssuer?
 
   /// Creates a resolver around the notification extension's App Group and Keychain I/O.
-  /// `readPrivateKey` says why a community has no key to use, which tells a community
-  /// that will never answer from one that can't be asked yet.
+  /// `readPrivateKey` says why a community has no key to use, so a repair can tell a
+  /// community that will never answer from one that can't be asked yet.
   public init(
     session: URLSession,
     loadCommunitiesData: @escaping () -> Data?,
@@ -213,43 +229,86 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
 
   /// How many of its newest messages each policy is asked for, for the push itself.
   static let newestQueryLimit = 10
+  /// How many each policy is asked for from the time generic notifications arrived.
+  /// A message is pushed as it is created, so the newest in that range are the
+  /// likeliest to be the ones the notifications stand for.
+  static let repairQueryLimit = 50
 
   /// The communities with an account, key and policy, which are the ones a pass may
   /// ask. The snapshot and each key are read once here, so a community is never both
-  /// asked and deferred.
+  /// asked and deferred, and both of a pass's requests go to the same communities.
   func eligibleCommunities() -> BuzzPushEligibleCommunities {
     let configured = loadCommunities()
     var communities: [PushLeaseCommunity] = []
-    var deferred: [String] = []
+    var deferred: [PushLeaseCommunity] = []
     for community in configured
     where community.pubkey?.isEmpty == false && !community.policies.isEmpty {
       guard let scope = BuzzNotificationCacheScope(community: community) else { continue }
       switch readPrivateKey(community.id) {
       case .key(let key):
         if scope.matchesAccountKey(key) { communities.append(community) }
-      case .unavailable: deferred.append(community.id)
+      case .unavailable: deferred.append(community)
       case .missing: break
       }
     }
     return BuzzPushEligibleCommunities(
-      communities: communities, configuredCommunityIDs: configured.map(\.id),
-      deferredCommunityIDs: deferred)
+      communities: communities, configuredCommunityIDs: configured.map(\.id), deferred: deferred)
   }
 
-  /// The push's query: asks every eligible community for its newest messages, without
-  /// claiming any.
+  /// The push's own query: asks every eligible community for its newest messages,
+  /// without claiming any. It asks for nothing a repair needs, so a push is resolved
+  /// from the same request whether or not a generic notification is showing.
   func fetchCandidates(
     from eligible: BuzzPushEligibleCommunities,
     completion: @escaping (BuzzPushCandidates) -> Void
   ) {
-    fetch(from: eligible.communities, of: eligible, completion: completion) { community in
+    fetch(from: eligible.communities, of: eligible, by: .pushOwn, completion: completion) {
+      community in
       community.policies.map { $0.filter.queryFilter(since: nil, limit: Self.newestQueryLimit) }
+    }
+  }
+
+  /// The repair's request: asks each eligible community that one of `placeholders`
+  /// may stand for a message in for the messages created around the time those
+  /// notifications arrived, which its newest few may no longer include. A community
+  /// none of them may stand for is sent nothing, and neither is one of `saved`,
+  /// the communities whose saved answer already covers those notifications. With no
+  /// community left to ask this completes at once. What comes back is for a repair
+  /// only, never for a push.
+  ///
+  /// It shares nothing with the push's own query. Each community's request is a
+  /// transfer of its own, at low priority and limited to
+  /// ``maximumRepairResponseBytes``, and its answer is decoded and checked where that
+  /// transfer completes, not on the resolver's session. Each key is read and each
+  /// request signed on the caller's thread, so a caller that must not wait for that
+  /// calls this from a queue it can spare. A transfer that fails is not tried again,
+  /// and ``cancel()`` does not stop one.
+  func fetchRepairCandidates(
+    covering placeholders: [BuzzNotificationRepairPlaceholder],
+    from eligible: BuzzPushEligibleCommunities,
+    except saved: Set<String> = [],
+    completion: @escaping (BuzzPushCandidates) -> Void
+  ) {
+    var windows: [String: ClosedRange<Int>] = [:]
+    for community in eligible.communities where !saved.contains(community.id) {
+      windows[community.id] = Self.repairQueryWindow(for: community.id, placeholders: placeholders)
+    }
+    fetch(
+      from: eligible.communities.filter { windows[$0.id] != nil }, of: eligible, by: .repair,
+      completion: completion
+    ) { community in
+      guard let window = windows[community.id] else { return [] }
+      return community.policies.map {
+        $0.filter.queryFilter(
+          since: window.lowerBound, until: window.upperBound, limit: Self.repairQueryLimit)
+      }
     }
   }
 
   /// Sends each of `communities` one `/query` with the filters `filters` gives for it.
   private func fetch(
     from communities: [PushLeaseCommunity], of eligible: BuzzPushEligibleCommunities,
+    by transfer: QueryTransfer,
     completion: @escaping (BuzzPushCandidates) -> Void,
     filters: (PushLeaseCommunity) -> [[String: Any]]
   ) {
@@ -265,15 +324,17 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     let lock = NSLock()
     var candidates: [BuzzPushCandidate] = []
     var failedIDs: Set<String> = []
+    var assertions: [String: BuzzRelayAssertion] = [:]
     for community in communities {
       group.enter()
-      query(community, filters: filters(community)) { answer, assertion in
+      query(community, filters: filters(community), by: transfer) { answer, assertion in
         lock.lock()
         switch answer {
         case .answered(let messages):
           candidates += messages.map {
             BuzzPushCandidate(event: $0, community: community, assertion: assertion)
           }
+          assertions[community.id] = assertion
         case .failed:
           failedIDs.insert(community.id)
         }
@@ -290,23 +351,49 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
           newestFirst: candidates.sorted {
             $0.event.createdAt == $1.event.createdAt
               ? $0.event.id < $1.event.id : $0.event.createdAt > $1.event.createdAt
-          }))
+          }, assertions: assertions))
     }
   }
 
+  /// The messages of a saved answer that `community` would still be offered, newest
+  /// first: those that match one of its policies as they stand now. Their ids and
+  /// signatures were checked before they were saved and are not checked again.
+  static func savedMessages(
+    _ events: [VerifiedNostrEvent], in community: PushLeaseCommunity
+  ) -> [VerifiedNostrEvent] {
+    messages(
+      events: events.filter { event in
+        community.policies.contains { PushLeaseMatcher.matches(event: event, policy: $0) }
+      }, community: community)
+  }
+
+  /// The `created_at` range that covers every one of `placeholders` that may stand
+  /// for a message in `communityID`, or nil when none may.
+  static func repairQueryWindow(
+    for communityID: String, placeholders: [BuzzNotificationRepairPlaceholder]
+  ) -> ClosedRange<Int>? {
+    let windows = placeholders.filter { $0.marker.mayStandFor(messageIn: communityID) }
+      .compactMap { BuzzNotificationCache.repairWindow(receivedAt: $0.marker.receivedAt) }
+    guard let lower = windows.map(\.lowerBound).min(), let upper = windows.map(\.upperBound).max()
+    else { return nil }
+    return max(lower, 0)...max(upper, 0)
+  }
+
   /// Claims the newest of `fetched` not yet shown, for a push, and resolves how to
-  /// present it.
+  /// present it. `fetched` is what the push's own query returned: a message only the
+  /// repair's request returned is never a push's own.
   ///
   /// `completion` also gets the message that was claimed, if one was, whether or not
   /// it could be presented. The cache may not have recorded the claim, since storage
-  /// that can't be written must not hide a message.
+  /// that can't be written must not hide a message, so a repair in the same pass
+  /// can't rely on the record to keep that message from a generic notification.
   func claimNewest(
     from fetched: BuzzPushCandidates,
     completion: @escaping (BuzzPushResolveOutcome, BuzzPushCandidate?) -> Void
   ) {
     guard !fetched.communities.isEmpty else {
       // Nothing was queried, so the outcome names no community: the notification
-      // stands for all of them.
+      // stands for all of them, and a repair works out which may still answer.
       completion(BuzzPushResolveOutcome(resolution: nil), nil)
       return
     }
@@ -399,9 +486,20 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     case failed
   }
 
+  /// How a `/query` for messages is carried.
+  private enum QueryTransfer {
+    /// The push's own query: the resolver's session, with one retry of a timeout or
+    /// lost connection, and the whole answer buffered.
+    case pushOwn
+    /// The repair's request: a ``BuzzNotificationDownload`` of its own, limited in
+    /// size, low in priority and not retried.
+    case repair
+  }
+
   private func query(
     _ community: PushLeaseCommunity,
     filters: [[String: Any]],
+    by transfer: QueryTransfer,
     completion: @escaping (QueryAnswer, BuzzRelayAssertion?) -> Void
   ) {
     guard let privateKey = accountPrivateKey(for: community), community.pubkey?.isEmpty == false else {
@@ -417,38 +515,98 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       completion(.failed, nil)
       return
     }
-    withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
-      (assertion, finish: @escaping ((Data?, URLResponse?), Bool) -> Void) in
-      self.send(
-        url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header,
-        session: self.session,
-        canRetry: {
-          self.matchingPrivateKey(for: community) == privateKey && self.isCurrent(assertion)
+    switch transfer {
+    case .pushOwn:
+      withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
+        (assertion, finish: @escaping ((Data?, URLResponse?), Bool) -> Void) in
+        self.send(
+          url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header,
+          session: self.session,
+          canRetry: {
+            self.matchingPrivateKey(for: community) == privateKey && self.isCurrent(assertion)
+          }
+        ) { data, response in
+          finish((data, response), BuzzRelayAssertionIssuer.isChallenge(response))
         }
-      ) { data, response in
-        finish((data, response), BuzzRelayAssertionIssuer.isChallenge(response))
+      } completion: { result, assertion in
+        let (data, response) = result
+        let succeeded =
+          (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+        completion(
+          self.answer(succeeded ? data : nil, from: community, assertion: assertion), assertion)
       }
-    } completion: { result, assertion in
-      let (data, response) = result
-      guard self.matchingPrivateKey(for: community) != nil, self.isCurrent(assertion),
-        let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
-        let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
-      else {
-        completion(.failed, assertion)
-        return
+    case .repair:
+      withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
+        (assertion, finish: @escaping (Data?, Bool) -> Void) in
+        guard
+          var request = Self.signedQuery(
+            url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header)
+        else {
+          finish(nil, false)
+          return
+        }
+        request.timeoutInterval = Self.repairRequestTimeout
+        BuzzNotificationDownload.start(
+          request: request, configuration: self.session.configuration,
+          maximumBytes: Self.maximumRepairResponseBytes, priority: URLSessionTask.lowPriority
+        ) { result in
+          switch result {
+          case .success(let data): finish(data, false)
+          case .failure(BuzzNotificationDownload.Failure.challenged): finish(nil, true)
+          case .failure(BuzzNotificationDownload.Failure.tooLarge):
+            NSLog(
+              "Notification repair answer over %d bytes dropped", Self.maximumRepairResponseBytes)
+            finish(nil, false)
+          case .failure: finish(nil, false)
+          }
+        }
+      } completion: { data, assertion in
+        // This runs where the transfer completed, on a queue that is that transfer's
+        // alone, so the push's own answer does not wait for these checks.
+        completion(self.answer(data, from: community, assertion: assertion), assertion)
       }
-      completion(
-        .answered(
-          Self.messages(
-            events: events.filter { event in
-              event.hasValidIDAndSignature()
-                && community.policies.contains { policy in
-                  PushLeaseMatcher.matches(event: event, policy: policy)
-                }
-            },
-            community: community
-          )), assertion)
     }
+  }
+
+  /// Reads a community's reply to a message query from the body of a successful
+  /// response: the events that verify and match one of its policies. `data` is nil
+  /// when the transfer failed. The reply counts only while the account, and the
+  /// organization session behind `assertion`, are still the ones it was fetched for.
+  private func answer(
+    _ data: Data?, from community: PushLeaseCommunity, assertion: BuzzRelayAssertion?
+  ) -> QueryAnswer {
+    guard matchingPrivateKey(for: community) != nil, isCurrent(assertion),
+      let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
+    else { return .failed }
+    return .answered(
+      Self.messages(
+        events: events.filter { event in
+          event.hasValidIDAndSignature()
+            && community.policies.contains { policy in
+              PushLeaseMatcher.matches(event: event, policy: policy)
+            }
+        },
+        community: community
+      ))
+  }
+
+  /// A signed `POST` of `body` to a relay's `/query`, or nil when it can't be signed.
+  private static func signedQuery(
+    url: URL, body: Data, privateKey: String, federatedIdentity: String?
+  ) -> URLRequest? {
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.httpBody = body
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    guard
+      let auth = try? NostrHTTPAuth.authorizationHeader(
+        url: url, method: "POST", body: body, privateKeyHex: privateKey)
+    else { return nil }
+    request.setValue(auth, forHTTPHeaderField: "Authorization")
+    if let federatedIdentity {
+      request.setValue(federatedIdentity, forHTTPHeaderField: "Nostr-Federated-Identity")
+    }
+    return request
   }
 
   /// Runs `attempt` with the relay's NIP-FI assertion, if any. A hosted relay is tried without
@@ -599,6 +757,28 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     completion(Self.makeResolution(event: event, community: community, profile: nil, channel: nil))
   }
 
+  /// Resolves how to show `candidate` from the extension's cache alone, for a repair,
+  /// which its push is held for: no relay is asked and no avatar is downloaded. A
+  /// cached sender or conversation is used whatever its age. One that was never
+  /// cached is left out, so the message shows without that name. Nil when the
+  /// message has nothing to show.
+  ///
+  /// Whether the message may still be shown is not checked here: a repair checks
+  /// ``isStillAuthorized(_:)`` before each add. Waits for the cache's lock.
+  func presentFromCache(_ candidate: BuzzPushCandidate) -> BuzzPushResolution? {
+    let event = candidate.event
+    let community = candidate.community
+    guard let notificationCache, let scope = BuzzNotificationCacheScope(community: community)
+    else {
+      return Self.makeResolution(event: event, community: community, profile: nil, channel: nil)
+    }
+    return BuzzNotificationEnrichmentOperation.resolution(
+      event: event, community: community, scope: scope,
+      cached: BuzzNotificationEnrichmentOperation.cached(
+        for: event, community: community, scope: scope, in: notificationCache),
+      now: now())
+  }
+
   private func refreshPresentation(
     event: VerifiedNostrEvent, community: PushLeaseCommunity,
     refreshProfile: Bool, refreshChannel: Bool,
@@ -661,19 +841,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
     withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
       (assertion, finish: @escaping (Result<Data, Error>?, Bool) -> Void) in
-      var request = URLRequest(url: url)
-      request.httpMethod = "POST"
-      request.httpBody = body
-      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      guard let auth = try? NostrHTTPAuth.authorizationHeader(
-        url: url, method: "POST", body: body, privateKeyHex: privateKey)
+      guard
+        let request = Self.signedQuery(
+          url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header)
       else {
         finish(nil, false)
         return
-      }
-      request.setValue(auth, forHTTPHeaderField: "Authorization")
-      if let assertion {
-        request.setValue(assertion.header, forHTTPHeaderField: "Nostr-Federated-Identity")
       }
       BuzzNotificationDownload.start(
         request: request, configuration: self.session.configuration,
@@ -726,8 +899,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     community: PushLeaseCommunity
   ) -> [VerifiedNostrEvent] {
     guard let mine = community.pubkey?.lowercased() else { return [] }
+    // A message that matches two of a query's filters may be returned twice.
+    var seen: Set<String> = []
     return events.filter {
       $0.pubkey.lowercased() != mine && [9, 40002, 45001, 45003].contains($0.kind)
+        && seen.insert($0.id).inserted
     }.sorted {
       $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt > $1.createdAt
     }

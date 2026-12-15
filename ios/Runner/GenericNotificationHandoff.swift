@@ -5,13 +5,14 @@ import UIKit
 /// Handles `communitySeenInForeground` on the push channel: Flutter's report that
 /// the app is on screen with a community's relay connected. From then on the app
 /// shows what is unread there, so the generic "You have a new message."
-/// notifications that waited on that community and no other are removed.
+/// notifications that waited on that community are removed, and the notification
+/// extension stops replacing them with messages the app has already shown.
 final class GenericNotificationHandoff {
   static let method = "communitySeenInForeground"
   /// The app's own, over the app group and keychain group its `Info.plist` names.
   static let shared = GenericNotificationHandoff(
     handoff: BuzzNotificationEnvironment(bundle: .main).makeForegroundHandoff(
-      center: BuzzUserNotificationRepairCenter()))
+      center: BuzzUserNotificationRepairCenter(selectedCommunityID: { nil })))
 
   private let isActive: () -> Bool
   private let makeHandoff: () -> BuzzForegroundHandoff

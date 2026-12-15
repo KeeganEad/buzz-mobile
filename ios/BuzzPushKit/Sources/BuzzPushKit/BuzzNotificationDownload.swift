@@ -20,14 +20,21 @@ final class BuzzNotificationDownload: NSObject, URLSessionDataDelegate, @uncheck
     self.completion = completion
   }
 
+  /// Starts a transfer on a session of its own, so it shares no connection and no
+  /// callback queue with any other request: `completion` runs on a serial queue that
+  /// belongs to this transfer alone. `priority` is the task's `URLSessionTask`
+  /// priority.
   static func start(
     request: URLRequest, configuration: URLSessionConfiguration,
-    maximumBytes: Int, completion: @escaping (Result<Data, Error>) -> Void
+    maximumBytes: Int, priority: Float = URLSessionTask.defaultPriority,
+    completion: @escaping (Result<Data, Error>) -> Void
   ) {
     let transfer = BuzzNotificationDownload(maximumBytes: maximumBytes, completion: completion)
     let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
     transfer.session = session
-    session.dataTask(with: request).resume()
+    let task = session.dataTask(with: request)
+    task.priority = priority
+    task.resume()
   }
 
   func urlSession(

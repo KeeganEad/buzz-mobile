@@ -296,6 +296,11 @@ final class BuzzPushSnapshotEnrichmentTests: XCTestCase {
     ])
     let snapshotURL = directory.appendingPathComponent(BuzzPushPresentationCacheStore.fileName)
     let original = try Data(contentsOf: snapshotURL)
+    // An answer the notification extension saved from a relay. It holds message text.
+    let savedAnswers = try XCTUnwrap(
+      BuzzNotificationStorage.repairAnswerRoot(containerURL: directory))
+    try FileManager.default.createDirectory(at: savedAnswers, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: savedAnswers.appendingPathComponent("saved.json"))
     var deletionCalls = 0
     var deletionQoS: [qos_class_t] = []
     let bridge = BuzzPushSnapshotBridge(
@@ -325,6 +330,9 @@ final class BuzzPushSnapshotEnrichmentTests: XCTestCase {
     XCTAssertEqual((purgeResult as? FlutterError)?.code, "age_restriction_purge_failed")
     XCTAssertTrue(BuzzAgeRestrictionSession.isRestricted(containerURL: directory))
     XCTAssertEqual(try Data(contentsOf: snapshotURL), original)
+    XCTAssertFalse(
+      FileManager.default.fileExists(atPath: savedAnswers.path),
+      "the purge deletes what the extension saved, whatever else fails")
 
     let restored = expectation(description: "allowed without restoring snapshot")
     var restoreResult: Any?
@@ -500,6 +508,14 @@ final class GenericNotificationHandoffTests: XCTestCase {
       completion(delivered)
     }
 
+    func post(
+      _ replacement: BuzzGenericRepairReplacement, communicationStyle: Bool,
+      completion: @escaping (Error?) -> Void
+    ) {
+      XCTFail("the app adds no notification when it takes over")
+      completion(nil)
+    }
+
     func removeDelivered(identifiers: [String]) {
       delivered.removeAll { identifiers.contains($0.identifier) }
     }
@@ -579,7 +595,7 @@ final class GenericNotificationHandoffTests: XCTestCase {
     XCTAssertEqual(call(["communityId": "community-b"]) as? Bool, true)
     XCTAssertEqual(center.delivered.map(\.identifier), ["arrives-later", "message"])
 
-    // Another store over the same defaults reads the visits back.
+    // The notification extension reads the same record from the app group.
     let shared = BuzzForegroundSeenStore(defaults: defaults).load()
     let arrival = Date(timeIntervalSince1970: TimeInterval(arrived))
     XCTAssertTrue(shared.hasSeen("community-a", since: arrival))

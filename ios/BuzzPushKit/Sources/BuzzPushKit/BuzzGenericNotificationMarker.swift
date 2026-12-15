@@ -1,8 +1,8 @@
 import Foundation
 
 /// Tags the generic "You have a new message." notification the service extension
-/// delivers when it could not show a message. The tag tells it apart from the other
-/// delivered notifications and records what it was waiting for.
+/// delivers when it could not show a message, so a later run can find it among the
+/// delivered notifications and knows what it was waiting for.
 ///
 /// A notification that shows a message, the restricted fallback, and a generic one
 /// whose message was claimed but had nothing to show carry no marker.
@@ -30,8 +30,8 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
   public let receivedAt: Date
   /// The communities that gave no usable answer: those that were asked, then those
   /// that were not because their key could not be read. Empty unless the reason is
-  /// `relayFailed`; use `mayStandFor(messageIn:)` and `isWaiting(on:)` to ask where
-  /// the notification's message may be and what it waits for.
+  /// `relayFailed`; use `mayStandFor(messageIn:)` and `isWaiting(on:)` to ask what
+  /// the notification may be replaced from and what it waits for.
   public let waitingOn: [String]
 
   init(reason: Reason, receivedAt: Date, waitingOn: [String] = []) {
@@ -64,9 +64,10 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
   }
 
   /// Whether a message in `communityID` may be the one this notification was sent
-  /// for. When the extension never learned which communities failed, that is every
-  /// community. It is every community too when all of them answered with nothing
-  /// new: a relay that had not caught up yet answers without the message.
+  /// for, so a repair may replace the notification with it. When the extension never
+  /// learned which communities failed, that is every community. It is every community
+  /// too when all of them answered with nothing new: a relay that had not caught up
+  /// yet answers without the message, and offers it to a later pass.
   public func mayStandFor(messageIn communityID: String) -> Bool {
     switch reason {
     case .expired, .notQueried, .nothingNew: return true
@@ -74,8 +75,9 @@ public struct BuzzGenericNotificationMarker: Equatable, Sendable {
     }
   }
 
-  /// Whether `communityID` has still to answer for this notification. One delivered
-  /// after every community answered waits on none.
+  /// Whether the notification must stay until `communityID` has answered. One
+  /// delivered after every community answered waits on none: the first pass that
+  /// reaches a relay either finds it a message or removes it.
   public func isWaiting(on communityID: String) -> Bool {
     reason != .nothingNew && mayStandFor(messageIn: communityID)
   }

@@ -178,7 +178,7 @@ private func delivered(_ userInfo: [AnyHashable: Any]) throws -> [AnyHashable: A
       BuzzGenericNotificationMarker(reason: .notQueried, receivedAt: receivedAt)
     ),
     // With nothing queried the notification stands for every community, so it names
-    // none.
+    // none. A repair works out which of them may still answer.
     (
       "no community was queried, and one's key could not be read",
       BuzzPushResolveOutcome(resolution: nil, deferredCommunityIDs: ["community-c"]),

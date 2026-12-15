@@ -134,7 +134,15 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
         key: readPrivateKey(scope.communityID))
     }
     notificationCache = cacheRoot.map {
-      BuzzNotificationCache(directory: $0, now: now, standing: standing)
+      BuzzNotificationCache(
+        directory: $0, now: now,
+        repairAnswerRoot: {
+          BuzzNotificationStorage.repairAnswerRoot(containerURL: containerURL())
+        },
+        ifAllowed: {
+          BuzzAgeRestrictionSession.handoffIfAllowed(containerURL: containerURL(), deliver: $0)
+        },
+        standing: standing)
     }
     avatarLoader = cacheRoot.map {
       BuzzNotificationAvatarLoader(
@@ -176,6 +184,18 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
     }
   }
 
+  /// Deletes every answer saved from the repair's request. They hold message text, so
+  /// the extension calls this when an age restriction has refused its notification,
+  /// as the app's purge deletes them from its side. The app's hand-off calls it once
+  /// no generic notification is left for a saved answer to replace.
+  public func removeSavedRepairAnswers() {
+    do {
+      try BuzzNotificationStorage.removeRepairAnswers(containerURL: loadContainerURL())
+    } catch {
+      NSLog("Saved repair answers not removed: %@", String(describing: error))
+    }
+  }
+
   /// A resolver over this environment's accounts, keys and cache, sending on `session`.
   public func makeResolver(session: URLSession) -> BuzzPushNotificationResolver {
     BuzzPushNotificationResolver(
@@ -188,12 +208,33 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
       now: now)
   }
 
+  /// A repair pass over `resolver`, pairing through this environment's cache and
+  /// posting to `center` only while no age restriction is in force. It leaves to the
+  /// app what the foreground-seen record says the app has shown. Without a center the
+  /// pass resolves a push and repairs nothing.
+  public func makeRepair(
+    resolver: BuzzPushNotificationResolver, center: BuzzGenericRepairCenter?,
+    budget: TimeInterval = BuzzGenericNotificationRepair.defaultBudget,
+    schedule: @escaping BuzzGenericNotificationRepair.Schedule =
+      BuzzGenericNotificationRepair.wallClock
+  ) -> BuzzGenericNotificationRepair {
+    BuzzGenericNotificationRepair(
+      resolver: resolver, cache: notificationCache, center: center,
+      deliverIfAllowed: { [loadContainerURL] deliver in
+        BuzzAgeRestrictionSession.handoffIfAllowed(
+          containerURL: loadContainerURL(), deliver: deliver)
+      },
+      foregroundSeen: foregroundSeen.load,
+      budget: budget, schedule: schedule)
+  }
+
   /// The app's hand-off for a community it is open and connected to: it records the
   /// moment and removes from `center` the generic notifications that waited on it.
   public func makeForegroundHandoff(center: BuzzGenericRepairCenter) -> BuzzForegroundHandoff {
     BuzzForegroundHandoff(
       store: foregroundSeen, center: center,
-      configuredCommunityIDs: { [self] in communities().map(\.id) })
+      configuredCommunityIDs: { [self] in communities().map(\.id) },
+      removeSavedAnswers: { [self] in removeSavedRepairAnswers() })
   }
 
   private static func isCurrent(
@@ -205,8 +246,9 @@ public final class BuzzNotificationEnvironment: @unchecked Sendable {
 
   /// What the cache makes of `scope`'s store. A community that is still in the
   /// snapshot and whose key can't be read for now is not signed out: its store keeps
-  /// what it has shown, and can't be read until the key can. A missing key, another
-  /// account's key and a community that has left the snapshot are all revoked.
+  /// what it has shown and paired, and can't be read until the key can. A missing
+  /// key, another account's key and a community that has left the snapshot are all
+  /// revoked.
   static func standing(
     _ scope: BuzzNotificationCacheScope, communities: [PushLeaseCommunity],
     key: BuzzSigningKeyRead

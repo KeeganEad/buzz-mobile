@@ -110,12 +110,16 @@ final class BuzzPushSnapshotBridge {
         let center = UNUserNotificationCenter.current()
         center.removeAllDeliveredNotifications()
         center.removeAllPendingNotificationRequests()
+        // The answers the notification extension saved from its relays hold
+        // message text. No hand-off is in flight once `restrict` returns, and the
+        // extension saves only inside one, so none is written after this.
+        let savedAnswersFailure = Self.removeSavedRepairAnswers(containerURL: container)
         BuzzInteractionCleanupRetry(
           containerURL: container, deletion: interactionDeletionDeadline
         ).request { error in
           Self.complete(
             result,
-            value: error.map {
+            value: (error ?? savedAnswersFailure).map {
               FlutterError(
                 code: "age_restriction_purge_failed",
                 message: "Unable to suppress and purge restricted notifications.",
@@ -225,6 +229,17 @@ final class BuzzPushSnapshotBridge {
           )
         )
       }
+    }
+  }
+
+  /// Deletes every answer the notification extension saved from its relays. Returns
+  /// what went wrong, if anything did.
+  private static func removeSavedRepairAnswers(containerURL: URL) -> Error? {
+    do {
+      try BuzzNotificationStorage.removeRepairAnswers(containerURL: containerURL)
+      return nil
+    } catch {
+      return error
     }
   }
 

@@ -4,7 +4,7 @@ import XCTest
 @testable import BuzzPushKit
 
 final class BuzzForegroundSeenStoreTests: XCTestCase {
-  func testAnotherStoreReadsWhatTheAppRecordedAndNothingElse() throws {
+  func testTheExtensionReadsWhatTheAppRecordedAndNothingElse() throws {
     let suite = "foreground-seen-\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
@@ -12,30 +12,33 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
     let now = { Date(timeIntervalSince1970: clock) }
     func date(_ seconds: Int) -> Date { Date(timeIntervalSince1970: TimeInterval(seconds)) }
     let app = BuzzForegroundSeenStore(defaults: defaults, now: now)
-    let reader = BuzzForegroundSeenStore(defaults: defaults, now: now)
+    let appExtension = BuzzForegroundSeenStore(defaults: defaults, now: now)
 
-    XCTAssertEqual(reader.load(), .never)
+    XCTAssertEqual(appExtension.load(), .never)
     app.record(communityID: "a")
     app.record(communityID: "")
-    let seen = reader.load()
+    let seen = appExtension.load()
     XCTAssertEqual(seen.seenAt, ["a": 1_700_000_000], "in whole seconds, as a marker's arrival is")
-    // A notification that arrived in the same second counts as before the visit.
+    // A notification that arrived in the same second counts as before the visit, and
+    // so does a message stamped with it.
     XCTAssertTrue(seen.hasSeen("a", since: date(1_700_000_000)))
     XCTAssertFalse(seen.hasSeen("a", since: date(1_700_000_001)))
     XCTAssertFalse(seen.hasSeen("b", since: date(1)))
+    XCTAssertTrue(seen.hasSeen(messageCreatedAt: 1_700_000_000, in: "a"))
+    XCTAssertFalse(seen.hasSeen(messageCreatedAt: 1_700_000_001, in: "a"))
+    XCTAssertFalse(seen.hasSeen(messageCreatedAt: 1, in: "b"))
 
     // A later visit moves a community forward and leaves the others alone.
     clock += 60
     app.record(communityID: "b")
     clock += 60
     app.record(communityID: "a")
-    XCTAssertEqual(reader.load().seenAt, ["a": 1_700_000_120, "b": 1_700_000_060])
+    XCTAssertEqual(appExtension.load().seenAt, ["a": 1_700_000_120, "b": 1_700_000_060])
 
     // A clock that was ahead and has been set back leaves times in the future. They
-    // would take over from every generic notification until the clock caught up, so
-    // they are not believed.
+    // would hide every message until the clock caught up, so they are not believed.
     clock -= 30
-    XCTAssertEqual(reader.load().seenAt, ["b": 1_700_000_060])
+    XCTAssertEqual(appExtension.load().seenAt, ["b": 1_700_000_060])
     clock += 30
 
     // Only the newest communities are kept.
@@ -45,7 +48,7 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
       app.record(communityID: "community-\(index)")
     }
     XCTAssertEqual(
-      Set(reader.load().seenAt.keys), Set((0..<limit).map { "community-\($0)" }))
+      Set(appExtension.load().seenAt.keys), Set((0..<limit).map { "community-\($0)" }))
 
     // Anything this store would not have written reads as never seen.
     let malformed: [Any] = [
@@ -53,10 +56,10 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
     ]
     for value in malformed {
       defaults.set(value, forKey: BuzzForegroundSeenStore.defaultsKey)
-      XCTAssertEqual(reader.load(), .never, "\(value)")
+      XCTAssertEqual(appExtension.load(), .never, "\(value)")
     }
     defaults.set(["a": 0, "": 5, "b": -1], forKey: BuzzForegroundSeenStore.defaultsKey)
-    XCTAssertEqual(reader.load(), .never)
+    XCTAssertEqual(appExtension.load(), .never)
 
     // With no app group there is nowhere to keep it.
     let nowhere = BuzzForegroundSeenStore(defaults: nil, now: now)
@@ -131,6 +134,14 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
 
     func deliveredNotifications(completion: @escaping ([BuzzDeliveredNotification]) -> Void) {
       completion(lock.withLock { entries })
+    }
+
+    /// The app's hand-off adds nothing.
+    func post(
+      _ replacement: BuzzGenericRepairReplacement, communicationStyle: Bool,
+      completion: @escaping (Error?) -> Void
+    ) {
+      completion(nil)
     }
 
     func removeDelivered(identifiers: [String]) {

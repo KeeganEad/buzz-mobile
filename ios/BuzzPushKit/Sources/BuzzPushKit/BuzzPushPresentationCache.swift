@@ -178,11 +178,13 @@ public final class BuzzPushPresentationCacheStore: @unchecked Sendable {
   public static let maximumSnapshotBytes = 8 * 1024 * 1024
   static let maximumProfileMetadataBytes = 256 * 1024
 
+  private let containerURL: URL
   private let fileURL: URL
   private let now: () -> Date
   private let lock = NSLock()
 
   public init(containerURL: URL, now: @escaping () -> Date = Date.init) {
+    self.containerURL = containerURL
     fileURL = containerURL.appendingPathComponent(Self.fileName)
     self.now = now
   }
@@ -207,6 +209,19 @@ public final class BuzzPushPresentationCacheStore: @unchecked Sendable {
     snapshot.profiles.removeAll()
     snapshot.channels.removeAll()
     try writeLocked(snapshot)
+    // A sign-in that has left the snapshot keeps no answer the notification
+    // extension saved for it from its relay, which holds message text. This comes
+    // after the snapshot is written: the extension checks the snapshot once it has
+    // written an answer, so one written after this removal is removed by its
+    // writer. The extension removes them too, with its next push, so a failure
+    // here does not fail the update.
+    do {
+      try BuzzNotificationStorage.removeRepairAnswers(
+        containerURL: containerURL,
+        keeping: snapshot.communities.compactMap(BuzzNotificationCacheScope.init(community:)))
+    } catch {
+      NSLog("Saved repair answers not removed: %@", String(describing: error))
+    }
   }
 
   /// Saves verified kind-0 events and returns the event IDs still needing thumbnails.

@@ -60,7 +60,7 @@ public struct BuzzCommunicationNotificationDescriptor: Equatable, Sendable {
   extension BuzzPushResolution {
     /// Writes the message into `content`: its sender and text, the conversation it
     /// groups under, where a tap leads and, in the community selected in the app, the
-    /// Reply action.
+    /// Reply action. A push's own notification and a repaired one are both built here.
     public func apply(to content: UNMutableNotificationContent, selectedCommunityID: String?) {
       content.title = title
       content.body = body

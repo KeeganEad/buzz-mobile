@@ -104,15 +104,53 @@ final class BuzzNotificationEnrichmentOperation {
     BuzzPushNotificationResolver.tagValue("h", in: event)
   }
 
+  /// What `cache` holds for the sender and conversation of `event`, of whatever age.
+  /// Nothing when it can't be read. Waits for the cache's lock.
+  static func cached(
+    for event: VerifiedNostrEvent, community: PushLeaseCommunity,
+    scope: BuzzNotificationCacheScope, in cache: BuzzNotificationCache
+  ) -> BuzzNotificationCache.Presentation {
+    do {
+      return try cache.presentation(
+        scope: scope, sender: event.pubkey,
+        channelID: BuzzPushNotificationResolver.tagValue("h", in: event),
+        authority: community.relayMetadataPubkey?.lowercased())
+    } catch {
+      report(error)
+      return BuzzNotificationCache.Presentation()
+    }
+  }
+
+  /// How `event` is shown with the `cached` records of its sender and conversation.
+  /// A sender with no record has no name or avatar, and a conversation with none has
+  /// no name. Nil when the message has nothing to show.
+  static func resolution(
+    event: VerifiedNostrEvent, community: PushLeaseCommunity,
+    scope: BuzzNotificationCacheScope, cached: BuzzNotificationCache.Presentation, now: Date
+  ) -> BuzzPushResolution? {
+    let cachedProfile = cached.profile.map { record in
+      let metadata = BuzzPushPresentationCacheStore.profileMetadata(record.event)
+      return BuzzPushCachedProfile(
+        communityID: community.id, relayOrigin: scope.relayOrigin,
+        pubkey: event.pubkey, displayName: metadata.displayName,
+        pictureHash: metadata.pictureHash, avatarPNG: cached.avatar?.data,
+        eventID: record.event.id, eventCreatedAt: record.event.createdAt,
+        cachedAt: Int(record.checkedAt.timeIntervalSince1970))
+    }
+    let cachedChannel = community.relayMetadataPubkey.flatMap {
+      BuzzPushNotificationResolver.ephemeralChannel(
+        metadataEvent: cached.channel?.event, membershipEvent: cached.membership?.event,
+        cached: nil,
+        communityID: community.id, relayOrigin: scope.relayOrigin, relayMetadataPubkey: $0,
+        cachedAt: Int(now.timeIntervalSince1970))
+    }
+    return BuzzPushNotificationResolver.makeResolution(
+      event: event, community: community, profile: cachedProfile, channel: cachedChannel)
+  }
+
   private func readCache(completion: @escaping () -> Void) {
     workQueue.async { [self] in
-      var loaded = BuzzNotificationCache.Presentation()
-      do {
-        loaded = try cache.presentation(
-          scope: scope, sender: event.pubkey,
-          channelID: channelID, authority: community.relayMetadataPubkey?.lowercased())
-      } catch { report(error) }
-      let snapshot = loaded
+      let snapshot = Self.cached(for: event, community: community, scope: scope, in: cache)
       queue.async { [self] in
         profile = snapshot.profile
         avatar = snapshot.avatar
@@ -192,27 +230,17 @@ final class BuzzNotificationEnrichmentOperation {
       completion(nil)
       return
     }
-    let cachedProfile = profile.map { record in
-      let metadata = BuzzPushPresentationCacheStore.profileMetadata(record.event)
-      return BuzzPushCachedProfile(
-        communityID: community.id, relayOrigin: scope.relayOrigin,
-        pubkey: event.pubkey, displayName: metadata.displayName,
-        pictureHash: metadata.pictureHash, avatarPNG: avatar?.data,
-        eventID: record.event.id, eventCreatedAt: record.event.createdAt,
-        cachedAt: Int(record.checkedAt.timeIntervalSince1970))
-    }
-    let cachedChannel = community.relayMetadataPubkey.flatMap {
-      BuzzPushNotificationResolver.ephemeralChannel(
-        metadataEvent: channel?.event, membershipEvent: membership?.event, cached: nil,
-        communityID: community.id, relayOrigin: scope.relayOrigin, relayMetadataPubkey: $0,
-        cachedAt: Int(now().timeIntervalSince1970))
-    }
     completion(
-      BuzzPushNotificationResolver.makeResolution(
-        event: event, community: community, profile: cachedProfile, channel: cachedChannel))
+      Self.resolution(
+        event: event, community: community, scope: scope,
+        cached: BuzzNotificationCache.Presentation(
+          profile: profile, avatar: avatar, channel: channel, membership: membership),
+        now: now()))
   }
 
-  private func report(_ error: Error) {
+  private func report(_ error: Error) { Self.report(error) }
+
+  private static func report(_ error: Error) {
     // These records are a rebuildable cache. Failure is observable, and the
     // next notification retries rather than treating it as an authoritative empty profile.
     NSLog("Notification enrichment failed: %@", String(describing: error))

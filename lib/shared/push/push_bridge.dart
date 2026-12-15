@@ -259,7 +259,8 @@ Future<void> shareSelectedCommunityWithNotifications(
 /// platform stops its generic notification from standing in for it:
 ///
 /// - iOS removes the "You have a new message." notifications that waited on
-///   that community and no other.
+///   that community, and its notification extension stops replacing them
+///   with messages the app has already shown.
 ///
 /// Returns false when the platform did nothing because the app is not on
 /// screen. The platform decides that itself: after a launch in the

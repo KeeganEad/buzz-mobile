@@ -6,10 +6,15 @@ import UserNotifications
 final class NotificationService: UNNotificationServiceExtension {
   private var handoff: BuzzNotificationHandoff<UNNotificationContent>?
   private var resolvedScope: BuzzNotificationCacheScope?
-  /// What is delivered if time runs out. Expiry arrives on another thread than the
-  /// one the outcome is handled on, so it is read and replaced under the lock, and
-  /// content is put here only once it is complete and is not edited afterwards.
+  /// What is delivered if time runs out before this push's outcome is known. Expiry
+  /// arrives on another thread than the one the outcome is handled on, so it is read
+  /// and replaced under the lock, and content is put here only once it is complete
+  /// and is not edited afterwards.
   private var bestAttemptContent: UNNotificationContent?
+  /// What this push delivers, once its outcome is known. A repair may still be
+  /// running, and expiry delivers this meanwhile, so it is read and replaced under
+  /// the same lock.
+  private var ownContent: UNNotificationContent?
   private let bestAttemptLock = NSLock()
   private var restrictedFallbackContent: UNMutableNotificationContent?
   private lazy var interactionCleanup = BuzzInteractionCleanupRetry(
@@ -35,6 +40,7 @@ final class NotificationService: UNNotificationServiceExtension {
   // coming up or dropping).
   private var session: URLSession?
   private var resolver: BuzzPushNotificationResolver?
+  private var repair: BuzzGenericNotificationRepair?
 
   override func didReceive(
     _ request: UNNotificationRequest,
@@ -42,6 +48,7 @@ final class NotificationService: UNNotificationServiceExtension {
   ) {
     let receivedAt = Date()
     resolvedScope = nil
+    setOwnContent(nil)
     handoff = BuzzNotificationHandoff(handler: contentHandler)
     guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
       finish(request.content)
@@ -73,11 +80,28 @@ final class NotificationService: UNNotificationServiceExtension {
     environment.removeRevokedAccounts()
     let resolver = environment.makeResolver(session: session)
     self.resolver = resolver
-    resolver.resolveOutcome { [weak self] outcome in
-      guard let self else { return }
-      // finish re-checks scope, authorization and age restriction.
-      self.finish(self.resolved(outcome, replacing: content, receivedAt: receivedAt))
-    }
+    // Resolves this push and, with what the relays return for it, replaces generic
+    // notifications earlier pushes left behind.
+    let repair = environment.makeRepair(
+      resolver: resolver,
+      center: BuzzGenericRepairPlatform.serviceExtensionRepairs
+        ? BuzzUserNotificationRepairCenter(
+          selectedCommunityID: { environment.selectedCommunityID })
+        : nil)
+    self.repair = repair
+    repair.run(
+      ownPush: { [weak self] outcome in
+        guard let self else { return }
+        // Kept, not delivered yet: if time runs out during the repair, expiry
+        // delivers it.
+        self.setOwnContent(
+          self.resolved(outcome, replacing: content, receivedAt: receivedAt))
+      },
+      completion: { [weak self] _ in
+        guard let self else { return }
+        // finish re-checks scope, authorization and age restriction.
+        self.finish(self.contentToDeliver() ?? content)
+      })
   }
 
   /// The content for this push now that its outcome is known. `fallback` is what
@@ -108,17 +132,30 @@ final class NotificationService: UNNotificationServiceExtension {
     bestAttemptContent = content
   }
 
-  override func serviceExtensionTimeWillExpire() {
+  private func setOwnContent(_ content: UNNotificationContent?) {
     bestAttemptLock.lock()
-    let content = bestAttemptContent
-    bestAttemptLock.unlock()
-    if let content {
+    defer { bestAttemptLock.unlock() }
+    ownContent = content
+  }
+
+  /// This push's own content once its outcome is known, and until then what was
+  /// prepared in case time runs out.
+  private func contentToDeliver() -> UNNotificationContent? {
+    bestAttemptLock.lock()
+    defer { bestAttemptLock.unlock() }
+    return ownContent ?? bestAttemptContent
+  }
+
+  override func serviceExtensionTimeWillExpire() {
+    if let content = contentToDeliver() {
       finish(content)
     }
   }
 
   private func finish(_ content: UNNotificationContent) {
-    // Cancelling on expiry also stops a retry that is running or about to start.
+    // Cancelling on expiry also stops a retry that is running or about to start, and
+    // a repair before it adds or removes anything more.
+    repair?.cancel()
     resolver?.cancel()
     session?.invalidateAndCancel()
     session = nil
@@ -138,6 +175,8 @@ final class NotificationService: UNNotificationServiceExtension {
       let center = UNUserNotificationCenter.current()
       center.removeAllDeliveredNotifications()
       center.removeAllPendingNotificationRequests()
+      // The answers saved from the repair's request hold message text.
+      Self.environment.removeSavedRepairAnswers()
       interactionCleanup.request { error in
         if error != nil { NSLog("Notification cleanup failed; age access is unchanged.") }
         center.removeAllDeliveredNotifications()
@@ -160,7 +199,7 @@ final class NotificationService: UNNotificationServiceExtension {
     var userInfo = fallback.userInfo
     userInfo.removeValue(forKey: BuzzPushNavigationTarget.userInfoKey)
     userInfo.removeValue(forKey: BuzzNotificationReplyContext.userInfoKey)
-    // Deliberately generic: it is not waiting on a relay, so it carries no marker.
+    // Deliberately generic, so a later run must not treat it as waiting on a relay.
     fallback.userInfo = BuzzGenericNotificationMarker.setting(nil, in: userInfo)
     return fallback
   }
