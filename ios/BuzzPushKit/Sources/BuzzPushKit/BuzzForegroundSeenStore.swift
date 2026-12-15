@@ -1,8 +1,9 @@
 import Foundation
 
 /// When the app was last open and connected to each community's relay. From that
-/// moment the app shows what is unread there, so a generic notification that was
-/// waiting on the community has nothing left to say.
+/// moment the app shows what is unread there, so a generic notification whose
+/// message can only be in communities the app has since been open in has nothing
+/// left to say.
 public struct BuzzForegroundSeen: Equatable, Sendable {
   /// Whole seconds since 1970, by community id.
   let seenAt: [String: Int]
@@ -16,11 +17,15 @@ public struct BuzzForegroundSeen: Equatable, Sendable {
   }
 
   /// Whether the app has taken over from a generic notification: since it arrived,
-  /// the app has been open and connected to every community in `configured` that it
-  /// waits on. One that waits on nothing is taken over once any community has been.
+  /// the app has been open and connected to every community in `configured` that its
+  /// message may be in. That is every community when all of them answered with
+  /// nothing new, as when the extension never learned which failed: no community is
+  /// left to answer, but a relay that answered may not have had the message yet. One
+  /// whose communities have all left `configured` is taken over once any community
+  /// has been.
   public func covers(_ marker: BuzzGenericNotificationMarker, configured: Set<String>) -> Bool {
     configured.contains { hasSeen($0, since: marker.receivedAt) }
-      && configured.filter(marker.isWaiting(on:)).allSatisfy {
+      && configured.filter(marker.mayStandFor(messageIn:)).allSatisfy {
         hasSeen($0, since: marker.receivedAt)
       }
   }
@@ -80,8 +85,8 @@ public final class BuzzForegroundSeenStore: @unchecked Sendable {
 
 /// The app's side of handing generic notifications over: once the app is open and
 /// connected to a community, it records that and removes the generic notifications
-/// that were waiting on nothing else. It never adds a notification; what is unread
-/// shows in the app.
+/// whose message can be in no community it has yet to be open in. It never adds a
+/// notification; what is unread shows in the app.
 public final class BuzzForegroundHandoff: @unchecked Sendable {
   private let store: BuzzForegroundSeenStore
   private let center: BuzzGenericRepairCenter
@@ -92,7 +97,7 @@ public final class BuzzForegroundHandoff: @unchecked Sendable {
   /// - Parameters:
   ///   - center: Notification Center, as the app reaches it.
   ///   - configuredCommunityIDs: The communities in the account snapshot. A generic
-  ///     notification that never learned which relay failed waits on all of them.
+  ///     notification that names no community may stand for a message in any of them.
   ///     Reading them is a file read and a decode of the whole snapshot, so it is
   ///     called off the caller's thread, and only while a marked generic notification
   ///     is delivered.

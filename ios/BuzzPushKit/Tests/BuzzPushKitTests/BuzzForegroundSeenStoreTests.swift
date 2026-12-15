@@ -64,7 +64,7 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
     XCTAssertEqual(nowhere.load(), .never)
   }
 
-  func testTheAppTakesOverOnceItHasBeenOpenInEverythingAGenericNotificationWaitsOn() {
+  func testTheAppTakesOverOnceItHasBeenOpenInEverywhereAGenericNotificationsMessageMayBe() {
     typealias Reason = BuzzGenericNotificationMarker.Reason
     let arrived = 1_700_000_000
     // `openInApp` is when the app was last open and connected to a community, in
@@ -86,8 +86,12 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
         ("its outcome was never known and one community has been open", .expired, [], ["a", "b"], ["a": 5], false),
         ("its outcome was never known and every community has been open", .expired, [], ["a", "b"], ["a": 5, "b": 5], true),
         ("nothing was queried and one community has been open", .notQueried, [], ["a", "b"], ["b": 5], false),
-        ("it waited on nothing and a community has been open", .nothingNew, [], ["a"], ["a": 5], true),
-        ("it waited on nothing and nothing has been open since", .nothingNew, [], ["a"], ["a": -1], false),
+        ("every relay had answered and its one community has been open", .nothingNew, [], ["a"], ["a": 5], true),
+        ("every relay had answered and nothing has been open since", .nothingNew, [], ["a"], ["a": -1], false),
+        // Its message may be in the other: a relay that answers may not have it yet.
+        ("every relay had answered and one of two communities has been open", .nothingNew, [], ["a", "b"], ["a": 5], false),
+        ("every relay had answered and one of two was last open before", .nothingNew, [], ["a", "b"], ["a": 5, "b": -1], false),
+        ("every relay had answered and both communities have been open", .nothingNew, [], ["a", "b"], ["a": 5, "b": 9], true),
         ("the account snapshot can't be read", .relayFailed, ["a"], [], ["a": 5], false),
       ]
     for row in rows {
@@ -138,7 +142,7 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
     }
   }
 
-  func testGenericNotificationsGoOnceTheAppHasBeenOpenInEverythingTheyWaitOn() throws {
+  func testGenericNotificationsGoOnceTheAppHasBeenOpenInEverywhereTheirMessageMayBe() throws {
     let suite = "foreground-handoff-\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
@@ -218,8 +222,17 @@ final class BuzzForegroundSeenStoreTests: XCTestCase {
       openApp(connectedTo: "community-a").removed, ["waits-on-a", "waits-on-both"])
     XCTAssertEqual(center.showing, ["message"])
 
-    // Without the account snapshot the app can't tell what a notification that never
-    // learned which relay failed waits on, so it removes nothing.
+    // Every relay answered a push with nothing new, so its generic notification names
+    // no community. Its message may be in either: a relay that answers may not have
+    // it yet. A visit to one community is not enough.
+    generic("nothing-new", .nothingNew)
+    XCTAssertEqual(openApp(connectedTo: "community-a").removed, [])
+    XCTAssertEqual(center.showing, ["message", "nothing-new"])
+    XCTAssertEqual(openApp(connectedTo: "community-b").removed, ["nothing-new"])
+    XCTAssertEqual(center.showing, ["message"])
+
+    // Without the account snapshot the app can't tell which communities a
+    // notification that names none may stand for a message in, so it removes nothing.
     generic("expired", .expired)
     snapshot = nil
     XCTAssertEqual(openApp(connectedTo: "community-a").removed, [])
