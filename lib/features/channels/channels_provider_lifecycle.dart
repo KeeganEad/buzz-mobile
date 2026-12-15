@@ -298,6 +298,26 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
   bool get _freshReadRunning =>
       _freshRead != null && _freshReadConnection == _connections;
 
+  /// Reads the list again, keeping existing state on transient failure.
+  Future<void> _readListInBackground() async {
+    try {
+      final sessionState = _lifecycleRef.read(relaySessionProvider);
+      final channels = await _fetch(
+        subscribeLive: sessionState.status == SessionStatus.connected,
+        fetchLastMessage: false,
+        fetchDirectory: false,
+      );
+      _listState = AsyncData(channels);
+    } on StaleChannelRefresh {
+      return;
+    } catch (error) {
+      debugPrint('[ChannelsNotifier] background list read failed: $error');
+      // The list may have changed since the last good read, so count this one
+      // as unread to have it retried.
+      _channelListChanges++;
+    }
+  }
+
   /// With [forRun], or on the connection a background run's own connect
   /// opened, the read is that run's. See [_BackgroundRunReads].
   Future<void> _refreshInBackground({

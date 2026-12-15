@@ -17,6 +17,8 @@ import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
 import 'channel_messages_provider.dart' show channelMessagesProvider;
+import 'channel_typing_provider.dart' show channelTypingProvider;
+import 'huddle_lifecycle_provider.dart' show huddleLifecycleProvider;
 import 'channel_management_provider.dart'
     show ChannelMember, channelDetailsProvider;
 import 'channel_mutes/channel_mutes_provider.dart';
@@ -980,26 +982,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final latest = _latestObservedByChannel[channelId];
     if (latest != null && latest <= readAt) {
       clearObservedUnreadForChannel(channelId);
-    }
-  }
-
-  /// Reads the list again, keeping existing state on transient failure.
-  Future<void> _readListInBackground() async {
-    try {
-      final sessionState = ref.read(relaySessionProvider);
-      final channels = await _fetch(
-        subscribeLive: sessionState.status == SessionStatus.connected,
-        fetchLastMessage: false,
-        fetchDirectory: false,
-      );
-      state = AsyncData(channels);
-    } on StaleChannelRefresh {
-      return;
-    } catch (error) {
-      debugPrint('[ChannelsNotifier] background list read failed: $error');
-      // The list may have changed since the last good read, so count this one
-      // as unread to have it retried.
-      _channelListChanges++;
     }
   }
 
