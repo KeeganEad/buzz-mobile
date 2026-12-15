@@ -1166,7 +1166,7 @@ void main() {
     expect(find.text('First community mention'), findsOneWidget);
     await tester.pumpAndSettle();
     deletionRelay.deliverChannelEvent!(
-      const NostrEvent(
+      NostrEvent(
         id: 'delete-mention',
         pubkey: author,
         kind: EventKind.deletion,
@@ -1184,7 +1184,7 @@ void main() {
     expect(find.text('Keep the wide shot.'), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
     deletionRelay.deliverChannelEvent!(
-      const NostrEvent(
+      NostrEvent(
         id: 'edit-reply',
         pubkey: author,
         kind: EventKind.streamMessageEdit,
@@ -1331,7 +1331,7 @@ void main() {
     await openSaved(a, storage: HomeFeedSnapshotStorage(revisedRoot));
     expect(find.text('Update in Walkthrough prep'), findsOneWidget);
 
-    const opener = NostrEvent(
+    final opener = NostrEvent(
       id: root,
       pubkey: author,
       createdAt: 50,
@@ -1362,7 +1362,7 @@ void main() {
     final historyRelay = _ReactionRelay(serveThreadWindow: true)
       ..parentEvents.add(opener);
     historyRelay.auxHistory.add(
-      const NostrEvent(
+      NostrEvent(
         id: 'history-edit',
         pubkey: author,
         kind: EventKind.streamMessageEdit,
@@ -1647,7 +1647,7 @@ void main() {
     await tester.pumpAndSettle();
     const hiddenBody = 'Delivered while Home was hidden';
     hiddenChannels.deliver(
-      const ObservedUnreadEvent(
+      ObservedUnreadEvent(
         id: 'hidden-post',
         createdAt: 120,
         rootId: null,
@@ -2412,7 +2412,7 @@ void main() {
     );
     relay.deliver(
       'mobile',
-      const NostrEvent(
+      NostrEvent(
         id: 'light-outline-reaction',
         pubkey: 'another-reader',
         createdAt: 110,
@@ -2562,7 +2562,7 @@ void main() {
 
     relay.deliver(
       channel,
-      const NostrEvent(
+      NostrEvent(
         id: 'reaction',
         pubkey: author,
         createdAt: 111,
@@ -2595,7 +2595,7 @@ void main() {
 
     relay.deliver(
       channel,
-      const NostrEvent(
+      NostrEvent(
         id: 'deletion',
         pubkey: author,
         createdAt: 112,
@@ -2767,7 +2767,7 @@ void main() {
         viewer: viewer,
         pane: pane,
         openerBody: body,
-        history: const [
+        history: [
           NostrEvent(
             id: 'opener-reaction',
             pubkey: author,

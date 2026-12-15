@@ -129,7 +129,14 @@ class NostrEvent {
   final String content;
   final String sig;
 
-  const NostrEvent({
+  /// Validated, lowercase thread IDs shared by timeline and Inbox navigation.
+  ///
+  /// Worked out once, when the event is built. Relay query responses build
+  /// their events in a background isolate, so a large catch-up reaches the UI
+  /// isolate with every reply's markers already read.
+  final ({String? parentId, String? rootId}) threadReference;
+
+  NostrEvent({
     required this.id,
     required this.pubkey,
     required this.createdAt,
@@ -137,7 +144,7 @@ class NostrEvent {
     required this.tags,
     required this.content,
     required this.sig,
-  });
+  }) : threadReference = readThreadReference(tags);
 
   factory NostrEvent.fromJson(Map<String, dynamic> json) {
     return NostrEvent(
@@ -175,10 +182,6 @@ class NostrEvent {
 
   /// The channel/group ID from the `h` tag (NIP-29).
   String? get channelId => getTagValue('h');
-
-  /// Validated, lowercase thread IDs shared by timeline and Inbox navigation.
-  ({String? parentId, String? rootId}) get threadReference =>
-      parseThreadReference(tags);
 
   /// The parent event ID from the `e` tag.
   String? get parentEventId => threadReference.parentId;

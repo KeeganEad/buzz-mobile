@@ -2158,7 +2158,7 @@ class _SubmittedEvent {
 }
 
 /// Build a stub NostrEvent for tests that just need a "ack" return value.
-NostrEvent _stubAckEvent() => const NostrEvent(
+NostrEvent _stubAckEvent() => NostrEvent(
   id: 'stub',
   pubkey: '',
   createdAt: 0,

@@ -544,7 +544,7 @@ class _RequestPathSession extends _FakeRelaySession {
             participants: ['me', 'alice'],
           ),
         ],
-        recentMessages: const [
+        recentMessages: [
           NostrEvent(
             id: 'dm-latest',
             pubkey: 'alice',

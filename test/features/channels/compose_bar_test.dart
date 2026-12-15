@@ -2051,7 +2051,7 @@ void main() {
       });
     }
 
-    const unsentEvent = NostrEvent(
+    final unsentEvent = NostrEvent(
       id: 'event-1',
       pubkey: 'pubkey-1',
       createdAt: 0,

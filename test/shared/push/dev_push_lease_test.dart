@@ -155,7 +155,7 @@ void main() {
               'tags': tags,
               'createdAt': createdAt,
             };
-            return const NostrEvent(
+            return NostrEvent(
               id: 'accepted-id',
               pubkey: '',
               createdAt: 0,
@@ -215,7 +215,7 @@ void main() {
       submit:
           ({required kind, required content, required tags, createdAt}) async {
             submittedTags = tags;
-            return const NostrEvent(
+            return NostrEvent(
               id: 'accepted-id',
               pubkey: '',
               createdAt: 0,
@@ -378,7 +378,7 @@ void main() {
               'tags': tags,
               'createdAt': createdAt,
             };
-            return const NostrEvent(
+            return NostrEvent(
               id: 'tombstone-id',
               pubkey: '',
               createdAt: 0,

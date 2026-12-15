@@ -4,8 +4,9 @@
 /// client lookup. Root-only events remain top-level; a reply without a valid
 /// root uses its parent as root.
 ///
-/// Timeline and thread-summary code reads this many times per event, so the
-/// result is kept per tag list, except for a short list with no marker, which
+/// [NostrEvent] keeps its own result. Other tag lists, such as activity feed
+/// items and search hits, are read many times per row, so the result is kept
+/// per tag list, except for a short list with no marker, which
 /// is quick to scan again. Event tags are never changed after an event is
 /// built.
 ({String? parentId, String? rootId}) parseThreadReference(
@@ -14,13 +15,13 @@
   // A longer list (a post that mentions many people) is looked up first, so
   // reading it again never walks its tags.
   if (tags.length > _maxUnkeptTags) {
-    return _threadReferences[tags] ??= _parseThreadReference(tags);
+    return _threadReferences[tags] ??= readThreadReference(tags);
   }
   // Most events are short and carry no marker. Seeing that takes less than
   // keeping the tag list on its first read, so only marked ones are kept.
   for (final tag in tags) {
     if (tag.length >= 4 && tag[0] == 'e') {
-      return _threadReferences[tags] ??= _parseThreadReference(tags);
+      return _threadReferences[tags] ??= readThreadReference(tags);
     }
   }
   return const (parentId: null, rootId: null);
@@ -32,7 +33,9 @@ const _maxUnkeptTags = 12;
 
 final _threadReferences = Expando<({String? parentId, String? rootId})>();
 
-({String? parentId, String? rootId}) _parseThreadReference(
+/// [parseThreadReference] without keeping the result, for callers that keep
+/// it themselves, such as [NostrEvent].
+({String? parentId, String? rootId}) readThreadReference(
   List<List<String>> tags,
 ) {
   String? parentId;
@@ -44,7 +47,7 @@ final _threadReferences = Expando<({String? parentId, String? rootId})>();
     if (tag[3] == 'reply') parentId = id.toLowerCase();
     if (tag[3] == 'root') rootId = id.toLowerCase();
   }
-  if (parentId == null) return (parentId: null, rootId: null);
+  if (parentId == null) return const (parentId: null, rootId: null);
   return (parentId: parentId, rootId: rootId ?? parentId);
 }
 

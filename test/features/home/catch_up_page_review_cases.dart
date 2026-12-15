@@ -90,7 +90,7 @@ void _reviewRegressionTests() {
     ));
     final sub = container.listen(provider, (_, _) {});
     relay.parentEvents.add(
-      const NostrEvent(
+      NostrEvent(
         id: 'root',
         kind: 9,
         pubkey: 'a',
@@ -312,7 +312,7 @@ void _reviewRegressionTests() {
           rootId: null,
           highPriority: false,
           countsTowardBadge: false,
-          recapEvent: const NostrEvent(
+          recapEvent: NostrEvent(
             id: 'next',
             createdAt: 102,
             pubkey: 'another',
@@ -375,7 +375,7 @@ void _reviewRegressionTests() {
           rootId: null,
           highPriority: false,
           countsTowardBadge: false,
-          recapEvent: const NostrEvent(
+          recapEvent: NostrEvent(
             id: 'next',
             createdAt: 102,
             pubkey: 'another',
