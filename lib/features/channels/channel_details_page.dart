@@ -104,12 +104,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final displayedChannel = useState(channel);
-    final resolvedChannel =
-        applyPendingChannelEdits(
-          displayedChannel.value,
-          ref.watch(pendingChannelEditsProvider.select((e) => e[channel.id])),
-        ) ??
-        displayedChannel.value;
+    final resolvedChannel = watchShownChannel(ref, displayedChannel.value);
     final solo = personalChat || resolvedChannel.isSolo;
     final regularChannel = !solo && !resolvedChannel.isDm;
     const noun = 'conversation';
@@ -381,7 +376,6 @@ class ChannelDetailsPage extends HookConsumerWidget {
         context: context,
         channel: resolvedChannel,
         canEditDetails: canEdit,
-        onChannelUpdated: (updated) => displayedChannel.value = updated,
       );
       if (shouldClose == true && context.mounted) {
         Navigator.of(context).pop(true);
@@ -442,13 +436,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
       title: 'Rename',
       onTap: !canEdit
           ? null
-          : () => _renameConversation(
-              context,
-              ref,
-              resolvedChannel,
-              onRenamed: (name) =>
-                  displayedChannel.value = resolvedChannel.copyWith(name: name),
-            ),
+          : () => _renameConversation(context, ref, resolvedChannel),
     );
     final moveRow = AppListRow(
       icon: BuzzIcons.folderInput,

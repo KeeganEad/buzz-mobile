@@ -15,6 +15,7 @@ import '../../shared/widgets/modal_presentation.dart';
 import '../../shared/widgets/text_editor.dart';
 import 'channel.dart';
 import 'channel_management_provider.dart';
+import 'pending_channel_edits.dart';
 
 String _channelName(String value) =>
     value.trim().replaceFirst(RegExp(r'^#+'), '').trim();
@@ -24,19 +25,16 @@ Future<bool?> showManageChannelSheet({
   required BuildContext context,
   required Channel channel,
   required bool canEditDetails,
-  ValueChanged<Channel>? onChannelUpdated,
 }) async {
   final container = ProviderScope.containerOf(context, listen: false);
   final actions = container.read(channelActionsProvider);
-  // Saves finish after the editor closes, so report only to a live caller.
-  final ValueChanged<Channel>? reportUpdate = onChannelUpdated == null
-      ? null
-      : (updated) {
-          if (context.mounted) onChannelUpdated(updated);
-        };
-  var nameDraft = channel.name;
-  var descriptionDraft = channel.description;
-  var retry = false;
+  // A save the relay rejected comes back for another try.
+  final failed = container
+      .read(pendingChannelEditsProvider.notifier)
+      .takeFailedDraft(channel.id);
+  var nameDraft = failed?.name ?? channel.name;
+  var descriptionDraft = failed?.description ?? channel.description;
+  var retry = failed != null;
   final canEditCanvas = channel.isMember && !channel.isArchived;
   bool canPresent() =>
       context.mounted && (ModalRoute.of(context)?.isCurrent ?? true);
@@ -117,10 +115,10 @@ Future<bool?> showManageChannelSheet({
         _saveDetailsInstantly(
           context,
           actions,
+          container.read(pendingChannelEditsProvider.notifier),
           channel,
           nameDraft,
           descriptionDraft,
-          reportUpdate,
         );
         return false;
       } catch (_) {
@@ -145,7 +143,6 @@ Future<bool?> showManageChannelSheet({
       child: ManageChannelSheet(
         channel: channel,
         canEditDetails: canEditDetails,
-        onChannelUpdated: reportUpdate,
         initialName: nameDraft,
         initialDescription: descriptionDraft,
       ),
@@ -153,36 +150,36 @@ Future<bool?> showManageChannelSheet({
   );
 }
 
-/// Saves without waiting for the relay: a new name shows at once and the
-/// editor can close. A failure puts the old name back and says so in a toast.
+/// Saves without waiting for the relay: the new values show at once and the
+/// editor can close. A failure puts the relay's values back, says so in a
+/// toast and keeps the typed text for the next time the editor opens.
 void _saveDetailsInstantly(
   BuildContext context,
   ChannelActions actions,
+  PendingChannelEdits edits,
   Channel channel,
   String name,
   String description,
-  ValueChanged<Channel>? onChannelUpdated,
 ) {
   final toastContext = Navigator.of(context, rootNavigator: true).context;
   unawaited(
-    _saveDetails(actions, channel, name, description).then(
-      (updated) => onChannelUpdated?.call(updated),
-      onError: (Object error) {
-        debugPrint('Conversation edit failed: $error');
-        if (error is ActiveCommunityChangedError || !toastContext.mounted) {
-          return;
-        }
-        showBuzzToast(
-          toastContext,
-          'Couldn’t save changes',
-          kind: ToastKind.error,
-        );
-      },
-    ),
+    _saveDetails(actions, channel, name, description).catchError((
+      Object error,
+    ) {
+      debugPrint('Conversation edit failed: $error');
+      if (error is ActiveCommunityChangedError) return;
+      edits.keepFailedDraft(channel.id, (name: name, description: description));
+      if (!toastContext.mounted) return;
+      showBuzzToast(
+        toastContext,
+        'Couldn’t save changes',
+        kind: ToastKind.error,
+      );
+    }),
   );
 }
 
-Future<Channel> _saveDetails(
+Future<void> _saveDetails(
   ChannelActions actions,
   Channel channel,
   String name,
@@ -200,7 +197,6 @@ Future<Channel> _saveDetails(
         ? trimmedDescription
         : null,
   );
-  return channel.copyWith(name: canonicalName, description: trimmedDescription);
 }
 
 Future<String?> _editCanvas(
@@ -245,14 +241,12 @@ class ManageChannelSheet extends HookConsumerWidget {
     super.key,
     required this.channel,
     this.canEditDetails = true,
-    this.onChannelUpdated,
     this.initialName,
     this.initialDescription,
   });
 
   final Channel channel;
   final bool canEditDetails;
-  final ValueChanged<Channel>? onChannelUpdated;
   final String? initialName;
   final String? initialDescription;
 
@@ -286,10 +280,10 @@ class ManageChannelSheet extends HookConsumerWidget {
       _saveDetailsInstantly(
         context,
         actions,
+        ref.read(pendingChannelEditsProvider.notifier),
         channel,
         name.text,
         description.text,
-        onChannelUpdated,
       );
       Navigator.of(context).pop(false);
     }

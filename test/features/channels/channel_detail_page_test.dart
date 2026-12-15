@@ -121,6 +121,7 @@ import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/pending_channel_edits.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -27603,7 +27604,7 @@ class _FakeChannelActions extends ChannelActions {
   onUpdateChannel;
 
   _FakeChannelActions(
-    Ref ref, {
+    this._ref, {
     this.onJoinChannel,
     this.onRecheckJoin,
     this.onLeaveChannel,
@@ -27611,14 +27612,16 @@ class _FakeChannelActions extends ChannelActions {
     this.onAddMembers,
     this.onUpdateChannel,
   }) : super(
-         ref: ref,
-         session: ref.read(relaySessionProvider.notifier),
+         ref: _ref,
+         session: _ref.read(relaySessionProvider.notifier),
          signedEventRelay: SignedEventRelay(
-           session: ref.read(relaySessionProvider.notifier),
-           nsec: ref.read(relayConfigProvider).nsec,
+           session: _ref.read(relaySessionProvider.notifier),
+           nsec: _ref.read(relayConfigProvider).nsec,
          ),
          currentPubkey: 'self',
        );
+
+  final Ref _ref;
 
   @override
   Future<void> joinChannel(String channelId) async {
@@ -27659,13 +27662,18 @@ class _FakeChannelActions extends ChannelActions {
   }
 
   @override
+  /// Shows the edit the way the real write does, pending over the list.
   Future<void> updateChannel({
     required String channelId,
     String? name,
     String? description,
-  }) async {
-    await onUpdateChannel?.call(channelId, name, description);
-  }
+  }) => _ref
+      .read(pendingChannelEditsProvider.notifier)
+      .run(
+        channelId,
+        PendingChannelEdit.details(name: name, description: description),
+        () async => onUpdateChannel?.call(channelId, name, description),
+      );
 }
 
 class _RecordingNavigatorObserver extends NavigatorObserver {

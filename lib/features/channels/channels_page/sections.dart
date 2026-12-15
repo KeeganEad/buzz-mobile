@@ -482,7 +482,8 @@ class _SectionChannelsBody extends HookWidget {
     final rows = useAnimatedRows(displayed, (c) => c.id);
     return CollapsibleSliverBody(
       expanded: expanded,
-      sliver: channels.isEmpty && emptySliver != null
+      // The empty state waits for the last row's exit to finish.
+      sliver: channels.isEmpty && rows.isEmpty && emptySliver != null
           ? emptySliver!
           : SliverList.builder(
               itemCount: rows.length + (hiddenCount == 0 ? 0 : 1),

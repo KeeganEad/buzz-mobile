@@ -291,8 +291,7 @@ class ChannelActionsSheet extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final displayedChannel = useState(channel);
-    final currentChannel = displayedChannel.value;
+    final currentChannel = watchShownChannel(ref, channel);
     final isMuted =
         ref.watch(channelMutesProvider).store.channels[channel.id]?.muted ==
         true;
@@ -405,8 +404,6 @@ class ChannelActionsSheet extends HookConsumerWidget {
                   channel: currentChannel,
                   canEditDetails:
                       canManageLifecycle && !currentChannel.isArchived,
-                  onChannelUpdated: (updated) =>
-                      displayedChannel.value = updated,
                 );
                 if (shouldClose == true && context.mounted) {
                   Navigator.of(context).pop(true);

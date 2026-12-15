@@ -183,6 +183,17 @@ void main() {
     expect(find.text('launch'), findsWidgets);
     expect(find.text('Couldn\u2019t save changes'), findsOneWidget);
     await app.settle(const Duration(seconds: 7));
+
+    // The rejected text comes back when the editor opens again.
+    await tester.tap(find.text('Edit').first);
+    await app.settle(const Duration(seconds: 1));
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('manage-channel-name')))
+          .controller
+          ?.text,
+      'ship it',
+    );
     await app.quit();
   });
 

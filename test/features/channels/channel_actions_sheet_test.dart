@@ -13,6 +13,7 @@ import 'package:buzz/features/channels/channel_sections/channel_sections_storage
 import 'package:buzz/features/channels/channel_sections/workspace_layout.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/manage_channel_sheet.dart';
+import 'package:buzz/features/channels/pending_channel_edits.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/community/community_provider.dart';
@@ -1598,25 +1599,32 @@ class _FakeChannelActions extends ChannelActions {
 
   final Future<void> Function(String)? onSetCanvas;
 
-  _FakeChannelActions(Ref ref, {this.onUpdateChannel, this.onSetCanvas})
+  _FakeChannelActions(this._ref, {this.onUpdateChannel, this.onSetCanvas})
     : super(
-        ref: ref,
-        session: ref.read(relaySessionProvider.notifier),
+        ref: _ref,
+        session: _ref.read(relaySessionProvider.notifier),
         signedEventRelay: SignedEventRelay(
-          session: ref.read(relaySessionProvider.notifier),
+          session: _ref.read(relaySessionProvider.notifier),
           nsec: null,
         ),
         currentPubkey: _currentPubkey,
       );
 
+  final Ref _ref;
+
+  /// Shows the edit the way the real write does, pending over the list.
   @override
   Future<void> updateChannel({
     required String channelId,
     String? name,
     String? description,
-  }) async {
-    await onUpdateChannel?.call(channelId, name, description);
-  }
+  }) => _ref
+      .read(pendingChannelEditsProvider.notifier)
+      .run(
+        channelId,
+        PendingChannelEdit.details(name: name, description: description),
+        () async => onUpdateChannel?.call(channelId, name, description),
+      );
 
   @override
   Future<void> setCanvas({

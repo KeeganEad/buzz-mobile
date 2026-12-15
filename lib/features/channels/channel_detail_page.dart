@@ -691,7 +691,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     Future<void> openChannelDetails() async {
       final shouldClose = await showChannelDetailsPage(
         context: context,
-        channel: resolvedChannel,
+        // The relay's view: the page puts pending edits on top itself, so a
+        // rejected one doesn't stay in its snapshot.
+        channel: relayChannel,
         currentPubkey: currentPubkey,
         onMemberTap: (context, pubkey) => showUserProfileSheet(
           context,

@@ -6,9 +6,8 @@ part of 'channel_actions_sheet.dart';
 Future<void> _renameConversation(
   BuildContext context,
   WidgetRef ref,
-  Channel channel, {
-  ValueChanged<String>? onRenamed,
-}) {
+  Channel channel,
+) {
   final actions = ref.read(channelActionsProvider);
   final toastContext = Navigator.of(context, rootNavigator: true).context;
   return showTextEditor(
@@ -24,23 +23,18 @@ Future<void> _renameConversation(
       }
       if (trimmed == channel.name) return;
       unawaited(
-        actions
-            .updateChannel(channelId: channel.id, name: trimmed)
-            .then(
-              (_) {
-                if (context.mounted) onRenamed?.call(trimmed);
-              },
-              onError: (Object error) {
-                debugPrint('Renaming ${channel.id} failed: $error');
-                if (error is ActiveCommunityChangedError) return;
-                if (!toastContext.mounted) return;
-                showBuzzToast(
-                  toastContext,
-                  'Couldn’t rename conversation. Try again.',
-                  kind: ToastKind.error,
-                );
-              },
-            ),
+        actions.updateChannel(channelId: channel.id, name: trimmed).catchError((
+          Object error,
+        ) {
+          debugPrint('Renaming ${channel.id} failed: $error');
+          if (error is ActiveCommunityChangedError) return;
+          if (!toastContext.mounted) return;
+          showBuzzToast(
+            toastContext,
+            'Couldn’t rename conversation. Try again.',
+            kind: ToastKind.error,
+          );
+        }),
       );
     },
   );

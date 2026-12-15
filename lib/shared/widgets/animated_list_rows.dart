@@ -31,6 +31,8 @@ List<({T row, RowMotion motion})> useAnimatedRows<T>(
       MediaQuery.disableAnimationsOf(context) ||
       View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion;
   final previous = useRef<List<T>?>(null);
+  // Whether the list has shown rows yet: until then, rows appear at once.
+  final filled = useRef(false);
   final leaving = useRef(<Object, ({T row, int index})>{});
   final entering = useRef(<Object>{});
   final timers = useRef(<Object, Timer>{});
@@ -56,8 +58,10 @@ List<({T row, RowMotion motion})> useAnimatedRows<T>(
 
   final before = previous.value;
   previous.value = rows;
-  // A list filling in for the first time (after loading) appears at once.
-  if (before != null && before.isNotEmpty && !identical(before, rows)) {
+  // A list filling in for the first time (after loading) appears at once. A
+  // list that empties later still animates, both its last row leaving and a
+  // row coming back.
+  if (before != null && filled.value && !identical(before, rows)) {
     final now = {for (final row in rows) ?idOf(row)};
     final was = {for (final row in before) ?idOf(row)};
     leaving.value.removeWhere((id, _) => now.contains(id));
@@ -84,6 +88,8 @@ List<({T row, RowMotion motion})> useAnimatedRows<T>(
       }
     }
   }
+
+  if (rows.isNotEmpty) filled.value = true;
 
   final shown = [
     for (final row in rows)
@@ -112,9 +118,33 @@ final class AnimatedRowKey extends ValueKey<Object?> {
 }
 
 /// Grows [child] in, or collapses and fades it out, as [motion] says. A
-/// leaving row ignores touches and is hidden from screen readers.
-class AnimatedListRow extends HookWidget {
+/// leaving row ignores touches and is hidden from screen readers. A row at
+/// rest is [child] alone, so idle rows carry no animation state; a global key
+/// moves [child] in and out of the animation without rebuilding its state.
+class AnimatedListRow extends StatefulWidget {
   const AnimatedListRow({super.key, required this.motion, required this.child});
+
+  final RowMotion motion;
+  final Widget child;
+
+  @override
+  State<AnimatedListRow> createState() => _AnimatedListRowState();
+}
+
+class _AnimatedListRowState extends State<AnimatedListRow> {
+  final _childKey = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) {
+    final child = KeyedSubtree(key: _childKey, child: widget.child);
+    return widget.motion == RowMotion.none
+        ? child
+        : _MovingRow(motion: widget.motion, child: child);
+  }
+}
+
+class _MovingRow extends HookWidget {
+  const _MovingRow({required this.motion, required this.child});
 
   final RowMotion motion;
   final Widget child;
@@ -131,10 +161,7 @@ class AnimatedListRow extends HookWidget {
           controller.reverse();
         case RowMotion.entering:
           controller.forward();
-        // Once its motion ends, the row is fully shown, even if frames were
-        // skipped along the way.
         case RowMotion.none:
-          controller.value = 1;
       }
       return null;
     }, [motion]);
@@ -145,12 +172,9 @@ class AnimatedListRow extends HookWidget {
         ignoring: leaving,
         child: ExcludeSemantics(excluding: leaving, child: child),
       ),
-      // The same widgets at rest keep the row's state; they only clip and
-      // fade while moving.
       builder: (context, child) {
         final value = controller.value;
         return ClipRect(
-          clipBehavior: value < 1 ? Clip.hardEdge : Clip.none,
           child: Align(
             alignment: Alignment.topCenter,
             heightFactor: Curves.easeInOut.transform(value),
