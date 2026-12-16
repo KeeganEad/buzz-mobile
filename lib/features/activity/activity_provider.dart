@@ -83,6 +83,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   final List<void Function()> _unsubscribeHiddenDms = [];
   Timer? _liveRefreshTimer;
   Timer? _groupRefreshTimer;
+  Timer? _groupRecovery;
   Future<void>? _refreshInFlight;
   int? _refreshGeneration;
   bool _refreshQueued = false;
@@ -285,6 +286,20 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // A retired subscription sends no further REQ, refused or not.
     bool retired() =>
         generation != _subscriptionGeneration || token != _groupMentionsToken;
+    // NIP-LM: the relay can drop a live mention without saying so, and a
+    // subscription can be down or refused, so the group mentions are also
+    // read again now and then, and nothing else is: only while the app is
+    // in the foreground and connected. It also covers groups past the
+    // subscription cap.
+    if (groupIds.isNotEmpty && !retired()) {
+      _groupRecovery = Timer.periodic(groupMentionsRecoveryInterval, (_) {
+        if (generation == _subscriptionGeneration &&
+            ref.read(appForegroundProvider) &&
+            ref.read(relaySessionProvider).status == SessionStatus.connected) {
+          unawaited(_syncGroupMentions(generation, quiet: true));
+        }
+      });
+    }
     for (
       var start = 0;
       start < groupIds.length &&
@@ -337,6 +352,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   void _stopGroupMentions() {
+    _groupRecovery?.cancel();
+    _groupRecovery = null;
     for (final unsubscribe in _unsubscribeGroupMentions) {
       unsubscribe();
     }
@@ -754,7 +771,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       fetched,
       generation,
     );
-    final inputs = _feedInputs = (
+    final inputs = (
       myPk: myPk,
       dmChannelIds: dmChannelIds,
       events: [
@@ -768,8 +785,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           sourceCategories[index]: cursor,
       },
     );
-    // Built with whatever group read has landed, so none is waiting.
-    _groupMergeDirty = false;
+    // A read a rebuild has retired never replaces the newer feed's inputs.
+    if (generation == _subscriptionGeneration) {
+      _feedInputs = inputs;
+      // Built with whatever group read has landed, so none is waiting.
+      _groupMergeDirty = false;
+    }
     final response = _assembleFeed(inputs);
     _requestUnknownSenders(
       response,
@@ -782,11 +803,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// Reads the group-mention source for the viewer's current groups, on its
   /// own, and merges it into the feed once it lands. A read the groups have
   /// moved on from is dropped, and a newer one made in its place.
-  Future<void> _syncGroupMentions(int generation) async {
+  ///
+  /// A [quiet] read is a re-read of the same groups: what was read stays
+  /// until it lands, and one that fails changes nothing.
+  Future<void> _syncGroupMentions(int generation, {bool quiet = false}) async {
     final groups = ref.read(myMentionableGroupsProvider);
     final key = _groupKeyOf(groups);
     final token = ++_groupReadToken;
-    _groupRead = null;
+    if (!quiet) _groupRead = null;
     final result = await _fetchGroupMentions(
       ref.read(relaySessionProvider.notifier),
       groups,
@@ -795,6 +819,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (generation != _subscriptionGeneration || token != _groupReadToken) {
       return;
     }
+    if (quiet && result == null) return;
     _groupRead = (key: key, result: result);
     final held = {for (final e in result?.events ?? <NostrEvent>[]) e.id};
     final missed = _groupLiveIds.any((id) => !held.contains(id));
@@ -1293,6 +1318,11 @@ class _PendingResurface {
   final int generation;
   bool retry = false;
 }
+
+/// How often Activity reads group mentions again while it follows them live
+/// (NIP-LM's periodic read for mentions the relay dropped without a CLOSED).
+@visibleForTesting
+const groupMentionsRecoveryInterval = Duration(minutes: 5);
 
 final activityProvider =
     AsyncNotifierProvider<ActivityNotifier, HomeFeedResponse>(
