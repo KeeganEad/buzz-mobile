@@ -451,6 +451,7 @@ class SearchNotifier extends Notifier<SearchState> {
                 limit: _peopleSearchLimit,
                 stale: _earlierPeople,
                 verified: ref.read(verifiedProfilesProvider),
+                profiles: ref.read(userCacheProvider),
                 // As the last search ranked them: a keystroke reads no roster.
                 bands: _bands,
               ),
@@ -686,6 +687,8 @@ class SearchNotifier extends Notifier<SearchState> {
             cached: cached,
             // The search has just named any verified people it found.
             verified: ref.read(verifiedProfilesProvider),
+            // A row's title is the cached name, where the cache has one.
+            profiles: ref.read(userCacheProvider),
             bands: _peopleBands(),
           ),
         ),

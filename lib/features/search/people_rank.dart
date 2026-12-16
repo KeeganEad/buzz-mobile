@@ -9,9 +9,12 @@
 /// order (`rivera sam` for `Sam Rivera`). A relay row that only a hidden
 /// profile name matches scores 5 plus that tier, after every shown name.
 ///
-/// A verified display name takes a row's title, so the profile name it
-/// replaces is not shown. On a relay row it is a hidden name, since the relay
-/// may have found the person by it. A cached person is not found by it.
+/// A row is ranked by the name its title shows, which is not always the name
+/// the relay sent with it. A verified display name takes the title, and with
+/// none the profile cache's name does, where it holds one
+/// (`IdentityNameSources.factFor`). The name a title replaces is not shown. On
+/// a relay row it is a hidden name, since the relay may have found the person
+/// by it. A cached person is not found by it.
 ///
 /// An exact name leads. Every other match is ordered by relationship band
 /// ([PeopleBands]) first, then tier: the person the viewer DMs comes before
@@ -91,16 +94,14 @@ bool _replacesProfileName(VerifiedProfile? verified) =>
     verified != null && verified.displayName.trim().isNotEmpty;
 
 /// The best tier over the names a row shows: its verified display name, full
-/// name and username, and [displayName] unless the verified name replaces
-/// it.
+/// name and username, and [profileName], which is null where the verified
+/// name replaces it.
 int? _shownTier(
-  String? displayName,
+  String? profileName,
   VerifiedProfile? verified,
   _Needle needle,
 ) {
-  var best = _replacesProfileName(verified)
-      ? null
-      : _better(null, displayName, needle);
+  var best = _better(null, profileName, needle);
   if (verified != null) {
     best = _better(best, verified.displayName, needle);
     best = _better(best, verified.fullName, needle);
@@ -109,14 +110,31 @@ int? _shownTier(
   return best;
 }
 
-int _relayTier(DirectoryUser user, VerifiedProfile? verified, _Needle needle) {
-  final shown = _shownTier(user.displayName, verified, needle);
+/// The profile name [user]'s row shows when no verified name replaces it:
+/// the [cached] profile's, when it has one, else the row's own.
+String? _profileName(DirectoryUser user, UserProfile? cached) {
+  final name = cached?.displayName;
+  return name != null && name.trim().isNotEmpty ? name : user.displayName;
+}
+
+int _relayTier(
+  DirectoryUser user,
+  VerifiedProfile? verified,
+  UserProfile? cached,
+  _Needle needle,
+) {
+  // Under a verified title the cached name is not shown either.
+  final titled = _replacesProfileName(verified)
+      ? null
+      : _profileName(user, cached);
+  final shown = _shownTier(titled, verified, needle);
   if (shown != null) return shown;
-  // A replaced profile name is matched, though not shown, whether or not the
-  // row lists it among the names the relay found it by.
-  var hidden = _replacesProfileName(verified)
-      ? _better(null, user.displayName, needle)
-      : null;
+  // The row's own name, where the title is another, is matched though not
+  // shown, whether or not the row lists it among the names the relay found
+  // it by.
+  var hidden = identical(titled, user.displayName)
+      ? null
+      : _better(null, user.displayName, needle);
   for (final name in user.searchNames) {
     hidden = _better(hidden, name, needle);
   }
@@ -432,7 +450,11 @@ Future<List<CachedPersonMatch>> findCachedPeople(
 /// A relay row keeps its own facts and is never dropped: one that no name
 /// matches goes last. That keep is for this query's answer only: a [stale]
 /// row stays while a shown or hidden name of it matches [query], and is
-/// dropped otherwise. [verified] names the rows' verified profiles.
+/// dropped otherwise. [verified] names the rows' verified profiles, and
+/// [profiles] is the profile cache, keyed by lowercase public key: a relay
+/// or earlier row is ranked by the name its title shows, which is the cached
+/// name where the row has no verified one. Its own name is then a hidden
+/// name.
 ///
 /// When [query] is a public key, only the person it names is listed, by
 /// their relay row, earlier row or cached match, in that order of choice.
@@ -447,6 +469,7 @@ List<DirectoryUser> rankSearchPeople(
   List<DirectoryUser> stale = const [],
   List<CachedPersonMatch> cached = const [],
   Map<String, VerifiedProfile> verified = const {},
+  Map<String, UserProfile> profiles = const {},
   PeopleBands bands = PeopleBands.none,
 }) {
   final needle = _needle(query);
@@ -462,8 +485,9 @@ List<DirectoryUser> rankSearchPeople(
   final key = typedPublicKey(query);
   // A typed key lists its owner alone: no name is matched against it.
   bool unlisted(String pubkey) => key != null && pubkey != key;
-  int tierOf(DirectoryUser user, String pubkey) =>
-      pubkey == key ? 0 : _relayTier(user, verified[pubkey], needle);
+  int tierOf(DirectoryUser user, String pubkey) => pubkey == key
+      ? 0
+      : _relayTier(user, verified[pubkey], profiles[pubkey], needle);
   void place(DirectoryUser user, String pubkey, int tier) =>
       ordered[_orderKey(tier, bands.of(pubkey))].add(user);
   for (final user in relay) {

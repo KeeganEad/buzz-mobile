@@ -110,7 +110,8 @@ List<ChannelMember> _roster(Iterable<String> ids) => [
 
 void main() {
   // Each row: the query, the relay's page in relay order, the cached matches
-  // in cache order, and the ids expected, best first.
+  // in cache order, the names the profile cache holds, and the ids expected,
+  // best first.
   final ranking =
       <
         ({
@@ -120,6 +121,7 @@ void main() {
           List<DirectoryUser> stale,
           List<CachedPersonMatch> cached,
           Map<String, VerifiedProfile> verified,
+          Map<String, String> profiles,
           List<String> expected,
         })
       >[
@@ -135,6 +137,7 @@ void main() {
           stale: const [],
           cached: const [],
           verified: const {},
+          profiles: const {},
           expected: ['exact', 'prefix', 'later-word', 'later-prefix'],
         ),
         (
@@ -147,6 +150,7 @@ void main() {
           stale: const [],
           cached: const [],
           verified: const {},
+          profiles: const {},
           expected: ['exact', 'prefix'],
         ),
         (
@@ -160,6 +164,7 @@ void main() {
           stale: const [],
           cached: const [],
           verified: const {},
+          profiles: const {},
           expected: ['shown-later', 'hidden-exact', 'hidden-prefix'],
         ),
         (
@@ -173,6 +178,7 @@ void main() {
           stale: const [],
           cached: [_cached('cached', 'Ana Samson', 3)],
           verified: const {},
+          profiles: const {},
           expected: ['cached', 'hidden', 'unmatched', 'nameless'],
         ),
         (
@@ -189,6 +195,7 @@ void main() {
             _cached('cached-b', 'Sam Patel', 1),
           ],
           verified: const {},
+          profiles: const {},
           expected: [
             'cached-exact',
             'relay-a',
@@ -215,6 +222,7 @@ void main() {
             _cached('other', 'Sam', 0),
           ],
           verified: const {},
+          profiles: const {},
           expected: ['other', 'both'],
         ),
         (
@@ -231,6 +239,7 @@ void main() {
             _key('verified'): _verified('Sam', full: 'Sam Rivera'),
             _key('exact'): _verified('S', username: 'sam r'),
           },
+          profiles: const {},
           expected: ['exact', 'plain', 'verified'],
         ),
         (
@@ -261,6 +270,7 @@ void main() {
             _key('stale-replaced'): _verified('Cy Park'),
             _key('stale-gone'): _verified('Di Roe'),
           },
+          profiles: const {},
           expected: [
             'verified-exact',
             'partner',
@@ -268,6 +278,57 @@ void main() {
             'replaced',
             'stale-replaced',
             'replaced-prefix',
+          ],
+        ),
+        (
+          name:
+              'a cached profile name titles a row in place of its own: the '
+              'row ranks by it, and its own name is a hidden name',
+          query: 'sam',
+          relay: [
+            // Titled "Alex Jones": the name the relay sent is not shown.
+            _relay('renamed', shown: 'Sam'),
+            // A verified name outranks the cached one, which is then not
+            // shown either, and matches nothing.
+            _relay('verified', shown: 'Zed'),
+            // Hidden, though not among the names the relay found it by.
+            DirectoryUser(pubkey: _key('renamed-prefix'), displayName: 'Samir'),
+            _relay('partner', shown: 'Sam Rivera'),
+            _relay('later', shown: 'Ana Samson'),
+            // The cached name is the one shown, and it matches.
+            _relay('cached-exact', shown: 'Zed'),
+            // A blank cached name titles nothing.
+            _relay('blank', shown: 'Sam Okafor'),
+          ],
+          // An earlier row is kept by the cached name, or by its own as a
+          // hidden name.
+          stale: [
+            DirectoryUser(pubkey: _key('stale-cached'), displayName: 'Zed'),
+            DirectoryUser(pubkey: _key('stale-renamed'), displayName: 'Sam'),
+            DirectoryUser(pubkey: _key('stale-gone'), displayName: 'Zed'),
+          ],
+          cached: const [],
+          verified: {_key('verified'): _verified('Di Roe')},
+          profiles: const {
+            'renamed': 'Alex Jones',
+            'verified': 'Sam',
+            'renamed-prefix': 'Bo Lee',
+            'cached-exact': 'Sam',
+            'blank': ' ',
+            'stale-cached': 'Sam Park',
+            'stale-renamed': 'Cy Park',
+            'stale-gone': 'Ed Roe',
+          },
+          expected: [
+            'cached-exact',
+            'partner',
+            'blank',
+            'stale-cached',
+            'later',
+            'renamed',
+            'stale-renamed',
+            'renamed-prefix',
+            'verified',
           ],
         ),
         (
@@ -295,6 +356,7 @@ void main() {
           ],
           cached: [_cached('cached', 'Sam Rivera-Lee', 4)],
           verified: {_key('verified'): _verified('Sam', full: 'Sam Rivera')},
+          profiles: const {},
           expected: [
             'exact',
             'start',
@@ -324,6 +386,7 @@ void main() {
           ],
           cached: const [],
           verified: {_key('verified'): _verified('Sam', full: 'Sam Reyes')},
+          profiles: const {},
           expected: ['shown', 'verified', 'hidden'],
         ),
         (
@@ -348,6 +411,7 @@ void main() {
             _cached('exact', 'Sam', 0),
           ],
           verified: const {},
+          profiles: const {},
           expected: ['exact', 'page-a', 'page-b', 'was-cached', 'new'],
         ),
         (
@@ -365,6 +429,7 @@ void main() {
           ],
           cached: const [],
           verified: const {},
+          profiles: const {},
           expected: ['answer', 'earlier', 'unmatched'],
         ),
         (
@@ -380,6 +445,7 @@ void main() {
           stale: const [],
           cached: [_cached('cached-as-key', _key('keyed'), 0)],
           verified: const {},
+          profiles: const {},
           expected: ['keyed'],
         ),
         (
@@ -397,6 +463,7 @@ void main() {
           ],
           cached: const [],
           verified: {_key('verified-as-key'): _verified(_key('keyed'))},
+          profiles: const {},
           expected: ['keyed'],
         ),
       ];
@@ -410,6 +477,10 @@ void main() {
         stale: row.stale,
         cached: row.cached,
         verified: row.verified,
+        profiles: {
+          for (final MapEntry(key: id, value: name) in row.profiles.entries)
+            _key(id): UserProfile(pubkey: _key(id), displayName: name),
+        },
       );
       expect(
         [for (final user in people) user.pubkey],

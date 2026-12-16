@@ -34,9 +34,11 @@ import '../../helpers/widget_helpers.dart';
 // Main Search lists the people the relay returns for the query together with
 // the people this device already knows, so a coworker the relay's page misses
 // is still found, the people the viewer already talks to lead, and the people
-// who still match stay listed while the next query loads. A query of several
-// words finds a name by its words in any order. The people text is
-// the typed text without a leading "@"; a "#" asks for no people, and a
+// who still match stay listed while the next query loads. A row is ranked by
+// the name its title shows, which is the cached name where the relay sends
+// another. A query of several words finds a name by its words in any order.
+// The people text is the typed text without a leading "@"; a "#" asks for no
+// people, and a
 // pasted public key reads that one person, through the profile cache, so
 // the row's name lookup does not read them a second time, and lists a person
 // the cache already holds without waiting for a read. A read the relay
@@ -64,6 +66,9 @@ final _agent = 'a4' * 32;
 // Cached too, with the profile name "Sriv". Their community verified them as
 // Alex Jones, and that is the name their row shows.
 final _alex = 'a5' * 32;
+
+// Cached as Noor Vale. On the relay their profile is now named Rivera.
+final _noor = 'a6' * 32;
 
 // More archived matches than search keeps, each a better match for "rivera"
 // than Sam Rivera.
@@ -454,6 +459,27 @@ void main() {
     expect(published, 0);
     expect(session.requests, requests);
     expect(_row('d1' * 32), findsNothing);
+
+    // A row's title is the name this device has cached, where it has one,
+    // and the row is ranked by it. The relay finds Noor Vale for "rivera" by
+    // the name their profile has there, which the row does not show: it
+    // counts as a hidden name. So Sam Rivera, whom the viewer DMs, comes
+    // first, where a row that read "Rivera" would lead.
+    cache.put(UserProfile(pubkey: _noor, displayName: 'Noor Vale'));
+    session.answers['rivera'] = [
+      _profile(_noor, {'display_name': 'Rivera'}),
+    ];
+    await search('rivera');
+    expect(_inRow(_noor, 'Noor Vale'), findsOneWidget);
+    expect(top(_sam), lessThan(top(_noor)));
+    // The title keeps the row as well. It stays for "vale" from the
+    // keystroke, and when the relay refuses that read.
+    session.failures['vale'] = 403;
+    await type('vale');
+    expectListed([_noor], gone: [_sam]);
+    await settle();
+    expectListed([_noor], gone: [_sam]);
+    expect(find.text("No results for 'vale'"), findsNothing);
 
     // The relay drops a read twice, then answers. With the jitter at its
     // middle the retries wait 750 ms, then 1.5 s. Pat is found on the third
