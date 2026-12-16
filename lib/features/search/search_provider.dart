@@ -8,6 +8,7 @@ import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/read_retry.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/utils/string_utils.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
@@ -630,8 +631,10 @@ class SearchNotifier extends Notifier<SearchState> {
   /// desktop search does ([ReadRetries]): at most three more requests, and
   /// only while People is on screen ([setPeopleShown]). None is sent later
   /// than [readRetryWindow] after the first read, however late its wait
-  /// ends. The spinner stays until the last of them ends, so "No results"
-  /// never shows before rows that are on the way.
+  /// ends, and a public key's read is not sent again while the relay is
+  /// rate limiting the session ([_retryWouldWait]). The spinner stays until
+  /// the last of them ends, so "No results" never shows before rows that are
+  /// on the way.
   ///
   /// A keystroke, clearing the field, a community or identity switch and
   /// dispose abort a read still in flight ([_abortPeopleRead]), and an
@@ -703,15 +706,29 @@ class SearchNotifier extends Notifier<SearchState> {
       if (!ref.mounted || generation != _generation) return;
       // The window is checked again here, not only when the wait was chosen:
       // a timer held back, by a busy isolate or a suspended app, fires late.
-      if (!retry || retries.isPastWindow) {
-        // People left the screen during the wait, or the wait ended too late
-        // for the read to be sent again.
+      if (!retry || retries.isPastWindow || _retryWouldWait(query)) {
+        // People left the screen during the wait, the wait ended too late
+        // for the read to be sent again, or the session would hold the read.
         _usersPending = false;
         _publishPeople(state.userResults);
         return;
       }
     }
   }
+
+  /// Whether the session would hold a retry of the people read for [query]
+  /// until the relay's rate limit ends
+  /// ([RelaySessionRateLimit.isRateLimited]). It holds a public key's read,
+  /// which goes over the socket, for as long as the limit lasts, and then
+  /// sends it whatever has been typed since: that read takes no abort. A
+  /// name search goes over HTTP, which the limit does not hold.
+  ///
+  /// Asked in the turn the retry would be sent in, so no limit can start
+  /// between this answer and the session's own check. A key's first read is
+  /// not asked about: it waits the limit out, as the message search does.
+  bool _retryWouldWait(String query) =>
+      typedPublicKey(query) != null &&
+      ref.read(relaySessionProvider.notifier).isRateLimited;
 
   /// Publishes [people] and the spinner, unless both are as published.
   void _publishPeople(List<DirectoryUser> people) {

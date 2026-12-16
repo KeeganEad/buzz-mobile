@@ -43,7 +43,8 @@ import '../../helpers/widget_helpers.dart';
 // pasted public key reads that one person, through the profile cache, so
 // the row's name lookup does not read them a second time, and lists a person
 // the cache already holds, or the community has verified, without waiting
-// for a read. A read the relay
+// for a read. A key's read waits out a rate limit, as the session holds it,
+// but is not sent again during one. A read the relay
 // or the connection drops is sent again quietly, up to three times, while
 // People is on screen: listed by the filter, with Search open, uncovered and
 // the app in use. A read still in flight when its answer stops being wanted
@@ -94,6 +95,10 @@ final _kit = 'c6' * 32;
 final _remy = 'c7' * 32;
 // Named, by their own profile, as Remy's public key.
 final _namedAsRemy = 'c5' * 32;
+// Found only by their public keys, and searched for while the relay is rate
+// limiting this client.
+final _lou = 'c8' * 32;
+final _mio = 'c9' * 32;
 
 String _npub(String pubkey) =>
     nostr.Nip19.encode(prefix: nostr.Nip19Prefix.npub, data: pubkey);
@@ -998,6 +1003,50 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(reads(_tove), 2);
 
+    // A key's read is not sent again while the relay is rate limiting this
+    // client. The session holds a socket read until the limit ends, however
+    // long that is, and nothing typed meanwhile takes the read back. The
+    // relay drops the first read of Lou's profile, and starts a limit of
+    // 20 s during the wait before the second. That one is not sent: the
+    // spinner settles when the wait ends, and nothing is read when the limit
+    // does.
+    session.profiles[_lou] = _profile(_lou, {'display_name': 'Lou Hart'});
+    session.closes[_lou] = 'error: database unavailable';
+    await type(_lou);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(reads(_lou), 1);
+    expect(spinner, findsOneWidget);
+    session.rateLimitFor(20);
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(spinner, findsNothing);
+    // A name search goes over HTTP, which the limit does not hold: one the
+    // relay drops during the limit is still sent again.
+    session.searches.clear();
+    session.failures['lou'] = 503;
+    await type('lou');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(session.searches, ['lou', 'lou']);
+    await tester.pump(const Duration(seconds: 30));
+    expect(reads(_lou), 1);
+    // A key's first read does wait a limit out, as the message search of
+    // the same text does. Typed during another limit, Mio's key reads
+    // nothing until the limit ends, and then lists them, with one read.
+    session.profiles[_mio] = _profile(_mio, {'display_name': 'Mio Sand'});
+    session.rateLimitFor(20);
+    await type(_mio);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 19));
+    expect(reads(_mio), 0);
+    expect(_row(_mio), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(_inRow(_mio, 'Mio Sand'), findsOneWidget);
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_mio), 1);
+
     // This device now knows more people than one turn of the event loop
     // reads: the profile cache is read 2,000 entries at a time, with a turn
     // between two slices, held here after the first. The relay has been
@@ -1206,7 +1255,16 @@ class _Community extends RelayConfigNotifier {
 /// The relay: a people directory that finds nobody unless the test says so,
 /// and the viewer's two channels.
 class _PeopleSession extends RecipientDirectorySession {
-  _PeopleSession(this.viewer) : super(const {});
+  _PeopleSession(this.viewer)
+    : super(
+        const {},
+        // Counted in the test's fake time, as its timer is.
+        rateLimit: RelayRateLimitGate(now: () => clock.now()),
+      );
+
+  /// The relay rate limits this client for [seconds], as it does when it
+  /// ends a read with `rate-limited:` and a time to retry in.
+  void rateLimitFor(int seconds) => rateLimit!.activate(seconds);
 
   final String viewer;
   final published = <NostrEvent>[];
@@ -1374,6 +1432,9 @@ class _PeopleSession extends RecipientDirectorySession {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
+    // The session sends no socket read while the relay rate limits it: each
+    // one waits for the limit to end.
+    if (rateLimit!.isActive) await rateLimit!.wait();
     requests++;
     if (filter.search case final text?) messageSearches.add(text);
     // The profile cache's batch read: kind:0 by author.

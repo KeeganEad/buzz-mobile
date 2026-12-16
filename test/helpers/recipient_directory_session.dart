@@ -9,13 +9,19 @@ import 'package:http/http.dart' as http;
 /// directory agents (kind:10100) that answer anyone. A query in [answers]
 /// or [failures] gets that answer or failure instead, and one in [holds]
 /// waits for the test first. A held search its caller aborts stops there, as
-/// a request in flight does.
+/// a request in flight does. A test that rate limits the relay supplies the
+/// session's [rateLimit].
 class RecipientDirectorySession extends RelaySessionNotifier {
   RecipientDirectorySession(
     this.people, {
     this.agents = const {},
     this.pictures = const {},
-  });
+    this.rateLimit,
+  }) : super(rateLimitGate: rateLimit);
+
+  /// The session's pause while the relay rate limits it, which the session
+  /// reports as [RelaySessionRateLimit.isRateLimited].
+  final RelayRateLimitGate? rateLimit;
 
   /// Display names by public key.
   final Map<String, String> people;

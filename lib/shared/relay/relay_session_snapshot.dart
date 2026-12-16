@@ -144,3 +144,12 @@ extension on RelaySessionNotifier {
     _rateLimitGate.activate(parseRateLimitRetrySeconds(message));
   }
 }
+
+extension RelaySessionRateLimit on RelaySessionNotifier {
+  /// Whether the relay's rate limit is pausing this session. A socket read
+  /// asked for now ([RelaySessionNotifier.fetchHistory]) is sent only when
+  /// the pause ends, up to [RelayRateLimitGate.maxRetrySeconds] later, and
+  /// its caller cannot take it back. A caller that would not wait so long
+  /// asks this first, and sends nothing.
+  bool get isRateLimited => _rateLimitGate.isActive;
+}
