@@ -22065,6 +22065,64 @@ void main() {
         });
       }
 
+      for (final highlight in [true, false]) {
+        testWidgets('holds marked thread-only replies only off the opener '
+            'landing: highlight=$highlight', (tester) async {
+          // The thread opens over the page, which stays mounted: a reply it
+          // held would outlive a deletion seen when the thread reloads.
+          final readState =
+              _SynchronousReadStateNotifier(
+                  const ReadStateState(
+                    isReady: true,
+                    pubkey: 'self',
+                    contexts: {_channelId: 1000},
+                    version: 0,
+                    forcedUnreadContexts: {
+                      'msg:r1': _channelId,
+                      'msg:r2': _channelId,
+                      'msg:b1': _channelId,
+                      'msg:m7': _channelId,
+                    },
+                  ),
+                )
+                // A broadcast reply (b1) records no thread-only root.
+                ..forcedThreadOnlyRoots.addAll({
+                  'msg:r1': threadIdRoot,
+                  'msg:r2': threadIdRoot,
+                });
+          await tester.pumpWidget(
+            _buildTestable(
+              messages: [
+                ...messages,
+                _textMsg(
+                  id: 'b1',
+                  pubkey: 'bob',
+                  content: 'Also sent to the channel',
+                  createdAt: 1101,
+                  extraTags: [
+                    ['e', threadIdRoot, '', 'reply'],
+                    ['broadcast', '1'],
+                  ],
+                ),
+              ],
+              readStateNotifier: readState,
+              initialMessageId: threadIdRoot,
+              highlightThreadOpener: highlight,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final notifier =
+              ProviderScope.containerOf(
+                    tester.element(find.byType(ChannelDetailPage)),
+                  ).read(channelMessagesProvider(_channelId).notifier)
+                  as _FakeMessagesNotifier;
+          expect(notifier.loadedEventIds, containsAll(['b1', 'm7']));
+          // Every marked thread-only reply to the opener, not just the row's.
+          expect(notifier.loadedEventIds.contains('r1'), !highlight);
+          expect(notifier.loadedEventIds.contains('r2'), !highlight);
+        });
+      }
+
       testWidgets('an ordinary landing has no tint or placeholder link', (
         tester,
       ) async {
@@ -27648,6 +27706,14 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
 
   final List<String> clearedForcedContexts = [];
 
+  /// Threads that marked thread-only replies show in, as Mark unread
+  /// records them.
+  final Map<String, String> forcedThreadOnlyRoots = {};
+
+  @override
+  String? forcedUnreadThreadOnlyRoot(String contextId) =>
+      forcedThreadOnlyRoots[contextId];
+
   /// Marks [contextId] unread on this device, as the message action does.
   void force(String contextId) =>
       _setForced({...state.forcedUnreadContexts, contextId: _channelId});
@@ -27658,6 +27724,7 @@ class _SynchronousReadStateNotifier extends ReadStateNotifier {
     required String channelId,
     String? threadRootId,
     bool channelCatchUp = false,
+    bool broadcast = false,
   }) {
     force(contextId);
     return true;

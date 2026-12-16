@@ -303,6 +303,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final initialOrdinaryUnreadMessageIdsRef = useRef<Set<String>>(const {});
     final initialOldestOrdinaryUnreadMessageIdRef = useRef<String?>(null);
     final initialForcedUnreadMessageIdsRef = useRef<Set<String>>(const {});
+    final initialHeldForcedUnreadMessageIdsRef = useRef<Set<String>>(const {});
     final didCaptureInitialReadAt = useRef(false);
     if (readStateReady && !didCaptureInitialReadAt.value) {
       final readState = ref.read(readStateProvider);
@@ -332,6 +333,18 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
           if (entry.value == channel.id && entry.key.startsWith('msg:'))
             entry.key.substring('msg:'.length),
       };
+      // The opener's thread is pushed over this page, which stays mounted, so
+      // a held reply there would outlive a deletion. Only the thread shows a
+      // thread-only reply, so the page need not hold one.
+      final readStateNotifier = ref.read(readStateProvider.notifier);
+      initialHeldForcedUnreadMessageIdsRef.value = threadOpenerId == null
+          ? initialForcedUnreadMessageIdsRef.value
+          : {
+              for (final id in initialForcedUnreadMessageIdsRef.value)
+                if (readStateNotifier.forcedUnreadThreadOnlyRoot('msg:$id') !=
+                    threadOpenerId)
+                  id,
+            };
       didCaptureInitialReadAt.value = true;
     }
     final initialOrdinaryUnreadMessageIds =
@@ -626,7 +639,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       initialThreadRootId: initialThreadRootId,
       initialOldestOrdinaryUnreadMessageId:
           initialOldestOrdinaryUnreadMessageId,
-      initialForcedUnreadMessageIds: initialForcedUnreadMessageIds,
+      initialForcedUnreadMessageIds: initialHeldForcedUnreadMessageIdsRef.value,
     );
 
     // Opening reads only while this page is in front and the app is in use.

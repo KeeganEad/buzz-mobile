@@ -15,6 +15,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../shared/clipboard_utils.dart';
 import '../../shared/deeplink/deep_link.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/relay/thread_reference.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
@@ -694,6 +695,7 @@ class _MarkReadUnreadTile extends ConsumerWidget {
             threadRootId: message.parentId == null
                 ? null
                 : message.rootId ?? message.parentId,
+            broadcast: isBroadcastReply(message.tags),
             channelCatchUp:
                 readerPubkey != null &&
                 channel != null &&
