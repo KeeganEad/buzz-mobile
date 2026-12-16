@@ -28,15 +28,15 @@ class SoloToolbarPick extends Notifier<List<String>?> {
   }
 }
 
-/// The toolbar before the viewer picks, matching desktop Solo: every agent the
-/// viewer's latest message tagged, else the chat's main agent, else the first
-/// of the viewer's agents in the chat.
+/// Start with the selected header agent. Only use message history when
+/// there is no available selection and the draft has no explicit pick.
 List<String> seedSoloToolbar({
   required List<NostrEvent> messages,
   required String viewer,
   required Set<String> available,
   required String? main,
 }) {
+  if (main != null && available.contains(main)) return [main];
   final latest = _latestTagged(messages, viewer, available);
   if (latest != null) {
     return {
@@ -45,7 +45,6 @@ List<String> seedSoloToolbar({
           tag[1],
     }.toList();
   }
-  if (main != null && available.contains(main)) return [main];
   return [?available.firstOrNull];
 }
 

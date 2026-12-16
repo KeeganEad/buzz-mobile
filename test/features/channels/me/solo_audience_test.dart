@@ -36,14 +36,24 @@ void main() {
           })
         >[
           (
-            name: 'the latest message that tagged an agent wins',
+            name:
+                'the selected top-bar agent wins over previously tagged agents',
+            messages: [
+              _message('last', tagged: ['b', 'c']),
+            ],
+            available: {'a', 'b', 'c'},
+            main: 'a',
+            expected: ['a'],
+          ),
+          (
+            name: 'without a header selection the latest tagged agents win',
             messages: [
               _message('old', createdAt: 1, tagged: ['a']),
               _message('new', createdAt: 2, tagged: ['b', 'c']),
               _message('untagged', createdAt: 3),
             ],
             available: {'a', 'b', 'c'},
-            main: 'a',
+            main: null,
             expected: ['b', 'c'],
           ),
           (
@@ -53,7 +63,7 @@ void main() {
               _message('newer', createdAt: 2, tagged: ['gone', 'person']),
             ],
             available: {'a', 'b'},
-            main: 'a',
+            main: null,
             expected: ['b'],
           ),
           (

@@ -98,15 +98,17 @@ useMeChatAssistant(
     key,
     available.join(','),
   ]);
+  final headerPick = saved ?? initial;
+  final hasHeaderPick = headerPick != null && available.contains(headerPick);
   final recent = useMemoized(
-    () => sync == null || available.isEmpty
+    () => sync == null || available.isEmpty || hasHeaderPick
         ? const <NostrEvent>[]
         : history.update(messages, sync.pubkey, available),
-    [history, messages],
+    [history, messages, hasHeaderPick],
   );
   final selected = useMemoized(
     () => resolveMeAssistant(
-      selected: saved ?? initial,
+      selected: headerPick,
       available: available,
       viewer: sync?.pubkey ?? '',
       messages: recent,
@@ -296,7 +298,7 @@ useMeChatAssistant(
   final audience = !enabled || sync == null
       ? null
       : ComposerAudience(
-          loading: !ready || (historyLoading && !hasPick),
+          loading: !ready || (historyLoading && !hasPick && !hasHeaderPick),
           agents: [
             for (final agent in agents)
               if (available.contains(agent.pubkey))
