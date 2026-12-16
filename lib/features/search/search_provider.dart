@@ -3,11 +3,16 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/identity_archives/identity_archives.dart';
+import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
 import 'name_match.dart';
+import 'people_bands.dart';
+import 'people_rank.dart';
 
 @immutable
 class SearchHit {
@@ -109,6 +114,24 @@ String _channelNeedle(String query) =>
 /// Whether [query] searches open channels. A bare "#" does not, as on desktop.
 bool _searchesOpenChannels(String query) => _channelNeedle(query).isNotEmpty;
 
+/// The text a trimmed search [query] asks people for, as desktop search
+/// does: the query without one leading "@". Null when it asks for nobody: a
+/// leading "#" asks for a channel, and a bare "@" names no one.
+///
+/// People are asked for by at most the first [profileSearchQueryMax] code
+/// points, the longest text the relay's people search takes, so a long paste
+/// costs the relay and the ranking no more than that many.
+String? _peopleText(String query) {
+  if (query.startsWith('#')) return null;
+  final text = query.startsWith('@') ? query.substring(1).trim() : query;
+  if (text.isEmpty) return null;
+  // A string has no more code points than UTF-16 units.
+  if (text.length <= profileSearchQueryMax) return text;
+  return String.fromCharCodes(
+    text.runes.take(profileSearchQueryMax),
+  ).trimRight();
+}
+
 /// Most channel rows one query shows, ranked best first.
 const searchChannelResultLimit = 8;
 
@@ -135,7 +158,7 @@ List<Channel> rankChannelsByNeedle(
 ) => RankedChannels.of(channels, needle).rows;
 
 /// How many times channels have been ranked for a search, so a test can pin
-/// that a settled query is ranked once while its channel list stays the same.
+/// that a settled query reuses the rows its keystroke ranked.
 @visibleForTesting
 int debugSearchChannelsRanked = 0;
 
@@ -287,15 +310,32 @@ class SearchNotifier extends Notifier<SearchState> {
   // unloaded directory is not a failure to report.
   bool _directoryAttempted = false;
 
+  // The relationship bands the last people search ranked by, with the channel
+  // list that search read and the roster map the bands were built from. Both
+  // are replaced, never changed in place.
+  PeopleBands _bands = PeopleBands.none;
+  List<Channel>? _bandChannels;
+  Map<String, List<ChannelMember>>? _bandRosters;
+
   // The channel rows last ranked, with the text and the channel list they
   // were ranked for and every channel that text matched. The list and its
   // channels are replaced, never changed in place, so the same list and text
   // rank to the same rows, and longer text matches among the same channels.
   RankedChannels? _ranked;
 
-  // Bumped by every new query, clear and rebuild. A lookup writes its result
-  // only while its generation is current, so a late reply to an earlier query,
-  // even one with the same text, cannot settle the current spinner.
+  // The relay's page for the last people search it answered. While the next
+  // read runs, and after one fails, the people on it whom the typed text
+  // still matches stay listed.
+  List<DirectoryUser> _peoplePage = const [];
+
+  // Completed when the people search now running is no longer wanted, so a
+  // read of it still in flight stops downloading.
+  Completer<void>? _peopleRead;
+
+  // Bumped by every new query, clear, rebuild and dispose. A lookup writes
+  // its result only while its generation is current, so a late reply to an
+  // earlier query, even one with the same text, cannot settle the current
+  // spinner.
   int _generation = 0;
 
   @override
@@ -308,9 +348,16 @@ class SearchNotifier extends Notifier<SearchState> {
     _usersPending = false;
     _directoryLoad = null;
     _directoryAttempted = false;
+    // Another community or identity relates to other people.
+    _bands = PeopleBands.none;
+    _bandChannels = null;
+    _bandRosters = null;
+    // And its people must not be listed here.
+    _peoplePage = const [];
     _forgetRankedChannels();
-    // Channel rows are ranked once per query, so live channel events never
-    // reorder rows under a finger: they only update the shown rows' content.
+    // Channel rows are ranked for a query, at its keystroke and when its
+    // debounce ends, so live channel events never reorder rows under a
+    // finger: they only update the shown rows' content.
     // Rows are ranked again when the set of channels or their names change
     // (the first load, a directory install, a rename); the directory status
     // for this community also drives the spinner.
@@ -337,14 +384,24 @@ class SearchNotifier extends Notifier<SearchState> {
         retryChannels();
       }
     });
+    // Runs before each rebuild too, so a community or identity switch also
+    // aborts the read still in flight.
     ref.onDispose(() {
+      // First, and not left to the rebuild: a switch runs this at once and
+      // rebuilds later, and until then the notifier still counts as mounted.
+      // The read aborted below ends in between, and would otherwise publish
+      // the last community's people into the next one's state.
+      _generation++;
       _debounce?.cancel();
+      _abortPeopleRead();
     });
     return const SearchState.initial();
   }
 
   void search(String query) {
     _debounce?.cancel();
+    // The answer to a people read still in flight is no longer wanted.
+    _abortPeopleRead();
 
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
@@ -352,26 +409,55 @@ class SearchNotifier extends Notifier<SearchState> {
       return;
     }
 
+    // Messages and channels are searched by the typed text.
+    final people = _peopleText(trimmed);
     final generation = ++_generation;
     // Pending from the keystroke, so a channel-list change during the
     // debounce cannot show "No results" before the lookups start.
     _messagesPending = true;
-    _usersPending = true;
-    state = SearchState(query: trimmed, isLoading: true);
+    _usersPending = people != null;
+    // The people an earlier query listed stay while this text matches them,
+    // so People does not empty between keystrokes. Still loading, so "No
+    // results" waits for the relay as before. Text that asks for nobody
+    // lists nobody.
+    //
+    // Channels list above People, so their rows are ranked here too, not
+    // when the debounce ends: the kept people would otherwise sit at the top
+    // of the list and drop under a finger as the channels came back.
+    state = SearchState(
+      query: trimmed,
+      isLoading: true,
+      channelResults: _rankedChannels(trimmed),
+      userResults: people == null
+          ? const []
+          : _unchangedPeople(
+              rankSearchPeople(
+                people,
+                limit: _peopleSearchLimit,
+                stale: _earlierPeople,
+                verified: ref.read(verifiedProfilesProvider),
+                profiles: ref.read(userCacheProvider),
+                // As the last search ranked them: a keystroke reads no roster.
+                bands: _bands,
+              ),
+            ),
+    );
 
     _debounce = Timer(const Duration(milliseconds: 300), () {
-      _executeSearch(trimmed, generation);
+      _executeSearch(trimmed, people, generation);
     });
   }
 
-  void _executeSearch(String query, int generation) {
+  /// Runs the lookups for the typed [query], and for the [people] text when
+  /// the query asks for people.
+  void _executeSearch(String query, String? people, int generation) {
     if (generation != _generation) return;
 
     // Like desktop, a bare "#" lists joined channels without the directory.
     if (_searchesOpenChannels(query)) _loadDirectory();
     _refreshChannels();
     _searchMessages(query, generation);
-    _searchUsers(query, generation);
+    if (people != null) _searchUsers(people, generation);
   }
 
   bool get _isLoading =>
@@ -498,22 +584,170 @@ class SearchNotifier extends Notifier<SearchState> {
     }
   }
 
-  /// People asked of the directory search: more than [searchPeopleShown],
-  /// so archived people the page leaves out do not leave it short.
-  static const _peopleSearchLimit = 3 * searchPeopleShown;
+  /// People asked of the directory search, as desktop search asks, and kept
+  /// for the page: more than [searchPeopleShown], so archived people the
+  /// page leaves out do not leave it short.
+  static const _peopleSearchLimit = 30;
 
+  /// The people an earlier query listed, for [rankSearchPeople] to keep
+  /// where the typed text still matches: the last answered relay page in
+  /// relay order, then the rows now shown, which add the cached people. At
+  /// most twice [_peopleSearchLimit] rows.
+  List<DirectoryUser> get _earlierPeople => [
+    ..._peoplePage,
+    ...state.userResults,
+  ];
+
+  /// [people], or the rows already published when they would render the
+  /// same: unchanged rows are never republished.
+  List<DirectoryUser> _unchangedPeople(List<DirectoryUser> people) =>
+      _samePeople(state.userResults, people) ? state.userResults : people;
+
+  /// Lists the relay's people for [query], a people text, with the cached
+  /// people it did not return, best name match first ([rankSearchPeople]).
+  /// For a public key that person's profile is read instead, through the
+  /// profile cache ([ChannelActions.searchUsers]): at most one request, and
+  /// none when the cache holds the profile or the person is verified. A
+  /// verified person with no cached profile is not in that answer: the
+  /// cached lookup lists them, with no read to wait for.
+  ///
+  /// A keystroke, clearing the field, a community or identity switch and
+  /// dispose abort a read still in flight ([_abortPeopleRead]).
+  ///
+  /// The profile caches are read here, once per settled query, and never
+  /// watched: people rows are a snapshot per query, as channel rows are, so a
+  /// profile arriving later costs nothing and joins on the next keystroke.
   Future<void> _searchUsers(String query, int generation) async {
-    List<DirectoryUser>? users;
+    // Started before the relay read and awaited after it, so a large cache
+    // delays the request by one slice of it at most. The relay's rows wait
+    // for the lookup and are published once, with the cached matches in
+    // place: a second publish would move rows under a finger. The wait is
+    // short, since the pass is linear in the cached names whatever the text's
+    // length.
+    final cachedLookup = _cachedPeople(query, generation);
+    final superseded = _peopleRead = Completer<void>();
+    List<DirectoryUser>? relay;
     try {
-      users = await ref
+      relay = await ref
           .read(channelActionsProvider)
-          .searchUsers(query, limit: _peopleSearchLimit);
+          .searchUsers(
+            query,
+            limit: _peopleSearchLimit,
+            abort: superseded.future,
+          );
     } catch (_) {
-      // User search failure is non-critical — keep existing results.
+      // User search failure is non-critical: the people listed while it ran
+      // stay, and the cached matches still show.
     }
+    final cached = await cachedLookup;
     if (!ref.mounted || generation != _generation) return;
     _usersPending = false;
-    state = state.copyWith(userResults: users, isLoading: _isLoading);
+    // An answer replaces the earlier rows, whoever is on it. A failed read
+    // keeps them, and the page they came from.
+    final earlier = relay == null ? _earlierPeople : const <DirectoryUser>[];
+    if (relay != null) _peoplePage = relay;
+    _publishPeople(
+      _unchangedPeople(
+        rankSearchPeople(
+          query,
+          limit: _peopleSearchLimit,
+          relay: relay ?? const [],
+          stale: earlier,
+          cached: cached,
+          // The search has just named any verified people it found.
+          verified: ref.read(verifiedProfilesProvider),
+          // A row's title is the cached name, where the cache has one.
+          profiles: ref.read(userCacheProvider),
+          bands: _peopleBands(),
+        ),
+      ),
+    );
+  }
+
+  /// Publishes [people] and the spinner, unless both are as published.
+  void _publishPeople(List<DirectoryUser> people) {
+    final isLoading = _isLoading;
+    if (identical(people, state.userResults) && isLoading == state.isLoading) {
+      return;
+    }
+    state = state.copyWith(userResults: people, isLoading: isLoading);
+  }
+
+  /// Stops the people read in flight, if any: its answer is no longer wanted.
+  /// The search that sent it ends at its next generation check.
+  void _abortPeopleRead() {
+    _peopleRead?.complete();
+    _peopleRead = null;
+  }
+
+  /// How closely the viewer relates to people, for ranking: built when a
+  /// people search ranks its rows, and reused while the roster map is the
+  /// same object and the channel list gives the same bands
+  /// ([sameBandChannels]); a live message replaces the list without changing
+  /// them. Neither is watched, so a channel or roster change costs nothing
+  /// until the next search. [peopleBands] bounds a rebuild at
+  /// [peopleBandsEntryLimit] entries.
+  PeopleBands _peopleBands() {
+    // A reload keeps the previous community's list in AsyncLoading; only
+    // installed data belongs to this search's community.
+    final channels =
+        ref.read(channelsProvider).asData?.value ?? const <Channel>[];
+    final rosters = ref.read(channelsProvider.notifier).cachedMemberRosters;
+    final before = _bandChannels;
+    _bandChannels = channels;
+    if (identical(rosters, _bandRosters) &&
+        before != null &&
+        sameBandChannels(before, channels)) {
+      return _bands;
+    }
+    _bandRosters = rosters;
+    return _bands = peopleBands(
+      channels: channels,
+      rosters: rosters,
+      viewer: ref.read(currentPubkeyProvider),
+    );
+  }
+
+  /// The cached people [query] matches: one linear pass over the profile
+  /// caches, read a slice at a time so that a large cache holds up no frame
+  /// ([findCachedPeople]). The pass stops at its next slice once the search
+  /// of [generation] is no longer the current one. A cache that cannot be
+  /// read or matched finds nobody, and the relay's rows still show.
+  Future<List<CachedPersonMatch>> _cachedPeople(
+    String query,
+    int generation,
+  ) async {
+    try {
+      return await findCachedPeople(
+        query,
+        profiles: ref.read(userCacheProvider),
+        verified: ref.read(verifiedProfilesProvider),
+        self: ref.read(currentPubkeyProvider),
+        archived: ref.read(hiddenArchivedIdentitiesProvider),
+        superseded: () => !ref.mounted || generation != _generation,
+      );
+    } catch (error) {
+      debugPrint('[SearchNotifier] cached people lookup failed: $error');
+      return const [];
+    }
+  }
+
+  /// Whether [a] and [b] would render the same people rows in the same order.
+  static bool _samePeople(List<DirectoryUser> a, List<DirectoryUser> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final before = a[i];
+      final after = b[i];
+      if (identical(before, after)) continue;
+      if (before.pubkey != after.pubkey ||
+          before.displayName != after.displayName ||
+          before.avatarUrl != after.avatarUrl ||
+          before.nip05Handle != after.nip05Handle ||
+          before.isAgent != after.isAgent) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Whether [a] and [b] hold the same channels under the same names, so a
@@ -545,11 +779,10 @@ class SearchNotifier extends Notifier<SearchState> {
 
   /// The channel rows [query] lists, ranked as [rankSearchChannels] ranks
   /// them. The rows last ranked are returned as they are while the text and
-  /// the channel list are the same, so a directory status change or a load
-  /// that installs nothing does not rank a settled query again. Text typed
-  /// on to the last text matches only the channels that text matched
-  /// ([RankedChannels.of]); any other text, and any text over a new channel
-  /// list, costs one pass over the list.
+  /// the channel list are the same, so the debounce does not rank again what
+  /// the keystroke ranked. Text typed on to the last text matches only the
+  /// channels that text matched ([RankedChannels.of]); any other text, and
+  /// any text over a new channel list, costs one pass over the list.
   List<Channel> _rankedChannels(String query) {
     // A reload keeps the previous community's list in AsyncLoading; only
     // installed data belongs to this search's community.
@@ -573,22 +806,46 @@ class SearchNotifier extends Notifier<SearchState> {
 
   void _forgetRankedChannels() => _ranked = null;
 
-  /// Publishes the channel rows and spinner for the current query.
+  /// Publishes the channel rows and spinner for the current query, unless
+  /// they are as published: the keystroke has usually ranked the same rows.
   void _refreshChannels() {
     if (state.query.isEmpty) return;
+    final ranked = _rankedChannels(state.query);
+    final channels = _sameRows(state.channelResults, ranked)
+        ? state.channelResults
+        : ranked;
+    // The notice clears when another caller loads the directory.
+    final failed = _directoryFailed;
+    final isLoading = _isLoading;
+    if (identical(channels, state.channelResults) &&
+        failed == state.channelSearchFailed &&
+        isLoading == state.isLoading) {
+      return;
+    }
     state = state.copyWith(
-      channelResults: _rankedChannels(state.query),
-      // The notice clears when another caller loads the directory.
-      channelSearchFailed: _directoryFailed,
-      isLoading: _isLoading,
+      channelResults: channels,
+      channelSearchFailed: failed,
+      isLoading: isLoading,
     );
+  }
+
+  /// Whether [a] and [b] hold the same channel objects in the same order. A
+  /// channel whose content changed is another object.
+  static bool _sameRows(List<Channel> a, List<Channel> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
   }
 
   void clear() {
     _debounce?.cancel();
+    _abortPeopleRead();
     _generation++;
     _messagesPending = false;
     _usersPending = false;
+    _peoplePage = const [];
     _forgetRankedChannels();
     state = const SearchState.initial();
   }

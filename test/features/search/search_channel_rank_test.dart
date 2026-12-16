@@ -110,8 +110,8 @@ void main() {
     }
   });
 
-  // Channels are ranked on the UI isolate. No clock: the cost is counted in
-  // reads of the query's letters.
+  // Channels are ranked at every keystroke, on the UI isolate. No clock: the
+  // cost is counted in reads of the query's letters.
   test('a long query costs each channel no more than a short one', () {
     final channels = [
       for (var i = 0; i < 2000; i++)
@@ -154,8 +154,8 @@ void main() {
     expect(fits.reads, lessThan(channels.length * 200));
   });
 
-  // What a ranking costs a long channel list, counted: no clock.
-  test('a ranking matches and orders no more channels than it must', () {
+  // What a keystroke's ranking costs a long channel list, counted: no clock.
+  test('a keystroke matches and orders no more channels than it must', () {
     List<String> names(Iterable<Channel> channels) => [
       for (final channel in channels) channel.name,
     ];

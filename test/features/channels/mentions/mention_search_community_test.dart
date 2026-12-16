@@ -70,6 +70,7 @@ class _HeldSearchSession extends RelaySessionNotifier {
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    Future<void>? abort,
   }) {
     final search = Completer<List<NostrEvent>>();
     searches.add(search);

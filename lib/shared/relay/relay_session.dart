@@ -41,6 +41,7 @@ part 'relay_session_background.dart';
 part 'relay_session_delivery.dart';
 part 'relay_session_diagnostics.dart';
 part 'relay_session_liveness.dart';
+part 'relay_session_profile_search.dart';
 part 'relay_session_test_hooks.dart';
 part 'relay_session_subscriptions.dart';
 part 'relay_session_snapshot.dart';
@@ -229,55 +230,29 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   /// A query or limit the endpoint does not accept also uses NIP-50. The
   /// endpoint's verified heads (kind:30382) are kept: [searchedPeople] finds
   /// people with no kind:0 by them.
+  ///
+  /// A caller whose search can be superseded passes [abort] and completes it
+  /// when the answer is no longer wanted. A request still in flight then
+  /// stops downloading and the search fails with
+  /// [http.RequestAbortedException]; no fallback is sent after it.
   Future<List<NostrEvent>> searchProfiles(
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
-  }) async {
-    final text = query.trim();
-    final relay = ref.read(relayConfigProvider).baseUrl;
-    final fallback = _profileSearchFallback;
-    if (text.isNotEmpty &&
-        text.runes.length <= _profileSearchQueryMax &&
-        limit >= 1 &&
-        limit <= _profileSearchLimitMax &&
-        (fallback == null ||
-            fallback.relay != relay ||
-            !_now().isBefore(fallback.until))) {
-      try {
-        final events = await _postForEvents('/profiles/search', {
-          'query': text,
-          'limit': limit,
-        }, timeout: timeout);
-        return [
-          for (final event in events)
-            if (event.kind == 0 || event.kind == verifiedProfileKind) event,
-        ];
-      } on RelayException catch (error) {
-        if (error.statusCode != 404 && error.statusCode != 405) rethrow;
-        _profileSearchFallback = (
-          relay: relay,
-          until: _now().add(profileSearchRetry),
-        );
-      }
-    }
-    return queryRelay([
-      NostrFilters.searchUsers(text, limit: limit),
-    ], timeout: timeout);
-  }
+    Future<void>? abort,
+  }) => _searchProfiles(query, limit: limit, timeout: timeout, abort: abort);
 
   /// How long a relay's 404 or 405 keeps [searchProfiles] on NIP-50.
   static const profileSearchRetry = Duration(minutes: 5);
-  static const _profileSearchQueryMax = 100;
-  static const _profileSearchLimitMax = 100;
   ({String relay, DateTime until})? _profileSearchFallback;
 
   /// POSTs [payload] as JSON to relay [path] with NIP-98 auth and decodes
-  /// the event array it answers.
+  /// the event array it answers. [abort] stops it ([RelayHttpQueryClient.post]).
   Future<List<NostrEvent>> _postForEvents(
     String path,
     Object payload, {
     required Duration timeout,
+    Future<void>? abort,
   }) async {
     if (_disposed || _ageRestricted) {
       throw StateError('Relay session is unavailable');
@@ -302,6 +277,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       },
       body: bodyBytes,
       timeout: timeout,
+      abort: abort,
       decorate: (client, active) => HostedRelayHttpClient(
         ref.read(hostedRelayAuthProvider),
         config,

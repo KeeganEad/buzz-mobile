@@ -275,12 +275,19 @@ class DirectoryUser {
   final String? nip05Handle;
   final bool isAgent;
 
+  /// The names a profile search found this person by: their kind:0
+  /// `display_name` and `name`, or the verified names of a person with no
+  /// kind:0. Search ranks by them; they are not shown. Empty for a person
+  /// that did not come from a search.
+  final List<String> searchNames;
+
   const DirectoryUser({
     required this.pubkey,
     this.displayName,
     this.avatarUrl,
     this.nip05Handle,
     this.isAgent = false,
+    this.searchNames = const [],
   });
 
   String get label {
@@ -378,6 +385,11 @@ List<DirectoryUser> directoryUsersFromSearch(
       avatarUrl: profile.avatarUrl,
       nip05Handle: profile.nip05,
       isAgent: verifiedOaOwnerPubkey(event.tags, event.pubkey) != null,
+      searchNames: [
+        ?profile.displayName,
+        if (profile.name case final name? when name != profile.displayName)
+          name,
+      ],
     );
   }
 
@@ -389,6 +401,12 @@ List<DirectoryUser> directoryUsersFromSearch(
         DirectoryUser(
           pubkey: person.pubkey,
           displayName: person.verified?.displayName,
+          searchNames: [
+            if (person.verified case final verified?) ...[
+              verified.displayName,
+              ...verifiedAliases(verified),
+            ],
+          ],
         ),
   ];
   if (alphabetize) {

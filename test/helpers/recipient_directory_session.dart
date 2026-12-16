@@ -1,10 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:http/http.dart' as http;
 
 /// A connected relay whose profile search finds [people] by name, as the
 /// New DM and Add members pickers search. Keys in [agents] are relay
-/// directory agents (kind:10100) that answer anyone.
+/// directory agents (kind:10100) that answer anyone. A query in [answers]
+/// or [failures] gets that answer or failure instead, and one in [holds]
+/// waits for the test first. A held search its caller aborts stops there, as
+/// a request in flight does.
 class RecipientDirectorySession extends RelaySessionNotifier {
   RecipientDirectorySession(
     this.people, {
@@ -20,6 +25,22 @@ class RecipientDirectorySession extends RelaySessionNotifier {
   final Map<String, String> pictures;
   final searches = <String>[];
 
+  /// The whole answer to a query, returned as given: the relay matches more
+  /// than a display name (the kind:0 `name`, or any field on NIP-50).
+  final answers = <String, List<NostrEvent>>{};
+
+  /// The HTTP status a query's search fails with.
+  final failures = <String, int>{};
+
+  /// A query's search stays in flight until the test completes this. It then
+  /// answers or fails as it would have.
+  final holds = <String, Completer<void>>{};
+
+  /// The queries whose search the caller aborted while it was held. Each
+  /// failed with [http.RequestAbortedException], as the transport fails an
+  /// aborted request.
+  final aborted = <String>[];
+
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
 
@@ -28,8 +49,21 @@ class RecipientDirectorySession extends RelaySessionNotifier {
     String query, {
     int limit = 50,
     Duration timeout = const Duration(seconds: 8),
+    Future<void>? abort,
   }) async {
     searches.add(query);
+    if (holds[query] case final hold?) {
+      final stopped = await Future.any([
+        hold.future.then((_) => false),
+        ?abort?.then((_) => true),
+      ]);
+      if (stopped) {
+        aborted.add(query);
+        throw http.RequestAbortedException();
+      }
+    }
+    if (failures[query] case final status?) throw RelayException(status, '');
+    if (answers[query] case final answer?) return answer;
     final needle = query.trim().toLowerCase();
     return [
       for (final MapEntry(:key, :value) in people.entries)

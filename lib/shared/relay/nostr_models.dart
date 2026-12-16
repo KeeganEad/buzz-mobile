@@ -279,6 +279,10 @@ class NostrFilter {
 class ProfileData {
   final String pubkey;
   final String? displayName;
+
+  /// The kind:0 `name`, which [displayName] hides when the profile also has
+  /// a `display_name`. Profile search matches both.
+  final String? name;
   final String? avatarUrl;
   final String? about;
   final String? nip05;
@@ -291,6 +295,7 @@ class ProfileData {
   const ProfileData({
     required this.pubkey,
     this.displayName,
+    this.name,
     this.avatarUrl,
     this.about,
     this.nip05,
@@ -307,6 +312,12 @@ class ProfileData {
       pubkey: event.pubkey,
       displayName:
           (meta['display_name'] as String?) ?? (meta['name'] as String?),
+      // Not a cast: a profile with a `display_name` never read `name`
+      // before, so a malformed one must not start failing to parse.
+      name: switch (meta['name']) {
+        final String name => name,
+        _ => null,
+      },
       avatarUrl: meta['picture'] as String?,
       about: meta['about'] as String?,
       nip05: meta['nip05'] as String?,

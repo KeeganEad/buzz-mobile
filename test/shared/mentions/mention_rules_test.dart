@@ -17,6 +17,17 @@ final Map<String, dynamic> _fixtures =
         )
         as Map<String, dynamic>;
 
+// The people search cases of mention rules v6, copied unchanged from the
+// `peopleSearch` section of the same buzz-app file. They have their own file:
+// v6 also changes `ranking` cases, which the v4 file above does not follow.
+final Map<String, dynamic> _peopleSearch =
+    jsonDecode(
+          File(
+            'test/shared/mentions/people-search.fixtures.json',
+          ).readAsStringSync(),
+        )
+        as Map<String, dynamic>;
+
 List<Map<String, dynamic>> _cases(String section) => [
   for (final item in _fixtures[section] as List) item as Map<String, dynamic>,
 ];
@@ -71,6 +82,44 @@ void main() {
         expect(
           nameMatchTier(fixture['label'] as String, fixture['query'] as String),
           fixture['expected'],
+        );
+      });
+    }
+  });
+
+  group('people search fixtures', () {
+    final cases = [
+      for (final item in _peopleSearch['peopleSearch'] as List)
+        item as Map<String, dynamic>,
+    ];
+
+    test('reads the people search cases of version 6', () {
+      expect(_peopleSearch['version'], 6);
+      expect(cases, hasLength(14));
+      expect(cases.where((fixture) => fixture['expected'] == 4), hasLength(7));
+    });
+
+    for (final fixture in cases) {
+      test(fixture['name'], () {
+        final label = fixture['label'] as String;
+        final query = fixture['query'] as String;
+        final expected = fixture['expected'] as int?;
+        expect(nameMatchTier(label, query, anyOrder: true), expected);
+        // Mention choosers never match in any order: only tiers 0 to 3 are
+        // theirs, so a tier 4 case finds nobody in one.
+        final mention = expected == 4 ? null : expected;
+        expect(nameMatchTier(label, query), mention);
+        final choice = MentionChoice(
+          pubkey: 'a' * 64,
+          name: label,
+          label: label,
+          aliases: [label],
+          member: true,
+        );
+        expect(mentionMatch(choice, query), mention);
+        expect(
+          rankMentions([choice], query),
+          mention == null ? isEmpty : [choice],
         );
       });
     }

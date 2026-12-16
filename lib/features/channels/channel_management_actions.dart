@@ -684,14 +684,28 @@ class ChannelActions {
   }
 
   /// User search by profile name ([RelaySessionNotifier.searchProfiles]).
-  Future<List<DirectoryUser>> searchUsers(String query, {int limit = 8}) async {
+  /// Text that is a public key ([typedPublicKey]) names one person: their
+  /// profile is read in place of the search ([_keyOwner]), unless this
+  /// device already knows them.
+  ///
+  /// A caller whose search can be superseded passes [abort] and completes it
+  /// when the answer is no longer wanted: a name search still in flight then
+  /// stops downloading and fails with `RequestAbortedException`. A public
+  /// key's read answers at most one event and runs to its end.
+  Future<List<DirectoryUser>> searchUsers(
+    String query, {
+    int limit = 8,
+    Future<void>? abort,
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
 
-    final events = await _session.searchProfiles(trimmed, limit: limit);
+    if (typedPublicKey(trimmed) case final key?) return _keyOwner(key);
     final people = await _ref
         .read(verifiedProfilesProvider.notifier)
-        .searched(events);
+        .searched(
+          await _session.searchProfiles(trimmed, limit: limit, abort: abort),
+        );
     return directoryUsersFromSearch(people, alphabetize: false)
         .where(
           (user) =>
@@ -699,6 +713,51 @@ class ChannelActions {
               user.pubkey.toLowerCase() != _currentPubkey,
         )
         .toList();
+  }
+
+  /// The person a public [key] names, from their profile in the profile
+  /// cache, or nobody when the relay holds no profile for them. The viewer
+  /// is never listed, so their key reads nothing.
+  ///
+  /// A profile the cache holds lists its person at once, with no read to
+  /// wait for: so with the relay out of reach, a person this device knows
+  /// is still found by their key. One held only from an earlier session is
+  /// read again behind the row ([UserCacheNotifier.preload]), since nothing
+  /// else would: the row's name lookup (`watchIdentityNames`) reads only
+  /// the people the cache lacks.
+  ///
+  /// A person the cache holds no profile for, whom the community has
+  /// verified, is not read here either, and is not in the answer: main
+  /// Search, the one caller, lists them from the verified directory itself
+  /// (`findCachedPeople`), as it lists them for their name. The row's name
+  /// lookup then reads their profile, once, and only if the row is shown.
+  ///
+  /// Any other key's profile is read in one request
+  /// ([UserCacheNotifier.resolve]), and kept. The row's name lookup then
+  /// finds it there and reads nothing, and so does the same key typed
+  /// again. That read throws here when it fails, so its caller can tell a
+  /// failed read from a key nobody holds a profile for.
+  Future<List<DirectoryUser>> _keyOwner(String key) async {
+    if (key == _currentPubkey) return const [];
+    final cache = _ref.read(userCacheProvider.notifier);
+    var profile = _ref.read(userCacheProvider)[key];
+    if (profile != null) {
+      unawaited(cache.preload([key]));
+    } else if (_ref.read(verifiedProfilesProvider).containsKey(key)) {
+      return const [];
+    } else {
+      profile = (await cache.resolve([key]))[key];
+    }
+    if (profile == null) return const [];
+    return [
+      DirectoryUser(
+        pubkey: key,
+        displayName: profile.displayName,
+        avatarUrl: profile.avatarUrl,
+        nip05Handle: profile.nip05Handle,
+        isAgent: profile.isAgent,
+      ),
+    ];
   }
 
   Future<Channel> _refreshChannelsAndRead(String channelId) async {

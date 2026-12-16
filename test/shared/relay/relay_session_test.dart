@@ -821,14 +821,19 @@ void main() {
       List<http.Request> requests,
       void Function(Duration) advance,
     })
-    harness(http.Response Function(http.Request request) respond) {
+    harness(
+      http.Response Function(http.Request request) respond, {
+      http.Client? transport,
+    }) {
       final requests = <http.Request>[];
       var now = DateTime(2026);
       final session = RelaySessionNotifier(
-        httpClient: http_testing.MockClient((request) async {
-          requests.add(request);
-          return respond(request);
-        }),
+        httpClient:
+            transport ??
+            http_testing.MockClient((request) async {
+              requests.add(request);
+              return respond(request);
+            }),
         now: () => now,
       );
       final container = ProviderContainer(
@@ -963,6 +968,38 @@ void main() {
       expect(h.requests.map((request) => request.url.path), [
         '/profiles/search',
       ]);
+    });
+
+    test('stops the request in flight when the caller aborts it', () async {
+      // The endpoint's request, and the NIP-50 request on a relay without it.
+      for (final (statuses, inFlight) in [
+        (const <String, int>{}, '/profiles/search'),
+        (const {'/profiles/search': 404}, '/query'),
+      ]) {
+        final transport = _AbortableTransport(statuses);
+        final h = harness(
+          (_) => throw StateError('unused'),
+          transport: transport,
+        );
+        final abort = Completer<void>();
+        final search = h.container
+            .read(relaySessionProvider.notifier)
+            .searchProfiles('wes', abort: abort.future);
+        final outcome = expectLater(
+          search,
+          throwsA(isA<http.RequestAbortedException>()),
+        );
+        await pumpEventQueue();
+        expect(transport.sent.last, inFlight);
+        expect(transport.aborted, isEmpty);
+
+        abort.complete();
+        await pumpEventQueue();
+        expect(transport.aborted, [inFlight]);
+        await outcome;
+        // Nothing is sent after it, the NIP-50 request included.
+        expect(transport.sent, [...statuses.keys, inFlight]);
+      }
     });
 
     test('uses NIP-50 for a limit the endpoint does not accept', () async {
@@ -2696,6 +2733,30 @@ class _ControlledHttpClient extends http.BaseClient {
 
   @override
   void close() => closed = true;
+}
+
+/// Answers a path in [statuses] with that status and leaves any other
+/// request in flight. One in flight fails with
+/// [http.RequestAbortedException] when its abort trigger completes, as a
+/// real transport fails it.
+class _AbortableTransport extends http.BaseClient {
+  _AbortableTransport(this.statuses);
+
+  final Map<String, int> statuses;
+  final sent = <String>[];
+  final aborted = <String>[];
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final path = request.url.path;
+    sent.add(path);
+    if (statuses[path] case final status?) {
+      return http.StreamedResponse(const Stream.empty(), status);
+    }
+    await (request as http.Abortable).abortTrigger;
+    aborted.add(path);
+    throw http.RequestAbortedException(request.url);
+  }
 }
 
 class _QueuedControlledHttpClient extends http.BaseClient {

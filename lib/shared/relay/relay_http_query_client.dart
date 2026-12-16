@@ -52,12 +52,20 @@ class RelayHttpQueryClient {
           timeout,
         );
 
+  /// POSTs [body] to [url] and reads the whole response.
+  ///
+  /// When [abort] completes, a request still in flight stops: the transport
+  /// cancels it, so it stops downloading, and this fails with
+  /// [http.RequestAbortedException]. The caller no longer wants the answer,
+  /// so the transport stays in use and nothing is counted as a failure. A
+  /// response already read is unaffected.
   Future<http.Response> post(
     Uri url, {
     required Map<String, String> headers,
     required List<int> body,
     required Duration timeout,
     http.Client Function(http.Client, bool Function())? decorate,
+    Future<void>? abort,
   }) async {
     final callSite = StackTrace.current;
     final generation = _injectedClient == null
@@ -66,10 +74,20 @@ class RelayHttpQueryClient {
     generation?.acquire();
     var active = true;
     // Retiring a generation cannot stop a request on a shared session, so a
-    // timed-out request is aborted rather than left holding bandwidth.
-    final abort = Completer<void>();
+    // timed-out request is aborted rather than left holding bandwidth. The
+    // caller's [abort] stops it the same way.
+    final stop = Completer<void>();
+    void stopRequest() {
+      if (!stop.isCompleted) stop.complete();
+    }
+
+    // A trigger must not complete with an error; one that does still stops
+    // the request.
+    unawaited(
+      abort?.then<void>((_) => stopRequest(), onError: (_) => stopRequest()),
+    );
     final request =
-        http.AbortableRequest('POST', url, abortTrigger: abort.future)
+        http.AbortableRequest('POST', url, abortTrigger: stop.future)
           ..followRedirects = false
           ..headers['Accept-Encoding'] = 'gzip'
           ..headers.addAll(headers)
@@ -83,7 +101,7 @@ class RelayHttpQueryClient {
           .timeout(timeout);
     } on TimeoutException {
       noteHttpDeadline(request);
-      if (!abort.isCompleted) abort.complete();
+      stopRequest();
       if (identical(_currentGeneration, generation)) {
         _currentGeneration = null;
       }
