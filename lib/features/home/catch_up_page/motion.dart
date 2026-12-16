@@ -299,18 +299,54 @@ class _LoadingTransition extends StatelessWidget {
 
 const _feedRevealDuration = Duration(milliseconds: 420);
 
-class _IntroSize extends StatelessWidget {
-  const _IntroSize({required this.animate, required this.child});
+class _DepartingCard extends StatelessWidget {
+  const _DepartingCard({
+    required this.animation,
+    required this.child,
+    super.key,
+  });
 
-  final bool animate;
+  final Animation<double> animation;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => animate
-      ? AnimatedSize(
+  Widget build(BuildContext context) {
+    final value = animation.drive(CurveTween(curve: Curves.easeInOutCubic));
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: SizeTransition(
+          sizeFactor: value,
+          child: FadeTransition(
+            opacity: value,
+            child: ScaleTransition(
+              scale: value.drive(Tween(begin: .9, end: 1.0)),
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FeedSize extends StatelessWidget {
+  const _FeedSize({
+    required this.child,
+    this.duration = _feedRevealDuration,
+    this.curve = Curves.linear,
+  });
+
+  final Duration duration;
+  final Curve curve;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => reduceMotionOf(context)
+      ? child
+      : AnimatedSize(
           alignment: Alignment.topCenter,
-          duration: _feedRevealDuration,
+          duration: duration,
+          curve: curve,
           child: child,
-        )
-      : child;
+        );
 }

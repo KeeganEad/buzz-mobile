@@ -18,12 +18,9 @@ class _ExpandableHomeCard extends HookWidget {
     final overflows = useState(false);
     final limit = MediaQuery.sizeOf(context).height / 3;
     final buttonSpace = expanded.value ? 48.0 : 0.0;
-    return AnimatedSize(
-      duration: MediaQuery.disableAnimationsOf(context)
-          ? Duration.zero
-          : const Duration(milliseconds: 240),
+    return _FeedSize(
+      duration: const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
-      alignment: Alignment.topCenter,
       child: Stack(
         alignment: Alignment.bottomCenter,
         children: [

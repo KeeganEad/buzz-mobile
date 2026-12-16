@@ -3004,12 +3004,20 @@ void main() {
     await tester.pumpAndSettle();
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  for (final (action, swipe, readEarly) in [
-    ('swiping it away', true, true),
-    ('selecting another card after a read update', false, true),
-    ('selecting another card before a read update', false, false),
+  for (final (action, swipe, readEarly, reduced) in [
+    ('swiping it away', true, true, false),
+    ('selecting another card after a read update', false, true, false),
+    ('selecting another card before a read update', false, false, false),
+    ('selecting another card with Reduce Motion', false, true, true),
   ]) {
     testWidgets('Duo keeps the Summary preview until $action', (tester) async {
+      if (reduced) {
+        tester.platformDispatcher.accessibilityFeaturesTestValue =
+            const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(
+          tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+        );
+      }
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(951, 669);
       tester.view.viewPadding = const FakeViewPadding(right: 76);
@@ -3070,6 +3078,9 @@ void main() {
       expect(tester.getRect(card), before);
       final threadCard = find.byKey(ValueKey(thread.id));
       expect(threadCard, findsOneWidget);
+      int? displayedCount() =>
+          CatchUpPage.displayedCountOf(tester.element(threadCard));
+      expect(displayedCount(), 2);
       expect(outline(card), selectedStroke);
       expect(outline(threadCard), BorderSide.none);
       ui.Tristate selected(String id) => tester
@@ -3093,7 +3104,36 @@ void main() {
           scrollable: find.byType(Scrollable).first,
         );
         await tester.pumpAndSettle();
+        // Near the end of the feed the viewport also moves as it shrinks.
+        double offset() =>
+            tester.getTopLeft(threadCard).dy +
+            Scrollable.of(tester.element(threadCard)).position.pixels;
+        final start = offset();
         await tester.tap(other);
+        if (reduced) {
+          await tester.pump();
+          expect(card, findsNothing);
+        } else if (readEarly) {
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 210));
+          expect(displayedCount(), 1);
+          final fade = tester.widget<FadeTransition>(
+            find
+                .ancestor(of: card, matching: find.byType(FadeTransition))
+                .first,
+          );
+          expect(fade.opacity.value, closeTo(.5, .05));
+          final scale = tester.widget<ScaleTransition>(
+            find
+                .ancestor(of: card, matching: find.byType(ScaleTransition))
+                .first,
+          );
+          expect(scale.scale.value, closeTo(.95, .01));
+          final midway = offset();
+          expect(midway, lessThan(start));
+          await tester.pumpAndSettle();
+          expect(offset(), lessThan(midway));
+        }
       }
       await tester.pumpAndSettle();
       expect(pane.selectedId, swipe ? solo.messageId : 'reply');
@@ -3111,6 +3151,7 @@ void main() {
       }
       expect(card, findsNothing);
       expect(threadCard, findsOneWidget);
+      expect(displayedCount(), 1);
       expect(outline(threadCard), swipe ? BorderSide.none : selectedStroke);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }

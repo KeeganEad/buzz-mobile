@@ -4,23 +4,19 @@ part of '../activity_page.dart';
 List<({String? heading, InboxItem item, bool read})> _activitySections(
   List<InboxItem> items,
   bool Function(InboxItem) isDone,
-  DateTime today, {
-  bool Function(InboxItem)? keepInUnread,
-}) {
-  final result = <({String? heading, InboxItem item, bool read})>[];
+  DateTime today,
+) {
+  final unread = <InboxItem>[];
   final read = <InboxItem>[];
   for (final item in items) {
-    // Keep an opened unread in place while the adjacent chat reads it.
-    // The swipe action still follows its actual read state.
-    final done = isDone(item);
-    if (done && !(keepInUnread?.call(item) ?? false)) {
-      read.add(item);
-      continue;
-    }
+    (isDone(item) ? read : unread).add(item);
+  }
+  final result = <({String? heading, InboxItem item, bool read})>[];
+  for (final item in unread) {
     result.add((
       heading: result.isEmpty ? 'Unread' : null,
       item: item,
-      read: done,
+      read: false,
     ));
   }
   String? previous;

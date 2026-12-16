@@ -1,4 +1,5 @@
 import '../../shared/widgets/use_scroll_to_top_on.dart';
+import '../../shared/widgets/reduce_motion.dart';
 
 import 'dart:async';
 
@@ -115,6 +116,13 @@ TextStyle? _catchUpEmptyBody(BuildContext context) => Theme.of(
 ).textTheme.bodyMedium?.copyWith(color: context.colors.onSurfaceVariant);
 
 class CatchUpPage extends HookConsumerWidget {
+  /// The open Duo preview still counts until the next selection or a swipe.
+  static int? displayedCountOf(BuildContext context) =>
+      InheritedModel.inheritFrom<_HomeVisibility>(
+        context,
+        aspect: _HomeAspect.count,
+      )?.count;
+
   const CatchUpPage({
     super.key,
     this.visible = true,
@@ -224,7 +232,43 @@ class CatchUpPage extends HookConsumerWidget {
         !incomplete &&
         !cached &&
         (settledScope.value != scope || digest.isEmpty);
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final reducedMotion = reduceMotionOf(context);
+    final order = useRef<List<_FeedRow>>(const []);
+    final departure =
+        useValueNotifier<
+          ({CatchUpEntry entry, int index, double? swipedHeight})?
+        >(null, [preview, reducedMotion]);
+    final exit = useAnimationController(
+      duration: _feedRevealDuration,
+      keys: [departure],
+    );
+    useEffect(() {
+      if (!visible) {
+        exit.stop();
+        departure.value = null;
+      }
+      return null;
+    }, [visible, departure]);
+    void retire(CatchUpEntry entry, {double? swipedHeight}) {
+      final index = order.value.indexWhere((row) => row.id == entry.id);
+      if (index < 0) return;
+      departure.value = (
+        entry: entry,
+        index: index,
+        swipedHeight: swipedHeight,
+      );
+      exit.reverse(from: 1).then((_) => departure.value = null);
+    }
+
+    // Animate only an intentional dismissal. A live replacement, manual
+    // unread, or deletion wins immediately over any outgoing preview.
+    final pending = useValueListenable(departure);
+    final leaving =
+        pending != null &&
+            !digest.any((row) => row.id == pending.entry.id) &&
+            !_previewDeleted(ref, pending.entry)
+        ? pending
+        : null;
     final reveal = useAnimationController(
       duration: _feedRevealDuration,
       initialValue: feedPending ? 0 : 1,
@@ -280,7 +324,7 @@ class CatchUpPage extends HookConsumerWidget {
       });
       return timer.cancel;
     }, [feedPending, visible, waitingForConnection.value]);
-    final caughtUp = ready && total == 0 && digest.isEmpty;
+    final caughtUp = ready && total == 0 && digest.isEmpty && leaving == null;
     final hasShownCards = useRef(false);
     final displayed = feedPending ? const <_FeedRow>[] : digest;
     if (displayed.isNotEmpty) hasShownCards.value = true;
@@ -292,6 +336,13 @@ class CatchUpPage extends HookConsumerWidget {
       (sections[item.section] ??= []).add(item);
     }
     final ordered = sections.values.expand((rows) => rows).toList();
+    if (leaving != null) {
+      ordered.insert(leaving.index.clamp(0, ordered.length), (
+        id: leaving.entry.id,
+        section: leaving.entry.section,
+      ));
+    }
+    order.value = ordered;
     final ids = digest.map((item) => item.id).toSet();
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
@@ -330,6 +381,7 @@ class CatchUpPage extends HookConsumerWidget {
     final cards = useMemoized(() => <String, Widget>{}, [
       viewer,
       preview,
+      departure,
       theme,
       ref.watch(relayConfigProvider).baseUrl,
     ]);
@@ -340,31 +392,52 @@ class CatchUpPage extends HookConsumerWidget {
       if (held != null) cards.remove(held.entry.id);
       lastHeld.value = held;
     }
-    Widget buildCard(_FeedRow row) => cards.putIfAbsent(row.id, () {
-      final fallback = held?.entry.id == row.id ? held?.entry : null;
-      return _VisibleHomeValue<CatchUpEntry?>(
-        key: ValueKey(('card', row.id)),
-        initial: fallback,
-        read: (ref) => ref
-            .watch(
-              _feedIndexProvider.select(
-                (index) => _SelectedEntry(index[row.id] ?? fallback),
-              ),
-            )
-            .entry,
-        equals: (a, b) => _SelectedEntry(a) == _SelectedEntry(b),
-        builder: (item) => _FeedCard(
-          key: ValueKey(('card-body', row.id)),
-          preview: split ? preview : null,
-          isSelected: fallback != null,
-          item: item,
-          strokeColor: theme.brightness == Brightness.dark
-              ? colors.card
-              : context.colors.surface,
-          cardColor: colors.card,
-        ),
-      );
-    });
+    Widget buildCard(_FeedRow row) {
+      if (leaving?.entry.id == row.id) {
+        // A completed swipe already moved the card offscreen. Collapse its
+        // space without flashing the card back at its original position.
+        final height = leaving!.swipedHeight;
+        return _DepartingCard(
+          key: ValueKey(('card', row.id)),
+          animation: exit,
+          child: height != null
+              ? SizedBox(height: height)
+              : _FeedCard(
+                  key: ValueKey(('card-body', row.id)),
+                  item: leaving.entry,
+                  strokeColor: dark ? colors.card : context.colors.surface,
+                  cardColor: colors.card,
+                ),
+        );
+      }
+      return cards.putIfAbsent(row.id, () {
+        final fallback = held?.entry.id == row.id ? held?.entry : null;
+        return _VisibleHomeValue<CatchUpEntry?>(
+          key: ValueKey(('card', row.id)),
+          initial: fallback,
+          read: (ref) => ref
+              .watch(
+                _feedIndexProvider.select(
+                  (index) => _SelectedEntry(index[row.id] ?? fallback),
+                ),
+              )
+              .entry,
+          equals: (a, b) => _SelectedEntry(a) == _SelectedEntry(b),
+          builder: (item) => _FeedCard(
+            key: ValueKey(('card-body', row.id)),
+            preview: split ? preview : null,
+            onRetire: split && !reducedMotion ? retire : null,
+            isSelected: fallback != null,
+            item: item,
+            strokeColor: theme.brightness == Brightness.dark
+                ? colors.card
+                : context.colors.surface,
+            cardColor: colors.card,
+          ),
+        );
+      });
+    }
+
     // Each card already contributes Grid.half below its painted edge.
     final feedBottomPadding = tabBarTopInset == null
         ? 190.0
@@ -543,7 +616,7 @@ class CatchUpPage extends HookConsumerWidget {
 
     final countInTabs =
         segmentControl != null &&
-        (total ?? 0) > 0 &&
+        ((total ?? 0) > 0 || leaving != null) &&
         !incomplete &&
         !showLoadingHeader.value;
     final intro = SliverLayoutBuilder(
@@ -554,8 +627,7 @@ class CatchUpPage extends HookConsumerWidget {
             child: _ScrollingIntro(
               scrollOffset: sections.isEmpty ? 0 : constraints.scrollOffset,
               availableHeight: constraints.viewportMainAxisExtent - navHeight,
-              child: _IntroSize(
-                animate: !reducedMotion,
+              child: _FeedSize(
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(
                     Grid.sm,
@@ -803,6 +875,7 @@ class CatchUpPage extends HookConsumerWidget {
           : Theme(data: utilitySurfaceThemeData(theme), child: feed);
       return _HomeVisibility(
         visible: visible,
+        count: split ? total : null,
         cached: cached,
         child: ColoredBox(
           color: colors.background,
@@ -819,6 +892,7 @@ class CatchUpPage extends HookConsumerWidget {
     }
     return _HomeVisibility(
       visible: visible,
+      count: split ? total : null,
       cached: cached,
       child: summaryScaffold(feed),
     );
@@ -842,15 +916,17 @@ T _useWhileVisible<T>(
   return held.value!.$1;
 }
 
-enum _HomeAspect { visibility, cache }
+enum _HomeAspect { visibility, cache, count }
 
 class _HomeVisibility extends InheritedModel<_HomeAspect> {
   const _HomeVisibility({
     required this.visible,
+    this.count,
     this.cached = false,
     required super.child,
   });
   final bool visible;
+  final int? count;
   final bool cached;
   static bool of(BuildContext context) =>
       InheritedModel.inheritFrom<_HomeVisibility>(
@@ -864,7 +940,9 @@ class _HomeVisibility extends InheritedModel<_HomeAspect> {
       )!.cached;
   @override
   bool updateShouldNotify(_HomeVisibility oldWidget) =>
-      oldWidget.visible != visible || oldWidget.cached != cached;
+      oldWidget.visible != visible ||
+      oldWidget.cached != cached ||
+      oldWidget.count != count;
 
   @override
   bool updateShouldNotifyDependent(
@@ -873,7 +951,8 @@ class _HomeVisibility extends InheritedModel<_HomeAspect> {
   ) =>
       (aspects.contains(_HomeAspect.visibility) &&
           oldWidget.visible != visible) ||
-      (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached);
+      (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached) ||
+      (aspects.contains(_HomeAspect.count) && oldWidget.count != count);
 }
 
 /// Only this leaf watches visibility. Preserve the rendered child when

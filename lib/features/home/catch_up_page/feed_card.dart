@@ -6,6 +6,7 @@ class _FeedCard extends HookConsumerWidget {
     required this.item,
     this.openOnStack = false,
     this.preview,
+    this.onRetire,
     this.isSelected = false,
     required this.strokeColor,
     required this.cardColor,
@@ -18,6 +19,7 @@ class _FeedCard extends HookConsumerWidget {
   final bool openOnStack;
   final bool isSelected;
   final ValueNotifier<_SummaryPreview?>? preview;
+  final void Function(CatchUpEntry, {double? swipedHeight})? onRetire;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final splitDuo = _splitDuo(context);
@@ -104,6 +106,7 @@ class _FeedCard extends HookConsumerWidget {
           ref.read(relayConfigProvider).baseUrl != community.baseUrl) {
         return;
       }
+      onRetire?.call(item, swipedHeight: context.size?.height);
       if (preview?.value?.entry.id == item.id) preview!.value = null;
       _markSummaryRead(ref, item);
     }
@@ -170,9 +173,11 @@ class _FeedCard extends HookConsumerWidget {
             .indexWhere((e) => e.id == item.id);
         if (previous != null &&
             previous.key == previousKey &&
-            previous.entry.id != item.id &&
-            ref.read(_feedIndexProvider).containsKey(previous.entry.id)) {
-          _markSummaryRead(ref, previous.entry, automatic: true);
+            previous.entry.id != item.id) {
+          onRetire?.call(previous.entry);
+          if (ref.read(_feedIndexProvider).containsKey(previous.entry.id)) {
+            _markSummaryRead(ref, previous.entry, automatic: true);
+          }
         }
         preview!.value = (
           entry: item,
@@ -558,6 +563,16 @@ const _previewLimit = 3;
 // Only the selected card can outlive its unread row. Observe deletion
 // evidence for its target and at most the three displayed replies.
 bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
+  final accessible = ref.watch(
+    channelsProvider.select(
+      (channels) =>
+          channels.value?.any(
+            (c) => c.id == entry.channel.id && c.isMember && !c.isArchived,
+          ) ??
+          false,
+    ),
+  );
+  if (!accessible) return true;
   final ids = {
     entry.messageId,
     ...entry.channelMessages.reversed.take(_previewLimit).map((e) => e.id),

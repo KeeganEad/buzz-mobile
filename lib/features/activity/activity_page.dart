@@ -192,23 +192,39 @@ class ActivityPage extends HookConsumerWidget {
         strip != null &&
         DuoToolbarScope.besideConversationOf(context);
     final pane = splitDuo ? ConversationPaneScope.maybeOf(context) : null;
-    final openedUnread = useRef<LocalKey?>(null);
+    final openedUnread = useState<({LocalKey key, FeedItem target})?>(null);
     final selectedId = pane?.selectedId;
+    final channels = channelsAsync.asData?.value ?? const <Channel>[];
+    final channelById = {for (final c in channels) c.id: c};
+    final target = openedUnread.value?.target;
+    final heldChannel = channelById[target?.channelId];
+    final active = splitDuo && TickerMode.valuesOf(context).enabled;
+    final holding =
+        active &&
+        target != null &&
+        target.id == selectedId &&
+        openedUnread.value?.key == pane?.selectionKey &&
+        heldChannel != null &&
+        heldChannel.isMember &&
+        !heldChannel.isArchived &&
+        !ref
+            .read(channelsProvider.notifier)
+            .isUnreadDeleted(target.id, channelId: heldChannel.id);
+    useEffect(() {
+      if (!holding) openedUnread.value = null;
+      return null;
+    }, [holding, target]);
     // A group can open its oldest unread event, not just the latest.
     bool selected(InboxItem row) =>
         selectedId != null && row.groupItems.any((e) => e.id == selectedId);
-    final keepInUnread = pane != null && pane.selectionKey == openedUnread.value
-        ? selected
-        : null;
-
-    final channels = channelsAsync.asData?.value ?? const <Channel>[];
-    final channelById = {for (final c in channels) c.id: c};
+    bool keepInUnread(InboxItem row) => holding && selected(row);
 
     int? markerOf(String contextId) => readState.effectiveTimestamp(contextId);
     final groups = attentionGroups == null ? null : ref.watch(attentionGroups!);
     final attentionRows = <InboxItem>{};
     final soloMarks = <InboxItem, Map<String, int>>{};
     bool isDone(InboxItem item) =>
+        !keepInUnread(item) &&
         !attentionRows.contains(item) &&
         !item.groupItems.any(
           (e) => readState.isForcedUnread(msgContextKey(e.id)),
@@ -288,10 +304,18 @@ class ActivityPage extends HookConsumerWidget {
         }
       }
     }
+    // Observed events can leave the unread window before Activity history
+    // catches up. Only bridge a confirmed read for the current selection.
+    final events = allItems.expand((i) => i.groupItems);
+    final keepTarget =
+        holding &&
+        !covered.contains(target.id) &&
+        isInboxEventRead(target, markerOf: markerOf) &&
+        !events.any((event) => event.id == target.id);
     final candidates = buildInboxItems(
-      allItems
-          .expand((i) => i.groupItems)
-          .where((e) => !covered.contains(e.id) && matches(e)),
+      (keepTarget ? events.followedBy([target]) : events).where(
+        (e) => !covered.contains(e.id) && matches(e),
+      ),
       isDmChannel: isDm,
     );
     if (groups != null) {
@@ -466,6 +490,7 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     void markItemRead(InboxItem item) {
+      if (keepInUnread(item)) openedUnread.value = null;
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // Partial rows retain precise per-message marks.
@@ -653,8 +678,9 @@ class ActivityPage extends HookConsumerWidget {
           messageId: target.id,
           threadRootId: threadRootId,
         ),
-        onOpened: () =>
-            openedUnread.value = inUnread ? pane?.selectionKey : null,
+        onOpened: () => openedUnread.value = inUnread && pane != null
+            ? (key: pane.selectionKey, target: target)
+            : null,
       );
     }
 
@@ -744,12 +770,7 @@ class ActivityPage extends HookConsumerWidget {
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
-      final sections = _activitySections(
-        visibleItems,
-        isDone,
-        today,
-        keepInUnread: keepInUnread,
-      );
+      final sections = _activitySections(visibleItems, isDone, today);
       bodySliver = DecoratedSliver(
         decoration: BoxDecoration(
           color: context.colors.surface,
@@ -780,12 +801,7 @@ class ActivityPage extends HookConsumerWidget {
                     currentPubkey: myPk,
                     isDone: read,
                     selected: splitDuo ? selected(item) : null,
-                    onTap: () => unawaited(
-                      openItem(
-                        item,
-                        inUnread: !read || (keepInUnread?.call(item) ?? false),
-                      ),
-                    ),
+                    onTap: () => unawaited(openItem(item, inUnread: !read)),
                     onMarkRead: () => markItemRead(item),
                     onMarkUnread: () => markItemUnread(item),
                   ),

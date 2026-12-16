@@ -4600,7 +4600,23 @@ void main() {
       of: row(0),
       matching: find.byType(InboxReadSwipe),
     );
-    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
+    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isFalse);
+    // The observed unread window may prune the event before history arrives.
+    final activity = scope.read(activityProvider.notifier);
+    final history = activity.state;
+    activity.state = AsyncData(
+      HomeFeedResponse(
+        mentions: history.requireValue.mentions.skip(1).toList(),
+        needsAction: const [],
+        activity: const [],
+        agentActivity: const [],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getRect(row(0)), before);
+    expect(highlight(0), findsOneWidget);
+    activity.state = history;
+    await tester.pumpAndSettle();
     await tester.tap(row(0));
     await tester.pumpAndSettle();
     expect(tester.getRect(row(0)), before);
@@ -4608,6 +4624,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(highlight(0), findsNothing);
     expect(highlight(1), findsOneWidget);
+    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
     expect(
       tester.getTopLeft(row(0)).dy,
       greaterThan(tester.getTopLeft(row(1)).dy),
