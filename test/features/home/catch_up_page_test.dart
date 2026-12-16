@@ -2735,6 +2735,25 @@ void main() {
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets('a short DM fills the Updates column on Duo in portrait', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    await _openHome(tester, includeDm: true, viewer: root, inbox: const []);
+    final card = find.ancestor(
+      of: find.text('DM with Honey'),
+      matching: find.byType(Card),
+    );
+    final bounds = tester.getRect(card);
+    final feed = tester.getRect(find.byType(CustomScrollView).first);
+    expect(bounds.left, feed.left + 4);
+    expect(bounds.right, feed.right - 4);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('rotating the open Duo keeps Home scrolled', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(951, 669);

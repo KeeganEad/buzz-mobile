@@ -455,9 +455,9 @@ class _FeedCard extends HookConsumerWidget {
       excludeFromSemantics: true,
       behavior: HitTestBehavior.opaque,
       onTap: openCard,
-      // The swipe layer gives short cards loose constraints without a footer.
+      // Fill the swipe area even when a short preview has no footer.
       child: Container(
-        width: duoUpdate ? double.infinity : null,
+        width: double.infinity,
         padding: const EdgeInsets.symmetric(
           horizontal: Grid.sm,
           vertical: Grid.md,
