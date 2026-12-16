@@ -211,20 +211,22 @@ void main() {
 
   test('the 10 seconds are counted by a stopwatch, not the system clock', () {
     // The zone's clock stands for the system clock, which can be set. With
-    // no stopwatch supplied, a clock set 11 seconds forward ends no window:
-    // the read can still be sent again, and still gets its first wait.
-    var system = DateTime.utc(2026);
-    withClock(Clock(() => system), () {
-      final retries = ReadRetries(random: _Jitter(0));
-      system = system.add(const Duration(seconds: 11));
-      expect(retries.isPastWindow, isFalse);
-      expect(retries.waitAfter(_dropped), const Duration(milliseconds: 500));
-    });
+    // no stopwatch supplied, the count never reads it: under a clock that
+    // throws when read, the count is started and read both ways. What it
+    // comes to is not asserted, since that is real time, which a stalled
+    // test would stretch.
+    expect(
+      () => withClock(Clock(() => throw StateError('the clock was read')), () {
+        final retries = ReadRetries(random: _Jitter(0));
+        return (retries.isPastWindow, retries.waitAfter(_dropped));
+      }),
+      returnsNormally,
+    );
 
     // A supplied stopwatch is the one that counts. A clock set back a minute
     // does not reopen a window that its 10,001 ms have closed.
     var counted = DateTime.utc(2026);
-    system = DateTime.utc(2026);
+    var system = DateTime.utc(2026);
     withClock(Clock(() => system), () {
       final retries = ReadRetries(
         random: _Jitter(0),

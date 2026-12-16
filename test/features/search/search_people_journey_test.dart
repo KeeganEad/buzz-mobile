@@ -570,11 +570,18 @@ void main() {
     //
     // Those 10 seconds are counted here in fake time. In the app they are
     // counted by a stopwatch the clock does not move: one made as the app
-    // makes it has counted no 10 seconds after both waits, 40 seconds of the
-    // clock on.
-    final plain = ProviderContainer();
-    addTearDown(plain.dispose);
-    final appStopwatch = plain.read(peopleRetryStopwatchProvider)()..start();
+    // makes it is started and read under a clock that throws when read. What
+    // it has counted is not asserted, since that is real time, which a
+    // stalled test would stretch.
+    expect(
+      () => withClock(Clock(() => throw StateError('the clock was read')), () {
+        final plain = ProviderContainer();
+        addTearDown(plain.dispose);
+        final app = plain.read(peopleRetryStopwatchProvider)()..start();
+        return app.elapsed;
+      }),
+      returnsNormally,
+    );
     for (final (text, held, reads) in const [
       ('quit', 10000, 2),
       ('quits', 10001, 1),
@@ -594,7 +601,6 @@ void main() {
       await tester.pump(const Duration(seconds: 10));
       expect(session.searches, List.filled(reads, text), reason: text);
     }
-    expect(appStopwatch.elapsed, lessThan(const Duration(seconds: 10)));
 
     // Messages lists no people, so a read the relay drops there is not sent
     // again, and the spinner settles after the one read.
