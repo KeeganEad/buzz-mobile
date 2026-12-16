@@ -784,13 +784,25 @@ void main() {
         expect(peer, {for (final e in shown) msgContextKey(e.id): e.createdAt});
         return;
       }
-      if (late < 985) {
+      if (selection == 'hidden override') {
+        expect(
+          scope.read(readStateProvider).forcedUnreadContexts,
+          contains('msg:hidden'),
+        );
         expect(marks, isEmpty);
         expect(peer, isEmpty);
         expect(row, findsOneWidget);
         expect(
           find.textContaining('Try again after it refreshes'),
           findsWidgets,
+        );
+        return;
+      }
+      if (late < 985) {
+        expect(peer, {threadContextKey(nestedParentId): 1000});
+        expect(
+          find.textContaining('Try again after it refreshes'),
+          findsNothing,
         );
         return;
       }
@@ -808,14 +820,16 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
-  for (final (refreshing, incomplete, cold) in [
-    (true, false, false),
-    (false, false, false),
-    (true, true, false),
-    (false, false, true),
+  for (final (refreshing, incomplete, cold, people, selected) in [
+    (true, false, false, false, true),
+    (false, false, false, false, true),
+    (true, true, false, false, true),
+    (false, false, true, false, true),
+    (false, false, false, true, false),
+    (false, false, false, true, true),
   ]) {
     testWidgets(
-      'one read per conversation (incomplete $incomplete, cold $cold) during ${refreshing ? 'refresh' : 'partial Activity'}',
+      'one read per conversation (People $people, selected $selected, incomplete $incomplete, cold $cold) during ${refreshing ? 'refresh' : 'partial Activity'}',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(951, 669);
@@ -828,7 +842,7 @@ void main() {
         const groupRoot =
             'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
         // Exercise a broadcast on refresh and a root mention in partial history.
-        final exceptionId = refreshing ? 'reply-0' : groupRoot;
+        final exceptionId = refreshing || people ? 'reply-0' : groupRoot;
         final messages = [
           for (final thread in [false, true])
             for (var i = 0; i < 900; i++)
@@ -842,13 +856,13 @@ void main() {
                 createdAt: 2000 - i,
                 channelId: thread ? 'mobile' : manualDm.id,
                 channelName: '',
-                tags: thread && (i != 0 || refreshing)
+                tags: thread && (i != 0 || refreshing || people)
                     ? [
                         const ['e', groupRoot, '', 'reply'],
-                        if (i == 0) const ['broadcast', '1'],
+                        if (i == 0 && !people) const ['broadcast', '1'],
                       ]
                     : const [],
-                category: thread && i == 0 && !refreshing
+                category: thread && i == 0 && !refreshing && !people
                     ? 'mention'
                     : 'activity',
               ),
@@ -862,6 +876,8 @@ void main() {
         );
         final pending = Completer<HomeFeedResponse>();
         var reload = false;
+        final sender = ValueNotifier(people ? 'People' : 'Anyone');
+        addTearDown(sender.dispose);
         await _openHome(
           tester,
           historyReady: null,
@@ -883,6 +899,7 @@ void main() {
             preferredListWidth: 375,
             listToolbarSlots: 1,
             child: ActivityPage(
+              senderFilter: sender,
               attentionGroups: cold
                   ? Provider((ref) => null)
                   : attentionGroupsProvider,
@@ -909,10 +926,12 @@ void main() {
         expect(scope.read(activityProvider).isRefreshing, refreshing);
         expect(scope.read(activityProvider).requireValue.complete, refreshing);
         expect(scope.read(catchUpCountReadyProvider), isFalse);
-        for (final id in ['dm-0', exceptionId]) {
-          await tester.tap(find.byKey(ValueKey('inbox-row-$id')));
-          await tester.pumpAndSettle();
-          expect(pane.selectedId, isNotNull);
+        for (final id in [if (!people) 'dm-0', exceptionId]) {
+          if (selected) {
+            await tester.tap(find.byKey(ValueKey('inbox-row-$id')));
+            await tester.pumpAndSettle();
+            expect(pane.selectedId, isNotNull);
+          }
           await tester.drag(
             find.byKey(ValueKey('inbox-row-$id')),
             const Offset(-600, 0),
@@ -921,9 +940,9 @@ void main() {
         }
         final markers = scope.read(readStateProvider).contexts;
         expect(markers, {
-          manualDm.id: 2000,
-          threadContextKey(groupRoot): 1999,
-          msgContextKey(exceptionId): 2000,
+          if (!people) manualDm.id: 2000,
+          threadContextKey(groupRoot): people ? 2000 : 1999,
+          if (!people) msgContextKey(exceptionId): 2000,
         });
         if (refreshing) pending.complete(feed(true));
         await tester.pumpAndSettle();

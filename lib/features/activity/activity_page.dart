@@ -418,8 +418,7 @@ class ActivityPage extends HookConsumerWidget {
           : item.item.channelId;
     }
 
-    // A swipe captures the displayed IDs. Check the current window again
-    // on release so a late, older event cannot be read by accident.
+    // Recheck the window on release for manual unreads and late replies.
     (String, int)? readFrontier(
       InboxItem item,
       String id,
@@ -439,7 +438,14 @@ class ActivityPage extends HookConsumerWidget {
                   item.threadRootId != null &&
                   !isDm(id))) &&
           !attentionRows.contains(item);
+      // A sender filter can still show every unread reply. Check the
+      // actual hidden events below even if an unrelated query failed.
+      final history =
+          keepInUnread(item) &&
+          !attentionRows.contains(item) &&
+          directory.hasCompleteUnreadWindow(id);
       if (!fullRow &&
+          !history &&
           (!directory.hasCompleteUnreadWindow(id) ||
               feed.isLoading ||
               feed.asData?.value.complete != true)) {
@@ -448,7 +454,7 @@ class ActivityPage extends HookConsumerWidget {
       final current = attentionGroups == null
           ? null
           : ref.read(attentionGroups!);
-      if (current == null && !fullRow) return null;
+      if (current == null && !fullRow && !history) return null;
       final observed = directory.observedUnreadEventsByChannel[id];
       bool missing(String key, int at) =>
           at <= latest && !displayed.containsKey(key);
@@ -543,8 +549,8 @@ class ActivityPage extends HookConsumerWidget {
         // Bound only the extra writes needed to protect a gap. Ordinary
         // message marks (broadcasts, mentions and dwell) survive a refresh,
         // so asking the user to retry those can never make progress.
-        bool acceptRead(int gapCount) {
-          if (held && gapCount > 16) {
+        bool acceptRead([int gapCount = 0]) {
+          if (held && gapCount > inboxSwipeExceptionLimit) {
             ScaffoldMessenger.of(context).showFeedbackSnackBar(
               const SnackBar(
                 content: Text(
@@ -567,14 +573,14 @@ class ActivityPage extends HookConsumerWidget {
             final frontier,
             final through,
           )) {
-            final (:timestamp, :exceptions, :gapCount) = inboxReadPlan(
+            final (:timestamp, :exceptions) = inboxReadPlan(
               item,
               frontier,
               through,
               marks,
               individual,
             );
-            if (!acceptRead(gapCount)) return;
+            acceptRead();
             if (timestamp != null) {
               notifier.markContextRead(frontier, timestamp);
               if (frontier == id) {

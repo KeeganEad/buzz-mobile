@@ -151,9 +151,12 @@ List<String> groupedInboxItemIds(InboxItem item) {
       : (channelId: channelId, timestamp: timestamp);
 }
 
-/// Compact displayed reads without crossing a hidden reply or using an
-/// individual receipt to advance a thread's timestamp.
-({int? timestamp, Map<String, int> exceptions, int gapCount}) inboxReadPlan(
+const inboxSwipeExceptionLimit = 16;
+
+/// Only a whole conversation can cross a late reply. The caller excludes
+/// filtered gaps and hidden manual unreads before choosing this frontier.
+/// Individual receipts never advance the conversation timestamp.
+({int? timestamp, Map<String, int> exceptions}) inboxReadPlan(
   InboxItem item,
   String frontier,
   int through,
@@ -163,7 +166,7 @@ List<String> groupedInboxItemIds(InboxItem item) {
   final root = item.threadRootId;
   final thread = root != null && frontier == threadContextKey(root);
   final exceptions = <String, int>{};
-  var gapCount = 0;
+  final afterGap = <String, int>{};
   int? latest;
   for (final event in item.groupItems) {
     if (!marks.containsKey(event.id)) continue;
@@ -175,9 +178,15 @@ List<String> groupedInboxItemIds(InboxItem item) {
     }
     latest = max(latest ?? event.createdAt, event.createdAt);
     if (event.createdAt > through) {
-      gapCount++;
-      exceptions[event.id] = event.createdAt;
+      afterGap[event.id] = event.createdAt;
     }
+  }
+  // For a large swipe, include late arrivals up to the newest displayed
+  // ordinary reply instead of publishing hundreds of message marks.
+  if (afterGap.length > inboxSwipeExceptionLimit) {
+    through = latest!;
+  } else {
+    exceptions.addAll(afterGap);
   }
   // Solo can have earlier messages only in soloMarks, even
   // after the selected preview has its own receipt.
@@ -195,5 +204,5 @@ List<String> groupedInboxItemIds(InboxItem item) {
       exceptions[event.id] = event.createdAt;
     }
   }
-  return (timestamp: timestamp, exceptions: exceptions, gapCount: gapCount);
+  return (timestamp: timestamp, exceptions: exceptions);
 }
