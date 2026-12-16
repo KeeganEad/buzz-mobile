@@ -84,11 +84,14 @@ extension ReadStateJournal on ReadStateManager {
       _localContexts.addAll(contexts(journal['local']));
       if (journal['deviceOnly'] case final Map deviceOnly) {
         _deviceOnly.addAll(contexts(deviceOnly));
-      } else if (journal['confirmed'] case final Map confirmed) {
+      } else {
+        // Before deviceOnly, an observation could be a local seed or a
+        // passive receipt. Trust only known writes until relay replay.
+        final confirmed = journal['confirmed'] as Map?;
         for (final MapEntry(:key, :value) in _effectiveState.entries) {
           final shared = max(
             _localContexts[key] ?? 0,
-            confirmed[key] as int? ?? 0,
+            confirmed?[key] as int? ?? 0,
           );
           if (shared < value) _deviceOnly[key] = shared;
         }
@@ -297,7 +300,8 @@ extension ReadStateJournal on ReadStateManager {
         'clientId': _clientId,
         'observed': observed,
         'local': _localContexts,
-        if (_deviceOnly.isNotEmpty) 'deviceOnly': _deviceOnly,
+        // An empty map distinguishes fully shared reads from old journals.
+        'deviceOnly': _deviceOnly,
         'overrides': canonicalOverrideEntries(
           _overrides,
           _frontierOf,

@@ -900,9 +900,7 @@ void main() {
       final journal = jsonDecode(prefs.getString(key)!) as Map;
       expect(journal['observed'], hasLength(900));
       expect(journal.containsKey('confirmed'), isFalse);
-      expect(journal['deviceOnly'] ?? {}, isEmpty);
-      journal.remove('deviceOnly');
-      await prefs.setString(key, jsonEncode(journal));
+      expect(journal['deviceOnly'], isEmpty);
       final restored = localDevice(prefs);
       expect(restored.publishableTimestamp(msgContextKey('0' * 64)), clock - 1);
     },
@@ -922,6 +920,52 @@ void main() {
       expect(restored.publishableTimestamp(channel), clock - 30);
     },
   );
+
+  test('upgrade publishes a seeded mention with a passive receipt', () async {
+    final old = await device('phone');
+    final mention = FeedItem(
+      id: 'c' * 64,
+      kind: 9,
+      pubkey: 'alice',
+      content: 'hi',
+      createdAt: clock - 20,
+      channelId: channel,
+      channelName: '',
+      tags: const [],
+      category: 'mention',
+    );
+    old.seedInitialContextsRead({channel: clock - 10});
+    old.markContextRead(
+      msgContextKey(mention.id),
+      mention.createdAt,
+      fromReadingDwell: true,
+    );
+    await old.flush(foldViewportReads: true);
+    final key = journalKeyOf(prefs);
+    final legacy = jsonDecode(prefs.getString(key)!) as Map;
+    legacy.remove('deviceOnly');
+    legacy.remove('confirmed');
+    await prefs.setString(key, jsonEncode(legacy));
+    final phone = await device('phone');
+    final desktop = await device('desktop');
+    final (marks, individual) = inboxSwipeMarks(
+      {mention.id: mention.createdAt},
+      [mention],
+      markerOf: phone.getEffectiveTimestamp,
+      publishableMarkerOf: phone.publishableTimestamp,
+    );
+    expect(marks, isEmpty);
+    expect(individual, {mention.id: mention.createdAt});
+    phone.markMessagesRead(individual);
+    await sync(phone, desktop);
+    expect(readStateBlobs().single, {
+      msgContextKey(mention.id): mention.createdAt,
+    });
+    expect(
+      desktop.getEffectiveTimestamp(msgContextKey(mention.id)),
+      mention.createdAt,
+    );
+  });
 
   test('held swipe omits 899 replies covered by a peer channel read', () async {
     final phone = await device('phone');

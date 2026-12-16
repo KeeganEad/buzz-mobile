@@ -149,6 +149,7 @@ Future<void> _openHome(
   Future<HomeFeedResponse> Function()? activityLoad,
   bool useLiveRows = false,
   List<InboxItem>? observedRows,
+  List<CatchUpEntry>? cachedEntries,
   List<InboxItem>? inbox,
   ValueNotifier<List<InboxItem>>? liveInbox,
   List<NostrEvent> history = const [],
@@ -195,6 +196,8 @@ Future<void> _openHome(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        if (cachedEntries != null)
+          homeCachedFeedProvider.overrideWithValue(cachedEntries),
         if (reactions != null)
           channelActionsProvider.overrideWithValue(reactions),
         if (relay != null) relaySessionProvider.overrideWith(() => relay),
@@ -643,6 +646,40 @@ void main() {
       await _openHome(
         tester,
         liveInbox: inbox,
+        cachedEntries: startup
+            ? [
+                (
+                  id: cached.id,
+                  channel: Channel(
+                    id: 'mobile',
+                    name: 'mobile',
+                    channelType: 'stream',
+                    visibility: 'private',
+                    description: '',
+                    createdBy: author,
+                    createdAt: DateTime(2026),
+                    memberCount: 2,
+                    isMember: true,
+                  ),
+                  messageId: cached.id,
+                  messageKind: 9,
+                  threadId: nestedParentId,
+                  replyHeadId: cached.id,
+                  replyRootId: nestedParentId,
+                  section: 'Threads',
+                  source: 'mobile',
+                  title: 'Thread',
+                  channelMessages: const <NostrEvent>[],
+                  message: cached.content,
+                  tags: cached.tags,
+                  author: author,
+                  kind: 'reply',
+                  at: cached.createdAt,
+                  marks: {cached.id: cached.createdAt},
+                  mentionIds: const <String>{},
+                ),
+              ]
+            : null,
         observedRows: startup ? buildInboxItems([cached, ...shown]) : null,
         completeWindow: false,
         relay: _ReactionRelay(),
@@ -663,13 +700,7 @@ void main() {
           child: ActivityPage(
             typeFilter: filter,
             senderFilter: sender,
-            attentionGroups: startup
-                ? Provider<List<AttentionGroup>?>(
-                    (ref) => [
-                      (events: [cached], soloMarks: const <String, int>{}),
-                    ],
-                  )
-                : selection == 'attention'
+            attentionGroups: startup || selection == 'attention'
                 ? attentionGroupsProvider
                 : null,
           ),
