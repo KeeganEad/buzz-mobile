@@ -2621,6 +2621,238 @@ void main() {
     });
   }
 
+  testWidgets('cards arriving above and below the top card leave it still', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n, {int? at}) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n',
+      createdAt: at ?? 100 + n * 10,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    final feed = find.byType(CustomScrollView).first;
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    final screenTop = tester.getTopLeft(feed).dy;
+    Finder card(int n) => find.byKey(ValueKey(('card', 'mention-$n')));
+    final top = [
+      for (var n = 0; n < 10; n++)
+        if (card(n).evaluate().isNotEmpty &&
+            tester.getTopLeft(card(n)).dy <= screenTop)
+          n,
+    ].reduce((a, b) => a < b ? a : b);
+    final before = tester.getTopLeft(card(top)).dy;
+    live.value = buildInboxItems([
+      mention(20, at: 100 + top * 10 + 5),
+      mention(21, at: 100 + top * 10 - 5),
+      ...live.value.map((row) => row.item),
+    ]);
+    await tester.pump();
+    expect(tester.getTopLeft(card(top)).dy, before, reason: 'arrival frame');
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(card(top)).dy, before, reason: 'at rest');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a same-second reorder does not scroll the feed', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    String rootId(int n) => n.toRadixString(16).padLeft(64, 'c');
+    FeedItem reply(int n, {int? at, bool bumped = false}) => FeedItem(
+      id: (n + (bumped ? 100 : 200)).toRadixString(16).padLeft(64, 'd'),
+      kind: 9,
+      pubkey: author,
+      content: 'Thread number $n ${bumped ? 'continued' : 'original'}',
+      createdAt: at ?? 1000 + n * 10,
+      channelId: 'DM',
+      channelName: 'DM',
+      tags: [
+        ['e', rootId(n), '', 'reply'],
+      ],
+      category: 'activity',
+    );
+    final tiedFirst = reply(9, at: 1080);
+    final initial = [
+      tiedFirst,
+      for (final n in [for (var n = 11; n >= 0; n--) n])
+        if (n != 9) reply(n, at: n == 7 || n == 8 ? 1080 : null),
+      reply(9, at: 1080, bumped: true),
+    ];
+    final live = ValueNotifier(
+      buildInboxItems(initial, isDmChannel: (_) => true),
+    );
+    addTearDown(live.dispose);
+    await _openHome(
+      tester,
+      includeDm: true,
+      liveInbox: live,
+      viewer: root,
+      relay: _ReactionRelay(),
+      relayParents: true,
+      page: HomePage(
+        settingsPageBuilder: (_) => const SizedBox(),
+        onAgents: (_) {},
+        openBestieConversation: (_, _, _) async {},
+      ),
+    );
+    final feed = find
+        .descendant(
+          of: find.byType(CatchUpPage),
+          matching: find.byType(CustomScrollView),
+        )
+        .first;
+    final scroll = tester.widget<CustomScrollView>(feed).controller!;
+    scroll.jumpTo(1300);
+    await tester.pumpAndSettle();
+    // Thread 9 loses one of its two same-second replies and lands below the
+    // two cards at the top of the screen, which share that second.
+    live.value = buildInboxItems([
+      ...initial.where((row) => row.id != tiedFirst.id),
+    ], isDmChannel: (_) => true);
+    await tester.pump();
+    expect(scroll.offset, 1300);
+    await tester.pumpAndSettle();
+    expect(scroll.offset, 1300);
+  });
+
+  // Each case changes the feed around the card across the top edge.
+  for (final probe in [
+    'a card above after a reply that kept the top card in place',
+    'the top card dropping below the next one',
+    'the card above dropping below the top card',
+    'the next card moving above the top card',
+  ]) {
+    testWidgets('$probe leaves the screen still', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      String rootId(int n) => n.toRadixString(16).padLeft(64, 'c');
+      FeedItem reply(int n, {required int at, int salt = 200}) => FeedItem(
+        id: (n + salt).toRadixString(16).padLeft(64, 'd'),
+        kind: 9,
+        pubkey: author,
+        content: 'Thread number $n reply $salt',
+        createdAt: at,
+        channelId: 'DM',
+        channelName: 'DM',
+        tags: [
+          ['e', rootId(n), '', 'reply'],
+        ],
+        category: 'activity',
+      );
+      // Every thread has two replies, 25 s apart; threads are 20 s apart.
+      final initial = [
+        for (var n = 0; n < 12; n++) ...[
+          reply(n, at: 1000 + n * 20 - 25),
+          reply(n, at: 1000 + n * 20, salt: 100),
+        ],
+      ];
+      final live = ValueNotifier(buildInboxItems(initial));
+      addTearDown(live.dispose);
+      await _openHome(
+        tester,
+        includeDm: true,
+        liveInbox: live,
+        viewer: root,
+        relay: _ReactionRelay(),
+        relayParents: true,
+        page: HomePage(
+          settingsPageBuilder: (_) => const SizedBox(),
+          onAgents: (_) {},
+          openBestieConversation: (_, _, _) async {},
+        ),
+      );
+      final feed = find
+          .descendant(
+            of: find.byType(CatchUpPage),
+            matching: find.byType(CustomScrollView),
+          )
+          .first;
+      final scroll = tester.widget<CustomScrollView>(feed).controller!;
+      scroll.jumpTo(probe.startsWith('the card above') ? 1060 : 1300);
+      await tester.pumpAndSettle();
+      final screenTop = tester.getTopLeft(feed).dy;
+      Finder card(int n) =>
+          find.byKey(ValueKey(('card', 'dm-thread:DM:${rootId(n)}')));
+      Map<int, double> positions() => {
+        for (var n = 0; n < 12; n++)
+          if (card(n).evaluate().isNotEmpty) n: tester.getTopLeft(card(n)).dy,
+      };
+      final top =
+          (positions().entries.where((e) => e.value <= screenTop).toList()
+                ..sort((a, b) => a.value.compareTo(b.value)))
+              .last
+              .key;
+      final before = positions();
+      if (probe.startsWith('a card above')) {
+        // A reply to the top card changes its time but not its place.
+        live.value = buildInboxItems([
+          ...initial,
+          reply(top, at: 1000 + top * 20 + 5, salt: 300),
+        ]);
+        await tester.pumpAndSettle();
+        final held = positions()[top];
+        // Then a new thread arrives above.
+        live.value = buildInboxItems([
+          ...initial,
+          reply(top, at: 1000 + top * 20 + 5, salt: 300),
+          reply(12, at: 1000 + 12 * 20),
+        ]);
+        await tester.pump();
+        expect(positions()[top], held, reason: 'arrival frame');
+        await tester.pumpAndSettle();
+        expect(positions()[top], held, reason: 'at rest');
+      } else if (probe.startsWith('the top card')) {
+        // The top card's newest reply goes away: it drops below the next.
+        live.value = buildInboxItems([
+          for (final item in initial)
+            if (item.id != (top + 100).toRadixString(16).padLeft(64, 'd')) item,
+        ]);
+        await tester.pump();
+        expect(scroll.offset, 1300, reason: 'the frame it re-sorts');
+        await tester.pumpAndSettle();
+        expect(scroll.offset, 1300, reason: 'at rest');
+      } else if (probe.startsWith('the next card')) {
+        // The card after the top card gets a reply and moves above it.
+        live.value = buildInboxItems([
+          ...initial,
+          reply(top - 1, at: 1000 + top * 20 + 5, salt: 300),
+        ]);
+        await tester.pump();
+        expect(positions()[top], before[top], reason: 'frame');
+        await tester.pumpAndSettle();
+        expect(positions()[top], before[top], reason: 'at rest');
+      } else {
+        // The card above the top card loses its newest reply and drops to
+        // just below the top card.
+        live.value = buildInboxItems([
+          for (final item in initial)
+            if (item.id != (top + 1 + 100).toRadixString(16).padLeft(64, 'd'))
+              item,
+        ]);
+        await tester.pump();
+        expect(positions()[top], before[top], reason: 'frame');
+        await tester.pumpAndSettle();
+        expect(positions()[top], before[top], reason: 'at rest');
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('source view groups mentions, Solo and thread replies', (
     tester,
   ) async {
