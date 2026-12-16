@@ -1,3 +1,5 @@
+import 'dart:math' show min, max;
+
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/activity/feed_item.dart';
 import 'inbox_item.dart';
@@ -147,4 +149,51 @@ List<String> groupedInboxItemIds(InboxItem item) {
   return timestamp == null
       ? null
       : (channelId: channelId, timestamp: timestamp);
+}
+
+/// Compact displayed reads without crossing a hidden reply or using an
+/// individual receipt to advance a thread's timestamp.
+({int? timestamp, Map<String, int> exceptions, int gapCount}) inboxReadPlan(
+  InboxItem item,
+  String frontier,
+  int through,
+  Map<String, int> marks,
+  Map<String, int> individual,
+) {
+  final root = item.threadRootId;
+  final thread = root != null && frontier == threadContextKey(root);
+  final exceptions = <String, int>{};
+  var gapCount = 0;
+  int? latest;
+  for (final event in item.groupItems) {
+    if (!marks.containsKey(event.id)) continue;
+    if (thread &&
+        (!isThreadReply(event.tags) ||
+            threadReferenceOf(event.tags).rootId != root)) {
+      exceptions[event.id] = event.createdAt;
+      continue;
+    }
+    latest = max(latest ?? event.createdAt, event.createdAt);
+    if (event.createdAt > through) {
+      gapCount++;
+      exceptions[event.id] = event.createdAt;
+    }
+  }
+  // Solo can have earlier messages only in soloMarks, even
+  // after the selected preview has its own receipt.
+  final timestamp = !thread
+      ? through
+      : latest == null
+      ? null
+      : min(through, latest);
+  for (final event in item.groupItems) {
+    if (individual.containsKey(event.id) &&
+        !isInboxEventRead(
+          event,
+          markerOf: (key) => key == frontier ? timestamp : null,
+        )) {
+      exceptions[event.id] = event.createdAt;
+    }
+  }
+  return (timestamp: timestamp, exceptions: exceptions, gapCount: gapCount);
 }

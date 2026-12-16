@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui show Tristate;
@@ -516,6 +518,58 @@ void main() {
     },
   );
 
+  testWidgets('Solo swipe reads earlier updates when the selected one dwells', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    final pane = ConversationPaneController();
+    addTearDown(pane.dispose);
+    final reads = _Reads();
+    const id = 'Walkthrough prep';
+    await _openHome(
+      tester,
+      inbox: const [],
+      relay: _ReactionRelay(),
+      reads: () => reads,
+      activityLoad: () async => HomeFeedResponse(
+        mentions: [],
+        needsAction: [],
+        activity: [],
+        agentActivity: [],
+        complete: true,
+      ),
+      page: AdaptiveConversationDestination(
+        controller: pane,
+        preferredListWidth: 375,
+        listToolbarSlots: 1,
+        child: ActivityPage(attentionGroups: attentionGroupsProvider),
+      ),
+    );
+    final row = find.byKey(const ValueKey('inbox-row-Walkthrough prep'));
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(pane.selectedId, id);
+    final swipe = tester.widget<InboxReadSwipe>(
+      find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
+    );
+    reads.markContextRead(msgContextKey(id), 100);
+    swipe.onAction();
+    await tester.pumpAndSettle();
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(ActivityPage)),
+      listen: false,
+    );
+    expect(scope.read(readStateProvider).contexts, {
+      activityContextKey(id): 90,
+      msgContextKey(id): 100,
+    });
+    expect(reads.explicitMessages, {id: 100});
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final (selection, count, late) in [
     ('restored', 0, 0),
     ('retained', 0, 0),
@@ -524,11 +578,15 @@ void main() {
     ('retained', 16, 0),
     ('restored', 900, 0),
     ('retained', 900, 0),
+    ('retained', 900, 985),
     ('unread', 900, 999),
     ('unread', 900, 985),
     ('unread', 900, 984),
     ('unread', 900, 200),
     ('hidden override', 900, 0),
+    ('threads', 900, 0),
+    ('broadcasts', 17, 0),
+    ('mixed dwell', 900, 0),
   ]) {
     testWidgets('held thread swipe $selection count $count late $late', (
       tester,
@@ -550,8 +608,9 @@ void main() {
         createdAt: at,
         channelId: 'mobile',
         channelName: 'mobile',
-        tags: const [
-          ['e', nestedParentId, '', 'reply'],
+        tags: [
+          const ['e', nestedParentId, '', 'reply'],
+          if (selection == 'broadcasts') const ['broadcast', '1'],
         ],
         category: 'activity',
       );
@@ -560,6 +619,10 @@ void main() {
         buildInboxItems(alreadyRead ? [reply(1001)] : shown),
       );
       addTearDown(inbox.dispose);
+      final filter = ValueNotifier(
+        selection == 'threads' ? InboxFilter.thread : InboxFilter.all,
+      );
+      addTearDown(filter.dispose);
       await _openHome(
         tester,
         liveInbox: inbox,
@@ -577,7 +640,7 @@ void main() {
           controller: pane,
           preferredListWidth: 375,
           listToolbarSlots: 1,
-          child: const ActivityPage(),
+          child: ActivityPage(typeFilter: filter),
         ),
       );
       final row = find.byKey(
@@ -644,30 +707,38 @@ void main() {
           ),
         );
       }
+      if (selection == 'mixed dwell' || selection == 'broadcasts') {
+        for (final e in shown.take(selection == 'broadcasts' ? 1 : 17)) {
+          reads.markContextRead(msgContextKey(e.id), e.createdAt);
+        }
+      }
       swipe.onAction();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
       if (alreadyRead) {
-        final rejected = count == 16;
         expect(
           scope
               .read(inboxLocalStateProvider)
               .unreadBaselines
               .containsKey('r1001'),
-          rejected,
+          isFalse,
         );
         expect(reads.explicitMessages, {
-          if (!rejected) 'r1001': 1001,
-          if (dwell && !rejected)
+          'r1001': 1001,
+          if (late > 0)
+            for (var i = late; i <= 1000; i++) 'r$i': i,
+          if (dwell)
             for (final e in shown) e.id: e.createdAt,
         });
-        expect(marks[threadContextKey(nestedParentId)], dwell ? null : 1000);
-        if (rejected) {
-          expect(
-            find.textContaining('Try again after it refreshes'),
-            findsWidgets,
-          );
-        } else if (dwell) {
+        expect(
+          marks[threadContextKey(nestedParentId)],
+          dwell
+              ? null
+              : late > 0
+              ? late - 1
+              : 1000,
+        );
+        if (dwell) {
           final older = reply(1000 - count);
           inbox.value = buildInboxItems([older]);
           await tester.pumpAndSettle();
@@ -683,6 +754,24 @@ void main() {
         for (final slot in packReadStateContexts(marks, clientId: 'phone'))
           ...slot,
       };
+      if (selection == 'threads' ||
+          selection == 'mixed dwell' ||
+          selection == 'broadcasts') {
+        expect(
+          find.textContaining('Try again after it refreshes'),
+          findsNothing,
+        );
+        expect(peer, {
+          if (selection != 'broadcasts')
+            threadContextKey(nestedParentId): selection == 'threads'
+                ? 1000
+                : 983,
+          if (selection != 'threads')
+            for (final e in shown.take(17)) msgContextKey(e.id): e.createdAt,
+        });
+        expect(reads.explicitMessages.length, selection == 'threads' ? 0 : 17);
+        return;
+      }
       if (late < 985) {
         expect(marks, isEmpty);
         expect(peer, isEmpty);

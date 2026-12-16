@@ -16,7 +16,9 @@ import '../../shared/widgets/top_level_page_header.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import '../../shared/widgets/agent_navigation_icon.dart';
+
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -427,11 +429,15 @@ class ActivityPage extends HookConsumerWidget {
       final latest = marks.values.reduce(max);
       final directory = ref.read(channelsProvider.notifier);
       final feed = ref.read(activityProvider);
-      // A held, unfiltered history row represents its entire thread or DM
-      // even while Activity refreshes. Still check hidden unreads below.
+      // The Threads filter includes ordinary replies even during refresh.
+      // As with unfiltered history, check all hidden events before writing.
       final fullRow =
           keepInUnread(item) &&
-          !rowsArePartial &&
+          (!rowsArePartial ||
+              (byThread &&
+                  sender.value == 'Anyone' &&
+                  item.threadRootId != null &&
+                  !isDm(id))) &&
           !attentionRows.contains(item);
       if (!fullRow &&
           (!directory.hasCompleteUnreadWindow(id) ||
@@ -534,10 +540,11 @@ class ActivityPage extends HookConsumerWidget {
           publishableMarkerOf: notifier.publishableTimestamp,
         );
 
-        // Check the whole action before releasing the selection or clearing
-        // local overrides. Explicit reads must agree across devices.
-        bool acceptRead(int messageCount) {
-          if (held && messageCount > 16) {
+        // Bound only the extra writes needed to protect a gap. Ordinary
+        // message marks (broadcasts, mentions and dwell) survive a refresh,
+        // so asking the user to retry those can never make progress.
+        bool acceptRead(int gapCount) {
+          if (held && gapCount > 16) {
             ScaffoldMessenger.of(context).showFeedbackSnackBar(
               const SnackBar(
                 content: Text(
@@ -560,38 +567,14 @@ class ActivityPage extends HookConsumerWidget {
             final frontier,
             final through,
           )) {
-            final root = item.threadRootId;
-            final thread = root != null && frontier == threadContextKey(root);
-            final exceptions = <String, int>{};
-            int? latest;
-            for (final event in item.groupItems) {
-              if (!marks.containsKey(event.id)) continue;
-              if (thread &&
-                  (!isThreadReply(event.tags) ||
-                      threadReferenceOf(event.tags).rootId != root)) {
-                exceptions[event.id] = event.createdAt;
-                continue;
-              }
-              latest = max(latest ?? event.createdAt, event.createdAt);
-              if (event.createdAt > through) {
-                exceptions[event.id] = event.createdAt;
-              }
-            }
-            final timestamp = latest == null
-                ? null
-                : thread
-                ? min(through, latest)
-                : through;
-            for (final event in item.groupItems) {
-              if (individual.containsKey(event.id) &&
-                  !isInboxEventRead(
-                    event,
-                    markerOf: (key) => key == frontier ? timestamp : null,
-                  )) {
-                exceptions[event.id] = event.createdAt;
-              }
-            }
-            if (!acceptRead(exceptions.length)) return;
+            final (:timestamp, :exceptions, :gapCount) = inboxReadPlan(
+              item,
+              frontier,
+              through,
+              marks,
+              individual,
+            );
+            if (!acceptRead(gapCount)) return;
             if (timestamp != null) {
               notifier.markContextRead(frontier, timestamp);
               if (frontier == id) {
@@ -604,8 +587,13 @@ class ActivityPage extends HookConsumerWidget {
             return;
           }
         }
+        // Without a safe thread/DM frontier (e.g. a hidden manual
+        // unread), every remaining grouped message would need a mark.
+        final gapCount = id != null && (item.threadRootId != null || isDm(id))
+            ? marks.length
+            : 0;
         marks.addAll(individual);
-        if (acceptRead(marks.length) && marks.isNotEmpty) {
+        if (acceptRead(gapCount) && marks.isNotEmpty) {
           notifier.markMessagesRead(marks);
         }
         return;
