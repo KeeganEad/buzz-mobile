@@ -62,6 +62,7 @@ import '../../shared/huddle/huddle.dart';
 import '../../shared/identity_names/identity_names.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
+import '../../shared/relay/channel_event_order.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/relay/relay_author_provider.dart';
 import '../../shared/theme/theme.dart';
@@ -179,6 +180,7 @@ part 'channel_detail_page/deep_link_targets.dart';
 part 'channel_detail_page/unread_coverage.dart';
 part 'channel_detail_page/timeline_days.dart';
 part 'channel_detail_page/opener_highlight.dart';
+part 'channel_detail_page/saved_opener.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
@@ -629,7 +631,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       return null;
     }, [channel.id]);
 
-    _useDeepLinkTargets(
+    final missingTargets = _useDeepLinkTargets(
       channel: channel,
       notifier: ref.read(messagesProvider.notifier),
       targetsAwaitWindow: targetsAwaitWindow,
@@ -743,7 +745,18 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     // The page also rebuilds for read state, presence, roster and layout
     // changes. Reformat only when events, reaction identity, or trusted edit
     // authorship changes; the notifier publishes a new list for event changes.
-    final events = messagesState.value ?? const <NostrEvent>[];
+    final loadedEvents = messagesState.value ?? const <NostrEvent>[];
+    final savedOpener = _savedThreadOpener(
+      ref,
+      channelId: channel.id,
+      openerId: threadOpenerId,
+      events: loadedEvents,
+      readFoundNothing: missingTargets.contains(threadOpenerId),
+    );
+    final events = useMemoized(
+      () => _withSavedOpener(loadedEvents, savedOpener),
+      [loadedEvents, savedOpener],
+    );
     final outboxRows = outboxScope == null || resolvedChannel.isForum
         ? null
         : TextOutboxRows(
@@ -952,6 +965,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                                   ? null
                                   : initialThreadRootId,
                               threadOpenerId: threadOpenerId,
+                              threadOpenerSaved: savedOpener != null,
                               initialThreadRouteBehavior: messageTarget == null
                                   ? initialThreadRouteBehavior
                                   : InitialThreadRouteBehavior.push,

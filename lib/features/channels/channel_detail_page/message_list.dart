@@ -14,6 +14,9 @@ class _MessageList extends HookConsumerWidget {
 
   /// The thread opener a Messages row landed on, while no later link has.
   final String? threadOpenerId;
+
+  /// Whether that opener is this device's saved copy, read before the relay's.
+  final bool threadOpenerSaved;
   final ChannelMessageTarget? messageTarget;
   final ChannelMessageTarget? pendingTarget;
   final bool focusComposer;
@@ -58,6 +61,7 @@ class _MessageList extends HookConsumerWidget {
     this.focusComposer = false,
     required this.initialThreadRootId,
     this.threadOpenerId,
+    this.threadOpenerSaved = false,
     this.messageTarget,
     this.pendingTarget,
     required this.initialThreadRouteBehavior,
@@ -1037,6 +1041,7 @@ class _MessageList extends HookConsumerWidget {
                     message.id,
                   );
                   final isThreadOpener = message.id == threadOpenerId;
+                  final openerSaved = isThreadOpener && threadOpenerSaved;
                   final inputs = _rowInputs(entryGroup, [
                     chronIdx == 0,
                     index == 0,
@@ -1047,6 +1052,7 @@ class _MessageList extends HookConsumerWidget {
                     animate,
                     isHandoff,
                     isThreadOpener,
+                    openerSaved,
                     threadWorking[message.id.toLowerCase()],
                     if (index == 0) ...[displayedTyping, workingAgents],
                   ]);
@@ -1114,6 +1120,7 @@ class _MessageList extends HookConsumerWidget {
                               hasReplies:
                                   entry.summary != null || isThreadOpener,
                               highlight: isThreadOpener ? openerTint : null,
+                              headFromSavedPage: openerSaved,
                               replyFooter:
                                   entry.summary == null &&
                                       !isThreadOpener &&
@@ -1128,6 +1135,7 @@ class _MessageList extends HookConsumerWidget {
                                               .toLowerCase()] ??
                                           const [],
                                       message: message,
+                                      headFromSavedPage: openerSaved,
                                       readAllMessages: readAllMessages,
                                       channelId: channelId,
                                       currentPubkey: currentPubkey,

@@ -1148,6 +1148,10 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// Whether deep-link target [eventId] sits above unloaded history.
   bool isDetachedTarget(String eventId) => _isDetachedTarget(eventId);
 
+  /// Whether deep-link target [eventId] has been found, though perhaps not yet
+  /// published.
+  bool hasDeepLinkEvent(String eventId) => _deepLinkEvents.containsKey(eventId);
+
   /// Loads specific deep-link targets that may fall outside the newest window.
   /// Each call holds its targets until a matching [releaseDeepLinkEvents],
   /// and shares a read already in flight for any of them.

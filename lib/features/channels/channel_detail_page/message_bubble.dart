@@ -11,6 +11,9 @@ class _MessageBubble extends HookConsumerWidget {
 
   /// The landing tint, when this is the thread opener a Messages row landed on.
   final Animation<double>? highlight;
+
+  /// Whether [message] is a saved copy, so its thread treats it as one.
+  final bool headFromSavedPage;
   final Widget? replyFooter;
   final Map<String, String> channelNames;
   final String currentChannelId;
@@ -30,6 +33,7 @@ class _MessageBubble extends HookConsumerWidget {
     this.endsDay = false,
     required this.hasReplies,
     this.highlight,
+    this.headFromSavedPage = false,
     this.replyFooter,
     required this.channelNames,
     required this.currentChannelId,
@@ -169,6 +173,7 @@ class _MessageBubble extends HookConsumerWidget {
                     context,
                     ThreadDetailPage(
                       threadHead: message,
+                      headFromSavedPage: headFromSavedPage,
                       allMessages: readAllMessages!(),
                       channelId: currentChannelId,
                       currentPubkey: currentPubkey,

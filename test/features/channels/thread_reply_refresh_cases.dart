@@ -114,6 +114,130 @@ void threadReplyRefreshTests() {
     expect(find.text(fresh.content), findsOneWidget);
   });
 
+  group('an offline Messages row landing on an opener outside history', () {
+    final threadLink = find.descendant(
+      of: find.byKey(ValueKey('thread-summary-${args.rootId}')),
+      matching: find.text('View thread'),
+    );
+
+    Future<(_FakeMessagesNotifier, ProviderContainer)> land(
+      WidgetTester tester, {
+      required List<NostrEvent>? Function() savedPage,
+      bool highlight = true,
+      void Function()? onSavedRead,
+    }) async {
+      final notifier = _FakeMessagesNotifier(const [])
+        ..offlineEventsById = Completer<void>();
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          messagesNotifier: notifier,
+          readSavedThreadPreview: () async {
+            onSavedRead?.call();
+            return savedPage();
+          },
+          initialMessageId: args.rootId,
+          highlightThreadOpener: highlight,
+          disableRetries: true,
+          threadReplyLoaders: {
+            args.rootId: () async => throw const SocketException('Offline'),
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(ChannelDetailPage));
+      return (notifier, ProviderScope.containerOf(context));
+    }
+
+    testWidgets('shows the saved opener, whose thread opens on a tap', (
+      tester,
+    ) async {
+      await land(tester, savedPage: () => [root, reply]);
+      expect(find.text(root.content), findsOneWidget);
+      expect(threadLink, findsOneWidget);
+      expect(find.byType(ThreadDetailPage), findsNothing);
+
+      await tester.tap(threadLink);
+      await tester.pumpAndSettle();
+      final route = find.byType(ThreadDetailPage);
+      expect(tester.widget<ThreadDetailPage>(route).headFromSavedPage, isTrue);
+      expect(
+        find.descendant(of: route, matching: find.text(reply.content)),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('an ordinary landing reads no saved thread', (tester) async {
+      var reads = 0;
+      await land(
+        tester,
+        savedPage: () => [root, reply],
+        highlight: false,
+        onSavedRead: () => reads++,
+      );
+      expect(reads, 0);
+      expect(find.text(root.content), findsNothing);
+    });
+
+    testWidgets('the relay copy replaces the saved one', (tester) async {
+      final (notifier, _) = await land(tester, savedPage: () => [root, reply]);
+      notifier.setMessages([root]);
+      await tester.pumpAndSettle();
+      expect(find.text(root.content), findsOneWidget);
+
+      await tester.tap(threadLink);
+      await tester.pumpAndSettle();
+      final route = find.byType(ThreadDetailPage);
+      expect(tester.widget<ThreadDetailPage>(route).headFromSavedPage, isFalse);
+    });
+
+    testWidgets('a found opener stays until the relay copy shows', (
+      tester,
+    ) async {
+      final (notifier, _) = await land(tester, savedPage: () => [root, reply]);
+      // Found during the history load, which publishes it when it finishes.
+      notifier
+        ..foundEventsById = {args.rootId}
+        ..offlineEventsById!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text(root.content), findsOneWidget);
+
+      notifier.setMessages([root]);
+      await tester.pumpAndSettle();
+      expect(find.text(root.content), findsOneWidget);
+    });
+
+    for (final pruned in [false, true]) {
+      testWidgets(
+        'a deleted opener leaves${pruned ? ' when its saved page is pruned' : ''}'
+        ' and stays gone after the reconnect',
+        (tester) async {
+          var saved = [root, reply];
+          final (notifier, container) = await land(
+            tester,
+            savedPage: () => saved,
+          );
+          expect(find.text(root.content), findsOneWidget);
+
+          if (pruned) {
+            saved = [];
+            container.invalidate(
+              savedMessagePreviewRevisionProvider(_channelId),
+            );
+            await tester.pumpAndSettle();
+            expect(find.text(root.content), findsNothing);
+          }
+
+          // The relay answers that the opener is gone.
+          notifier.offlineEventsById!.complete();
+          await tester.pumpAndSettle();
+          expect(find.text(root.content), findsNothing);
+          expect(threadLink, findsNothing);
+        },
+      );
+    }
+  });
+
   testWidgets(
     'thread refresh keeps cached replies through retry and recovery',
     (tester) async {

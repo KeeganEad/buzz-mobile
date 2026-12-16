@@ -359,6 +359,9 @@ Widget _buildTestable({
   Future<SavedChannelPreview?>? savedPreview,
   Future<List<NostrEvent>?>? savedThreadPreview,
 
+  /// Reads the saved thread page again after each prune.
+  Future<List<NostrEvent>?> Function()? readSavedThreadPreview,
+
   /// The channel's own history in a personal chat, which [messagesNotifier]
   /// does not back there.
   _FakeMessagesNotifier? channelMessagesNotifier,
@@ -465,6 +468,11 @@ Widget _buildTestable({
         }),
       if (savedThreadPreview != null)
         savedThreadPreviewProvider.overrideWith((ref, _) => savedThreadPreview),
+      if (readSavedThreadPreview != null)
+        savedThreadPreviewProvider.overrideWith((ref, page) {
+          ref.watch(savedMessagePreviewRevisionProvider(page.channelId));
+          return readSavedThreadPreview();
+        }),
       channelMessagesProvider(_huddleChannelId).overrideWith(
         () => _FakeMessagesNotifier(
           huddleMessages,
@@ -27120,9 +27128,20 @@ class _FakeMessagesNotifier extends ChannelMessagesNotifier {
     }
   }
 
+  /// When set, a by-ID read waits for it, as one sent offline does, then
+  /// finds only [foundEventsById].
+  Completer<void>? offlineEventsById;
+  Set<String> foundEventsById = {};
+
+  @override
+  bool hasDeepLinkEvent(String eventId) =>
+      foundEventsById.contains(eventId) || super.hasDeepLinkEvent(eventId);
+
   @override
   Future<void> loadEventsById(Iterable<String> eventIds) async {
     loadedEventIds.addAll(eventIds);
+    final offline = offlineEventsById;
+    if (offline != null) return offline.future;
     await super.loadEventsById(eventIds);
   }
 
