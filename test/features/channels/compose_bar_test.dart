@@ -440,6 +440,7 @@ class _FakeVideoUploadService extends MediaUploadService {
     XFile pickedVideo, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     uploadedVideo = pickedVideo;
     onProgress?.call(1);
@@ -476,6 +477,7 @@ class _FakeVoiceNoteUploadService extends MediaUploadService {
     required Duration duration,
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     uploadedRecording = VoiceNoteRecording(
       file: voiceNote,
