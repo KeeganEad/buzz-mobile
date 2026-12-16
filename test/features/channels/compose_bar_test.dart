@@ -290,6 +290,7 @@ Widget _buildComposeBar({
           builder: (context) {
             Widget bar(ComposerAudience? solo) => ComposeBar(
               audience: solo,
+              soloDestination: solo?.toolbar.join(','),
               queuedEditText: queuedEditText,
               removeEmptyEdit: removeEmptyEdit,
               aboveComposer: aboveComposer,

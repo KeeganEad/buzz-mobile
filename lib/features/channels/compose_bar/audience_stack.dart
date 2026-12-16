@@ -6,7 +6,7 @@ class _AudienceStack extends HookWidget {
   const _AudienceStack({
     required this.agents,
     required this.selected,
-    required this.chatPortrait,
+
     required this.onTap,
     required this.enabled,
     required this.reducedMotion,
@@ -17,7 +17,7 @@ class _AudienceStack extends HookWidget {
 
   /// The keys this message goes to, in the order they are shown.
   final List<String> selected;
-  final ComposerAudienceAgent? chatPortrait;
+
   final VoidCallback onTap;
   final bool enabled;
   final bool reducedMotion;
@@ -49,7 +49,6 @@ class _AudienceStack extends HookWidget {
   Widget build(BuildContext context) {
     final byKey = {for (final agent in agents) agent.pubkey: agent};
     final faces = [
-      if (selected.isEmpty && chatPortrait != null) chatPortrait!,
       for (final key in selected.take(_maxFaces))
         byKey[key] ?? ComposerAudienceAgent(pubkey: key, label: ''),
     ];
@@ -90,9 +89,9 @@ class _AudienceStack extends HookWidget {
       excludeSemantics: true,
       child: Tooltip(
         message: 'Choose agents',
-        child: GestureDetector(
+        child: InkWell(
           key: const ValueKey('composer-audience'),
-          behavior: HitTestBehavior.opaque,
+          canRequestFocus: enabled,
           onTap: enabled ? () => _runComposerAction(onTap) : null,
           child: SizedBox(
             width: widthFor(selected.length),

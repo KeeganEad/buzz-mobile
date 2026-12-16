@@ -147,6 +147,22 @@ void main() {
     return container;
   }
 
+  test('simultaneous Solo ownership checks share a profile query', () async {
+    final relay = _Relay([
+      [profile(agent, ownedBy: owner)],
+    ]);
+    final container = setup(relay, viewer: owner.public);
+    final results = await Future.wait([
+      for (final key in [agent.public, other.public])
+        container.read(meAssistantOwnershipProvider(key).future),
+    ]);
+    expect(results, [true, false]);
+    expect(
+      relay.requestedAuthors.single,
+      unorderedEquals([agent.public, other.public]),
+    );
+  });
+
   test(
     'voice discovery follows desktop add, runtime change and removal without reconnect',
     () async {

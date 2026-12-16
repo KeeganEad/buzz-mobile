@@ -20,11 +20,7 @@ class ComposerAudience {
     required this.agents,
     required this.toolbar,
     required this.onToolbarChanged,
-    this.chatPortrait,
   });
-
-  /// Display only. A cached portrait never adds a recipient.
-  final ComposerAudienceAgent? chatPortrait;
 
   /// The agents the picker offers, in display order.
   final List<ComposerAudienceAgent> agents;
@@ -65,7 +61,7 @@ class ComposerAudience {
 /// any tag that opens the draft decides who it goes to.
 List<({int start, String pubkey})> _typedTags(
   _MarkdownEditingController controller,
-) => [for (final m in controller.bindings) (start: m.start, pubkey: m.pubkey)];
+) => [for (final m in controller.mentions) (start: m.start, pubkey: m.pubkey)];
 
 /// Toggles [pubkey] in what the draft addresses, the way the stack shows it.
 ///
@@ -164,7 +160,7 @@ void _removeAudienceTags(_MarkdownEditingController controller, String pubkey) {
   ]..sort((a, b) => a.start.compareTo(b.start))) {
     final start = m.start - shift;
     final end = m.end - shift;
-    if (m.pubkey != pubkey) {
+    if (m.pubkey != pubkey || !controller.mentions.contains(m)) {
       kept.add(
         _ComposerMention(
           start: start,
@@ -312,10 +308,6 @@ List<String> _audienceRecipients(
           reducedMotion: reducedMotion,
           agents: audience.agents,
           selected: selected,
-          chatPortrait:
-              audience.agents.isEmpty && _typedTags(controller).isEmpty
-              ? audience.chatPortrait
-              : null,
           enabled: enabled,
           onTap: () {
             coveredQuery.value = query;
@@ -339,18 +331,65 @@ bool Function(
 )?
 _audienceRoute(
   _MarkdownEditingController controller,
-  ObjectRef<ComposerAudience?> latest,
+  ComposerAudience? audience,
 ) {
-  final audience = latest.value;
   if (audience == null) return null;
   final draft = controller.text;
   return (outgoing, placed) {
+    final explicit = outgoing.pubkeys.toSet();
     outgoing.pubkeys = _audienceRecipients(
       draft,
       placed,
       outgoing.pubkeys,
-      latest.value?.toolbar ?? audience.toolbar,
+      audience.toolbar,
     );
-    return outgoing.pubkeys.isNotEmpty || audience.agents.isEmpty;
+    outgoing.implicitAgents = [
+      for (final key in outgoing.pubkeys)
+        if (!explicit.contains(key)) key,
+    ];
+    return outgoing.pubkeys.isNotEmpty ||
+        (audience.agents.isEmpty && audience.toolbar.isEmpty);
   };
+}
+
+String? _uploadDestination(String? destination, _OutgoingMentions outgoing) {
+  if (destination == null || outgoing.implicitAgents == null) {
+    return destination;
+  }
+  final recipients = outgoing.pubkeys.toList()..sort();
+  final implicit = outgoing.implicitAgents!.toList()..sort();
+  return '$destination|$recipients|$implicit';
+}
+
+ComposeBarOnQueueText? _queueWithAudience(
+  ComposeBarOnQueueText? queue,
+  _OutgoingMentions outgoing,
+) => queue == null
+    ? null
+    : (id, text, content, recipients, tags, {possiblySent}) =>
+          ComposerSendOrigin.withAudience(
+            outgoing.implicitAgents,
+            () => queue(
+              id,
+              text,
+              content,
+              recipients,
+              tags,
+              possiblySent: possiblySent,
+            ),
+          );
+
+bool _canRetryDestination(
+  BuildContext context,
+  ComposeDraft? retry,
+  String? destination,
+) {
+  if (retry == null || retry.soloDestination == destination) return true;
+  showBuzzToast(
+    context,
+    destination?.contains('|') == true
+        ? 'Recipients changed. Edit the message before retrying.'
+        : 'Select the original Solo agent and workspace or edit the message first.',
+  );
+  return false;
 }

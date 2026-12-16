@@ -8,6 +8,16 @@ import '../../shared/relay/nostr_models.dart';
 class ComposerSendOrigin {
   static final _zoneKey = Object();
 
+  // Preserve the submitted selection through upload, offline fallback and
+  // queued delivery, even if the next composer has a different selection.
+  static final _audienceKey = Object();
+  static List<String>? get implicitAgents =>
+      Zone.current[_audienceKey] as List<String>?;
+  static Future<void> withAudience(
+    List<String>? agents,
+    Future<void> Function() send,
+  ) => runZoned(send, zoneValues: {_audienceKey: agents});
+
   static final _draftKey = Object();
   static final _mediaKey = Object();
   static String? get mediaFingerprint => Zone.current[_mediaKey] as String?;

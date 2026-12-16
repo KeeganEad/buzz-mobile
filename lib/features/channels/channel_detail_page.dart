@@ -2,6 +2,8 @@ import '../../shared/outbox/text_outbox_store.dart';
 import 'text_outbox_provider.dart';
 import 'text_outbox_rows.dart';
 import 'solo_follow_ups.dart';
+import 'composer_send_origin.dart';
+import '../../shared/drafts/compose_drafts_provider.dart';
 import 'solo_queue_store.dart';
 import '../../shared/widgets/app_list.dart';
 
@@ -264,12 +266,27 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       enabled: personalChat,
       channelId: channel.id,
     );
+    final restoredToolbar = useMemoized(
+      () => personalChat
+          ? ref
+                .read(composeDraftsProvider.notifier)
+                .draftFor(composeDraftKey(channel.id))
+                ?.soloToolbar
+          : null,
+      [
+        personalChat,
+        channel.id,
+        ref.watch(currentPubkeyProvider),
+        ref.watch(relayConfigProvider).baseUrl,
+      ],
+    );
     final assistant = useMeChatAssistant(
       context,
       ref,
       enabled: personalChat,
       channelId: channel.id,
       initial: initialAssistant,
+      restored: restoredToolbar,
       messages: relayMessagesState.value ?? const [],
     );
     final detailsAsync = ref.watch(channelDetailsProvider(channel.id));
@@ -650,24 +667,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       soloMembers: headerMembers,
       personalChat: personalChat,
     );
-    var audience = assistant.audience;
-    if (audience != null &&
-        audience.agents.isEmpty &&
-        dmHeader.avatars.length == 1) {
-      final portrait = dmHeader.avatars.single;
-      if (portrait.avatarIsAgent && portrait.avatarIdentity != null) {
-        audience = ComposerAudience(
-          agents: audience.agents,
-          toolbar: audience.toolbar,
-          onToolbarChanged: audience.onToolbarChanged,
-          chatPortrait: ComposerAudienceAgent(
-            pubkey: portrait.avatarIdentity!,
-            label: portrait.label,
-            avatarUrl: portrait.imageUrl,
-          ),
-        );
-      }
-    }
+    final audience = assistant.audience;
     // Picker changes rebuild the conversation while its modal route is open.
     // Read the latest controls whenever returning to settings.
     final chatSettingsControls = useRef((
@@ -805,9 +805,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       audience: audience,
       openAssistantPicker: assistant.openPicker,
       assistantNotice: assistant.pendingNotice,
-      assistantBusy:
-          personalChat &&
-          typingEntries.any((entry) => entry.pubkey == assistant.selected),
+      busyAgents: {for (final entry in typingEntries) entry.pubkey},
       connected: sessionStatus == SessionStatus.connected,
     );
     final stickyDateOverlay = _useStickyDateOverlay(

@@ -18922,6 +18922,84 @@ void main() {
     }),
   );
 
+  testWidgets(
+    'Solo queued edits keep the submitted stack through selection changes',
+    (tester) async {
+      await _testPrefs.setBool('solo-queue-follow-ups', true);
+      addTearDown(() => _testPrefs.remove('solo-queue-follow-ups'));
+      final solo = _RecordingOrdinarySender();
+      final owned = <String>[];
+      final typing = _FakeTypingNotifier([
+        TypingEntry(
+          pubkey: 'other',
+          expiresAtMs: DateTime.now().millisecondsSinceEpoch + 60000,
+        ),
+      ]);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [],
+          personalChat: true,
+          relaySessionNotifier: _ReconnectingRelaySession(
+            initialStatus: SessionStatus.connected,
+          ),
+          typingNotifier: typing,
+          soloAgents: const [
+            AgentDirectoryEntry(pubkey: 'agent', displayName: 'Helper'),
+            AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
+          ],
+          members: [
+            for (final key in ['agent', 'other'])
+              ChannelMember(pubkey: key, role: 'bot', joinedAt: DateTime(2026)),
+          ],
+          extraOverrides: [
+            meSendMessageProvider.overrideWithValue(solo),
+            meAssistantOwnershipProvider.overrideWith((ref, key) async {
+              owned.add(key);
+              return true;
+            }),
+            textOutboxSupportedProvider.overrideWithValue(false),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final queue = find.byType(SoloFollowUps);
+      final store = ProviderScope.containerOf(
+        tester.element(queue),
+      ).read(soloQueueStore(tester.widget<SoloFollowUps>(queue).scope));
+      final bar = find.byType(ComposeBar);
+      final field = find.descendant(of: bar, matching: find.byType(TextField));
+      await tester.tap(find.byKey(const ValueKey('collapsed-composer-input')));
+      await tester.pumpAndSettle();
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['other']);
+      await tester.pumpAndSettle();
+      Future<void> submit(String text) async {
+        await tester.enterText(field, text);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Send'));
+        await tester.pumpAndSettle();
+      }
+
+      await submit('First draft');
+      expect(store.rows.single['implicit'], ['other']);
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['agent']);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('First draft'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ComposeBar>(bar).audience!.toolbar, ['other']);
+      await submit('Revised');
+      expect(store.rows.single['mentions'], ['other']);
+      expect(solo.recipients, isEmpty);
+      typing.setEntries([]);
+      await tester.pumpAndSettle();
+      expect(solo.recipients, [
+        ['other'],
+      ]);
+      expect(owned, ['other']);
+      expect(tester.widget<ComposeBar>(bar).audience!.toolbar, ['agent']);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   for (final outbox in [false, true]) {
     testWidgets('Solo sends address the stack unless a tag opens the draft: '
         'outbox=$outbox', (tester) async {

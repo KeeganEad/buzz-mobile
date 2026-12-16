@@ -23,6 +23,8 @@ class SoloFollowUps extends HookConsumerWidget {
     required this.scope,
     required this.agent,
     required this.busy,
+    this.busyAgents = const {},
+    this.agents = const {},
     required this.connected,
     required this.channelId,
     required this.send,
@@ -31,6 +33,7 @@ class SoloFollowUps extends HookConsumerWidget {
   final String scope;
   final String? agent;
   final bool busy, connected;
+  final Set<String> busyAgents, agents;
   final String channelId;
   final ComposeBarOnSend send;
   final Widget Function(
@@ -66,7 +69,7 @@ class _QueueView {
     } else if (store.path != null) {
       unawaited(
         store.ready.then((_) {
-          if (mounted && rows.isNotEmpty && lastActivity == (0, 0)) {
+          if (mounted && rows.isNotEmpty && activityByAgent.isEmpty) {
             holdForActivity(typingGrace);
           }
         }, onError: (Object _) {}),
@@ -89,19 +92,35 @@ class _QueueView {
   _Row? departing;
   bool inserted = false;
   bool get sending => store.delivering != null;
-  Timer? activityLease;
-  (int, int) lastActivity = (0, 0);
-
-  // ACP normally sends a heartbeat every ten seconds. Allow a missed beat.
+  final leases = <String, Timer>{};
+  final activityByAgent = <String, (int, int)>{};
   static const heartbeatGrace = Duration(seconds: 25);
   static const typingGrace = Duration(seconds: 8);
 
-  void holdForActivity(Duration duration) {
-    activityLease?.cancel();
+  Set<String> recipients(SoloFollowUps destination, List<String> mentions) =>
+      mentions.isEmpty
+      ? {?destination.agent}
+      : mentions.where(destination.agents.contains).toSet();
+  Set<String> targets(_Row row) =>
+      (row['agents'] as List?)?.cast<String>().toSet() ??
+      {if (row['agent'] != null) row['agent'] as String};
+  bool blocked(Set<String> keys) => keys.any(
+    (key) =>
+        widget.busyAgents.contains(key) ||
+        (key == widget.agent && widget.busy) ||
+        leases.containsKey(key),
+  );
+  bool overlaps(Set<String> keys) =>
+      rows.any((r) => targets(r).any(keys.contains));
+
+  void holdForActivity(Duration duration, [Iterable<String>? agents]) {
     if (!ref.read(followUpBehavior) && rows.isEmpty) return;
-    activityLease = Timer(duration, () {
-      if (mounted) setState(() => activityLease = null);
-    });
+    for (final key in agents ?? {?widget.agent, ...rows.expand(targets)}) {
+      leases.remove(key)?.cancel();
+      leases[key] = Timer(duration, () {
+        if (mounted) setState(() => leases.remove(key));
+      });
+    }
   }
 
   void dispose() {
@@ -111,7 +130,9 @@ class _QueueView {
         if (store.views.isNotEmpty) store.changed();
       });
     }
-    activityLease?.cancel();
+    for (final timer in leases.values) {
+      timer.cancel();
+    }
   }
 
   _Row? get editing => store.editing;
@@ -124,13 +145,19 @@ class _QueueView {
     widget = next;
     if (widget.agent != oldWidget.agent ||
         (!oldWidget.connected && widget.connected)) {
-      lastActivity = (0, 0);
+      activityByAgent.clear();
       holdForActivity(typingGrace);
     }
   }
 
-  _Row? get nextForAgent =>
-      rows.where((row) => row['agent'] == widget.agent).firstOrNull;
+  _Row? get nextForAgent => rows
+      .where(
+        (row) =>
+            ((row['mentions'] as List).isNotEmpty ||
+                row['agent'] == widget.agent) &&
+            !blocked(targets(row)),
+      )
+      .firstOrNull;
 
   void scheduleDelivery() {
     if (rows.isEmpty || sending) return;
@@ -142,10 +169,9 @@ class _QueueView {
           next == null ||
           next['unconfirmed'] == true ||
           error != null ||
-          widget.busy ||
+          blocked(targets(next)) ||
           !widget.connected ||
-          (next['sending'] == true && next['signed'] == null) ||
-          activityLease != null) {
+          (next['sending'] == true && next['signed'] == null)) {
         return;
       }
       unawaited(deliver(next, automatic: true));
@@ -173,17 +199,11 @@ class _QueueView {
     List<List<String>> mediaTags = const [],
   }) async {
     if (ref.read(followUpBehavior)) await store.ready;
+    final keys = recipients(destination, mentions);
     if (!ref.read(followUpBehavior) ||
-        (!(destination.agent == widget.agent
-                ? widget.busy
-                : destination.busy) &&
-            activityLease == null &&
-            !rows.any((r) => r['agent'] == destination.agent)) ||
-        destination.agent == null) {
-      if (destination.agent != null &&
-          (mentions.isEmpty || mentions.contains(destination.agent))) {
-        holdForActivity(typingGrace);
-      }
+        keys.isEmpty ||
+        (!blocked(keys) && !overlaps(keys))) {
+      holdForActivity(typingGrace, keys);
       await destination.send(content, mentions, mediaTags: mediaTags);
       return;
     }
@@ -192,7 +212,11 @@ class _QueueView {
       'text': content,
       'mentions': mentions,
       'media': mediaTags,
-      'agent': destination.agent,
+      'agent': keys.first,
+      'agents': keys.toList(),
+      'implicit':
+          ComposerSendOrigin.implicitAgents ??
+          [if (mentions.isEmpty) keys.first],
     };
     setState(() => rows.add(row));
     try {
@@ -229,10 +253,7 @@ class _QueueView {
       ]);
       if (!mounted ||
           ((row['mentions'] as List).isEmpty && widget.agent != row['agent']) ||
-          (automatic &&
-              (widget.busy ||
-                  activityLease != null ||
-                  widget.agent != row['agent']))) {
+          (automatic && blocked(targets(row)))) {
         return;
       }
       final journal = QueuedEventJournal(
@@ -246,9 +267,7 @@ class _QueueView {
         },
       );
       final mentions = (row['mentions'] as List).cast<String>();
-      if (mentions.isEmpty || mentions.contains(widget.agent)) {
-        holdForActivity(typingGrace);
-      }
+      holdForActivity(typingGrace, targets(row));
       await ComposerSendOrigin.run(
         origin,
         () => ComposerSendOrigin.uponLocalInsertion(
@@ -256,13 +275,17 @@ class _QueueView {
             if (mounted) setState(() => inserted = true);
           },
           () => journal.run(
-            () => widget.send(
-              row['text'] as String,
-              mentions,
-              mediaTags: [
-                for (final tag in row['media'] as List)
-                  (tag as List).cast<String>(),
-              ],
+            () => ComposerSendOrigin.withAudience(
+              (row['implicit'] as List?)?.cast<String>() ??
+                  mentions.where(widget.agents.contains).toList(),
+              () => widget.send(
+                row['text'] as String,
+                mentions,
+                mediaTags: [
+                  for (final tag in row['media'] as List)
+                    (tag as List).cast<String>(),
+                ],
+              ),
             ),
           ),
         ),
@@ -294,9 +317,9 @@ class _QueueView {
   }) async {
     final row = editing;
     if (row == null) return;
+    final keys = mentions.isEmpty ? targets(row) : recipients(widget, mentions);
     final immediate =
-        !ref.read(followUpBehavior) ||
-        (!widget.busy && activityLease == null && nextForAgent == null);
+        !ref.read(followUpBehavior) || (!blocked(keys) && !overlaps(keys));
     final replacement = <String, dynamic>{
       ...draftFields(content),
       'text': content,
@@ -314,7 +337,9 @@ class _QueueView {
             raw,
         ...mediaTags,
       ],
-      'agent': row['agent'],
+      'agent': keys.firstOrNull ?? row['agent'],
+      'agents': keys.toList(),
+      'implicit': ComposerSendOrigin.implicitAgents ?? row['implicit'],
     };
     // Commit both sides of the edit in one index update.
     rows.add(replacement);
@@ -332,7 +357,7 @@ class _QueueView {
     }
     if (immediate &&
         mounted &&
-        widget.agent == replacement['agent'] &&
+        (mentions.isNotEmpty || widget.agent == replacement['agent']) &&
         rows.contains(replacement)) {
       await deliver(replacement);
     }
@@ -341,43 +366,52 @@ class _QueueView {
   Widget build(BuildContext context) {
     final observeActivity = ref.watch(followUpBehavior) || rows.isNotEmpty;
     if (!observeActivity) {
-      activityLease?.cancel();
-      activityLease = null;
-    }
-    final activity = observeActivity
-        ? ref.watch(
-            observerRelayProvider.select((state) {
-              var started = 0;
-              var finished = 0;
-              for (final frame
-                  in state.framesByAgent[widget.agent] ??
-                      const <ObserverFrame>[]) {
-                if (frame.channelId != widget.channelId) continue;
-                final time =
-                    DateTime.tryParse(
-                      frame.timestamp,
-                    )?.millisecondsSinceEpoch ??
-                    0;
-                if ((frame.kind == 'turn_started' ||
-                        frame.kind == 'turn_liveness') &&
-                    time > started) {
-                  started = time;
-                }
-                if (frame.kind == 'turn_completed' && time > finished) {
-                  finished = time;
-                }
+      for (final timer in leases.values) {
+        timer.cancel();
+      }
+      leases.clear();
+      activityByAgent.clear();
+    } else {
+      final watched = {
+        ?widget.agent,
+        ...widget.agents,
+        ...rows.expand(targets),
+      };
+      final activity = ref.watch(
+        observerRelayProvider.select((state) {
+          final result = <String, (int, int)>{};
+          for (final key in watched) {
+            var started = 0, finished = 0;
+            for (final frame
+                in state.framesByAgent[key] ?? const <ObserverFrame>[]) {
+              if (frame.channelId != widget.channelId) continue;
+              final time =
+                  DateTime.tryParse(frame.timestamp)?.millisecondsSinceEpoch ??
+                  0;
+              if ((frame.kind == 'turn_started' ||
+                      frame.kind == 'turn_liveness') &&
+                  time > started) {
+                started = time;
               }
-              return (started, finished);
-            }),
-          )
-        : (0, 0);
-    if (activity != lastActivity) {
-      lastActivity = activity;
-      if (activity.$1 > activity.$2) {
-        holdForActivity(heartbeatGrace);
-      } else if (activity.$2 > 0) {
-        activityLease?.cancel();
-        activityLease = null;
+              if (frame.kind == 'turn_completed' && time > finished) {
+                finished = time;
+              }
+            }
+            if (started != 0 || finished != 0) {
+              result[key] = (started, finished);
+            }
+          }
+          return result;
+        }),
+      );
+      for (final entry in activity.entries) {
+        if (activityByAgent[entry.key] == entry.value) continue;
+        activityByAgent[entry.key] = entry.value;
+        if (entry.value.$1 > entry.value.$2) {
+          holdForActivity(heartbeatGrace, [entry.key]);
+        } else {
+          leases.remove(entry.key)?.cancel();
+        }
       }
     }
     surfaceKeys.removeWhere((row, _) => !rows.contains(row));

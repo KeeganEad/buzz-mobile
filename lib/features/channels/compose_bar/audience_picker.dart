@@ -47,7 +47,7 @@ class _AudiencePicker extends StatelessWidget {
                 ? Padding(
                     padding: const EdgeInsets.all(Grid.xs),
                     child: Text(
-                      'No agents in this chat.',
+                      'No agents available in this chat.',
                       style: context.textTheme.labelLarge?.copyWith(
                         color: context.colors.onSurfaceVariant,
                       ),

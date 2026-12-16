@@ -90,8 +90,39 @@ final meAssistantOwnershipProvider = FutureProvider.family<bool, String>((
   if (sync.connectionState != null) {
     ref.watch(relaySessionProvider.select((state) => state.status));
   }
-  return isOwnedMeAssistant(sync, pubkey);
+  return ref.watch(_ownershipBatchProvider).check(pubkey);
 });
+
+// Coalesce simultaneous per-key checks for a send into one profile query.
+// No result is reused by a later batch or a different relay session.
+final _ownershipBatchProvider = Provider(
+  (ref) => _OwnershipBatch(ref.watch(meSyncProvider)),
+);
+
+class _OwnershipBatch {
+  _OwnershipBatch(this.sync);
+  final MeSync sync;
+  final _pending = <String, Completer<bool>>{};
+
+  Future<bool> check(String key) {
+    if (_pending.isEmpty) scheduleMicrotask(_flush);
+    return _pending.putIfAbsent(key, Completer<bool>.new).future;
+  }
+
+  Future<void> _flush() async {
+    final batch = Map.of(_pending);
+    _pending.clear();
+    try {
+      final profiles = await _loadProfiles(sync, batch.keys.toList());
+      final owned = profiles.map((p) => p.pubkey).toSet();
+      batch.forEach((key, result) => result.complete(owned.contains(key)));
+    } catch (error, stack) {
+      for (final result in batch.values) {
+        result.completeError(error, stack);
+      }
+    }
+  }
+}
 
 /// Revalidate the selected recipient, including existing chats whose agent may
 /// no longer be offered in the new-chat inventory. Discovery is not admission.

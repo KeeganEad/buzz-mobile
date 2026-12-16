@@ -147,6 +147,7 @@ Future<void> _sendTextOnlyDraft({
 }
 
 _ComposerOutbox _useComposeDraftLifecycle({
+  required ObjectRef<ComposerAudience?> audienceRef,
   required String? queuedEditText,
   required List<dynamic> queuedBindings,
   required ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged,
@@ -262,6 +263,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
             threadHeadId: threadHeadId,
             text: text,
             attachments: attachments.saved,
+            soloToolbar: audienceRef.value?.toolbar,
             mentions: bindings,
             mentionsInvalid: invalid,
             transcriptionId: voiceNote.value.insertedTranscriptionId.value,
@@ -484,6 +486,7 @@ void _useCollapseWhenUnfocused(
 
 ComposeBarOnSend _withSubmittedDraft(
   ComposeBarOnSend send,
+  _OutgoingMentions outgoing,
   Rect? origin,
   String draft,
   List<Map<String, dynamic>> bindings,
@@ -496,7 +499,10 @@ ComposeBarOnSend _withSubmittedDraft(
         draft,
         bindings,
         wireText,
-        () => send(content, recipients, mediaTags: mediaTags),
+        () => ComposerSendOrigin.withAudience(
+          outgoing.implicitAgents,
+          () => send(content, recipients, mediaTags: mediaTags),
+        ),
         mediaFingerprint: fingerprint,
       ),
     );

@@ -113,7 +113,8 @@ class _ComposerControls extends StatelessWidget {
               child: Transform.translate(
                 offset: Offset(
                   stacked
-                      ? (leadingStep + buttonWidth + 2) * (1 - rowProgress)
+                      ? (isExpanded ? leadingStep + buttonWidth + 2 : leading) *
+                            (1 - rowProgress)
                       : 0,
                   0,
                 ),
@@ -180,10 +181,16 @@ class _ComposerControls extends StatelessWidget {
                     bottom: 0,
                     width: slot.width,
                     child: Opacity(
-                      opacity: inlineWhileFocused
+                      opacity: !isExpanded || inlineWhileFocused
                           ? 1
                           : const Interval(0.65, 1).transform(expansion),
-                      child: slot.stack,
+                      child: IgnorePointer(
+                        ignoring:
+                            isExpanded &&
+                            !inlineWhileFocused &&
+                            expansion < 0.95,
+                        child: slot.stack,
+                      ),
                     ),
                   ),
                 if (showDictate)

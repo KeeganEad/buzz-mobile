@@ -952,6 +952,7 @@ Future<_NonMemberMentionScan> _scanNonMemberMentions(
 /// `mergeOutgoingTagsWithReferenceMentions`.
 class _OutgoingMentions {
   List<String> pubkeys;
+  List<String>? implicitAgents;
   final List<List<String>> referenceTags = [];
   List<MentionCandidate> _invited = const [];
 
@@ -1006,6 +1007,11 @@ class _OutgoingMentions {
       canAddMembers: scan.canAddMembers,
     );
     demote(outcome.notAdded);
+    if (implicitAgents != null && outcome.notAdded.isNotEmpty) {
+      throw StateError(
+        'Recipients changed. Check the Solo recipients and send again.',
+      );
+    }
     if (outcome.errors.isNotEmpty) {
       messenger?.showFeedbackSnackBar(
         SnackBar(content: Text(outcome.errors.join(' '))),

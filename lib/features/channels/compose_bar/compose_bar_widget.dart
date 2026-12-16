@@ -15,7 +15,7 @@ class ComposeBar extends HookConsumerWidget {
   final String? soloDestination;
   final Future<void> Function()? onMissingRecipient;
 
-  /// Solo's agents and toolbar, shown when the composer expands.
+  /// Show the Solo recipients while expanded or whenever Send is visible.
   final ComposerAudience? audience;
 
   /// Temporarily freezes composition while its destination is being changed.
@@ -118,6 +118,7 @@ class ComposeBar extends HookConsumerWidget {
     final (audienceOpen, audienceRef) = _useAudienceState(audience);
     final inputTool = useState<_InputTool?>(null);
     useEffect(() {
+      audienceOpen.value = false;
       inputTool.value = null;
       isEmojiPickerOpen.value = false;
       return null;
@@ -184,6 +185,7 @@ class ComposeBar extends HookConsumerWidget {
     );
     final prefillText = useRef<String?>(null);
     final outbox = _useComposeDraftLifecycle(
+      audienceRef: audienceRef,
       queuedEditText: queuedEditText,
       queuedBindings: queuedBindings,
       onQueuedBindingsChanged: onQueuedBindingsChanged,
@@ -219,6 +221,7 @@ class ComposeBar extends HookConsumerWidget {
 
     void collapseComposer() {
       if (!isComposerExpanded.value || inputTool.value != null) return;
+      audienceOpen.value = false;
       isComposerExpanded.value = false;
     }
 
@@ -500,6 +503,7 @@ class ComposeBar extends HookConsumerWidget {
     );
 
     void clearComposer() {
+      audienceOpen.value = false;
       draftRevision.value += 1;
       controller.replaceDraft(TextEditingValue.empty, mentions: const []);
       attachments.value = [];
@@ -529,20 +533,13 @@ class ComposeBar extends HookConsumerWidget {
           : interactionLocked || isSending.value || uploadingCount.value > 0) {
         return;
       }
-      if (retry != null && retry.soloDestination != soloDestination) {
-        showBuzzToast(
-          context,
-          'Select the original Solo agent and workspace or edit the message first.',
-        );
-        return;
-      }
       final input = retry == null ? controller : _retryInput(retry);
       // A draft saved by an earlier Buzz yields to member names first.
       input.settleLegacyMentions(memberMentions, complete: false);
       final draft = input.text;
       final mentions = input.mentions;
       final code = input._styledCodeRanges(draft);
-      final route = _audienceRoute(input, audienceRef);
+      final route = _audienceRoute(input, audience);
       final submittedOrigin = ComposerSendOrigin.capture(sendSurfaceKey);
       final bindings = [for (final m in input.bindings) m.toDraft().toJson()];
       final fingerprint =
@@ -607,15 +604,16 @@ class ComposeBar extends HookConsumerWidget {
         mentions,
         nameEnds: nameEnds,
       ).trim();
+      final outgoing = _OutgoingMentions(selectedMentions);
       final sendWithOrigin = _withSubmittedDraft(
         onSend,
+        outgoing,
         submittedOrigin,
         draft,
         bindings,
         text,
         fingerprint,
       );
-      final outgoing = _OutgoingMentions(selectedMentions);
       // Read before any await. These actions belong to this community and
       // refuse to run after a switch, so an Invite answered after a switch
       // cannot add people in the new community.
@@ -668,6 +666,9 @@ class ComposeBar extends HookConsumerWidget {
         audienceOpen.value = true;
         return;
       }
+      final destination = _uploadDestination(soloDestination, outgoing);
+      if (!_canRetryDestination(context, retry, destination)) return;
+      final queue = _queueWithAudience(onQueueText, outgoing);
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
         await onMissingRecipient!();
         return;
@@ -720,7 +721,7 @@ class ComposeBar extends HookConsumerWidget {
             ),
             outgoing: outgoing,
             onSend: sendWithOrigin,
-            onQueueText: onQueueText,
+            onQueueText: queue,
             outbox: outbox,
             messenger: messenger,
           );
@@ -728,7 +729,7 @@ class ComposeBar extends HookConsumerWidget {
         }
 
         final finish = retry == null
-            ? attachments.beginUpload(clearComposer, soloDestination)
+            ? attachments.beginUpload(clearComposer, destination)
             : attachments.drafts.beginUpload(retry.key);
         if (retry != null && finish == null) return;
         final clearedDraftRevision = draftRevision.value;
@@ -790,7 +791,7 @@ class ComposeBar extends HookConsumerWidget {
               payload,
               outgoing,
               sendWithOrigin,
-              onQueueText,
+              queue,
             );
             sent = true;
             if (finish == null && queuedEditText == null) {
@@ -940,7 +941,10 @@ class ComposeBar extends HookConsumerWidget {
         _handleComposerHardwareKey(
           event,
           controller,
-          inputOwned: iosAttachmentPopover.isActive || isEmojiPickerOpen.value,
+          inputOwned:
+              audienceOpen.value ||
+              iosAttachmentPopover.isActive ||
+              isEmojiPickerOpen.value,
           query: (mentionChooser.liveQuery.value, activeQuery()),
           renderedQuery: pickerQuery,
           pickerVisible: pickerVisible,
@@ -1022,6 +1026,7 @@ class ComposeBar extends HookConsumerWidget {
       retainAndQueueImages,
     );
     void handleAttachmentTap(BuildContext triggerContext) {
+      audienceOpen.value = false;
       if (defaultTargetPlatform != TargetPlatform.iOS ||
           attachmentSurface.value != _AttachmentSurface.closed) {
         toggleAttachments();
@@ -1172,7 +1177,10 @@ class ComposeBar extends HookConsumerWidget {
                   motionDuration: motionDuration,
                   resizeDuration: resizeDuration,
                   onVoiceNote: voiceNote.startTranscription,
-                  onEmoji: openEmoji,
+                  onEmoji: () {
+                    audienceOpen.value = false;
+                    openEmoji();
+                  },
                   audienceSlot: audienceSlot,
                   hasPendingUploads: uploadingCount.value > 0,
                   canSend: canSend(),

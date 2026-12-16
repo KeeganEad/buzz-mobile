@@ -36,6 +36,32 @@ void main() {
   }
 
   test(
+    'Solo draft restores explicit picks including an empty toolbar',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final drafts = (await containerWithPrefs()).read(
+        composeDraftsProvider.notifier,
+      );
+      for (final keys in [
+        <String>['b'],
+        <String>[],
+      ]) {
+        drafts.save(
+          key: 'chat',
+          channelId: 'chat',
+          text: 'same draft',
+          soloToolbar: keys,
+        );
+        expect(await drafts.pendingWrite, isTrue);
+        final restored = (await containerWithPrefs()).read(
+          composeDraftsProvider.notifier,
+        );
+        expect(restored.draftFor('chat')!.soloToolbar, keys);
+      }
+    },
+  );
+
+  test(
     'Solo Retry retires its original attachment across restart and preserves the next draft',
     () async {
       SharedPreferences.setMockInitialValues({});

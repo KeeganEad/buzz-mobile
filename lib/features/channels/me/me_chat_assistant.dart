@@ -20,6 +20,7 @@ import '../../../shared/relay/channel_event_order.dart';
 import 'me_assistant_picker_sheet.dart';
 import 'me_settings_sheet.dart';
 import 'solo_audience.dart';
+import '../../../shared/drafts/compose_drafts_provider.dart';
 import '../compose_bar.dart';
 
 /// Resolves a remembered choice or the assistant already used in a synced chat.
@@ -74,6 +75,7 @@ useMeChatAssistant(
   required String channelId,
   required String? initial,
   required List<NostrEvent> messages,
+  List<String>? restored,
 }) {
   final sync = enabled ? ref.watch(meSyncProvider) : null;
   final key = sync == null
@@ -92,23 +94,27 @@ useMeChatAssistant(
     for (final agent in agents)
       if (members.any((member) => member.pubkey == agent.pubkey)) agent.pubkey,
   };
-  final selected = resolveMeAssistant(
-    selected: saved ?? initial,
-    available: available,
-    viewer: sync?.pubkey ?? '',
-    messages: messages,
+  final selected = useMemoized(
+    () => resolveMeAssistant(
+      selected: saved ?? initial,
+      available: available,
+      viewer: sync?.pubkey ?? '',
+      messages: messages,
+    ),
+    [key, saved, initial, available.join(','), messages.isEmpty],
   );
   // A pick whose agents have all left the chat falls back to the seed, so
   // the stack never shows empty while the chat still has agents.
+  final draftKey = composeDraftKey(channelId);
   final savedPick = enabled
-      ? ref.watch(soloToolbarPickProvider(channelId))
+      ? ref.watch(soloToolbarPickProvider(channelId)) ?? restored
       : null;
   final pick = [
     for (final key in savedPick ?? const <String>[])
       if (available.contains(key)) key,
   ];
-  final hasPick = pick.isNotEmpty;
-  // Rescanned only when the messages or the choices change, not per build.
+  final hasPick = pick.isNotEmpty || savedPick?.isEmpty == true;
+  // Seed once when history arrives. Incoming messages must not retarget a draft.
   final seed = useMemoized(
     () => sync == null || hasPick
         ? const <String>[]
@@ -118,7 +124,7 @@ useMeChatAssistant(
             available: available,
             main: selected,
           ),
-    [messages, available.join(','), selected, sync?.pubkey, hasPick],
+    [messages.isEmpty, available.join(','), selected, key, hasPick],
   );
   final profile = enabled && selected != null
       ? ref.watch(userCacheProvider)[selected] ??
@@ -279,9 +285,22 @@ useMeChatAssistant(
                   for (final key in seed)
                     if (available.contains(key)) key,
                 ],
-          onToolbarChanged: container
-              .read(soloToolbarPickProvider(channelId).notifier)
-              .set,
+          onToolbarChanged: (next) {
+            container
+                .read(soloToolbarPickProvider(channelId).notifier)
+                .set(next);
+            final drafts = container.read(composeDraftsProvider.notifier);
+            final draft = drafts.draftFor(draftKey);
+            if (draft == null || draft.outboxId != null) return;
+            drafts.save(
+              key: draftKey,
+              channelId: channelId,
+              text: draft.text,
+              mentions: draft.mentions,
+              mentionsInvalid: draft.mentionsInvalid,
+              soloToolbar: next,
+            );
+          },
         );
   return (
     audience: audience,

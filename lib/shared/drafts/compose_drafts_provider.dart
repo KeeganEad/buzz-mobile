@@ -130,6 +130,7 @@ class ComposeDraft {
     threadHeadId: threadHeadId,
     text: text,
     attachments: media ?? attachments,
+    soloToolbar: soloToolbar,
     soloDestination: destination == editorKey ? null : solo ?? soloDestination,
     mentions: mentions,
     mentionsInvalid: mentionsInvalid,
@@ -143,6 +144,7 @@ class ComposeDraft {
   final List<DraftAttachment> attachments;
   // A failed Solo send must not silently follow a changed agent or workspace.
   final String? soloDestination;
+  final List<String>? soloToolbar;
 
   /// Picked mentions bound to exact keys at their place in [text], in text
   /// order and never overlapping. Never authorization metadata.
@@ -168,6 +170,7 @@ class ComposeDraft {
     required this.updatedAt,
     this.attachments = const [],
     this.soloDestination,
+    this.soloToolbar,
     this.mentions = const [],
     this.mentionsInvalid = false,
     this.transcriptionId,
@@ -177,6 +180,7 @@ class ComposeDraft {
   Map<String, dynamic> toJson() => {
     'key': key,
     'channel_id': channelId,
+    if (soloToolbar != null) 'solo_toolbar': soloToolbar,
     if (soloDestination != null) 'solo_destination': soloDestination,
     if (threadHeadId != null) 'thread_head_id': threadHeadId,
     'text': text,
@@ -214,6 +218,11 @@ class ComposeDraft {
           ? raw['thread_head_id'] as String
           : null,
       attachments: attachments,
+      soloToolbar: raw['solo_toolbar'] is List
+          ? List<String>.unmodifiable(
+              (raw['solo_toolbar'] as List).whereType<String>(),
+            )
+          : null,
       soloDestination: raw['solo_destination'] is String
           ? raw['solo_destination'] as String
           : null,
@@ -433,6 +442,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       threadHeadId: threadHeadId,
       text: existingText.isEmpty ? text : '$existingText\n\n$text',
       attachments: existing?.attachments ?? const [],
+      soloToolbar: existing?.soloToolbar,
       mentions: existing?.mentions ?? const [],
       mentionsInvalid: existing?.mentionsInvalid ?? false,
       transcriptionId: existing?.transcriptionId,
@@ -456,6 +466,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     String? threadHeadId,
     required String text,
     List<DraftAttachment>? attachments,
+    List<String>? soloToolbar,
     List<ComposeDraftMention> mentions = const [],
     bool mentionsInvalid = false,
     String? transcriptionId,
@@ -467,8 +478,10 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       remove(key);
       return;
     }
+    soloToolbar ??= existing?.soloToolbar;
     final insertion = transcriptionId ?? existing?.transcriptionId;
     if (existing?.text == text &&
+        listEquals(existing?.soloToolbar, soloToolbar) &&
         listEquals(existing?.attachments, media) &&
         existing?.mentionsInvalid == mentionsInvalid &&
         existing?.transcriptionId == insertion &&
@@ -481,6 +494,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
       threadHeadId: threadHeadId,
       text: text,
       attachments: media,
+      soloToolbar: soloToolbar == null ? null : List.unmodifiable(soloToolbar),
       mentions: List.unmodifiable(mentions),
       mentionsInvalid: mentionsInvalid,
       transcriptionId: insertion,
@@ -663,6 +677,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
               channelId: item.channelId,
               threadHeadId: item.threadHeadId,
               text: item.text,
+              soloToolbar: item.soloToolbar,
               mentions: item.mentions,
               mentionsInvalid: item.mentionsInvalid,
               transcriptionId: item.transcriptionId,

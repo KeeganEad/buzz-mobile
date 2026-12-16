@@ -773,6 +773,9 @@ void main() {
       tester.element(find.byType(_AudienceHarness)),
     );
     expect(toolbar(), 'a');
+    container.read(soloToolbarPickProvider('chat').notifier).set([]);
+    await tester.pumpAndSettle();
+    expect(toolbar(), '');
     container.read(soloToolbarPickProvider('chat').notifier).set(['b']);
     await tester.pumpAndSettle();
     expect(toolbar(), 'b');

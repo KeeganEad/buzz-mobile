@@ -1,6 +1,144 @@
 part of '../compose_bar_test.dart';
 
 void audiencePickerTests() {
+  testWidgets('Solo photo Retry stops if a typed recipient left', (
+    tester,
+  ) async {
+    final root = Directory.systemTemp.createTempSync('solo-retry-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final source = File('${root.path}/photo.png')..writeAsBytesSync(_pngBytes);
+    final audience = ValueNotifier<ComposerAudience?>(
+      ComposerAudience(
+        agents: const [
+          ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
+          ComposerAudienceAgent(pubkey: 'b', label: 'Bo'),
+        ],
+        toolbar: const ['a', 'b'],
+        onToolbarChanged: (_) {},
+      ),
+    );
+    addTearDown(audience.dispose);
+    final members = [
+      ChannelMember(
+        pubkey: 'c' * 64,
+        displayName: 'Carol',
+        role: 'member',
+        joinedAt: DateTime(2025),
+      ),
+    ];
+    var uploads = 0;
+    final service = MediaUploadService(
+      baseUrl: 'https://relay.example',
+      nsec: nostr.Keys.generate().nsec,
+      pickGalleryImage: () async => XFile(source.path),
+      pickGalleryVideo: () async => null,
+      httpClient: http_testing.MockClient((_) async {
+        uploads++;
+        return http.Response('rejected', 400);
+      }),
+    );
+    await tester.pumpWidget(
+      _buildComposeBar(
+        overrides: [
+          draftFilesProvider.overrideWithValue(
+            _ControlledDraftFiles(() async => root),
+          ),
+        ],
+        audience: audience,
+        channels: [_makeCurrentChannel()],
+        loadMembers: () async => List.of(members),
+        uploadService: service,
+        onSend: (_, _, {mediaTags = const []}) async => fail('Unexpected send'),
+      ),
+    );
+    await _expandComposer(tester);
+    await _openSystemPhotoPicker(tester);
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ComposeBar)),
+    );
+    final drafts = container.read(composeDraftsProvider.notifier);
+    await _pumpUntilUpload(
+      tester,
+      () => drafts.draftFor('channel-1')?.attachments.firstOrNull?.leaf != null,
+    );
+    await tester.pumpAndSettle();
+    await _expandComposer(tester);
+    await tester.enterText(find.byType(TextField), '@Carol Hello');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Send'));
+    await _pumpUntilUpload(
+      tester,
+      () => find.text('Retry').evaluate().isNotEmpty,
+    );
+    expect(uploads, 1);
+    expect(
+      container.read(composeDraftsProvider).single.soloDestination,
+      contains('c' * 64),
+    );
+    members.clear();
+    container.invalidate(channelMembersProvider('channel-1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(uploads, 1);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.textContaining('Recipients changed'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Solo freezes recipients and ownership before a roster refresh', (
+    tester,
+  ) async {
+    final roster = Completer<List<ChannelMember>>();
+    final member = ChannelMember(
+      pubkey: 'c' * 64,
+      displayName: 'Carol',
+      role: 'member',
+      joinedAt: DateTime(2025),
+    );
+    final audience = ValueNotifier<ComposerAudience?>(null);
+    addTearDown(audience.dispose);
+    void pick(List<String> keys) => audience.value = ComposerAudience(
+      agents: const [
+        ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
+        ComposerAudienceAgent(pubkey: 'b', label: 'Bo'),
+      ],
+      toolbar: keys,
+      onToolbarChanged: pick,
+    );
+    pick(['a']);
+    final delivered = <String>[];
+    final ownership = <String>[];
+    await tester.pumpWidget(
+      _buildComposeBar(
+        audience: audience,
+        channels: [_makeCurrentChannel()],
+        cachedMembers: [member],
+        membersFuture: roster.future,
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        onSend: (content, keys, {mediaTags = const []}) async {
+          delivered.addAll(keys);
+          ownership.addAll(ComposerSendOrigin.implicitAgents!);
+        },
+      ),
+    );
+    await _expandComposer(tester);
+    await tester.enterText(find.byType(TextField), 'Ask @ca');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Carol').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(delivered, isEmpty);
+    pick(['b']);
+    await tester.pump();
+    roster.complete([member]);
+    await tester.pumpAndSettle();
+    expect(delivered, ['a', member.pubkey]);
+    expect(ownership, ['a']);
+    expect(audience.value!.toolbar, ['b']);
+  });
+
   testWidgets(
     'Solo picker zooms only on iOS and keeps focus on both platforms',
     (tester) async {
@@ -99,7 +237,6 @@ void audiencePickerTests() {
       agents: const [],
       toolbar: const [],
       onToolbarChanged: setToolbar,
-      chatPortrait: const ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
     );
     await tester.pumpWidget(
       _buildComposeBar(
@@ -116,6 +253,15 @@ void audiencePickerTests() {
     expect(find.byTooltip('Emoji'), findsOneWidget);
     final stack = find.byKey(const ValueKey('composer-audience'));
     final face = find.descendant(of: stack, matching: find.byType(AvatarImage));
+    expect(face, findsNothing);
+    await tester.tap(stack);
+    await tester.pumpAndSettle();
+    expect(find.text('No agents available in this chat.'), findsOneWidget);
+    await tester.tap(stack);
+    await tester.pumpAndSettle();
+    expect(audience.value!.toolbar, isEmpty);
+    setToolbar(['a']);
+    await tester.pumpAndSettle();
     expect(tester.widget<AvatarImage>(face).isAgent, isTrue);
     expect(tester.getSize(face), const Size.square(26));
     expect(tester.getSize(stack), const Size.square(32));
@@ -124,9 +270,6 @@ void audiencePickerTests() {
       find.descendant(of: stack, matching: find.text('A')),
       findsOneWidget,
     );
-    expect(audience.value!.toolbar, isEmpty);
-    setToolbar(['a']);
-    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('composer-audience')));
@@ -198,7 +341,20 @@ void audiencePickerTests() {
     expect(find.byIcon(BuzzIcons.check), findsOneWidget);
     // Toggling edits who it goes to, never the text, and the menu stays open.
     expect(find.text('hello'), findsOneWidget);
-    expect(find.byKey(const ValueKey('audience-picker')), findsOneWidget);
+    final picker = find.byKey(const ValueKey('audience-picker'));
+    expect(picker, findsOneWidget);
+    tester.widget<TextField>(find.byType(TextField)).focusNode!.unfocus();
+    await tester.pumpAndSettle();
+    expect(picker, findsNothing);
+    expect(stack, findsOneWidget);
+    expect(tester.getSize(stack), const Size.square(32));
+    await tester.tap(stack);
+    await tester.pumpAndSettle();
+    expect(picker, findsOneWidget);
+    await tester.tap(find.byTooltip('Emoji'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(picker, findsNothing);
   });
 
   testWidgets('while a person\'s tag opens the draft, the picker edits the '

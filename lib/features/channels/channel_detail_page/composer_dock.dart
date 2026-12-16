@@ -19,7 +19,7 @@ extension on _ResolvedChannelDetailPage {
     required ComposerAudience? audience,
     required Future<void> Function()? openAssistantPicker,
     required Widget? assistantNotice,
-    required bool assistantBusy,
+    required Set<String> busyAgents,
     required bool connected,
   }) {
     final sendMessage = ref.read(
@@ -50,7 +50,10 @@ extension on _ResolvedChannelDetailPage {
           channel.id,
           selectedAssistant,
           mentionPubkeys,
-          toolbar: audience?.toolbar ?? const [],
+          toolbar:
+              ComposerSendOrigin.implicitAgents ??
+              audience?.toolbar ??
+              const [],
         );
       }
       final donate = activeShareSuggestionDonor(ref);
@@ -64,13 +67,6 @@ extension on _ResolvedChannelDetailPage {
         channel: resolvedChannel,
         mediaTags: mediaTags,
       );
-      // What was just sent is who the next message addresses, as desktop
-      // seeds Solo's toolbar from the latest message.
-      if (personalChat && audience != null) {
-        final agents = {for (final a in audience.agents) a.pubkey};
-        final sent = recipients.where(agents.contains).toList();
-        if (sent.isNotEmpty) audience.onToolbarChanged(sent);
-      }
       donate(
         channelId: channel.id,
         displayName: displayName,
@@ -109,7 +105,11 @@ extension on _ResolvedChannelDetailPage {
           // before delivery.
           implicitAgents = [
             for (final key in recipients)
-              if (audience?.toolbar.contains(key) == true) key,
+              if ((ComposerSendOrigin.implicitAgents ??
+                      audience?.toolbar ??
+                      const [])
+                  .contains(key))
+                key,
           ];
         }
       }
@@ -150,12 +150,43 @@ extension on _ResolvedChannelDetailPage {
           : [latestOwnMessage],
       [latestOwnMessage],
     );
-    // Retry only against the same Solo selection. A single key stays
-    // compatible with drafts saved before multi-select.
+    // Retry also checks resolved mentions and implicit recipients after
+    // the membership lookup, before loading any files.
     final toolbar = audience?.toolbar ?? const <String>[];
     final soloDestination = toolbar.isEmpty
         ? selectedAssistant ?? ''
         : (toolbar.toList()..sort()).join(',');
+    ComposerAudience? editAudience() {
+      if (audience == null) return null;
+      final store = ref.read(soloQueueStore(queueScope));
+      final row = store.editing;
+      if (row == null) return null;
+      final keys =
+          (row['implicit'] as List?)?.cast<String>() ??
+          ((row['mentions'] as List).isEmpty
+              ? [row['agent'] as String]
+              : (row['mentions'] as List)
+                    .cast<String>()
+                    .where((key) => audience.agents.any((a) => a.pubkey == key))
+                    .toList());
+      return ComposerAudience(
+        agents: audience.agents,
+        toolbar: keys,
+        onToolbarChanged: (next) {
+          if (!identical(store.editing, row)) return;
+          row['implicit'] = next;
+          store.changed();
+          unawaited(
+            store.save().catchError((Object _) {
+              store.error =
+                  'Couldn’t save recipients. Check the selection and retry.';
+              store.changed();
+            }),
+          );
+        },
+      );
+    }
+
     Widget composer(
       ComposeBarOnSend submit, [
       String? editText,
@@ -166,7 +197,11 @@ extension on _ResolvedChannelDetailPage {
       soloDestination: personalChat ? soloDestination : null,
       focusOnOpen:
           focusComposer && (personalChat || initialThreadRootId == null),
-      audience: personalChat && editText == null ? audience : null,
+      audience: !personalChat
+          ? null
+          : editText == null
+          ? audience
+          : editAudience(),
       onMissingRecipient:
           editText == null && personalChat && selectedAssistant == null
           ? () async => await openAssistantPicker?.call()
@@ -256,7 +291,13 @@ extension on _ResolvedChannelDetailPage {
                   key: ValueKey(queueScope),
                   scope: queueScope,
                   agent: selectedAssistant,
-                  busy: assistantBusy,
+                  busy: busyAgents.contains(selectedAssistant),
+                  busyAgents: busyAgents,
+                  agents: {
+                    for (final agent
+                        in audience?.agents ?? const <ComposerAudienceAgent>[])
+                      agent.pubkey,
+                  },
                   connected: placementKnown && connected,
                   channelId: channel.id,
                   send: submit,
