@@ -184,21 +184,6 @@ public final class BuzzNotificationAvatarLoader {
     return cache
   }
 
-  static func normalizedSource(_ value: String?) -> String? {
-    guard let value else { return nil }
-    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.hasPrefix("data:image/svg+xml"), trimmed.utf8.count <= 256 * 1024,
-      let comma = trimmed.firstIndex(of: ","),
-      [
-        "data:image/svg+xml", "data:image/svg+xml;base64", "data:image/svg+xml;utf8",
-        "data:image/svg+xml;charset=utf-8",
-      ].contains(String(trimmed[..<comma]))
-    {
-      return trimmed
-    }
-    return BuzzPushPresentationCacheStore.normalizedAvatarURL(trimmed)
-  }
-
   /// Animated avatars use the sender-selected poster, never the animation URL.
   static func posterURL(_ source: String) -> URL? {
     guard let normalized = BuzzPushPresentationCacheStore.normalizedAvatarURL(source),
@@ -233,29 +218,17 @@ public final class BuzzNotificationAvatarLoader {
   }
 
   private static func inlineData(_ source: String) throws -> Data {
-    guard normalizedSource(source) != nil, let comma = source.firstIndex(of: ",") else {
-      throw BuzzNotificationCacheError.invalidRecord
-    }
-    let header = source[..<comma]
-    let payload = String(source[source.index(after: comma)...])
-    let bytes: Data?
-    if header.hasSuffix(";base64") {
-      bytes = Data(base64Encoded: payload)
-    } else {
-      bytes = payload.removingPercentEncoding?.data(using: .utf8)
-    }
-    guard let bytes, bytes.count <= maximumDownloadBytes else {
+    guard BuzzPushPresentationCacheStore.normalizedAvatarURL(source) != nil,
+      let comma = source.firstIndex(of: ","),
+      let bytes = Data(base64Encoded: String(source[source.index(after: comma)...])),
+      bytes.count <= maximumDownloadBytes
+    else {
       throw BuzzNotificationCacheError.invalidRecord
     }
     return bytes
   }
 
   static func decode(_ data: Data) throws -> Data {
-    if let text = String(data: data.prefix(256), encoding: .utf8),
-      text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<")
-    {
-      return try BuzzNotificationSVG.decode(data)
-    }
     guard !data.isEmpty, data.count <= maximumDownloadBytes,
       let imageSource = CGImageSourceCreateWithData(
         data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),

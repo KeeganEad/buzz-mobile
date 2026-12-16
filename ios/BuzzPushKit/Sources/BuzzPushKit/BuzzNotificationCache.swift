@@ -357,7 +357,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     guard let data = event.content.data(using: .utf8),
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { return nil }
-    return BuzzNotificationAvatarLoader.normalizedSource(object["picture"] as? String)
+    return BuzzPushPresentationCacheStore.normalizedAvatarURL(object["picture"] as? String)
   }
 
   private static func removesPicture(_ event: VerifiedNostrEvent) -> Bool {
