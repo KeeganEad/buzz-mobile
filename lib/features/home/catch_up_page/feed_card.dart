@@ -55,6 +55,7 @@ class _FeedCard extends HookConsumerWidget {
       selected.value = message.id;
       addReactionPickerFor(
         context: context,
+        channelId: channelId,
         message: message,
         onPicked: (emoji) {
           if (cached ||
@@ -661,7 +662,7 @@ void _markSummaryRead(WidgetRef ref, CatchUpEntry item) {
   ref.read(readStateProvider.notifier).markMessagesRead(marks);
 }
 
-typedef _FeedRow = ({String id, String section});
+typedef _FeedRow = ({String id, String section, int at});
 
 final _feedIndexProvider = Provider(
   (ref) => {
@@ -671,18 +672,27 @@ final _feedIndexProvider = Provider(
 final _feedLayoutProvider = Provider(
   (ref) => _FeedLayout([
     for (final item in ref.watch(homeVisibleFeedProvider))
-      (id: item.id, section: item.section),
+      (id: item.id, section: item.section, at: item.at),
   ]),
 );
 
 class _FeedLayout {
   const _FeedLayout(this.rows);
   final List<_FeedRow> rows;
+  // A card's time alone does not change the layout: the page rebuilds only
+  // when a card arrives, leaves or moves, and reads the times then.
   @override
   bool operator ==(Object other) =>
-      other is _FeedLayout && listEquals(rows, other.rows);
+      other is _FeedLayout &&
+      rows.length == other.rows.length &&
+      Iterable<int>.generate(rows.length).every(
+        (i) =>
+            rows[i].id == other.rows[i].id &&
+            rows[i].section == other.rows[i].section,
+      );
   @override
-  int get hashCode => Object.hashAll(rows);
+  int get hashCode =>
+      Object.hashAll([for (final row in rows) (row.id, row.section)]);
 }
 
 class _SelectedEntry {

@@ -324,10 +324,12 @@ class _MessageList extends HookConsumerWidget {
           : displayEntries.length - 1 - chronologicalIndex;
     }
 
-    double latestAlignment() {
+    double latestAlignment({double? inset}) {
       final viewportHeight = timelineViewportHeight.value;
       return viewportHeight > 0
-          ? (timelineBottomInset() / viewportHeight).clamp(0.0, 1.0).toDouble()
+          ? ((inset ?? timelineBottomInset()) / viewportHeight)
+                .clamp(0.0, 1.0)
+                .toDouble()
           : 0.0;
     }
 
@@ -456,6 +458,7 @@ class _MessageList extends HookConsumerWidget {
       isAutoScrolling: isAutoScrolling,
       reversedIndexOf: reversedIndexOf,
       latestAlignment: latestAlignment,
+      timelineBottomInset: timelineBottomInset,
       onStart: () {
         releaseInitialMessage();
         followsLatest.value = true;

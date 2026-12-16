@@ -8,6 +8,23 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
+  func testAccessibilityScrollViewsLeaveTheStatusBarTapToFlutter() throws {
+    // A renamed or re-parented engine class would silently bring the dropped tap back.
+    let engineClass = try XCTUnwrap(
+      NSClassFromString(SemanticsScrollToTop.engineClassName) as? UIScrollView.Type)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+
+    // UIKit drops the tap when two scroll views in a window ask for it. These
+    // tests run hosted in the app, whose launch has already installed the override.
+    let semantic = engineClass.init(frame: .zero)
+    let other = UIScrollView()
+    XCTAssertTrue(semantic.scrollsToTop)
+    window.addSubview(semantic)
+    window.addSubview(other)
+    XCTAssertFalse(semantic.scrollsToTop)
+    XCTAssertTrue(other.scrollsToTop, "only the accessibility views give it up")
+  }
+
   func testCompactTitleStaysCenteredWhenItFitsAndSlidesClearOfTheAvatarWhenNot() {
     // A 402-point phone: one 44-point avatar on the left, two buttons right.
     let bounds: ClosedRange<CGFloat> = (16 + 52 + 8)...(402 - 16 - 96 - 8)

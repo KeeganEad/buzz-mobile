@@ -39,6 +39,9 @@ class _Lifecycle extends AppLifecycleNotifier {
 class _Actions extends Fake implements ChannelActions {
   final calls = <List<String>>[];
   bool failBob = false;
+
+  /// NIP-MA: the relay stores the add as a request instead of applying it.
+  bool pending = false;
   @override
   Future<void> addMembers({
     required String channelId,
@@ -47,6 +50,9 @@ class _Actions extends Fake implements ChannelActions {
   }) async {
     calls.add(pubkeys);
     if (failBob) throw AddMembersException({_bob: 'Try again'});
+    if (pending) {
+      throw MembershipRequestPending(addRequestedMessage, requested: {_bob});
+    }
   }
 
   final dmCalls = <DmHistory>[];
@@ -274,10 +280,26 @@ void main() {
         await _event(tester, session, 'query', {'value': 'Al'});
         await _settleSearch(tester);
         expect(states.last['users'], isEmpty);
+        // A request is a result, not a failure: the native sheet gets it as a
+        // notice to show above the list, with nothing left selected.
         actions.failBob = false;
+        actions.pending = true;
+        await _event(tester, session, 'submit');
+        expect(actions.calls.last, [_bob]);
+        expect(states.last['notice'], addRequestedMessage);
+        expect(states.last['error'], isNull);
+        expect(states.last['selected'], isEmpty);
+        expect(methods.last, isNot('dismiss'));
+        // The next attempt clears it.
+        actions.pending = false;
+        await _event(tester, session, 'query', {'value': 'Bo'});
+        await _settleSearch(tester);
+        await _event(tester, session, 'toggle', {'pubkey': _bob});
+        expect(states.last['notice'], isNull);
         await _event(tester, session, 'submit');
         expect(actions.calls, [
           [_alice, _bob],
+          [_bob],
           [_bob],
         ]);
         expect(find.text('Open picker'), findsOneWidget);

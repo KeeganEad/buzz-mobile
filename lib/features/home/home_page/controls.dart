@@ -100,11 +100,13 @@ extension _HomeControls on HomePage {
     });
     Widget inboxOptions(bool visible, ConversationPaneController? adjacent) =>
         NavigationIconButton(
-          overlay: !visible
-              ? null
-              : _InboxTipAnchor(adjacent, mayCover, () {
+          // Keep the overlay's widget type constant so a segment switch
+          // doesn't recreate the native glass button underneath it.
+          overlay: visible && showSummary.value
+              ? _InboxTipAnchor(adjacent, mayCover, () {
                   if (context.mounted) openOptions();
-                }),
+                })
+              : const SizedBox.shrink(),
           icon: IosGlassNavigationIcon.more,
           materialIcon: BuzzIcons.ellipsis,
           semanticLabel: 'Inbox options',
@@ -490,7 +492,11 @@ class _InboxTouchGuard extends HookConsumerWidget {
 
     return Listener(
       onPointerDown: (event) {
-        if (prefs.containsKey(_inboxTipKey)) return;
+        // The tip never shows once seen or while Updates is hidden.
+        if (prefs.containsKey(_inboxTipKey) ||
+            prefs.getBool('inbox.showSummary.v1') == false) {
+          return;
+        }
         pointers.add(event.pointer);
         held.value = true;
       },
@@ -539,7 +545,10 @@ class _InboxTipAnchor extends HookConsumerWidget {
         )?.position.isScrollingNotifier;
     final moving = useListenableSelector(
       scrolling,
-      () => !prefs.containsKey(key) && scrolling?.value == true,
+      () =>
+          !prefs.containsKey(key) &&
+          prefs.getBool('inbox.showSummary.v1') != false &&
+          scrolling?.value == true,
     );
     final active =
         !chatOpen &&
@@ -571,25 +580,32 @@ class _InboxTipAnchor extends HookConsumerWidget {
       }
     }
 
+    final reveal = useAnimationController(
+      duration: const Duration(milliseconds: 400),
+    );
+    final opacity = useMemoized(
+      () => reveal.drive(CurveTween(curve: Curves.easeInOut)),
+      [reveal],
+    );
     void close() {
       markSeen();
       remove();
+      reveal.stop();
       if (context.mounted) showing.value = false;
     }
 
-    final reveal = useAnimationController(
-      duration: const Duration(milliseconds: 800),
-    );
-    final opacity = useMemoized(
-      () => reveal.drive(
-        CurveTween(curve: const Interval(.5, 1, curve: Curves.easeInOut)),
-      ),
-      [reveal],
-    );
     // A late UIKit measurement moves an existing tip without replaying
     // the reveal or treating the saved preference as a dismissal.
     final anchor = useRef(Offset.zero);
-    useEffect(() => remove, eligibility);
+    // Removing the tip also ends its fade; the reveal effect's cleanup
+    // runs first and still sees the entry.
+    useEffect(
+      () => () {
+        remove();
+        reveal.stop();
+      },
+      eligibility,
+    );
     useEffect(() {
       if (!active ||
           (entry.value == null && prefs.containsKey(key)) ||
@@ -597,10 +613,9 @@ class _InboxTipAnchor extends HookConsumerWidget {
         return null;
       }
       var cancelled = false;
-      void present() {
-        // Match RenderAnimatedOpacity's eight-bit paint threshold.
-        if (Color.getAlphaFromOpacity(opacity.value) == 0) return;
-        reveal.removeListener(present);
+      Timer? pause;
+      // Where the tip would point, or null while it can't show.
+      Offset? locate() {
         if (cancelled ||
             !context.mounted ||
             held.value ||
@@ -611,10 +626,10 @@ class _InboxTipAnchor extends HookConsumerWidget {
             ModalRoute.isCurrentOf(context) != true ||
             !TickerMode.valuesOf(context).enabled ||
             !mayCover()) {
-          return;
+          return null;
         }
         final box = context.findRenderObject() as RenderBox?;
-        if (box == null || !box.hasSize) return;
+        if (box == null || !box.hasSize) return null;
         final center = box.localToGlobal(box.size.center(Offset.zero));
         final button = Rect.fromCenter(
           center: center,
@@ -624,8 +639,12 @@ class _InboxTipAnchor extends HookConsumerWidget {
         final inHeader = header != null && header.intersect(button) == button;
         if (!(Offset.zero & size).contains(center) ||
             (button.top < topInset && !inHeader)) {
-          return;
+          return null;
         }
+        return center;
+      }
+
+      void place(Offset center) {
         anchor.value = center;
         if (entry.value case final current?) {
           current.markNeedsBuild();
@@ -644,22 +663,42 @@ class _InboxTipAnchor extends HookConsumerWidget {
         showing.value = true;
       }
 
+      void present() {
+        // Match RenderAnimatedOpacity's eight-bit paint threshold.
+        if (Color.getAlphaFromOpacity(opacity.value) == 0) return;
+        reveal.removeListener(present);
+        final center = locate();
+        if (center == null) {
+          reveal.stop();
+          return;
+        }
+        place(center);
+      }
+
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (cancelled) return;
         if (entry.value != null) {
-          present();
+          if (locate() case final center?) place(center);
           return;
         }
-        reveal.addListener(present);
         if (reduced) {
+          reveal.addListener(present);
           reveal.value = 1;
-        } else {
-          reveal.forward(from: 0);
+          return;
         }
+        // Pause without ticking, and start the fade only for a tip that
+        // can show.
+        pause = Timer(const Duration(milliseconds: 400), () {
+          if (locate() == null) return;
+          reveal.addListener(present);
+          reveal.forward(from: 0);
+        });
       });
       return () {
         cancelled = true;
+        pause?.cancel();
         reveal.removeListener(present);
+        if (entry.value == null) reveal.stop();
       };
     }, [...eligibility, header]);
     return PopScope<Object?>(

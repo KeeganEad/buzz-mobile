@@ -1,4 +1,5 @@
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
 import 'package:buzz/features/channels/channel_sections/pin_shortcuts.dart';
 import 'package:buzz/shared/widgets/bee_refresh_indicator.dart';
@@ -151,6 +152,7 @@ void main() {
     bool agentsTab = false,
     ValueChanged<ValueListenable<int>>? onAgentsReselected,
     bool tipSeen = true,
+    bool updatesHidden = false,
     bool hiddenDm = false,
     String? fontFamily,
     TextScaler? textScaler,
@@ -158,6 +160,7 @@ void main() {
   }) async {
     SharedPreferences.setMockInitialValues({
       if (tipSeen) 'inbox.optionsTip.v2': true,
+      if (updatesHidden) 'inbox.showSummary.v1': false,
     });
     final prefs = await SharedPreferences.getInstance();
     return ProviderScope(
@@ -5156,6 +5159,13 @@ void main() {
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  // The tip's pause is a timer, which pumpAndSettle doesn't wait for.
+  Future<void> settleTip(WidgetTester tester) async {
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+  }
+
   for (final tab in [MobileTab.home, MobileTab.activity]) {
     testWidgets('Inbox defers the tip beside a tablet chat on $tab', (
       tester,
@@ -5187,7 +5197,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(focused, isTrue);
       await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
+      await settleTip(tester);
       expect(pane.selectedId, isNull);
       expect(bar().selectedTab, tab);
       expect(prefs.containsKey('inbox.optionsTip.v2'), isTrue);
@@ -5263,7 +5273,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         expect(scroll.offset, closeTo(offset, .1));
         expect(find.text('Your Inbox, your way'), findsNothing);
-        await tester.pumpAndSettle();
+        await settleTip(tester);
         expect(find.text('Your Inbox, your way'), findsOneWidget);
         return;
       }
@@ -5288,7 +5298,7 @@ void main() {
       await back.moveBy(const Offset(0, 180));
       await tester.pump(const Duration(milliseconds: 200));
       await back.up();
-      await tester.pumpAndSettle();
+      await settleTip(tester);
       expect(find.text('Your Inbox, your way'), findsOneWidget);
       expect(
         tester.getCenter(find.byKey(const ValueKey('inbox-tip-target'))),
@@ -5316,7 +5326,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('Your Inbox, your way'), findsNothing);
     await second.cancel();
-    await tester.pumpAndSettle();
+    await settleTip(tester);
     expect(find.text('Your Inbox, your way'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
@@ -5332,7 +5342,9 @@ void main() {
         .value;
     expect(find.text('Updates'), findsOneWidget);
     expect(find.byKey(const ValueKey('inbox-tip-fade')), findsNothing);
-    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
     expect(opacity(), closeTo(.5, .01));
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.containsKey('inbox.optionsTip.v2'), isFalse);
@@ -5340,9 +5352,29 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.text('Your Inbox, your way'), findsNothing);
-    await tester.pumpAndSettle();
+    await settleTip(tester);
     expect(opacity(), 1);
     expect(prefs.getBool('inbox.optionsTip.v2'), isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox tip resize mid-fade stops the fade', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+    tester.view.physicalSize = const Size(390, 800);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Your Inbox, your way'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.binding.transientCallbackCount, 0);
+    await settleTip(tester);
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Inbox accepts All Activity before the fade', (tester) async {
@@ -5352,7 +5384,8 @@ void main() {
     await tester.pumpWidget(await buildHome(tipSeen: false));
     await tester.pump();
     final prefs = await SharedPreferences.getInstance();
-    await tester.pump(const Duration(microseconds: 408333));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(microseconds: 8333));
     await tester.tap(find.text('All Activity'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
@@ -5389,7 +5422,7 @@ void main() {
     expect(prefs.containsKey('inbox.optionsTip.v2'), isFalse);
     expect(find.text('Your Inbox, your way'), findsNothing);
     bar().selectTab(MobileTab.home);
-    await tester.pumpAndSettle();
+    await settleTip(tester);
     expect(find.text('Your Inbox, your way'), findsOneWidget);
     bar().selectTab(MobileTab.messages);
     await tester.pumpAndSettle();
@@ -5583,7 +5616,9 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(await buildHome(tipSeen: false));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('Your Inbox, your way'), findsOneWidget);
     await tester.tapAt(const Offset(100, 600));
     expect(
@@ -5593,6 +5628,134 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Your Inbox, your way'), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox options keeps its native button across segments', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final glass = <int>{};
+    var created = 0;
+    var disposed = 0;
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (call) async {
+        if (call.method == 'create') {
+          final args = call.arguments as Map;
+          if (args['viewType'] == IosGlassNavigationButton.viewType) {
+            glass.add(args['id'] as int);
+            created++;
+          }
+        } else if (call.method == 'dispose' && glass.contains(call.arguments)) {
+          disposed++;
+        }
+        return null;
+      },
+    );
+    Future<void> roundTrip() async {
+      await tester.tap(find.text('All Activity'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Updates'));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(await buildHome());
+    await tester.pumpAndSettle();
+    // The first visit builds All Activity's own header.
+    await roundTrip();
+    created = disposed = 0;
+    await roundTrip();
+    expect((created: created, disposed: disposed), (created: 0, disposed: 0));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Inbox tip pause schedules no frames while options is hidden', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      top: 40,
+    );
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await tester.pump();
+    await tester.tap(find.text('All Activity'));
+    await tester.pump();
+    fillActivity(tester);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 320));
+    final drag = await tester.startGesture(const Offset(185, 500));
+    await tester.pump(const Duration(milliseconds: 150));
+    await drag.moveBy(const Offset(0, -20));
+    await drag.moveBy(const Offset(0, -38));
+    await tester.pump(const Duration(milliseconds: 500));
+    await drag.up();
+    await tester.pump();
+    expect(tester.binding.transientCallbackCount, 0);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.binding.transientCallbackCount, 0);
+    expect(
+      tester.getTopLeft(find.byTooltip('Inbox options')).dy,
+      inExclusiveRange(0, 40),
+    );
+    expect(find.text('Your Inbox, your way'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Inbox tip pause stops at once for a held pointer', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    // A mouse press holds the tip without starting a scroll drag.
+    Future<TestGesture> press() => tester.startGesture(
+      const Offset(195, 4),
+      kind: PointerDeviceKind.mouse,
+    );
+    final first = await press();
+    await tester.pumpAndSettle();
+    await first.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    final second = await press();
+    await tester.pump();
+    expect(tester.binding.transientCallbackCount, 0);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.binding.transientCallbackCount, 0);
+    expect(find.text('Your Inbox, your way'), findsNothing);
+    await second.up();
+    await settleTip(tester);
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Inbox ignores touches for the tip while Updates is hidden', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      await buildHome(tipSeen: false, updatesHidden: true),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+          .selectedTab,
+      MobileTab.activity,
+    );
+    // A mouse press reaches the touch guard without starting a scroll drag.
+    final touch = await tester.startGesture(
+      const Offset(195, 4),
+      kind: PointerDeviceKind.mouse,
+    );
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await touch.up();
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(find.text('Your Inbox, your way'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('Inbox introduces options once', (tester) async {
     tester.view.physicalSize = const Size(390, 844);

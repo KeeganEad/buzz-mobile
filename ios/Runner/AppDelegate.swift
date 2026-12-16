@@ -83,6 +83,7 @@ import os.log
   ) -> Bool {
     // Age checking and notification restoration run asynchronously from
     // Flutter. No age-related storage or platform request may delay launch.
+    SemanticsScrollToTop.install()
     UNUserNotificationCenter.current().delegate = self
     BuzzNotificationReplyBridge.registerCategory()
     QuickSendBridge.shared.startEngine = { [weak self] in self?.ensureEngine() }
@@ -234,6 +235,7 @@ import os.log
     huddleMediaPlugin = HuddleMediaPlugin(messenger: messenger)
     if let registrar = engine.registrar(forPlugin: "BuzzIosNavigationBar") {
       registrar.register(ProfileGlobeFactory(messenger: messenger), withId: "buzz/profile_globe")
+      registrar.register(ProfileFrameFactory(messenger: messenger), withId: "buzz/profile_frame")
       registrar.register(ProfileVibrantLabelFactory(), withId: "buzz/profile_vibrant_label")
       registrar.register(IosNavigationBarFactory(messenger: messenger, parentProvider: { registrar.viewController }), withId: "buzz/ios_navigation_bar")
     }

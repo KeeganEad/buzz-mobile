@@ -9,13 +9,37 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 void main() {
   testWidgets(
-    'rejected native presentation restores the host before fallback',
+    'queued chat cannot present the profile or reveal a rejected sheet',
     (tester) async {
       const channel = MethodChannel('buzz/profile_sheet');
       final calls = <String>[];
       final messenger = tester.binding.defaultBinaryMessenger;
+      late int id;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
+      Future<void> display(int session, {bool restoring = false}) async {
+        await messenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('frame', {'id': session, 'restoring': restoring}),
+          ),
+          (_) {},
+        );
+        await tester.pumpAndSettle();
+      }
+
       messenger.setMockMethodCallHandler(channel, (call) async {
+        id = call.arguments['id'] as int;
         calls.add(call.method);
+        if (call.method == 'prepare') return 'buzz/profile_frame';
         return call.method != 'present';
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -28,7 +52,12 @@ void main() {
                 fallback: () async {
                   calls.add('fallback');
                 },
-                builder: (_) => const Text('Native profile'),
+                builder: (_) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    calls.add('profile frame');
+                  });
+                  return const Text('Native profile');
+                },
               ),
               child: const Text('Open'),
             ),
@@ -37,9 +66,57 @@ void main() {
       );
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
-      expect(calls, ['prepare', 'present', 'dismiss', 'reveal', 'fallback']);
+      // Submitting the profile and displaying an earlier frame are insufficient.
+      await display(id - 1);
+      expect(calls, ['prepare', 'profile frame']);
+      expect(tester.widget<UiKitView>(find.byType(UiKitView)).creationParams, {
+        'id': id,
+        'restoring': false,
+      });
+      await display(id);
+      expect(calls, ['prepare', 'profile frame', 'present', 'dismiss']);
+      expect(tester.widget<UiKitView>(find.byType(UiKitView)).creationParams, {
+        'id': id,
+        'restoring': true,
+      });
+      await display(id, restoring: true);
+      expect(calls, [
+        'prepare',
+        'profile frame',
+        'present',
+        'dismiss',
+        'reveal',
+        'fallback',
+      ]);
       expect(find.text('Native profile'), findsNothing);
       expect(find.text('Open').hitTestable(), findsOneWidget);
+
+      // A missing display callback falls back without presenting stale pixels.
+      calls.clear();
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      await display(id, restoring: true);
+      expect(calls, [
+        'prepare',
+        'profile frame',
+        'dismiss',
+        'reveal',
+        'fallback',
+      ]);
+
+      // Navigation during the wait must neither present nor open the fallback.
+      calls.clear();
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final restored = dismissNativeProfilesForNavigation();
+      await tester.pumpAndSettle();
+      await display(id);
+      expect(calls, ['prepare', 'profile frame', 'dismiss']);
+      await display(id, restoring: true);
+      await restored;
+      expect(calls, ['prepare', 'profile frame', 'dismiss', 'reveal']);
     },
   );
 

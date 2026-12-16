@@ -268,6 +268,46 @@ final class NativeEmojiPickerCoordinator: NSObject,
   }
 }
 
+// Flutter creates a platform view before drawing it. Only its attachment
+// to the window identifies the composition that contains this marker.
+private final class ProfileFrameMarker: UIView, FlutterPlatformView {
+  var ready: (() -> Void)?
+  func view() -> UIView { self }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    guard window != nil, ready != nil else { return }
+    let link = CADisplayLink(target: self, selector: #selector(displayed(_:)))
+    link.add(to: .main, forMode: .common)
+  }
+
+  @objc private func displayed(_ link: CADisplayLink) {
+    link.invalidate()
+    guard window != nil else { return }
+    ready?()
+    ready = nil
+  }
+}
+
+final class ProfileFrameFactory: NSObject, FlutterPlatformViewFactory {
+  private let channel: FlutterMethodChannel
+  init(messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "buzz/profile_sheet", binaryMessenger: messenger)
+  }
+
+  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+    FlutterStandardMessageCodec.sharedInstance()
+  }
+
+  func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
+    let marker = ProfileFrameMarker(frame: frame)
+    marker.isUserInteractionEnabled = false
+    marker.accessibilityElementsHidden = true
+    marker.ready = { [channel] in channel.invokeMethod("frame", arguments: args) }
+    return marker
+  }
+}
+
 // Both the app and its native profile sheet use the same running Flutter surface.
 @MainActor
 final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelegate {
@@ -438,7 +478,7 @@ final class ProfileSheetPresenter: NSObject, UISheetPresentationControllerDelega
           sheet.prefersScrollingExpandsWhenScrolledToEdge = true
           sheet.delegate = self
         }
-        result(true)
+        result("buzz/profile_frame")
       case "present":
         guard let s = self.sessions.last, s.id == id else { result(false); return }
         guard s.source.viewIfLoaded?.window != nil,

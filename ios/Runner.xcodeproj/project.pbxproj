@@ -46,6 +46,7 @@
 		ABCE00000000000000000001 /* BuzzSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCE00000000000000000002 /* BuzzSwitch.swift */; };
 		DF1400000000000000000001 /* NavigationTitleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF1400000000000000000002 /* NavigationTitleView.swift */; };
 		DCAF00000000000000000031 /* NavigationTopEdge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAF00000000000000000032 /* NavigationTopEdge.swift */; };
+		DCAF000000000000000000E1 /* SemanticsScrollToTop.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAF000000000000000000E2 /* SemanticsScrollToTop.swift */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		331C809B294A63AB00263BE5 /* MediaSanitizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C809A294A618700263BE5 /* MediaSanitizer.swift */; };
@@ -170,6 +171,7 @@
 		ABCE00000000000000000002 /* BuzzSwitch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuzzSwitch.swift; sourceTree = "<group>"; };
 		DF1400000000000000000002 /* NavigationTitleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationTitleView.swift; sourceTree = "<group>"; };
 		DCAF00000000000000000032 /* NavigationTopEdge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationTopEdge.swift; sourceTree = "<group>"; };
+		DCAF000000000000000000E2 /* SemanticsScrollToTop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SemanticsScrollToTop.swift; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
 		331C807B294A618700263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
@@ -364,6 +366,7 @@
 				ABCE00000000000000000002 /* BuzzSwitch.swift */,
 				DF1400000000000000000002 /* NavigationTitleView.swift */,
 				DCAF00000000000000000032 /* NavigationTopEdge.swift */,
+				DCAF000000000000000000E2 /* SemanticsScrollToTop.swift */,
 				DAAB00000000000000000002 /* NativeTabler.swift */,
 				DAAB12340000000000000002 /* NativeHomeTabs.swift */,
 				DAAB92170000000000000002 /* NativeActivityFilters.swift */,
@@ -727,6 +730,7 @@
 				ABCE00000000000000000001 /* BuzzSwitch.swift in Sources */,
 				DF1400000000000000000001 /* NavigationTitleView.swift in Sources */,
 				DCAF00000000000000000031 /* NavigationTopEdge.swift in Sources */,
+				DCAF000000000000000000E1 /* SemanticsScrollToTop.swift in Sources */,
 				DAAB00000000000000000001 /* NativeTabler.swift in Sources */,
 				DAAB12340000000000000001 /* NativeHomeTabs.swift in Sources */,
 				DAAB92170000000000000001 /* NativeActivityFilters.swift in Sources */,
