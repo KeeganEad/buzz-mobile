@@ -1,3 +1,5 @@
+import 'package:buzz/features/channels/text_outbox_provider.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
@@ -37,7 +39,6 @@ import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
-import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/agent_reply_handoff.dart';
 import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
@@ -84,6 +85,8 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:pointycastle/digests/sha256.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+// ignore: implementation_imports
+import 'package:scrollable_positioned_list/src/positioned_list.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
