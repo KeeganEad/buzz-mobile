@@ -17,6 +17,8 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/features/profile/user_status.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
+import 'package:buzz/shared/widgets/navigation_button_group.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -224,6 +226,7 @@ void main() {
   }
   _closingSettingsKeepsHomeNativeViews();
   _settingsAfterSignInKeepsHomeNativeViews();
+  _wideFeedHeaderKeepsItsPill();
 }
 
 void _closingSettingsKeepsHomeNativeViews() {
@@ -434,8 +437,11 @@ void _settingsAfterSignInKeepsHomeNativeViews() {
     stage = 'finishing setup';
     settingUp.value = false;
     await tester.pumpAndSettle();
-    // The account's community can settle after Home is already up.
+    // The account's community can settle after Home is already up. That
+    // starts the feed over, but its header keeps its native views.
+    final feed = tester.element(find.byType(CatchUpPage));
     await loadCommunity();
+    expect(tester.element(find.byType(CatchUpPage)), isNot(same(feed)));
     final home = {...created.keys};
     expect(home, isNotEmpty);
     stage = 'opening Settings';
@@ -452,22 +458,70 @@ void _settingsAfterSignInKeepsHomeNativeViews() {
       isEmpty,
       reason: 'Home keeps every native view it created',
     );
-    // Switching communities starts the feed over, but keeps its header.
-    final feed = tester.element(find.byType(CatchUpPage));
-    final kept = {...created.keys}..removeAll(disposed.keys);
-    stage = 'switching communities';
-    community.value = Community.create(
-      name: 'Other',
-      relayUrl: 'wss://other.test',
-      pubkey: 'b' * 64,
-      nsec: null,
+    await tester.pumpWidget(const SizedBox());
+    debugDefaultTargetPlatformOverride = null;
+  });
+}
+
+void _wideFeedHeaderKeepsItsPill() {
+  // The feed header's keys go on its joined controls, so Inbox options and
+  // Search still share one pill, and one native view, beside each other.
+  testWidgets('a wide feed header keeps Inbox options and Search in one '
+      'pill', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.physicalSize = const Size(1366, 1024);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    PackageInfo.setMockInitialValues(
+      appName: 'Buzz',
+      packageName: 'xyz.block.buzz',
+      version: '0.16.0',
+      buildNumber: '432',
+      buildSignature: '',
+    );
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          savedPrefsProvider.overrideWithValue(prefs),
+          relayConfigProvider.overrideWith(_Config.new),
+          appLifecycleProvider.overrideWith(_Lifecycle.new),
+          profileProvider.overrideWith(_Profile.new),
+          presenceProvider.overrideWith(_Presence.new),
+          userStatusProvider.overrideWith(_Status.new),
+          customEmojiListProvider.overrideWithValue(const []),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: HomePage(
+            onAgents: showAgents,
+            openBestieConversation: (_, _, _) async {},
+            settingsPageBuilder: (_) => const SizedBox(),
+          ),
+        ),
+      ),
     );
     await tester.pumpAndSettle();
-    expect(tester.element(find.byType(CatchUpPage)), isNot(same(feed)));
+    Finder inFeed(Finder finder) => find.descendant(
+      of: find.byType(CatchUpPage),
+      matching: finder,
+      skipOffstage: false,
+    );
+    final pills = tester.widgetList<NavigationButtonGroup>(
+      inFeed(find.byType(NavigationButtonGroup)),
+    );
+    expect([
+      for (final pill in pills) [for (final i in pill.items) i.semanticLabel],
+    ], contains(equals(['Inbox options', 'Search'])));
     expect(
-      {for (final id in kept) id: ?disposed[id]},
-      isEmpty,
-      reason: 'the header keeps its native views',
+      inFeed(
+        find.byWidgetPredicate(
+          (w) => w is IosGlassNavigationButton && w.semanticLabel == 'Search',
+        ),
+      ),
+      findsNothing,
     );
     await tester.pumpWidget(const SizedBox());
     debugDefaultTargetPlatformOverride = null;

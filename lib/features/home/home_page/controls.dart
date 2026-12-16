@@ -1,28 +1,53 @@
 part of '../home_page.dart';
 
 /// Home-owned keys for the feed header's native views. The feed is keyed by
-/// community, so its state resets on a switch; its header keeps these keys
-/// instead, because re-creating its native views can empty iOS's
-/// accessibility tree.
+/// community, so it starts over when its community loads after Home shows;
+/// its header keeps these keys instead, because re-creating its native views
+/// can empty iOS's accessibility tree. A switch between communities still
+/// re-creates them: Home tears the feed down for a frame first.
 class _FeedHeaderKeys {
   final bar = GlobalKey();
   final _inboxOptions = GlobalKey();
   final _profile = GlobalKey();
   final _search = GlobalKey();
+  final _group = GlobalKey();
 
+  /// The header's actions, joined into pills first so each pill keeps one
+  /// key and stays one native view.
   List<Widget> actions({
     required Widget Function()? inboxOptions,
     required Widget Function()? profile,
     required Widget Function()? search,
-  }) => [
-    if (inboxOptions != null)
-      KeyedSubtree(key: _inboxOptions, child: inboxOptions()),
-    if (profile != null) ...[
-      const SizedBox(width: Grid.xxs),
-      KeyedSubtree(key: _profile, child: profile()),
-    ],
-    if (search != null) KeyedSubtree(key: _search, child: search()),
-  ];
+  }) {
+    final keys = Map<Widget, GlobalKey>.identity();
+    Widget keyed(GlobalKey key, Widget control) {
+      keys[control] = key;
+      return control;
+    }
+
+    final controls = [
+      if (inboxOptions != null) keyed(_inboxOptions, inboxOptions()),
+      if (profile != null) ...[
+        const SizedBox(width: Grid.xxs),
+        keyed(_profile, profile()),
+      ],
+      if (search != null) keyed(_search, search()),
+    ];
+    // Three controls make at most one pill.
+    return [
+      for (final action in joinNavigationButtons(controls))
+        switch (action) {
+          NavigationButtonGroup(:final items) => NavigationButtonGroup(
+            key: _group,
+            items: items,
+          ),
+          _ => switch (keys[action]) {
+            final key? => KeyedSubtree(key: key, child: action),
+            null => action,
+          },
+        },
+    ];
+  }
 }
 
 extension _HomeControls on HomePage {

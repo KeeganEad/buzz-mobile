@@ -144,8 +144,9 @@ class CatchUpPage extends HookConsumerWidget {
   final String? communityRelay;
   final GlobalKey? communityAvatarKey;
 
-  /// Keeps the header's native bar when Home re-keys this page for another
-  /// community, like [communityAvatarKey] does for the community menu.
+  /// Keeps the header's native bar when Home re-keys this page in place, as
+  /// when its community loads after Home shows, like [communityAvatarKey]
+  /// does for the community menu.
   final GlobalKey? headerBarKey;
   final List<({String label, String symbol, VoidCallback onPressed})>
   communityActions;
