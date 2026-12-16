@@ -37,7 +37,11 @@ Future<void> Function() debugUnreadCatchUpPause = () =>
 /// far, the reader's threads and the thread follow choices can change
 /// between two slices; [readSameState] and [readSameFollows] say whether
 /// they have, and a plan that read something else is thrown away and worked
-/// out again. Everything else that changes between slices is read when the
+/// out again. A deletion changes what a plan read only when it names a post
+/// in the response or may push an older deletion out of the bounded
+/// tombstones; see [noteDeletion]. Any other, such as the removal of a
+/// reaction, leaves the plan as it is.
+/// Everything else that changes between slices is read when the
 /// plan is applied, so a plan applied while current gives what the whole
 /// catch-up would have given had it run at that moment in one go.
 ///
@@ -53,7 +57,8 @@ class _CatchUpPlan {
     required this.mutedChannelIds,
     required this.myPk,
     required this.savesPages,
-    required this.deletionRevision,
+    required Set<String> Function() responseIds,
+    required int deletedCount,
     required Set<String> unscopedDeletedIds,
     required Map<String, Set<String>> deletedIdsByChannel,
     required Set<String> participatedRootIds,
@@ -61,7 +66,9 @@ class _CatchUpPlan {
     required this.followedRootIds,
     required this.unfollowedRootIds,
     required bool sliced,
-  }) : _unscopedDeletedIds = unscopedDeletedIds,
+  }) : _responseIds = responseIds,
+       _deletedCount = deletedCount,
+       _unscopedDeletedIds = unscopedDeletedIds,
        _deletedIdsByChannel = deletedIdsByChannel,
        _participated = participatedRootIds,
        _participatedCountAtStart = participatedRootIds.length,
@@ -83,8 +90,14 @@ class _CatchUpPlan {
   /// are not worked out.
   final bool savesPages;
 
+  /// The ID of every event in the response, collected when first asked for.
+  final Set<String> Function() _responseIds;
+
+  /// How many posts the response's own deletions name.
+  final int _deletedCount;
+
   // What can change between slices, as it was when the plan began.
-  final int deletionRevision;
+  var _deletedSince = false;
   final Set<String> _unscopedDeletedIds;
   final Map<String, Set<String>> _deletedIdsByChannel;
   final Set<String> _participated;
@@ -188,15 +201,29 @@ class _CatchUpPlan {
     return true;
   }
 
+  /// Notes a deletion of [targets] applied between two slices, which left
+  /// its chat's tombstones, or the ones without a chat, [tombstones] long.
+  ///
+  /// The plan asks only whether a post in the response is deleted. So the
+  /// deletion changes what it read when it names such a post, or when the
+  /// tombstones are bounded out: at their limit an older deletion has made
+  /// way for this one, and near it the response's own deletions push out
+  /// different ones than they would have without it.
+  void noteDeletion(Set<String> targets, int tombstones) {
+    _deletedSince =
+        _deletedSince ||
+        tombstones + _deletedCount >= _unreadCatchUpLimit ||
+        targets.any(_responseIds().contains);
+  }
+
   /// Whether the deletions and the reader's threads the plan read are still
   /// what it would read now. The reader's threads only ever grow or are
   /// replaced, so their identity and size tell.
   bool readSameState({
-    required int deletionRevision,
     required Set<String> participatedRootIds,
     required Set<String> authoredRootIds,
   }) =>
-      deletionRevision == this.deletionRevision &&
+      !_deletedSince &&
       identical(participatedRootIds, _participated) &&
       participatedRootIds.length == _participatedCountAtStart &&
       identical(authoredRootIds, _authored) &&
@@ -482,11 +509,12 @@ _ResponseDeletion _responseDeletion(
 }
 
 /// The reader's own posts in an unread catch-up's response that none of the
-/// deletions it applies names: the posts whose threads become the reader's.
+/// deletions it applies names (the posts whose threads become the reader's),
+/// and how many posts those deletions name.
 ///
 /// One pass that reads each event's kind and author, so the catch-up can
 /// save those threads in the turn the response lands, however large it is.
-List<NostrEvent> _ownPostsIn(
+({List<NostrEvent> ownPosts, int deletedCount}) _ownPostsIn(
   List<NostrEvent> events,
   Map<String, Channel> channelById,
   Map<String, int> sinceByChannel,
@@ -504,7 +532,20 @@ List<NostrEvent> _ownPostsIn(
     }
   }
   if (deleted != null) own.removeWhere((post) => deleted!.contains(post.id));
-  return own;
+  return (ownPosts: own, deletedCount: deleted?.length ?? 0);
+}
+
+extension _CatchUpPauses on ChannelsNotifier {
+  /// Lets the event loop run between two slices of [plan], which is told of
+  /// the deletions applied meanwhile.
+  Future<void> _pauseCatchUp(_CatchUpPlan plan) async {
+    _pausedPlan = plan;
+    try {
+      await debugUnreadCatchUpPause();
+    } finally {
+      if (identical(_pausedPlan, plan)) _pausedPlan = null;
+    }
+  }
 }
 
 /// Whether the unread state applies [event] as a deletion. NIP-09 can omit

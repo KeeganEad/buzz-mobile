@@ -140,8 +140,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final _admissionVersion = _AdmissionVersion();
   final Map<String, Set<String>> _unreadDeletedIdsByChannel = {};
   final Set<String> _unscopedUnreadDeletedIds = {};
-  // Counts the deletions applied to the two above; see [_CatchUpPlan].
-  int _unreadDeletionRevision = 0;
+  // The catch-up plan paused between two slices, told of each deletion
+  // applied to the two above meanwhile.
+  _CatchUpPlan? _pausedPlan;
   Set<String> _participatedRootIds = {};
   Set<String> _authoredRootIds = {};
   String? _threadInterestPubkey;

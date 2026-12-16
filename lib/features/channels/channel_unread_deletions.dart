@@ -7,8 +7,6 @@ extension _UnreadDeletions on ChannelsNotifier {
   bool _applyUnreadDeletion(NostrEvent event) {
     if (!_isUnreadDeletion(event)) return false;
     final channelId = event.channelId;
-    // A catch-up being worked out read the tombstones as they were.
-    _unreadDeletionRevision++;
     // NIP-09 can omit h: the relay scopes the event using its target's stored
     // channel. Event IDs are globally unique, so retain those targets across
     // this community until their messages arrive, without guessing a channel.
@@ -18,6 +16,8 @@ extension _UnreadDeletions on ChannelsNotifier {
     final targets = _deletionTargets(event);
     if (channelId != null) _removeSavedMessageTargets(channelId, targets);
     _addUnreadTombstones(deleted, targets);
+    // A catch-up being worked out read the tombstones as they were.
+    _pausedPlan?.noteDeletion(targets, deleted.length);
     final channels = channelId == null
         ? _observedUnreadEventsByChannel.keys.toList()
         : [channelId];

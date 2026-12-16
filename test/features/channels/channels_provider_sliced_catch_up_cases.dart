@@ -59,14 +59,24 @@ void _slicedCatchUpCases() {
       content: id,
       sig: '',
     );
-    NostrEvent deletion(String target, int age) => NostrEvent(
-      id: 'delete $target',
+    // A deletion in the stream, or with a null [channel] one that names no
+    // chat, as the removal of a reaction can be.
+    NostrEvent deletion(
+      String target,
+      int age, {
+      int kind = EventKind.deletion,
+      String? channel = stream,
+      String? id,
+      List<String> also = const [],
+    }) => NostrEvent(
+      id: id ?? 'delete $target',
       pubkey: 'alice',
       createdAt: now - age,
-      kind: EventKind.deletion,
+      kind: kind,
       tags: [
-        ['h', stream],
+        if (channel != null) ['h', channel],
         ['e', target],
+        for (final other in also) ['e', other],
       ],
       content: '',
       sig: '',
@@ -116,7 +126,8 @@ void _slicedCatchUpCases() {
     // Runs the catch-up over [events]. With [slice] it is worked out that
     // many events at a time. [act] runs at pause [at], or while the request
     // is still out when [at] is null, or with [afterApplied] once the response
-    // has been applied in one go. Returns what the reader ends up with,
+    // has been applied in one go. [first] runs while the request is out,
+    // before any of that. Returns what the reader ends up with,
     // how many pauses came before anything was applied, and how often the
     // channel list was published from the response on.
     Future<({String state, int planPauses, int published})> run({
@@ -125,6 +136,7 @@ void _slicedCatchUpCases() {
       FutureOr<void> Function(_CatchUpWorld world)? act,
       bool everyPause = false,
       bool afterApplied = false,
+      void Function(_CatchUpWorld world)? first,
     }) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -221,6 +233,10 @@ void _slicedCatchUpCases() {
             await act(world);
           }
         };
+        if (first != null) {
+          first(world);
+          await _settle();
+        }
         if (at == null && act != null && !afterApplied) {
           await act(world);
           await _settle();
@@ -873,18 +889,82 @@ void _slicedCatchUpCases() {
       expect(held(unfollow.state), asOrdinary);
     });
 
+    // A deletion that names no post of the response changes nothing the
+    // plan read, so the plan carries on where it was: the removal of a
+    // reaction, a deletion in a chat and a moderator's, of posts read long
+    // ago. The outcome is that of the same landing while the request is out.
+    test('is not worked out again for a live deletion of a post it does not '
+        'hold', () async {
+      final sliced = await run(slice: 1);
+      final ghosts = {
+        'a reaction removed': deletion('ghost', 2, channel: null),
+        'a post deleted': deletion('ghost', 2),
+        'a post removed by a moderator': deletion(
+          'ghost',
+          2,
+          kind: EventKind.nip29DeleteEvent,
+        ),
+      };
+      for (final MapEntry(key: name, value: ghost) in ghosts.entries) {
+        void act(_CatchUpWorld w) => w.relay.emit(ghost);
+        final before = await run(act: act);
+        for (var at = 1; at <= sliced.planPauses; at++) {
+          final between = await run(slice: 1, at: at, act: act);
+          expect(
+            between.planPauses,
+            sliced.planPauses,
+            reason: '$name at pause $at',
+          );
+          expect(between.state, before.state, reason: '$name at pause $at');
+        }
+      }
+    });
+
+    // The deletions seen so far are kept up to a limit, oldest out first.
+    // Here the ones that name no chat are at it, and the oldest names a post
+    // of the response. One more pushes that one out, wherever it lands, so
+    // the post counts again: the plan that judged it deleted is worked out
+    // again.
+    test('is worked out again when a live deletion pushes out an older one '
+        'of a post it holds', () async {
+      void full(_CatchUpWorld w) => w.relay.emit(
+        deletion(
+          'plain',
+          9,
+          channel: null,
+          id: 'full',
+          also: [for (var i = 1; i < 1000; i++) 'ghost $i'],
+        ),
+      );
+      void act(_CatchUpWorld w) =>
+          w.relay.emit(deletion('one more', 2, channel: null));
+
+      final held = await run(first: full);
+      expect(held.state, isNot(contains('  plain root=null')));
+      final before = await run(first: full, act: act);
+      expect(before.state, contains('  plain root=null $ordinary'));
+      final sliced = await run(slice: 1, first: full);
+      expect(sliced.state, held.state);
+      for (var at = 1; at <= sliced.planPauses; at++) {
+        final between = await run(slice: 1, at: at, first: full, act: act);
+        expect(between.state, before.state, reason: 'at pause $at');
+      }
+    });
+
     // A catch-up whose inputs change at every pause still finishes: after a
-    // few attempts it is worked out in one go.
+    // few attempts it is worked out in one go. Each deletion names a post
+    // of the response that the response itself deletes, so each starts the
+    // plan again and none changes the outcome.
     test('still finishes when its inputs change at every pause', () async {
       final whole = await run();
       final sliced = await run(slice: 1);
-      var ghosts = 0;
+      var again = 0;
       final restless = await run(
         slice: 1,
         everyPause: true,
-        act: (w) => w.relay.emit(deletion('ghost ${ghosts++}', 1)),
+        act: (w) => w.relay.emit(deletion('gone', 1, id: 'again ${again++}')),
       );
-      expect(ghosts, greaterThan(1));
+      expect(again, greaterThan(1));
       expect(restless.planPauses, lessThan(sliced.planPauses));
       expect(restless.state, whole.state);
     });

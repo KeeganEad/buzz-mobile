@@ -316,13 +316,14 @@ extension _UnreadCatchUp on ChannelsNotifier {
       // that lands while the rest is worked out is then judged as it
       // arrives, and a newer refresh that retires this catch-up part-way
       // still finds them. This is the one thing a retired catch-up leaves.
-      var ownThreadAdded = false;
-      for (final post in _ownPostsIn(
+      final (:ownPosts, :deletedCount) = _ownPostsIn(
         events,
         channelById,
         sinceByChannel,
         myPk,
-      )) {
+      );
+      var ownThreadAdded = false;
+      for (final post in ownPosts) {
         ownThreadAdded |= _addSelfThreadInterest(post);
       }
       if (ownThreadAdded) _writeThreadInterestStores(myPk);
@@ -333,15 +334,18 @@ extension _UnreadCatchUp on ChannelsNotifier {
       // plan is whole: whatever lands between two slices finds the unread
       // state as it was before the response.
       var sliced = 0;
+      // Collected when the first deletion lands between two slices.
+      late final responseIds = {for (final event in events) event.id};
       _CatchUpPlan newPlan() => _CatchUpPlan(
         events: events,
+        responseIds: () => responseIds,
+        deletedCount: deletedCount,
         channelById: channelById,
         readAtByChannel: readAtByChannel,
         sinceByChannel: sinceByChannel,
         mutedChannelIds: mutedChannelIds,
         myPk: myPk,
         savesPages: savedScopeAtStart != null,
-        deletionRevision: _unreadDeletionRevision,
         unscopedDeletedIds: _unscopedUnreadDeletedIds,
         deletedIdsByChannel: _unreadDeletedIdsByChannel,
         participatedRootIds: _participatedRootIds,
@@ -357,7 +361,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       for (;;) {
         while (!plan.advance()) {
           paused = true;
-          await debugUnreadCatchUpPause();
+          await _pauseCatchUp(plan);
           // Stop early once a newer refresh has started or the list is gone.
           // These checks, and the one of what the plan read, cost nothing;
           // the ones that read providers wait until the plan is whole, as
@@ -367,10 +371,10 @@ extension _UnreadCatchUp on ChannelsNotifier {
               subscriptionGeneration != _subscriptionVersion) {
             return;
           }
-          // A deletion or a post of the reader's own that landed meanwhile
-          // changes what the plan read: start it again.
+          // A deletion of a post in the response or a post of the reader's
+          // own that landed meanwhile changes what the plan read: start it
+          // again.
           if (!plan.readSameState(
-            deletionRevision: _unreadDeletionRevision,
             participatedRootIds: _participatedRootIds,
             authoredRootIds: _authoredRootIds,
           )) {
