@@ -8,8 +8,9 @@ import kotlin.test.assertNull
 /**
  * The saved record of the generic notification, through the store: every
  * field is read back by a second store, as a new process has, the app's
- * report and a foreground wake save nothing beside the record, and no
- * change waits for the file to be written. An unnamed record saves no
+ * report and a foreground wake save nothing beside the record and its
+ * generation counter, and no change waits for the file to be written.
+ * An unnamed record saves no
  * distinction between an unknown failure and a lost message.
  */
 class PendingGenericStoreTest {
@@ -26,21 +27,25 @@ class PendingGenericStoreTest {
         // community saves nothing.
         assertNull(store.read())
         assertNull(store.recordSeenInForeground("a"))
+        assertEquals(false, store.recordDismissal(1))
         assertEquals(emptySet(), savedKeys())
 
         // A notification that waits on two communities. A second store
         // reads it.
-        val waiting = PendingGeneric(1_000, setOf("a", "b"))
+        val waiting = PendingGeneric(1_000, setOf("a", "b"), generation = 1)
         assertEquals(waiting, store.recordFailure(setOf("a", "b"), newNotification = true))
         assertEquals(waiting, savedRecord())
 
         // A wake reads one of them, and the app is then open in the other:
         // no record is left saved, and nothing of the app's report is
         // kept for a later wake.
-        assertEquals(setOf("b"), store.recordWake(setOf("b"))?.failedCommunityIds)
+        val remaining = waiting.copy(failedCommunityIds = setOf("b"))
+        assertEquals(remaining, store.recordWake(setOf("b")))
+        assertEquals(remaining, savedRecord())
         assertNull(store.recordSeenInForeground("b"))
         assertNull(savedRecord())
-        assertEquals(emptySet(), savedKeys())
+        assertEquals(setOf(counterKey), savedKeys())
+        assertEquals(1L, saved.getLong(counterKey, -1))
 
         // Every change above was read back as soon as it was made, and none
         // of them held its caller until the file was written. The caller is
@@ -66,15 +71,17 @@ class PendingGenericStoreTest {
             Seen("unnamed unknown failure: any report removes it", null, "a", null),
             Seen("unnamed lost message: any report removes it too", emptySet(), "c", null),
         )
-        for (row in rows) {
+        for ((index, row) in rows.withIndex()) {
             store.clear()
-            val initial = PendingGeneric(1_000, row.failed.orEmpty())
+            val generation = index.toLong() + 1
+            val initial = PendingGeneric(1_000, row.failed.orEmpty(), generation)
+            val expected = row.expected?.copy(generation = generation)
             assertEquals(initial, store.recordFailure(row.failed, newNotification = true), row.why)
             assertEquals(initial, savedRecord(), row.why)
             assertEquals(recordKeys, savedKeys(), row.why)
-            assertEquals(row.expected, store.recordSeenInForeground(row.communityId), row.why)
-            assertEquals(row.expected, savedRecord(), row.why)
-            assertEquals(if (row.expected == null) emptySet() else recordKeys, savedKeys(), row.why)
+            assertEquals(expected, store.recordSeenInForeground(row.communityId), row.why)
+            assertEquals(expected, savedRecord(), row.why)
+            assertEquals(if (expected == null) setOf(counterKey) else recordKeys, savedKeys(), row.why)
         }
         assertEquals(0, saved.writesWaitedFor)
     }
@@ -114,35 +121,132 @@ class PendingGenericStoreTest {
         for (row in rows) {
             store.clear()
             clock = 1_000
-            if (row.earlierRecord) {
+            val initial = if (row.earlierRecord) {
                 store.recordFailure(setOf("b"), newNotification = true)
+            } else null
+            val expected = row.expected?.copy(generation = requireNotNull(initial).generation)
+            if (initial != null) {
                 // The later wake's timer only refreshes the showing card.
                 clock = 2_000
-                val refreshed = earlier
-                assertEquals(refreshed, store.recordFailure(null, newNotification = false), row.why)
-                assertEquals(refreshed, savedRecord(), row.why)
+                assertEquals(initial, store.recordFailure(null, newNotification = false), row.why)
+                assertEquals(initial, savedRecord(), row.why)
                 // The report itself leaves B waiting, at the original time.
-                assertEquals(earlier, store.recordSeenInForeground("a"), row.why)
-                assertEquals(earlier, savedRecord(), row.why)
+                assertEquals(earlier.copy(generation = initial.generation), store.recordSeenInForeground("a"), row.why)
+                assertEquals(earlier.copy(generation = initial.generation), savedRecord(), row.why)
                 assertEquals(recordKeys, savedKeys(), row.why)
             } else {
                 assertNull(store.recordSeenInForeground("a"), row.why)
                 assertNull(savedRecord(), row.why)
-                assertEquals(emptySet(), savedKeys(), row.why)
+                assertEquals(setOf(counterKey), savedKeys(), row.why)
             }
-            assertEquals(row.expected, store.recordForegroundWake(row.postedThisWake, row.failed), row.why)
-            assertEquals(row.expected, savedRecord(), row.why)
-            assertEquals(if (row.expected == null) emptySet() else recordKeys, savedKeys(), row.why)
+            assertEquals(expected, store.recordForegroundWake(row.postedThisWake, row.failed), row.why)
+            assertEquals(expected, savedRecord(), row.why)
+            assertEquals(if (expected == null) setOf(counterKey) else recordKeys, savedKeys(), row.why)
         }
         assertEquals(0, saved.writesWaitedFor)
     }
 
+    @Test
+    fun generationsSurviveClearsAndRejectLateDeletesDespiteUnchangedOrRolledBackClocks() {
+        data class Post(val time: Long, val clearFirst: Boolean, val failed: Set<String>?)
+
+        val rows = listOf(
+            Post(1_000, false, setOf("a")),
+            Post(1_000, false, setOf("b")),
+            Post(500, false, setOf("c")),
+            Post(500, true, null),
+            Post(100, true, emptySet()),
+        )
+        var previous: PendingGeneric? = null
+        for ((index, row) in rows.withIndex()) {
+            clock = row.time
+            if (row.clearFirst) {
+                store.clear()
+                store.clear()
+                assertNull(savedRecord())
+                assertEquals(setOf(counterKey), savedKeys())
+                assertEquals(previous!!.generation, saved.getLong(counterKey, -1))
+            }
+            // Recreate the store for each post, as when another process wakes.
+            val nextStore = PendingGenericStore(saved) { clock }
+            val current = PendingGeneric(row.time, row.failed.orEmpty(), generation = index.toLong() + 1)
+            assertEquals(current, nextStore.recordFailure(row.failed, newNotification = !row.clearFirst))
+            assertEquals(current, savedRecord())
+            assertEquals(recordKeys, savedKeys())
+            assertEquals(current.generation, saved.getLong(counterKey, -1))
+            if (previous != null) {
+                assertEquals(false, nextStore.recordDismissal(previous.generation))
+                assertEquals(current, savedRecord())
+            }
+            assertEquals(false, nextStore.recordDismissal(0))
+            assertEquals(current, savedRecord())
+            // Re-naming a standing notification changes neither its time nor generation.
+            assertEquals(current.copy(failedCommunityIds = setOf("updated")), nextStore.recordFailure(setOf("updated")))
+            assertEquals(current.copy(failedCommunityIds = setOf("updated")), savedRecord())
+            assertEquals(current.generation, saved.getLong(counterKey, -1))
+            previous = current
+        }
+
+        val last = previous!!
+        assertEquals(true, store.recordDismissal(last.generation))
+        assertNull(savedRecord())
+        assertEquals(setOf(counterKey), savedKeys())
+        assertEquals(last.generation, saved.getLong(counterKey, -1))
+        assertEquals(false, store.recordDismissal(last.generation))
+        assertNull(savedRecord())
+
+        // A dismissal is not a suppression record: a later wake may notify again.
+        val later = PendingGeneric(clock, setOf("a"), generation = last.generation + 1)
+        assertEquals(later, store.recordFailure(setOf("a")))
+        assertEquals(later, savedRecord())
+        assertEquals(false, store.recordDismissal(last.generation))
+        assertEquals(later, savedRecord())
+        assertEquals(recordKeys, savedKeys())
+        assertEquals(0, saved.writesWaitedFor)
+    }
+
+    @Test
+    fun legacyRecordsReadWithGenerationZeroButNoDeleteCanMatchZero() {
+        saved.edit()
+            .putLong("pending_generic.first_posted_at", 123)
+            .putStringSet("pending_generic.failed_community_ids", mutableSetOf("a", "b"))
+            .apply()
+        val legacy = PendingGeneric(123, setOf("a", "b"))
+        assertEquals(legacy, savedRecord())
+        for (generation in listOf(0L, 1L, -1L)) {
+            assertEquals(false, store.recordDismissal(generation))
+            assertEquals(legacy, savedRecord())
+        }
+        val remaining = legacy.copy(failedCommunityIds = setOf("b"))
+        assertEquals(remaining, store.recordSeenInForeground("a"))
+        assertEquals(remaining, savedRecord())
+        assertEquals(false, store.recordDismissal(0))
+        assertEquals(remaining, savedRecord())
+        assertNull(store.recordWake(emptySet()))
+        assertNull(savedRecord())
+        assertEquals(setOf(counterKey), savedKeys())
+        assertEquals(0L, saved.getLong(counterKey, -1))
+
+        val generated = PendingGeneric(clock, setOf("c"), generation = 1)
+        assertEquals(generated, store.recordFailure(setOf("c")))
+        assertEquals(generated, savedRecord())
+        assertEquals(false, store.recordDismissal(0))
+        assertEquals(generated, savedRecord())
+        assertEquals(true, store.recordDismissal(1))
+        assertNull(savedRecord())
+        assertEquals(setOf(counterKey), savedKeys())
+        assertEquals(0, saved.writesWaitedFor)
+    }
+
+    private val counterKey = "pending_generic.generation_counter"
     private val recordKeys = setOf(
         "pending_generic.first_posted_at",
         "pending_generic.failed_community_ids",
+        "pending_generic.generation",
+        counterKey,
     )
 
-    /** Every key the store has saved: the record's, since it saves nothing else. */
+    /** Only the counter remains once the notification's record has gone. */
     private fun savedKeys(): Set<String> = saved.all.keys.toSet()
 }
 

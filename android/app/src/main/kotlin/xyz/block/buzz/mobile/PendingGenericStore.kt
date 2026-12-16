@@ -15,6 +15,8 @@ internal data class PendingGeneric(
     /** Wall-clock time of the first post. A re-post of one still showing keeps it. */
     val firstPostedAtMillis: Long,
     val failedCommunityIds: Set<String>,
+    /** Zero is an older record without a delete intent. */
+    val generation: Long = 0,
 ) {
     /**
      * The record after a wake that could not read [failed], or null once it
@@ -51,13 +53,24 @@ internal data class PendingGeneric(
         return if (waiting.isEmpty()) null else waitingOn(waiting)
     }
 
+    /** A delete belongs only to the card whose intent carried this generation. */
+    fun afterDismissal(deletedGeneration: Long): PendingGeneric? =
+        if (generation > 0 && generation == deletedGeneration) null else this
+
     companion object {
+        /** Retained across clears; never derived from either phone's clock. */
+        fun nextGeneration(previous: Long): Long = Math.incrementExact(previous)
+
         /** No generic post survives a report during this wake, whatever failed. */
-        fun standInAfter(seenInForeground: Boolean, postedThisWake: Boolean): WakeStandIn = when {
+        fun standInAfter(seenInForeground: Boolean, postedThisWake: Boolean, dismissed: Boolean = false): WakeStandIn = when {
+            dismissed -> WakeStandIn.LEAVE
             seenInForeground -> WakeStandIn.REMOVE
             postedThisWake -> WakeStandIn.NAME
             else -> WakeStandIn.POST
         }
+
+        /** A lost message cannot bring back a card this run's delete callback cleared. */
+        fun lostStandInAfter(dismissed: Boolean): Boolean = !dismissed
 
         /**
          * Remove this wake's own card without consulting Android's asynchronous
@@ -110,7 +123,7 @@ internal data class PendingGeneric(
 }
 
 /** A wake either posts, names its existing card, or yields to the foreground app. */
-internal enum class WakeStandIn { POST, NAME, REMOVE }
+internal enum class WakeStandIn { POST, NAME, REMOVE, LEAVE }
 
 /**
  * The record of the generic notification: when it was first posted, which
@@ -121,7 +134,8 @@ internal enum class WakeStandIn { POST, NAME, REMOVE }
  * describes a notification on this phone.
  *
  * Every change goes through [recordFailure], [recordWake],
- * [recordSeenInForeground] or [clear].
+ * [recordSeenInForeground], [recordDismissal] or [clear]. The generation counter
+ * survives clearing the record, so a late delete never identifies a new card.
  *
  * [preferences] is where the record is saved, and [now] the clock a new
  * notification's first post time is read from.
@@ -147,6 +161,7 @@ internal class PendingGenericStore(
             PendingGeneric(
                 firstPostedAtMillis = firstPostedAt,
                 failedCommunityIds = failed,
+                generation = preferences.getLong(GENERATION_KEY, 0),
             )
         }
     }
@@ -167,11 +182,14 @@ internal class PendingGenericStore(
     ): PendingGeneric =
         synchronized(lock) {
             val current = read()
-            val next = if (newNotification) {
+            val record = if (newNotification) {
                 PendingGeneric.afterNewPost(current, failedCommunityIds, now())
             } else {
                 PendingGeneric.afterFailure(current, failedCommunityIds, now())
             }
+            val next = if (newNotification || current == null) {
+                record.copy(generation = PendingGeneric.nextGeneration(preferences.getLong(COUNTER_KEY, 0)))
+            } else record
             if (next != current) write(next)
             next
         }
@@ -198,6 +216,14 @@ internal class PendingGenericStore(
     fun recordForegroundWake(postedThisWake: Boolean, failed: Set<String>?): PendingGeneric? =
         update { PendingGeneric.afterForegroundWake(it, postedThisWake, failed) }
 
+    /** Clear only the matching card. No dismissal is saved for a later wake. */
+    fun recordDismissal(generation: Long): Boolean = synchronized(lock) {
+        val current = read() ?: return false
+        if (current.afterDismissal(generation) != null) return false
+        clear()
+        true
+    }
+
     private fun update(change: (PendingGeneric) -> PendingGeneric?): PendingGeneric? = synchronized(lock) {
         val current = read() ?: return null
         val next = change(current)
@@ -212,7 +238,8 @@ internal class PendingGenericStore(
             save(
                 preferences.edit()
                     .remove(FIRST_POSTED_AT_KEY)
-                    .remove(FAILED_KEY),
+                    .remove(FAILED_KEY)
+                    .remove(GENERATION_KEY),
             )
         }
     }
@@ -221,6 +248,8 @@ internal class PendingGenericStore(
         val editor = preferences.edit()
             .putLong(FIRST_POSTED_AT_KEY, record.firstPostedAtMillis)
             .putStringSet(FAILED_KEY, record.failedCommunityIds)
+            .putLong(GENERATION_KEY, record.generation)
+            .putLong(COUNTER_KEY, maxOf(record.generation, preferences.getLong(COUNTER_KEY, 0)))
         save(editor)
     }
 
@@ -239,6 +268,8 @@ internal class PendingGenericStore(
         // rules already leave out.
         private const val PREFERENCES = "buzz_push"
         private const val FIRST_POSTED_AT_KEY = "pending_generic.first_posted_at"
+        private const val GENERATION_KEY = "pending_generic.generation"
+        private const val COUNTER_KEY = "pending_generic.generation_counter"
         private const val FAILED_KEY = "pending_generic.failed_community_ids"
 
         // One lock for every instance, since the app's share one file.

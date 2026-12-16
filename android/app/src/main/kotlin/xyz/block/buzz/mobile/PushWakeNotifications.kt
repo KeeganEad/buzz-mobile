@@ -128,6 +128,10 @@ internal class WakeNotifier(
 ) {
     private val manager = NotificationManagerCompat.from(context)
 
+    /** The logical card this notifier posted, not Android's asynchronous visible list. */
+    var postedGeneration: Long? = null
+        private set
+
     companion object {
         const val OTHER_CHANNEL = "other"
         private const val GROUP_KEY = "xyz.block.buzz.mobile.conversations"
@@ -347,7 +351,13 @@ internal class WakeNotifier(
             .setSilent(silent)
             .addExtras(Bundle().apply { putBoolean(LOST_EXTRA, lost || isLost(showing)) })
         AgeRestriction.unlessRestricted {
-            pending.recordFailure(failedCommunityIds, newNotification = showing == null)
+            val record = pending.recordFailure(
+                failedCommunityIds,
+                // An updated legacy card needs its first usable delete identity too.
+                newNotification = showing == null || pending.read()?.generation == 0L,
+            )
+            postedGeneration = record.generation
+            builder.setDeleteIntent(GenericDismissedReceiver.pendingIntent(context, record.generation))
             manager.notify(GENERIC_TAG, GENERIC_ID, builder.build())
             alerted = alerts
             created = showing == null
@@ -469,7 +479,9 @@ internal class WakeNotifier(
         silent: Boolean,
         failedCommunityIds: Set<String>? = null,
         seenInForeground: Boolean = false,
+        dismissed: Boolean = false,
     ): GenericPost {
+        if (!PendingGeneric.lostStandInAfter(dismissed)) return GenericPost(posted = false, alerted = false)
         if (seenInForeground) {
             finishForegroundWake(shownThisWake, failedCommunityIds)
             return GenericPost(posted = false, alerted = false)

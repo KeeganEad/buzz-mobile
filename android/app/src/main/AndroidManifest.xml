@@ -91,6 +91,10 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- A swipe clears this generic card, not the messages behind it. -->
+        <receiver
+            android:name=".GenericDismissedReceiver"
+            android:exported="false" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

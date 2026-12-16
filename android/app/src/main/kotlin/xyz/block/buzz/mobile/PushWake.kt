@@ -66,6 +66,11 @@ internal object PushWake {
         run?.seenInForeground()
     }
 
+    /** Delete callbacks and wake results are serialized on the main thread. */
+    fun genericDismissed(generation: Long) {
+        run?.genericDismissed(generation)
+    }
+
     /**
      * Handles a wake and returns when it is handled, so the process stays
      * alive for it. Call it off the main thread, as FCM does.
@@ -122,6 +127,8 @@ internal object PushWake {
         private var finished = false
         // One fact per run, not a set of communities and not saved.
         private var foregroundSeen = false
+        // Sticky for this run only, even when a result resets generic.shown.
+        private var genericDismissed = false
         // Uptime the generic notification is scheduled for; Dart is told the
         // time left until this same instant.
         private var genericAt = 0L
@@ -135,6 +142,10 @@ internal object PushWake {
 
         private fun log(stage: String) =
             Log.i(TAG, "stage=$stage t=${SystemClock.elapsedRealtime() - startedAt}ms")
+
+        fun genericDismissed(generation: Long) {
+            if (notifier.postedGeneration == generation) genericDismissed = true
+        }
 
         fun seenInForeground() {
             foregroundSeen = true

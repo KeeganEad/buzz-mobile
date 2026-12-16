@@ -148,6 +148,67 @@ class PendingGenericTest {
         }
     }
 
+    @Test
+    fun aDeleteBelongsOnlyToItsGenerationNotItsCommunitiesOrPostTime() {
+        data class Dismissal(
+            val why: String,
+            val current: PendingGeneric,
+            val deletedGeneration: Long,
+            val expected: PendingGeneric?,
+        )
+
+        val old = waiting.copy(generation = 1)
+        val newer = old.copy(failedCommunityIds = setOf("c"), generation = 2)
+        val legacy = waiting.copy(generation = 0)
+        val rows = listOf(
+            Dismissal("the matching card is cleared", old, 1, null),
+            Dismissal("a late delete for different communities leaves the newer card", newer, 1, newer),
+            Dismissal("the newer card's own delete clears it", newer, 2, null),
+            Dismissal("an unknown newer delete leaves the old card", old, 2, old),
+            Dismissal("zero cannot delete a generated card", old, 0, old),
+            Dismissal("a legacy zero generation cannot match even zero", legacy, 0, legacy),
+            Dismissal("a generated delete cannot match a legacy record", legacy, 1, legacy),
+        )
+        for (row in rows) {
+            assertEquals(row.expected, row.current.afterDismissal(row.deletedGeneration), row.why)
+        }
+        assertEquals(old, old.afterWake(setOf("a", "b")))
+        assertEquals(old.copy(failedCommunityIds = setOf("b")), old.afterSeenInForeground("a"))
+        assertEquals(old.copy(failedCommunityIds = setOf("c")), PendingGeneric.afterFailure(old, setOf("c"), NOW))
+    }
+
+    @Test
+    fun generationsAdvanceWithoutAClock() {
+        for ((previous, expected) in listOf(0L to 1L, 1L to 2L, 41L to 42L, (Long.MAX_VALUE - 1) to Long.MAX_VALUE)) {
+            assertEquals(expected, PendingGeneric.nextGeneration(previous))
+        }
+    }
+
+    @Test
+    fun swipingDuringAWakeLeavesTheCardGoneWithOrWithoutALostMessage() {
+        // A delete wins over both foreground hand-off and failure naming.
+        // A lost-message callback in the same run must not recreate it either.
+        for (seen in listOf(false, true)) {
+            for (posted in listOf(false, true)) {
+                for (lost in listOf(false, true)) {
+                    val why = "seen=$seen, posted=$posted, lost=$lost"
+                    assertEquals(
+                        WakeStandIn.LEAVE,
+                        PendingGeneric.standInAfter(seen, posted, dismissed = true),
+                        why,
+                    )
+                    if (lost) assertEquals(false, PendingGeneric.lostStandInAfter(dismissed = true), why)
+                }
+            }
+        }
+
+        // The flag belongs to that run, not to subsequent messages or wakes.
+        assertEquals(WakeStandIn.POST, PendingGeneric.standInAfter(false, false))
+        assertEquals(WakeStandIn.NAME, PendingGeneric.standInAfter(false, true))
+        assertEquals(true, PendingGeneric.lostStandInAfter(dismissed = false))
+        assertEquals(PendingGeneric(NOW, setOf("a")), PendingGeneric.afterFailure(null, setOf("a"), NOW))
+    }
+
     private class ForegroundWake(
         val why: String,
         val current: PendingGeneric?,

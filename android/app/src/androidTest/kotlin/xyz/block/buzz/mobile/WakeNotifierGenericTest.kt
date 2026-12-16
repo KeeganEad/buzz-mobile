@@ -1,5 +1,10 @@
 package xyz.block.buzz.mobile
 
+import android.app.PendingIntent
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.Manifest
 import android.os.Build
 import android.os.SystemClock
@@ -68,7 +73,7 @@ class WakeNotifierGenericTest {
         // waiting on both.
         notifier.postGeneric(failedCommunityIds = setOf(FIRST, SECOND))
         val waiting = awaitGeneric(Generic.SHOWING)
-        assertEquals(PendingGeneric(1_000, setOf(FIRST, SECOND)), pending.read())
+        assertEquals(expectedRecord(1_000, setOf(FIRST, SECOND)), pending.read())
 
         // A later wake reads the first and still can't read the second: the
         // card stays, waiting on the second alone.
@@ -76,7 +81,7 @@ class WakeNotifierGenericTest {
         assertTrue(notifier.cancelGeneric(setOf(SECOND)))
         drain()
         assertEquals(Generic.SHOWING, generic())
-        assertEquals(PendingGeneric(1_000, setOf(SECOND)), pending.read())
+        assertEquals(expectedRecord(1_000, setOf(SECOND)), pending.read())
 
         // So does a wake that can't say which communities it missed.
         assertTrue(notifier.cancelGeneric(null))
@@ -89,13 +94,13 @@ class WakeNotifierGenericTest {
         notifier.postGeneric()
         awaitRepost(waiting, Generic.SHOWING)
         assertEquals(
-            PendingGeneric(1_000, setOf(SECOND)),
+            expectedRecord(1_000, setOf(SECOND)),
             PendingGenericStore(context).read(),
         )
 
         // That wake's result then names what it could not read.
         notifier.genericWaitsOn(setOf(SECOND, THIRD))
-        assertEquals(PendingGeneric(1_000, setOf(SECOND, THIRD)), pending.read())
+        assertEquals(expectedRecord(1_000, setOf(SECOND, THIRD)), pending.read())
 
         // A wake that reads both removes the card, though it fails to read a
         // community the card was not waiting on.
@@ -113,7 +118,7 @@ class WakeNotifierGenericTest {
         clock = 3_000
         notifier.postGeneric()
         awaitGeneric(Generic.SHOWING)
-        assertEquals(PendingGeneric(3_000, emptySet()), pending.read())
+        assertEquals(expectedRecord(3_000, emptySet()), pending.read())
         assertFalse(notifier.cancelGeneric(setOf(FIRST)))
         awaitGeneric(Generic.NONE)
 
@@ -128,7 +133,7 @@ class WakeNotifierGenericTest {
         assertTrue(notifier.seenInForeground(THIRD))
         drain()
         assertEquals(Generic.SHOWING, generic())
-        assertEquals(PendingGeneric(4_000, setOf(SECOND)), pending.read())
+        assertEquals(expectedRecord(4_000, setOf(SECOND)), pending.read())
         clock = 4_200
         assertFalse(notifier.seenInForeground(SECOND))
         awaitGeneric(Generic.NONE)
@@ -143,7 +148,7 @@ class WakeNotifierGenericTest {
         notifier.finishForegroundWake(postedThisWake = false, failedCommunityIds = setOf(SECOND))
         drain()
         assertEquals(Generic.SHOWING, generic())
-        assertEquals(PendingGeneric(4_200, setOf(SECOND)), pending.read())
+        assertEquals(expectedRecord(4_200, setOf(SECOND)), pending.read())
         assertFalse(notifier.seenInForeground(SECOND))
         awaitGeneric(Generic.NONE)
         assertNull(pending.read())
@@ -207,7 +212,7 @@ class WakeNotifierGenericTest {
         )
         drain()
         assertEquals(Generic.NONE, generic())
-        assertEquals(PendingGeneric(4_700, setOf(SECOND)), pending.read())
+        assertEquals(expectedRecord(4_700, setOf(SECOND)), pending.read())
         assertFalse(notifier.cancelGeneric())
         assertNull(pending.read())
 
@@ -242,6 +247,36 @@ class WakeNotifierGenericTest {
         assertFalse(notifier.keepGeneric(shownThisWake = true, silent = true).posted)
         drain()
         assertEquals(Generic.NONE, generic())
+
+        // A swipe's callback, unlike Android's visible list, is definitive.
+        // Keep the old token and send it after a different-generation card exists.
+        notifier.postGeneric(failedCommunityIds = setOf(FIRST))
+        val firstCard = requireNotNull(awaitGeneric(Generic.SHOWING))
+        val firstGeneration = requireNotNull(pending.read()).generation
+        val oldDelete = requireNotNull(firstCard.notification.deleteIntent)
+        sendDelete(oldDelete)
+        assertNull(pending.read())
+        // Sending a delete intent simulates the callback, not Android's swipe cancel.
+        // Leave the card visible to exercise the stale-positive list path.
+        assertEquals(GenericPost(false, false), notifier.keepGeneric(true, true, dismissed = true))
+        assertEquals(
+            GenericPost(false, false),
+            notifier.standIn(setOf(SECOND), false, true, dismissed = true),
+        )
+        assertNull(pending.read())
+        clearGeneric()
+        awaitGeneric(Generic.NONE)
+        notifier.postGeneric(failedCommunityIds = setOf(SECOND))
+        awaitGeneric(Generic.SHOWING)
+        val nextRecord = requireNotNull(pending.read())
+        assertTrue(nextRecord.generation > firstGeneration)
+        sendDelete(oldDelete)
+        assertEquals(nextRecord, pending.read())
+        // A later wake's messages and its own card are not suppressed.
+        assertTrue(notifier.postConversations(listOf(message("after-swipe", "after-swipe", clock)), emptyMap(), false))
+        assertFalse(postedSilently("after-swipe", messages = 1))
+        notifier.cancelGeneric()
+        awaitGeneric(Generic.NONE)
 
         // A report during the wake also suppresses a lost-message result,
         // even if another community failed. Named records may still have
@@ -496,6 +531,23 @@ class WakeNotifierGenericTest {
             assertEquals("buzz/push", channel)
             this.handler = handler
         }
+    }
+
+    /** Existing journey assertions focus on waiting; the delete steps check identity. */
+    private fun expectedRecord(time: Long, failed: Set<String>) =
+        PendingGeneric(time, failed, generation = requireNotNull(pending.read()).generation)
+
+    /** PendingIntent completion waits for the receiver, not the notification service. */
+    private fun sendDelete(intent: PendingIntent) {
+        val delivered = CountDownLatch(1)
+        intent.send(
+            context,
+            0,
+            null,
+            { _, _, _, _, _ -> delivered.countDown() },
+            Handler(Looper.getMainLooper()),
+        )
+        assertTrue(delivered.await(5, TimeUnit.SECONDS), "delete receiver completed")
     }
 
     private enum class Generic { NONE, SHOWING, LOST }
