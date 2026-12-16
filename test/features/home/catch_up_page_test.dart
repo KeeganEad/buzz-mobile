@@ -2784,6 +2784,10 @@ void main() {
     final card = find.ancestor(of: message, matching: find.byType(Card));
     expect(card, findsOneWidget);
     expect(
+      tester.getSize(card).width,
+      tester.getSize(find.byType(CustomScrollView).first).width - 8,
+    );
+    expect(
       find.descendant(of: card, matching: find.text('Reply')),
       findsNothing,
     );
@@ -2795,6 +2799,7 @@ void main() {
   }
 
   for (final (text, id) in [
+    ('Which frame?', 'mention'),
     ('Update in Walkthrough prep', 'Walkthrough prep'),
     ('Keep the wide shot.', 'reply'),
   ]) {

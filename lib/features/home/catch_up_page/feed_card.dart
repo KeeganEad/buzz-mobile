@@ -118,9 +118,9 @@ class _FeedCard extends HookConsumerWidget {
           View.of(context).physicalSize / View.of(context).devicePixelRatio,
     );
     final replyOnTap = phone && !openOnStack;
-    // Duo opens the conversation for reading without focusing its composer.
-    // Keep the explicit actions on tablets and the separate channel unreads page.
-    final showReplyFooter = openOnStack || !(phone || splitDuo || duoRoute);
+    // On an unfolded Duo, tapping opens the chat without focusing its composer.
+    final duoUpdate = !openOnStack && (splitDuo || duoRoute);
+    final showReplyFooter = !replyOnTap && !duoUpdate;
     void openMessage(
       CatchUpEntry item, {
       bool focusComposer = false,
@@ -452,7 +452,9 @@ class _FeedCard extends HookConsumerWidget {
       excludeFromSemantics: true,
       behavior: HitTestBehavior.opaque,
       onTap: openCard,
-      child: Padding(
+      // The swipe layer gives short cards loose constraints without a footer.
+      child: Container(
+        width: duoUpdate ? double.infinity : null,
         padding: const EdgeInsets.symmetric(
           horizontal: Grid.sm,
           vertical: Grid.md,
