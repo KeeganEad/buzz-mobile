@@ -186,6 +186,20 @@ class ActivityPage extends HookConsumerWidget {
       hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
     );
     final myPk = ref.watch(myPubkeyProvider);
+    final strip = DuoToolbarScope.maybeStripOf(context);
+    final splitDuo =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        strip != null &&
+        DuoToolbarScope.besideConversationOf(context);
+    final pane = splitDuo ? ConversationPaneScope.maybeOf(context) : null;
+    final openedUnread = useRef<LocalKey?>(null);
+    final selectedId = pane?.selectedId;
+    // A group can open its oldest unread event, not just the latest.
+    bool selected(InboxItem row) =>
+        selectedId != null && row.groupItems.any((e) => e.id == selectedId);
+    final keepInUnread = pane != null && pane.selectionKey == openedUnread.value
+        ? selected
+        : null;
 
     final channels = channelsAsync.asData?.value ?? const <Channel>[];
     final channelById = {for (final c in channels) c.id: c};
@@ -557,7 +571,7 @@ class ActivityPage extends HookConsumerWidget {
           );
     }
 
-    Future<void> openItem(InboxItem item) async {
+    Future<void> openItem(InboxItem item, {required bool inUnread}) async {
       final channelId = item.item.channelId;
       if (channelId == null) {
         ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
@@ -639,6 +653,8 @@ class ActivityPage extends HookConsumerWidget {
           messageId: target.id,
           threadRootId: threadRootId,
         ),
+        onOpened: () =>
+            openedUnread.value = inUnread ? pane?.selectionKey : null,
       );
     }
 
@@ -728,7 +744,12 @@ class ActivityPage extends HookConsumerWidget {
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
-      final sections = _activitySections(visibleItems, isDone, today);
+      final sections = _activitySections(
+        visibleItems,
+        isDone,
+        today,
+        keepInUnread: keepInUnread,
+      );
       bodySliver = DecoratedSliver(
         decoration: BoxDecoration(
           color: context.colors.surface,
@@ -758,7 +779,13 @@ class ActivityPage extends HookConsumerWidget {
                     channel: channel,
                     currentPubkey: myPk,
                     isDone: read,
-                    onTap: () => unawaited(openItem(item)),
+                    selected: splitDuo ? selected(item) : null,
+                    onTap: () => unawaited(
+                      openItem(
+                        item,
+                        inUnread: !read || (keepInUnread?.call(item) ?? false),
+                      ),
+                    ),
                     onMarkRead: () => markItemRead(item),
                     onMarkUnread: () => markItemUnread(item),
                   ),
@@ -819,7 +846,6 @@ class ActivityPage extends HookConsumerWidget {
     final portraitHeader = measurePortrait
         ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
         : null;
-    final strip = DuoToolbarScope.maybeStripOf(context);
     final closeInRail =
         showClose &&
         defaultTargetPlatform == TargetPlatform.iOS &&

@@ -19,6 +19,8 @@ import 'package:buzz/features/channels/me/me_section.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
+import 'package:buzz/shared/read_state/read_state_provider.dart';
+import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/bestie_conversation.dart';
 import 'package:buzz/features/channels/channel.dart';
@@ -4540,6 +4542,78 @@ void main() {
     }),
   );
 
+  testWidgets('Duo keeps the opened unread highlighted as it becomes read', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = tester.view.viewPadding;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All Activity'));
+    await tester.pumpAndSettle();
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(HomePage)),
+    );
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    scope.read(activityProvider.notifier).state = AsyncData(
+      HomeFeedResponse(
+        mentions: [
+          for (final i in [0, 1])
+            FeedItem(
+              id: 'mention-$i',
+              kind: 9,
+              pubkey: 'f' * 64,
+              content: 'Mention $i',
+              createdAt: now - i,
+              channelId: 'channel',
+              channelName: 'General',
+              tags: const [],
+              category: 'mention',
+            ),
+        ],
+        needsAction: const [],
+        activity: const [],
+        agentActivity: const [],
+      ),
+    );
+    await tester.pumpAndSettle();
+    Finder row(int i) => find.byKey(ValueKey('inbox-row-mention-$i'));
+    Finder highlight(int i) =>
+        find.byKey(ValueKey('activity-selection-mention-$i'));
+    final before = tester.getRect(row(0));
+    await tester.tap(row(0));
+    await tester.pumpAndSettle();
+    expect(highlight(0), findsOneWidget);
+    scope.read(readStateProvider.notifier).state = ReadStateState(
+      isReady: true,
+      pubkey: null,
+      contexts: {'msg:mention-0': now},
+      version: 1,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getRect(row(0)), before);
+    expect(highlight(0), findsOneWidget);
+    final swipe = find.ancestor(
+      of: row(0),
+      matching: find.byType(InboxReadSwipe),
+    );
+    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
+    await tester.tap(row(0));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(row(0)), before);
+    await tester.tap(row(1));
+    await tester.pumpAndSettle();
+    expect(highlight(0), findsNothing);
+    expect(highlight(1), findsOneWidget);
+    expect(
+      tester.getTopLeft(row(0)).dy,
+      greaterThan(tester.getTopLeft(row(1)).dy),
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final size in [const Size(466, 678), const Size(951, 669)]) {
     testWidgets('Duo slides Inbox beside the selected Activity row at $size', (
       tester,
@@ -4607,7 +4681,8 @@ void main() {
             bounds.bottom,
           ),
         );
-        final ink = tester.widget<Ink>(paint).decoration! as BoxDecoration;
+        final ink =
+            tester.widget<DecoratedBox>(paint).decoration as BoxDecoration;
         expect(
           ink.color,
           Theme.of(tester.element(row)).colorScheme.primaryContainer,

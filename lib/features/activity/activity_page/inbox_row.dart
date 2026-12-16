@@ -18,6 +18,7 @@ class _InboxRow extends HookConsumerWidget {
   final Channel? channel;
   final String? currentPubkey;
   final bool isDone;
+  final bool? selected;
   final VoidCallback onTap;
   final VoidCallback onMarkRead;
   final VoidCallback onMarkUnread;
@@ -29,6 +30,7 @@ class _InboxRow extends HookConsumerWidget {
     required this.channel,
     required this.currentPubkey,
     required this.isDone,
+    required this.selected,
     required this.onTap,
     required this.onMarkRead,
     required this.onMarkUnread,
@@ -124,17 +126,7 @@ class _InboxRow extends HookConsumerWidget {
         ? context.colors.tertiary
         : mutedColor;
 
-    final splitDuo =
-        defaultTargetPlatform == TargetPlatform.iOS &&
-        DuoToolbarScope.maybeStripOf(context) != null &&
-        DuoToolbarScope.besideConversationOf(context);
-    final selection = splitDuo
-        ? ConversationPaneScope.maybeOf(context)?.selectedId
-        : null;
-    // A grouped row can open its oldest unread event, not just the latest.
-    final selected =
-        selection != null &&
-        item.groupItems.any((event) => event.id == selection);
+    final splitDuo = selected != null;
     final radius = BorderRadius.circular(Radii.container);
     final row = InboxReadSwipe(
       id: 'inbox-swipe-read-${item.id}',
@@ -150,11 +142,11 @@ class _InboxRow extends HookConsumerWidget {
           onLongPress: () => _showRowActions(context, ref),
           child: Stack(
             children: [
-              if (selected)
+              if (selected == true)
                 Positioned.fill(
                   left: Grid.half,
                   right: Grid.half,
-                  child: Ink(
+                  child: DecoratedBox(
                     key: ValueKey('activity-selection-${item.id}'),
                     decoration: BoxDecoration(
                       color: context.colors.primaryContainer,

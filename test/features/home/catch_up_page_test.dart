@@ -3043,6 +3043,19 @@ void main() {
         timeline: const [],
       );
       final card = find.byKey(ValueKey(solo.id));
+      BorderSide outline(Finder row) {
+        final widget = tester.widget<Card>(
+          find.descendant(of: row, matching: find.byType(Card)),
+        );
+        return (widget.shape! as RoundedRectangleBorder).side;
+      }
+
+      final selectedStroke = BorderSide(
+        color: Theme.of(
+          tester.element(card),
+        ).colorScheme.onSurface.withValues(alpha: .12),
+      );
+      expect(outline(card), BorderSide.none);
       final before = tester.getRect(card);
       await tester.tap(find.text('Update in Walkthrough prep'));
       await tester.pumpAndSettle();
@@ -3057,6 +3070,8 @@ void main() {
       expect(tester.getRect(card), before);
       final threadCard = find.byKey(ValueKey(thread.id));
       expect(threadCard, findsOneWidget);
+      expect(outline(card), selectedStroke);
+      expect(outline(threadCard), BorderSide.none);
       ui.Tristate selected(String id) => tester
           .getSemantics(find.byKey(ValueKey(('card-body', id))))
           .flagsCollection
@@ -3096,6 +3111,7 @@ void main() {
       }
       expect(card, findsNothing);
       expect(threadCard, findsOneWidget);
+      expect(outline(threadCard), swipe ? BorderSide.none : selectedStroke);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
