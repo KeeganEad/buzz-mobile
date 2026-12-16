@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
+import 'package:image/image.dart' as image;
 import 'package:image_picker/image_picker.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:buzz/shared/relay/media_auth.dart';
@@ -427,6 +428,54 @@ void main() {
       );
       expect(tags.where((tag) => tag.first == 'usage'), isEmpty);
     });
+
+    test(
+      'signs the attachment hint only for images at least half as wide as tall',
+      () async {
+        final signedUsage = <String, List<List<String>>>{};
+        final client = http_testing.MockClient((request) async {
+          signedUsage[request.headers['X-SHA-256']!] = _uploadAuthTags(
+            request,
+          ).where((tag) => tag.first == 'usage').toList();
+          return http.Response(
+            jsonEncode({
+              'url': 'https://relay.example/media/test.png',
+              'sha256': request.headers['X-SHA-256'],
+              'size': request.bodyBytes.length,
+              'type': 'image/png',
+              'uploaded': 1,
+            }),
+            200,
+          );
+        });
+        final service = MediaUploadService(
+          baseUrl: 'https://relay.example',
+          nsec: nostr.Keys.generate().nsec,
+          httpClient: client,
+          pickGalleryVideo: () async => null,
+          pickGalleryImage: () async => null,
+          sanitizeImageBytes: (bytes, _) async => bytes,
+        );
+
+        Future<List<List<String>>> usageFor(int width, int height) async {
+          final png = image.encodePng(
+            image.Image(width: width, height: height),
+          );
+          final descriptor = await service.uploadImage(
+            XFile.fromData(png, name: 'image.png'),
+            usage: MediaUploadUsage.attachment,
+          );
+          return signedUsage[descriptor.sha256]!;
+        }
+
+        // Phones draw a screenshot this tall from `.large`, so a `.medium`
+        // prebuilt at upload would go unread.
+        expect(await usageFor(46, 100), isEmpty);
+        expect(await usageFor(75, 100), [
+          ['usage', 'attachment'],
+        ]);
+      },
+    );
 
     test(
       'retries the legacy upload route when the standard route is absent',

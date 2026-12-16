@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart' as file_selector;
 import 'package:flutter/foundation.dart';
@@ -591,6 +592,7 @@ class MediaUploadService {
     }
 
     final sha256 = await sha256HexInWorker(bytes, onChunk: _onHashChunk);
+    final signedUsage = await _usageToSign(bytes, usage);
     var response = await _sendUploadRequest(
       bytes: bytes,
       mimeType: mimeType,
@@ -598,7 +600,7 @@ class MediaUploadService {
       path: _mediaUploadPath,
       onProgress: onProgress,
       cancellationToken: cancellationToken,
-      usage: usage,
+      usage: signedUsage,
     );
     if (response.statusCode == HttpStatus.notFound ||
         response.statusCode == HttpStatus.methodNotAllowed) {
@@ -609,7 +611,7 @@ class MediaUploadService {
         path: _legacyMediaUploadPath,
         onProgress: onProgress,
         cancellationToken: cancellationToken,
-        usage: usage,
+        usage: signedUsage,
       );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -915,6 +917,44 @@ Future<void> _hashChunks(SendPort main) async {
   }
   input.close();
   main.send(digest.toString());
+}
+
+/// Leaves the `attachment` hint off images narrower than 1:2, such as phone
+/// screenshots. The hint has the relay build `.medium` right after the upload,
+/// holding one of its shared variant-build slots, but phones draw such tall
+/// images from `.large`, so that build would often go unread. Without the
+/// hint the relay builds `.medium` only when a reader asks for it.
+Future<MediaUploadUsage?> _usageToSign(
+  Uint8List bytes,
+  MediaUploadUsage? usage,
+) async {
+  if (usage != MediaUploadUsage.attachment ||
+      _tryDetectImageMimeType(bytes) == null) {
+    return usage;
+  }
+  final size = await _encodedImageSize(bytes);
+  if (size == null) return usage;
+  return size.width / size.height < 0.5 ? null : usage;
+}
+
+/// Reads an encoded image's stored width and height without decoding pixels.
+///
+/// Stored dimensions are the displayed ones: the relay rejects images that
+/// carry EXIF metadata, so an accepted upload has no orientation to apply.
+Future<({int width, int height})?> _encodedImageSize(Uint8List bytes) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  try {
+    final descriptor = await ui.ImageDescriptor.encoded(buffer);
+    try {
+      return (width: descriptor.width, height: descriptor.height);
+    } finally {
+      descriptor.dispose();
+    }
+  } on Exception {
+    return null;
+  } finally {
+    buffer.dispose();
+  }
 }
 
 String? _tryDetectImageMimeType(Uint8List bytes) {
