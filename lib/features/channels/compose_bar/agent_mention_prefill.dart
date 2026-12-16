@@ -100,7 +100,9 @@ void _useAgentMentionPrefill({
       : ref.watch(ownedAgentDirectoryProvider).value;
   // The composer rebuilds on every keystroke; rescan only when the loaded
   // messages, the viewer or their agents change.
-  final fixedKey = fixed?.map((c) => '${c.pubkey}:${c.label}').join(',');
+  // By key alone: a label that changes later relabels an untouched prefill
+  // through `agentsKey`, while a settled one stays settled.
+  final fixedKey = fixed?.map((c) => c.pubkey).join(',');
   final source = useMemoized(() {
     if (fixed != null) {
       return (

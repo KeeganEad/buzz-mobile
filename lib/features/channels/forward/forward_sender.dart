@@ -11,7 +11,6 @@ import '../me/me_page.dart' show startSoloChatFromForward;
 import '../send_message_provider.dart';
 import '../text_outbox_provider.dart';
 import 'forward_models.dart';
-import 'forward_prefill.dart';
 
 /// Sends forwards through the app's own relay session.
 ///
@@ -68,10 +67,9 @@ class AppForwardSender implements ForwardSender {
     // As on desktop, a forward addresses only the people its note mentions;
     // a Solo chat's note starts with a mention of its agent instead.
     final recipients = request.mentionPubkeys;
-    final personal = forwardIsPersonalChat(
-      channel,
+    final personal = channel.isPersonalChat(
       _container.read(myPubkeyProvider),
-      () => _container.read(meGroupsProvider).value?.channels ?? const [],
+      _container.read(meGroupsProvider).value?.channels ?? const [],
     );
     final content = request.event.content;
     if (_container.read(textOutboxSupportedProvider)) {

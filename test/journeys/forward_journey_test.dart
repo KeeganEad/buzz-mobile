@@ -1,3 +1,5 @@
+import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/forward/forward_models.dart';
 import 'package:buzz/features/channels/forward/forward_sheet.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
@@ -29,6 +31,7 @@ const _general = '11111111-1111-4111-8111-111111111111';
 const _random = '22222222-2222-4222-8222-222222222222';
 const _secret = '33333333-3333-4333-8333-333333333333';
 const _solo = '44444444-4444-4444-8444-444444444444';
+const _dm = '55555555-5555-4555-8555-555555555555';
 
 NostrEvent _forwardTo(AppJourney app, String channel) => app
     .sent(EventKind.streamMessage)
@@ -223,6 +226,145 @@ Future<NostrEvent> _sendSoloNote(
   );
   return _forwardTo(app, _solo);
 }
+
+/// Forwards to Grace through the DM [_dm], which the app cached while it
+/// was with Ada, nameless: the relay replaced her with Grace since. With
+/// [staleSnapshot], the app read the DM's roster then and has since refreshed
+/// the channel list; otherwise only the list is stale. [mention] mentions
+/// Grace in the note. Returns the forward and Grace's key.
+Future<(NostrEvent, String)> _forwardIntoChangedDm(
+  WidgetTester tester, {
+  required bool staleSnapshot,
+  required bool mention,
+}) async {
+  final ada = nostr.Keys.generate();
+  final grace = nostr.Keys.generate();
+  late NostrEvent oldRoster;
+  final app = await AppJourney.start(
+    tester,
+    channels: {_general: 'general'},
+    overrides: _outbox(),
+    beforeLaunch: (app) {
+      oldRoster = app.relay.sign(
+        kind: 39002,
+        createdAt: 1000,
+        tags: [
+          ['d', _dm],
+          ['p', app.relay.pubkey, '', 'member'],
+          ['p', ada.public, '', 'member'],
+        ],
+      );
+      app.relay.seed([
+        oldRoster,
+        app.relay.sign(
+          kind: 39000,
+          tags: [
+            ['d', _dm],
+            ['name', 'DM'],
+            ['t', 'dm'],
+            ['private'],
+            ['p', app.relay.pubkey],
+            ['p', ada.public],
+          ],
+        ),
+        app.relay.sign(
+          kind: 0,
+          author: grace,
+          tags: const [],
+          content: '{"name":"grace","display_name":"Grace Example"}',
+        ),
+      ]);
+    },
+  );
+  final container = ProviderScope.containerOf(
+    tester.element(find.byType(Scaffold).first),
+  );
+  if (staleSnapshot) {
+    final roster = container.listen(channelMembersProvider(_dm), (_, _) {});
+    await _until(app, () => roster.read().hasValue);
+    roster.close();
+    await app.settle();
+  }
+  app.relay.stored.remove(oldRoster);
+  app.relay.seed([
+    app.relay.sign(
+      kind: 39002,
+      createdAt: 2000,
+      tags: [
+        ['d', _dm],
+        ['p', app.relay.pubkey, '', 'member'],
+        ['p', grace.public, '', 'member'],
+      ],
+    ),
+  ]);
+  if (staleSnapshot) {
+    await container.read(channelsProvider.notifier).refresh();
+    await app.settle();
+    expect(
+      container
+          .read(channelsProvider.notifier)
+          .cachedMembersForChannel(_dm)
+          .map((m) => m.pubkey),
+      contains(grace.public),
+    );
+  }
+
+  app.teammatePosts(_general, 'the launch date moved');
+  await app.openTab('Messages');
+  await app.tapText('general');
+  await tester.longPress(find.text('the launch date moved'));
+  await app.settle();
+  await app.tapText('Forward');
+  await tester.enterText(find.byKey(const Key('forward-search')), 'grace');
+  await app.settle();
+  await tester.tap(find.byKey(Key('forward-person-${grace.public}')));
+  await app.settle();
+  final readsBefore = app.relay.reqs.length;
+  await tester.tap(find.byKey(const Key('forward-next')));
+  await app.settle();
+  await app.tapText('Add a note (optional)');
+  if (mention) {
+    await tester.enterText(find.byType(TextField), 'fyi @grace');
+    await app.settle(const Duration(seconds: 1));
+    await tester.tap(find.text('Grace Example').last);
+  } else {
+    await tester.enterText(find.byType(TextField), 'fyi');
+  }
+  await app.settle();
+  await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+  await _until(
+    app,
+    () => app
+        .sent(EventKind.streamMessage)
+        .any((e) => e.tags.any((t) => t.first == 'buzz:forward')),
+  );
+  await app.settle();
+  final forwarded = app
+      .sent(EventKind.streamMessage)
+      .singleWhere((e) => e.tags.any((t) => t.first == 'buzz:forward'));
+  expect(forwarded.getTagValue('h'), _dm);
+  // Opening the DM reads its roster once; the queued send reads no other.
+  final rosterReads = app.relay.reqs
+      .skip(readsBefore)
+      .where(
+        (req) => req
+            .skip(2)
+            .whereType<Map>()
+            .any(
+              (f) =>
+                  ((f['kinds'] as List?)?.contains(39002) ?? false) &&
+                  ((f['#d'] as List?)?.contains(_dm) ?? false),
+            ),
+      );
+  expect(rosterReads, hasLength(1));
+  await app.quit();
+  return (forwarded, grace.public);
+}
+
+List<String> _pTags(NostrEvent event) => [
+  for (final t in event.tags)
+    if (t.first == 'p') t[1],
+];
 
 void main() {
   testWidgets('forward a message to another channel with a note: the sheet '
@@ -425,6 +567,31 @@ void main() {
     await app.quit();
   });
 
+  for (final staleSnapshot in [true, false]) {
+    final stale = staleSnapshot
+        ? 'a stale roster snapshot'
+        : 'a stale channel list';
+    testWidgets('a forward to people whose DM changed, over $stale, wakes no '
+        'one for a plain note', (tester) async {
+      final (event, _) = await _forwardIntoChangedDm(
+        tester,
+        staleSnapshot: staleSnapshot,
+        mention: false,
+      );
+      expect(_pTags(event), isEmpty);
+    });
+
+    testWidgets('a forward to people whose DM changed, over $stale, wakes '
+        'only who the note mentions', (tester) async {
+      final (event, grace) = await _forwardIntoChangedDm(
+        tester,
+        staleSnapshot: staleSnapshot,
+        mention: true,
+      );
+      expect(_pTags(event), [grace]);
+    });
+  }
+
   testWidgets('a switch to another community while the sheet is open stops '
       'the forward: nothing opens, sends or waits in either outbox', (
     tester,
@@ -612,6 +779,25 @@ void main() {
 
     final event = await _sendSoloNote(tester, app, '@Helper thoughts?');
     expect(event.tags.where((t) => t.first == 'p').map((t) => t[1]), [agent]);
+    await app.quit();
+  });
+
+  testWidgets('a deleted prefilled mention stays deleted when the agent\'s '
+      'profile arrives', (tester) async {
+    final agent = nostr.Keys.generate().public;
+    final app = await _startSolo(tester, agent: agent);
+    expect(await _openSoloNote(tester, app), startsWith('@'));
+    await tester.enterText(_inSheet(find.byType(TextField)), '');
+    await app.settle();
+
+    ProviderScope.containerOf(tester.element(find.byType(ForwardSheet)))
+        .read(userCacheProvider.notifier)
+        .put(UserProfile(pubkey: agent, displayName: 'Helper'));
+    await app.settle();
+    expect(await _noteText(tester, app), isEmpty);
+
+    final event = await _sendSoloNote(tester, app, 'thoughts?');
+    expect(event.tags.where((t) => t.first == 'p'), isEmpty);
     await app.quit();
   });
 
