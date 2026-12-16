@@ -676,9 +676,15 @@ void main() {
 
     await container
         .read(actionsProvider)
-        .addReaction('target-event', '👍', targetAuthor: author);
+        .addReaction(
+          'target-event',
+          '👍',
+          channelId: 'channel-1',
+          targetAuthor: author,
+        );
 
     expect(session.publishedEvents.single.tags, [
+      ['h', 'channel-1'],
       ['e', 'target-event'],
       ['p', author],
     ]);

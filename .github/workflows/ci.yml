@@ -260,7 +260,15 @@ jobs:
         if: matrix.lane == 'native'
         run: |
           device=$(xcrun simctl create "Native tests" "iPhone 17")
-          trap 'xcrun simctl shutdown "$device"; xcrun simctl delete "$device"' EXIT
+          # Cleanup never decides the result: the simulator may already be
+          # shut down ("Unable to shutdown device in current state: Shutdown",
+          # exit 149), which under bash -e would fail a step whose tests passed.
+          cleanup() {
+            xcrun simctl shutdown "$device" 2>/dev/null || true
+            xcrun simctl delete "$device" ||
+              echo "::warning::Could not delete simulator $device"
+          }
+          trap cleanup EXIT
           xcode=(xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner
             -configuration Debug -destination "platform=iOS Simulator,id=$device"
             CODE_SIGNING_ALLOWED=NO)

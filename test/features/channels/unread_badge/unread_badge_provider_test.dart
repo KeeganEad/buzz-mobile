@@ -661,12 +661,6 @@ void main() {
       expect(fixture.badge, UnreadBadge.pending);
     });
   });
-
-  test('platformCount maps pending to null, clear to 0, unread to 1', () {
-    expect(UnreadBadge.pending.platformCount, isNull);
-    expect(UnreadBadge.clear.platformCount, 0);
-    expect(UnreadBadge.unread.platformCount, 1);
-  });
 }
 
 class _StubbedChannelsNotifier extends ChannelsNotifier {

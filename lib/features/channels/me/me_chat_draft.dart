@@ -2,7 +2,13 @@ part of 'me_page.dart';
 
 /// A conversation draft: no channel is created until the first send.
 class _MeChatDraft extends HookConsumerWidget {
-  const _MeChatDraft({required this.composerKey, this.focusComposer = false});
+  const _MeChatDraft({
+    required this.composerKey,
+    this.focusComposer = false,
+    this.initialProject,
+  });
+
+  final String? initialProject;
 
   /// The composer's draft key: `new-solo`, or one per source message.
   final String composerKey;
@@ -24,7 +30,9 @@ class _MeChatDraft extends HookConsumerWidget {
     final pending = useState(MeChatCreation.pending(sync));
     final channelId = useMemoized(() => pending.value?.id ?? const Uuid().v4());
     final manualAgent = useState<String?>(null);
-    final project = useState<String?>(pending.value?.project);
+    final project = useState<String?>(
+      pending.value == null ? initialProject : pending.value!.project,
+    );
     final created = useState<Channel?>(null);
     final busy = useState(false);
     final composerBusy = useState(false);
@@ -137,6 +145,24 @@ class _MeChatDraft extends HookConsumerWidget {
               : saved.initialMessage?.content,
           initialMediaTags: mediaTags,
         );
+        // Retry bypasses ComposeBar. Retire only the draft captured in the
+        // encrypted creation journal, even if another draft has since opened.
+        if (saved?.mediaFingerprint case final fingerprint?) {
+          if (context.mounted && !sync.disposed) {
+            final drafts = ref.read(composeDraftsProvider.notifier);
+            final cleaned = await drafts.retireSoloDraft(fingerprint);
+            if (!cleaned && context.mounted) {
+              ScaffoldMessenger.maybeOf(context)?.showFeedbackSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Message sent. The draft may still appear in New chat.',
+                  ),
+                ),
+                kind: ToastKind.error,
+              );
+            }
+          }
+        }
         // The first message is a top-level send in the new Solo chat.
         donate(
           channelId: result.id,
@@ -265,6 +291,7 @@ class _MeChatDraft extends HookConsumerWidget {
               if (!scopeChanged && pending.value == null)
                 ComposeBar(
                   channelId: composerKey,
+                  soloDestination: jsonEncode([selected, project.value]),
                   onFocusRestorerChanged: focusOnOpen,
                   interactionLocked: workspace.busy,
                   hintText: 'Message $name',

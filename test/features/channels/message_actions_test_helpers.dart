@@ -27,6 +27,7 @@ class _RecordingReactionActions implements ChannelActions {
   Future<void> addReaction(
     String eventId,
     String emoji, {
+    required String channelId,
     required String targetAuthor,
   }) async {
     added.add(emoji);

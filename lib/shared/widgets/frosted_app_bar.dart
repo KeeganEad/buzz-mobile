@@ -193,9 +193,14 @@ class FrostedAppBar extends StatelessWidget {
   /// Height reserved for [bottom].
   final double bottomHeight;
 
+  /// Use the native scroll edge without a permanent material tint.
+  final bool prefersSoftTopEdge;
+
   /// Whether content scrolls under the whole header, [bottom] included,
   /// with no surface. Once content is under it, it fades out toward the top
-  /// of the screen on both platforms, so the glass controls sit over it.
+  /// of the screen, so the glass controls sit over it. From iOS 26 UIKit
+  /// draws that edge for native bars with a soft top edge; elsewhere Flutter
+  /// draws it.
   final bool seeThrough;
 
   /// Widgets displayed on the trailing (right) side.
@@ -314,6 +319,7 @@ class FrostedAppBar extends StatelessWidget {
     this.collapsingTitle,
     this.bottom,
     this.bottomHeight = 0,
+    this.prefersSoftTopEdge = false,
     this.seeThrough = false,
     this.actions = const [],
     this.horizontalInset,
@@ -515,6 +521,10 @@ class FrostedAppBar extends StatelessWidget {
             Grid.twelve;
       }
       if (portraitHeader != null) actionsTop = portraitHeader.center.dy - 22;
+      final softTopEdge =
+          prefersSoftTopEdge ||
+          nativeLargeTitleWithActions ||
+          (nativePaneSoftEdge && strip != null);
       final nativeBar = IosNavigationBar(
         externalExpandedTitle: centerExpandedTitle,
         key: ConversationPaneScope.nativeHeaderKeyOf(context),
@@ -540,9 +550,7 @@ class FrostedAppBar extends StatelessWidget {
                 (nativeLargeTitle &&
                     (!nativeLargeTitleWithActions ||
                         alignLargeTitleWithActions))),
-        prefersSoftTopEdge:
-            nativeLargeTitleWithActions ||
-            (nativePaneSoftEdge && strip != null),
+        prefersSoftTopEdge: softTopEdge,
         leadingTitleRowTop: nativeLargeTitleWithActions ? actionsTop : null,
         // The compact title cancels the bar's shift so it fades in place.
         leadingTitleRowLift: _expandedNativeBarTop(centerExpandedTitle),
@@ -625,8 +633,10 @@ class FrostedAppBar extends StatelessWidget {
               clipBehavior: Clip.none,
               children: [
                 // Once content scrolls under, it fades out toward the top of
-                // the screen across the whole header, as on Android. The slot
-                // stays fixed so the native bar above is never rebuilt.
+                // the screen across the whole header, as on Android. From
+                // iOS 26 UIKit draws a soft scroll edge for these bars, so
+                // Flutter leaves it to UIKit. The slot stays fixed so the
+                // native bar above is never rebuilt.
                 Positioned(
                   top: 0,
                   left: 0,
@@ -634,7 +644,11 @@ class FrostedAppBar extends StatelessWidget {
                   height: barHeight + bottomLift + bottomHeight,
                   // Fade the edge in over the first stretch of scroll so it
                   // never pops on or off at the top.
-                  child: seeThrough && scrollOffset > 0
+                  child:
+                      seeThrough &&
+                          scrollOffset > 0 &&
+                          !(softTopEdge &&
+                              IosNavigationMetrics.of(context).systemScrollEdge)
                       ? IgnorePointer(
                           child: Opacity(
                             opacity: (scrollOffset / Grid.xs).clamp(0.0, 1.0),
@@ -1010,6 +1024,7 @@ class FrostedAppBar extends StatelessWidget {
     final child = NavigationBackdrop(
       active: paintsFrost,
       fade: seeThrough,
+      prefersSoftTopEdge: prefersSoftTopEdge,
       fadeFrom: topPadding + bottomTop,
       suppressNativeView: nativeSuppressed,
       child: background,

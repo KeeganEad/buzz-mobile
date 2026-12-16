@@ -177,14 +177,13 @@ void _messagesChipTests(
         ),
       ),
     ]);
-    // Under Favorites no section heading shares a project's name.
-    await chip(tester, 'Favorites');
+    expect(find.text('Favorites'), findsNothing);
     await chip(tester, 'Workspace');
-    expect(find.text('Alpha'), findsOneWidget);
-    expect(find.text('Beta'), findsOneWidget);
+    expect(find.widgetWithText(AppMenuRow, 'Alpha'), findsOneWidget);
+    expect(find.widgetWithText(AppMenuRow, 'Beta'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('Beta')).dy,
-      lessThan(tester.getTopLeft(find.text('Alpha')).dy),
+      tester.getTopLeft(find.widgetWithText(AppMenuRow, 'Beta')).dy,
+      lessThan(tester.getTopLeft(find.widgetWithText(AppMenuRow, 'Alpha')).dy),
     );
   });
 

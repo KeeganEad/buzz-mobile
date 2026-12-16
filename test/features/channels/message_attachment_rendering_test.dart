@@ -121,6 +121,159 @@ void main() {
     }
   }
 
+  testWidgets('a relay photo downloads only its medium copy, which the viewer '
+      'reuses', (tester) async {
+    final url = '$_base/media/${'ab' * 32}.png';
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      requests.add(request.url.toString());
+      return http.Response.bytes(base64Decode(mediaCodecFixtures['png']!), 200);
+    });
+    await tester.pumpWidget(
+      _app(
+        '![photo]($url)',
+        tags: [
+          ['imeta', 'url $url', 'm image/png', 'dim 4000x3000', 'alt Photo'],
+        ],
+        overrides: [
+          mediaHttpClientProvider.overrideWithValue(client),
+          mediaGetAuthServiceProvider.overrideWithValue(
+            MediaGetAuthService(baseUrl: _base, nsec: null),
+          ),
+        ],
+      ),
+    );
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+    expect(requests, [url.replaceFirst('.png', '.medium.webp')]);
+
+    await tester.tap(find.byKey(ValueKey('message-media-image-preview:$url')));
+    await _waitForImages(tester);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<MediaImageViewerPage>(find.byType(MediaImageViewerPage))
+          .imageUrl,
+      url,
+    );
+    expect(requests, hasLength(1));
+  });
+
+  testWidgets(
+    'a pinch keeps the medium copy when the original fails, and a later '
+    'pinch retries it',
+    (tester) async {
+      addTearDown(() => MediaImageProvider.debugNow = DateTime.now);
+      final url = '$_base/media/${'cd' * 32}.png';
+      final requests = <String>[];
+      var originalFails = true;
+      final client = MockClient((request) async {
+        requests.add(request.url.toString());
+        if (request.url.toString() == url && originalFails) {
+          return http.Response('', 500);
+        }
+        return http.Response.bytes(
+          base64Decode(mediaCodecFixtures['png']!),
+          200,
+        );
+      });
+      await tester.pumpWidget(
+        _app(
+          '![photo]($url)',
+          tags: [
+            ['imeta', 'url $url', 'm image/png', 'dim 4000x3000', 'alt Photo'],
+          ],
+          overrides: [
+            mediaHttpClientProvider.overrideWithValue(client),
+            mediaGetAuthServiceProvider.overrideWithValue(
+              MediaGetAuthService(baseUrl: _base, nsec: null),
+            ),
+          ],
+        ),
+      );
+      await _waitForImages(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(ValueKey('message-media-image-preview:$url')),
+      );
+      await _waitForImages(tester);
+      await tester.pumpAndSettle();
+
+      final viewerImage = find.byKey(
+        const ValueKey('message-media-image-viewer-image:0'),
+      );
+      Future<void> pinch() async {
+        final center = tester.getCenter(viewerImage);
+        final left = await tester.startGesture(
+          center - const Offset(30, 0),
+          pointer: 1,
+        );
+        final right = await tester.startGesture(
+          center + const Offset(30, 0),
+          pointer: 2,
+        );
+        for (var step = 1; step <= 8; step++) {
+          await left.moveTo(center - Offset(30.0 + step * 20, 0));
+          await right.moveTo(center + Offset(30.0 + step * 20, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await left.up();
+        await right.up();
+      }
+
+      // The viewer shows the original once its decode width is gone and no
+      // fallback image sits beneath it.
+      bool showsOriginal() =>
+          tester.widget<MediaImage>(viewerImage).decodeWidth == null &&
+          find
+              .descendant(of: viewerImage, matching: find.byType(MediaImage))
+              .evaluate()
+              .isEmpty &&
+          tester
+              .widgetList<RawImage>(
+                find.descendant(
+                  of: viewerImage,
+                  matching: find.byType(RawImage),
+                ),
+              )
+              .any((image) => image.image != null);
+      bool showsPreview() =>
+          tester.widget<MediaImage>(viewerImage).decodeWidth != null &&
+          tester
+              .widgetList<RawImage>(
+                find.descendant(
+                  of: viewerImage,
+                  matching: find.byType(RawImage),
+                ),
+              )
+              .any((image) => image.image != null);
+      Future<void> waitFor(bool Function() done, String what) async {
+        for (var attempt = 0; attempt < 200; attempt++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+          if (done()) return;
+        }
+        fail('Viewer never showed $what');
+      }
+
+      await pinch();
+      await waitFor(
+        () => requests.contains(url) && showsPreview(),
+        'the medium copy after the original failed',
+      );
+      expect(find.text('Failed to load image'), findsNothing);
+
+      originalFails = false;
+      MediaImageProvider.debugNow = () =>
+          DateTime.now().add(const Duration(minutes: 5));
+      await pinch();
+      await waitFor(showsOriginal, 'the original on the second pinch');
+      expect(requests.where((request) => request == url), hasLength(2));
+    },
+  );
+
   for (final title in ['(Video title)', r'"A \"preview\""']) {
     for (final item in [
       ('mp4', 'video/mp4'),

@@ -217,12 +217,14 @@ class _MessageBubble extends HookConsumerWidget {
                                       onToggle: (emoji) => toggleReaction(
                                         context,
                                         container,
+                                        currentChannelId,
                                         message,
                                         emoji,
                                       ),
                                       showAddButton: isMember && !isArchived,
                                       onAddReaction: addReactionPickerFor(
                                         context: context,
+                                        channelId: currentChannelId,
                                         message: message,
                                       ),
                                     ),

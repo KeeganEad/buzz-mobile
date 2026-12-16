@@ -53,6 +53,18 @@ class OpenChannelRoute {
 class OpenChannelRoutes {
   final _routes = <String, List<OpenChannelRoute>>{};
 
+  /// A popped chat still has live listeners during its reverse animation,
+  /// even though the page below already handles keyboard shortcuts.
+  Future<void> waitForClosingChats(NavigatorState navigator) async {
+    await Future.wait([
+      for (final routes in _routes.values)
+        for (final open in routes)
+          if (open.route case TransitionRoute route
+              when route.navigator == navigator && !route.isActive)
+            route.completed,
+    ]);
+  }
+
   /// The newest route showing [channelId]'s timeline that is still on a
   /// navigator.
   OpenChannelRoute? latest(String channelId, {NavigatorState? shownOn}) {

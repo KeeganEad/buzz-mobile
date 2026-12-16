@@ -64,6 +64,8 @@ void main() {
           recipients: const [],
           tags: const [],
           implicitSoloAgents: const [],
+          dmPartners: null,
+          mentions: null,
           personal: false,
         ));
       }

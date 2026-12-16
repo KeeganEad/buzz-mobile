@@ -23,6 +23,15 @@ TextStyle? topLevelPageTitleStyle(BuildContext context) =>
       color: navigationPrimaryForeground(context),
     );
 
+double phoneFilterToolbarHeight(BuildContext context) => frostedAppBarHeight(
+  context,
+  titleStyle: topLevelPageTitleStyle(context),
+  useNativeNavigation: false,
+  alignWithStatusRegion: true,
+);
+
+const phoneFilterTopGap = Grid.xxs + Grid.quarter;
+
 /// Height of the filter chip row a top-level header carries under its title.
 double topLevelFilterRowHeight(BuildContext context) =>
     math.max(48.0, MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16) +

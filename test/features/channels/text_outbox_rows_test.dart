@@ -21,6 +21,8 @@ TextOutboxDraft _draft(String text) => (
   tags: const [],
   personal: false,
   implicitSoloAgents: const [],
+  dmPartners: null,
+  mentions: null,
 );
 
 Widget _rows(Object saved, {double bottomInset = 0, double textScale = 1}) =>

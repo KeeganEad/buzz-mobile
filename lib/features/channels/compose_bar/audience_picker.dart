@@ -65,11 +65,8 @@ class _AudiencePicker extends StatelessWidget {
                         key: ValueKey('audience-row-${agent.pubkey}'),
                         label: agent.label,
                         selected: chosen.contains(agent.pubkey),
-                        showSelectedFill: false,
+                        useSelectionCheckmark: true,
                         leadingGap: Grid.xxs,
-                        trailing: chosen.contains(agent.pubkey)
-                            ? const Icon(BuzzIcons.check)
-                            : null,
                         leading: _AudienceFace(agent: agent, size: Grid.sm),
                         onTap: () =>
                             _runComposerAction(() => onToggle(agent.pubkey)),

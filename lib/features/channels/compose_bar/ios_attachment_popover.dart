@@ -26,6 +26,8 @@ class _IOSAttachmentPopoverCallbacks {
   });
 }
 
+typedef _ReserveCamera = bool Function(bool Function() open);
+
 class _IOSAttachmentPopoverCoordinator {
   static final Object _cancelledSupportCheck = Object();
 
@@ -41,6 +43,7 @@ class _IOSAttachmentPopoverCoordinator {
 
   Future<bool> present({
     required Object owner,
+    required _ReserveCamera reserve,
     required BuildContext sourceContext,
     required GlobalKey composerKey,
     required double expandedWidth,
@@ -61,7 +64,7 @@ class _IOSAttachmentPopoverCoordinator {
     final supportCancellation = Completer<void>();
     _activeOwner = owner;
     _pendingSupportCancellation = supportCancellation;
-    _callbacks = _IOSAttachmentPopoverCallbacks(
+    final callbacks = _IOSAttachmentPopoverCallbacks(
       onCapture: onCapture,
       onChoosePhotos: onChoosePhotos,
       onAllPhotos: onAllPhotos,
@@ -69,6 +72,7 @@ class _IOSAttachmentPopoverCoordinator {
       onVoiceNote: onVoiceNote,
       onFiles: onFiles,
     );
+    _callbacks = callbacks;
     _ensureHandler();
 
     try {
@@ -100,6 +104,14 @@ class _IOSAttachmentPopoverCoordinator {
         return false;
       }
       final composerOrigin = composer.localToGlobal(Offset.zero);
+      // A native popover can go straight to capture. Reserve only once
+      // support and ownership are settled, before presenting the shutter.
+      // The composer may open this popover repeatedly. Only this
+      // presentation owns the slot until its first action or dismissal.
+      if (!reserve(() => identical(_callbacks, callbacks))) {
+        _clearOwner(owner);
+        return true;
+      }
       _didPresent = true;
       final didPresent =
           await _channel.invokeMethod<bool>('present', {
@@ -151,6 +163,7 @@ class _IOSAttachmentPopoverCoordinator {
 
   Future<void> _handleMethodCall(MethodCall call) async {
     final callbacks = _callbacks;
+    _callbacks = null;
     switch (call.method) {
       case 'cameraCaptured':
         if (call.arguments case final String path) {
@@ -178,7 +191,6 @@ class _IOSAttachmentPopoverCoordinator {
         callbacks?.onFiles();
       case 'dismissed':
         _activeOwner = null;
-        _callbacks = null;
         _didPresent = false;
     }
   }
@@ -200,28 +212,32 @@ class _IOSAttachmentPopoverController {
   bool get isActive =>
       identical(_iosAttachmentPopoverCoordinator._activeOwner, this);
 
-  Future<bool> present({
-    required BuildContext sourceContext,
-    required GlobalKey composerKey,
-    required double expandedWidth,
-    required Future<void> Function(XFile image) onCapture,
-    required Future<void> Function(List<XFile> photos) onChoosePhotos,
-    required VoidCallback onAllPhotos,
-    required VoidCallback onVideo,
-    required VoidCallback onVoiceNote,
-    required VoidCallback onFiles,
-  }) => _iosAttachmentPopoverCoordinator.present(
-    owner: this,
-    sourceContext: sourceContext,
-    composerKey: composerKey,
-    expandedWidth: expandedWidth,
-    onCapture: onCapture,
-    onChoosePhotos: onChoosePhotos,
-    onAllPhotos: onAllPhotos,
-    onVideo: onVideo,
-    onVoiceNote: onVoiceNote,
-    onFiles: onFiles,
-  );
+  Future<void> open(
+    BuildContext context,
+    BuildContext trigger,
+    GlobalKey key,
+    _AttachmentSurfacePanel panel,
+    _ReserveCamera reserve,
+    void Function(Future<void> Function(), {String? errorMessage}) choose,
+    VoidCallback fallback,
+  ) async {
+    final shown = await _iosAttachmentPopoverCoordinator.present(
+      owner: this,
+      reserve: reserve,
+      sourceContext: trigger,
+      composerKey: key,
+      expandedWidth: context.size!.width - 2 * composerHorizontalGutter,
+      onCapture: panel.onCapture,
+      onChoosePhotos: panel.onChoosePhotos,
+      onAllPhotos: () => choose(() async {
+        await panel.onChooseAllPhotos(await panel.onPickAllPhotos());
+      }, errorMessage: 'Couldn’t open photo library'),
+      onVideo: panel.onVideo,
+      onVoiceNote: panel.onVoiceNote,
+      onFiles: panel.onFiles,
+    );
+    if (!shown && context.mounted) fallback();
+  }
 
   Future<void> dispose() => _iosAttachmentPopoverCoordinator.disposeOwner(this);
 }

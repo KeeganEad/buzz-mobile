@@ -150,6 +150,12 @@ extension on _ResolvedChannelDetailPage {
           : [latestOwnMessage],
       [latestOwnMessage],
     );
+    // Retry only against the same Solo selection. A single key stays
+    // compatible with drafts saved before multi-select.
+    final toolbar = audience?.toolbar ?? const <String>[];
+    final soloDestination = toolbar.isEmpty
+        ? selectedAssistant ?? ''
+        : (toolbar.toList()..sort()).join(',');
     Widget composer(
       ComposeBarOnSend submit, [
       String? editText,
@@ -157,6 +163,7 @@ extension on _ResolvedChannelDetailPage {
       ValueChanged<String>? onEditChanged,
       VoidCallback? removeEmptyEdit,
     ]) => ComposeBar(
+      soloDestination: personalChat ? soloDestination : null,
       focusOnOpen:
           focusComposer && (personalChat || initialThreadRootId == null),
       audience: personalChat && editText == null ? audience : null,

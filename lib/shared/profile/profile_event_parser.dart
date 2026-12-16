@@ -41,12 +41,15 @@ ParsedProfileEvent parseProfileEvent(NostrEvent event) {
   return (
     profile: UserProfile(
       pubkey: data.pubkey.toLowerCase(),
+      name: data.name,
       displayName: data.displayName,
       avatarUrl: data.avatarUrl,
       about: data.about,
+      timeZone: data.timeZone,
       nip05Handle: data.nip05,
       ownerPubkey: verifiedOaOwnerPubkey(event.tags, event.pubkey),
       ownerEvidence: carriesOwnerAttestation(event) ? event : null,
+      declaresAgent: data.declaresAgent,
     ),
     createdAt: event.createdAt,
     eventId: event.id,

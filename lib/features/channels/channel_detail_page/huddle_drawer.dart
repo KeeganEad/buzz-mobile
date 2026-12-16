@@ -91,7 +91,10 @@ class MobileHuddleShell extends HookConsumerWidget {
               // Keep the app in Flutter's compositing tree. A full-size UIKit
               // backdrop here can hide the conversation's painted layers when
               // the Huddle is minimized in the two-pane iOS layout.
-              child: child,
+              child: ProfileSheetBottomInset(
+                height: drawerOpen ? drawerHeight : 0,
+                child: child,
+              ),
             ),
           ),
           AnimatedPositioned(
@@ -153,10 +156,13 @@ class _MobileHuddleDrawer extends ConsumerWidget {
       ref.read(mobileHuddlePresentationProvider.notifier).showFullScreen();
       unawaited(
         Future<void>(() async {
+          final dismissal = dismissNativeProfilesForNavigation();
+          if (dismissal != null) await dismissal;
           if (!reducedMotion) {
             await Future<void>.delayed(_mobileHuddleDrawerMotion);
           }
-          if (!navigator.mounted ||
+          if (!context.mounted ||
+              !navigator.mounted ||
               !ref.read(huddleSessionProvider).isInSession ||
               ref.read(mobileHuddlePresentationProvider) !=
                   MobileHuddlePresentation.fullScreen) {

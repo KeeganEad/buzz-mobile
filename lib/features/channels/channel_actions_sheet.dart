@@ -42,6 +42,8 @@ import 'channel.dart';
 import 'conversation_portraits.dart';
 import 'me/me_chat_settings.dart';
 import 'me/me_workspace_picker.dart';
+import 'channel_link_navigation.dart';
+import 'message_content.dart';
 import '../../shared/widgets/anchored_popover_menu.dart';
 import 'channel_detail_page.dart';
 import 'add_members_sheet.dart';

@@ -162,7 +162,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
   required String draftIdentity,
   required ObjectRef<int> draftRevision,
   required ObjectRef<String?> prefillText,
-  required ValueNotifier<List<_PendingAttachment>> attachments,
+  required _DraftAttachments attachments,
   required ObjectRef<int> uploadGeneration,
   required ObjectRef<UploadCancellationToken?> activeUploadCancellation,
   required ValueNotifier<int> uploadingCount,
@@ -221,9 +221,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
       attachmentSurface.value = _AttachmentSurface.closed;
       uploadError.value = null;
       unawaited(iosAttachmentPopover.dispose());
-      final staleAttachments = attachments.value;
-      attachments.value = const [];
-      unawaited(_deleteOwnedAttachments(staleAttachments));
+
       hydrate(saved?.text ?? '');
     } else if (saved != null && controller.text.isEmpty) {
       hydrate(saved.text);
@@ -231,19 +229,21 @@ _ComposerOutbox _useComposeDraftLifecycle({
       controller.replaceDraft(controller.value, mentions: const []);
     }
 
+    if (shouldHydrate) attachments.restore(saved?.attachments ?? const []);
     var lastPersistedText = controller.text;
     var lastBindings = [for (final m in controller.bindings) m.toDraft()];
     var lastInvalid = controller.mentionsInvalid;
-    void persistDraft({bool claiming = false}) {
-      if (!identical(currentOwner.value, owner)) return;
+    void persistDraft({bool claiming = false, bool mediaChanged = false}) {
+      if (!identical(currentOwner.value, owner) || !attachments.current) return;
       final text = controller.text;
       // A suggestion becomes a draft when edited or explicitly queued.
-      if (!claiming && text == prefillText.value) return;
+      if (!claiming && !mediaChanged && text == prefillText.value) return;
       // The editor already carried the bindings across the edit, so text and
       // bindings are one snapshot here.
       final bindings = [for (final m in controller.bindings) m.toDraft()];
       final invalid = controller.mentionsInvalid;
       if (!claiming &&
+          !mediaChanged &&
           text == lastPersistedText &&
           invalid == lastInvalid &&
           listEquals(bindings, lastBindings)) {
@@ -252,6 +252,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
       lastBindings = bindings;
       lastInvalid = invalid;
       lastPersistedText = text;
+      if (attachments.updating) return;
       if (!claiming) draftRevision.value += 1;
       ref
           .read(composeDraftsProvider.notifier)
@@ -260,6 +261,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
             channelId: channelId,
             threadHeadId: threadHeadId,
             text: text,
+            attachments: attachments.saved,
             mentions: bindings,
             mentionsInvalid: invalid,
             transcriptionId: voiceNote.value.insertedTranscriptionId.value,
@@ -275,6 +277,24 @@ _ComposerOutbox _useComposeDraftLifecycle({
           .read(composeDraftsProvider.notifier)
           .claimOutboxSend(draftKey, text);
     };
+    void mediaChanged() {
+      if (attachments.updating || !attachments.current) return;
+      if (!attachments.unavailable &&
+          uploadError.value == _DraftAttachments.missingFile) {
+        uploadError.value = null;
+      }
+      attachments.saved = [for (final item in attachments.value) ?item.saved];
+      persistDraft(mediaChanged: true);
+      unawaited(
+        attachments.drafts.pendingWrite.then((ok) {
+          if (!ok && attachments.current) {
+            uploadError.value = 'Couldn’t save the draft. Send before leaving.';
+          }
+        }),
+      );
+    }
+
+    attachments.addListener(mediaChanged);
     controller.addListener(persistDraft);
     // Another writer, such as a failed quick send from Siri, can save this
     // draft while the composer is open; show its text rather than overwrite
@@ -284,11 +304,18 @@ _ComposerOutbox _useComposeDraftLifecycle({
         (drafts) => drafts.where((d) => d.key == draftKey).firstOrNull,
       ),
       (previous, saved) {
-        if (!identical(currentOwner.value, owner)) return;
+        if (!identical(currentOwner.value, owner) || !attachments.current) {
+          return;
+        }
+        if (attachments.updating) return;
+        final media = saved?.attachments ?? const <DraftAttachment>[];
+        if (!attachments.sameMedia(media)) draftRevision.value++;
+        attachments.restore(media);
         // A queued send owns this exact draft after a restart. The runner can
         // remove it while the editor is already showing the recovered text.
         if (saved == null &&
-            previous?.outboxId != null &&
+            (previous?.outboxId != null ||
+                previous?.attachments.isNotEmpty == true) &&
             controller.text == previous?.text) {
           lastPersistedText = '';
           lastBindings = const [];
@@ -318,6 +345,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
       },
     );
     return () {
+      attachments.removeListener(mediaChanged);
       controller.removeListener(persistDraft);
       external.close();
     };
@@ -453,3 +481,22 @@ void _useCollapseWhenUnfocused(
     return () => focusNode.removeListener(collapseWhenUnfocused);
   }, [focusNode]);
 }
+
+ComposeBarOnSend _withSubmittedDraft(
+  ComposeBarOnSend send,
+  Rect? origin,
+  String draft,
+  List<Map<String, dynamic>> bindings,
+  String wireText,
+  String? fingerprint,
+) =>
+    (content, recipients, {mediaTags = const []}) => ComposerSendOrigin.run(
+      origin,
+      () => ComposerSendOrigin.withDraft(
+        draft,
+        bindings,
+        wireText,
+        () => send(content, recipients, mediaTags: mediaTags),
+        mediaFingerprint: fingerprint,
+      ),
+    );

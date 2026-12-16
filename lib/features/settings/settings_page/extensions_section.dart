@@ -46,10 +46,7 @@ class _ExtensionsSection extends ConsumerWidget {
                         right: Grid.xs,
                         child: Align(
                           alignment: Alignment.centerRight,
-                          child: Switch.adaptive(
-                            value: value,
-                            onChanged: setShown,
-                          ),
+                          child: BuzzSwitch(value: value, onChanged: setShown),
                         ),
                       ),
                     ],

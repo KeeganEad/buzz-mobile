@@ -55,6 +55,7 @@ import '../../../shared/widgets/buzz_loading_indicator.dart';
 import '../../../shared/widgets/modal_presentation.dart';
 import '../channel.dart';
 import '../compose_bar.dart';
+import '../composer_send_origin.dart';
 import 'me_assistant_picker_sheet.dart';
 import 'new_me_project.dart';
 import 'me_workspace_picker.dart';
@@ -72,6 +73,20 @@ part 'me_page_helpers.dart';
 part 'me_empty_state.dart';
 part 'new_me_chat.dart';
 part 'me_chat_draft.dart';
+
+class FilteredSoloActions extends InheritedWidget {
+  const FilteredSoloActions({
+    super.key,
+    required this.workspaceId,
+    required super.child,
+  });
+
+  final String? workspaceId;
+
+  @override
+  bool updateShouldNotify(FilteredSoloActions oldWidget) =>
+      oldWidget.workspaceId != workspaceId;
+}
 
 /// Personal chats and projects shared with the desktop Me workspace.
 class MePage extends HookConsumerWidget {
@@ -155,9 +170,25 @@ class MePage extends HookConsumerWidget {
             if (!ref.read(channelSectionsProvider).editable) return;
             await createMeProject(context, ref);
           });
+    final filter = context
+        .dependOnInheritedWidgetOfExactType<FilteredSoloActions>();
+    final id = filter?.workspaceId;
+    // Legacy Team sections aren't choices in the Solo workspace picker.
+    final project =
+        unified || groups.value?.groups.any((g) => g['id'] == id) == true
+        ? id
+        : null;
+    // Read when tapped, so a workspace change doesn't publish a new action.
+    final projectRef = useRef(project)..value = project;
     final VoidCallback? newChat = busy.value || !groups.hasValue
         ? null
-        : () => perform(() => _openNewMeChat(context, ref));
+        : () => perform(
+            () => _openMeChatDraft(
+              context,
+              ref,
+              initialProject: projectRef.value,
+            ),
+          );
 
     useEffect(
       () {
@@ -172,6 +203,8 @@ class MePage extends HookConsumerWidget {
       },
       [newChatAction, newWorkspaceAction, busy.value, groups.hasValue, unified],
     );
+
+    if (filter != null) return const SliverToBoxAdapter();
 
     Widget inventoryStatus(Widget child) => sliver
         ? SliverToBoxAdapter(

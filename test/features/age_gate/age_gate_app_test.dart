@@ -7,7 +7,7 @@ import 'package:buzz/app.dart';
 import 'package:buzz/features/age_gate/age_restriction_page.dart';
 import 'package:buzz/features/age_gate/age_signal_push_bootstrap.dart';
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
-import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
+import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/home/home_page.dart';
 import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -200,8 +200,8 @@ void main() {
   });
 
   for (final (name, badge, expected) in [
-    ('pending badge writes nothing', UnreadBadge.pending, <int>[]),
-    ('clear badge writes 0', UnreadBadge.clear, [0]),
+    ('pending badge writes nothing', null, <int>[]),
+    ('clear badge writes 0', 0, [0]),
   ]) {
     testWidgets(name, (tester) async {
       final counts = <int>[];
@@ -221,7 +221,7 @@ void main() {
           overrides: [
             authProvider.overrideWith(_UnauthenticatedAuthNotifier.new),
             ageSignalProvider.overrideWith(_MutableAgeSignalNotifier.new),
-            unreadBadgeProvider.overrideWithValue(badge),
+            attentionBadgeProvider.overrideWithValue(badge),
             savedPrefsProvider.overrideWithValue(prefs),
           ],
           child: const App(),
@@ -313,27 +313,25 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final auth = _UnauthenticatedAuthNotifier();
     final age = _MutableAgeSignalNotifier();
-    overrides(UnreadBadge badge) => [
+    overrides(int? badge) => [
       authProvider.overrideWith(() => auth),
       ageSignalProvider.overrideWith(() => age),
-      unreadBadgeProvider.overrideWithValue(badge),
+      attentionBadgeProvider.overrideWithValue(badge),
       savedPrefsProvider.overrideWithValue(prefs),
     ];
-    final container = ProviderContainer(
-      overrides: overrides(UnreadBadge.unread),
-    );
+    final container = ProviderContainer(overrides: overrides(5));
     addTearDown(container.dispose);
     await tester.pumpWidget(
       UncontrolledProviderScope(container: container, child: const App()),
     );
     await tester.pump();
-    expect(counts, [1]);
-    container.updateOverrides(overrides(UnreadBadge.pending));
+    expect(counts, [5]);
+    container.updateOverrides(overrides(null));
     await tester.pump();
-    expect(counts, [1]);
-    container.updateOverrides(overrides(UnreadBadge.clear));
+    expect(counts, [5]);
+    container.updateOverrides(overrides(0));
     await tester.pump();
-    expect(counts, [1, 0]);
+    expect(counts, [5, 0]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -359,7 +357,7 @@ void main() {
         overrides: [
           authProvider.overrideWith(() => _UnauthenticatedAuthNotifier()),
           ageSignalProvider.overrideWith(() => ageSignal),
-          unreadBadgeProvider.overrideWithValue(UnreadBadge.unread),
+          attentionBadgeProvider.overrideWithValue(5),
           savedPrefsProvider.overrideWithValue(prefs),
         ],
         child: const App(),
@@ -368,11 +366,11 @@ void main() {
     await tester.pump();
 
     expect(badgeCounts, isNotEmpty);
-    expect(badgeCounts.last, 1);
+    expect(badgeCounts.last, 5);
 
     ageSignal.setState(AgeSignalState.allowed);
     await tester.pump();
-    expect(badgeCounts.last, 1);
+    expect(badgeCounts.last, 5);
 
     ageSignal.setState(AgeSignalState.restricted);
     await tester.pump();

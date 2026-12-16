@@ -70,6 +70,7 @@ void combinedReactionTests() {
               onToggle: (emoji) => toggleReaction(
                 context,
                 ProviderScope.containerOf(context, listen: false),
+                'channel',
                 message,
                 emoji,
               ),
@@ -158,6 +159,7 @@ void combinedReactionTests() {
                     showAddButton: true,
                     onAddReaction: addReactionPickerFor(
                       context: context,
+                      channelId: 'channel',
                       message: message,
                     ),
                   ),
@@ -238,12 +240,14 @@ void combinedReactionTests() {
             onToggle: (emoji) => toggleReaction(
               context,
               ProviderScope.containerOf(context, listen: false),
+              'channel',
               message,
               emoji,
             ),
             showAddButton: true,
             onAddReaction: addReactionPickerFor(
               context: context,
+              channelId: 'channel',
               message: message,
             ),
           ),
@@ -519,6 +523,7 @@ void combinedReactionTests() {
             onToggle: (emoji) => toggleReaction(
               context,
               ProviderScope.containerOf(context, listen: false),
+              'channel',
               message,
               emoji,
             ),
@@ -582,6 +587,11 @@ void combinedReactionTests() {
     await pumpFailingTray(tester);
     await tester.tap(find.byKey(const ValueKey('combined-reaction-tray')));
     await tester.pump();
+    // Updates reuse the open sheet's request ID; finishing one must not stop
+    // notices reaching that sheet.
+    await NativeMessagePresentation.present('updateProfiles', {
+      'requestId': requestId,
+    });
     await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
       NativeMessagePresentation.channel.name,
       const StandardMethodCodec().encodeMethodCall(

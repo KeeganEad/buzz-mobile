@@ -63,7 +63,8 @@ void main() {
     );
     await app.settle();
     app.expectSees([
-      '1 mention',
+      'Updates\n1 unread',
+      'Thread in #general',
       'who owns the launch plan?',
       'can you take this one?',
       'Activity, unread items',

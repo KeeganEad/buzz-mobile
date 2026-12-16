@@ -8,6 +8,7 @@ class _ChannelDetailsHero extends StatelessWidget {
     required this.displayName,
     this.avatar,
     this.nameIcon,
+    this.onChannelTap,
   });
 
   final Channel channel;
@@ -18,6 +19,11 @@ class _ChannelDetailsHero extends StatelessWidget {
 
   /// The conversation's kind, leading its name.
   final IconData? nameIcon;
+
+  /// Opens a channel link in the description. Without it, as in the native
+  /// iOS sheet's separate engine, the description stays plain text so its
+  /// link destinations stay readable.
+  final void Function(String channelId)? onChannelTap;
 
   @override
   Widget build(BuildContext context) {
@@ -83,16 +89,29 @@ class _ChannelDetailsHero extends StatelessWidget {
           ),
           if (description.isNotEmpty) ...[
             const SizedBox(height: Grid.half),
-            Text(
-              description,
-              key: const ValueKey('channel-details-description'),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: context.textTheme.bodyMedium?.copyWith(
-                color: context.colors.onSurfaceVariant,
+            if (onChannelTap == null)
+              Text(
+                description,
+                key: const ValueKey('channel-details-description'),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: context.textTheme.bodyMedium?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
+              )
+            else
+              MessagePreview(
+                key: const ValueKey('channel-details-description'),
+                content: description,
+                maxLines: 3,
+                textAlign: TextAlign.center,
+                openLinks: true,
+                onChannelTap: onChannelTap,
+                baseStyle: context.textTheme.bodyMedium?.copyWith(
+                  color: context.colors.onSurfaceVariant,
+                ),
               ),
-            ),
           ],
         ],
       ),

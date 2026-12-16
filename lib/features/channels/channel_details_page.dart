@@ -269,6 +269,23 @@ class ChannelDetailsPage extends HookConsumerWidget {
         isDirectDm && participants.contains(resolvedCurrentPubkey)
         ? participants.where((pubkey) => pubkey != resolvedCurrentPubkey).single
         : null;
+    final profileRow = !solo && counterpart != null
+        ? AppListRow(
+            icon: BuzzIcons.user,
+            title: 'View profile',
+            trailing: const _ChannelDetailsChevron(),
+            onTap: () => showUserProfileSheet(
+              context,
+              counterpart,
+              initiallyExpanded: true,
+              names: channelIdentityNamesProvider(resolvedChannel.id),
+              contextualActions: (_) => ChannelMemberProfileActions(
+                channel: resolvedChannel,
+                pubkey: counterpart,
+              ),
+            ),
+          )
+        : null;
     final counterpartProfile = userCache[counterpart];
     final identityNames = ref.watch(identityNameSourcesProvider);
     final displayName = counterpart != null
@@ -797,6 +814,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
                 ),
             ],
           ),
+          if (profileRow != null) SheetActionSection(children: [profileRow]),
           if (regularChannel) ...[
             SheetActionSection(children: membersCard.children),
             SheetActionSection(children: organizationCard.children),
@@ -842,6 +860,15 @@ class ChannelDetailsPage extends HookConsumerWidget {
               : _channelDetailsIcon(resolvedChannel),
           nameKey: heroNameKey,
           displayName: displayName,
+          onChannelTap: (channelId) => unawaited(
+            openChannelLink(
+              context: context,
+              ref: ref,
+              channelId: channelId,
+              // Only Details opened from a chat sits over that chat.
+              currentChannelId: inSheet ? '' : resolvedChannel.id,
+            ),
+          ),
           // The portrait shows who is here, so the name carries the chat
           // mark, as the chat's header and navigation row do.
           nameIcon: solo ? BuzzIcons.messageCircle : null,
@@ -947,6 +974,12 @@ class ChannelDetailsPage extends HookConsumerWidget {
             ),
           ),
         ),
+        if (profileRow != null)
+          AppListCard(
+            iconColumnWidth: aligned ? Grid.md : null,
+            verticalPadding: _channelDetailsSectionPadding,
+            children: [profileRow],
+          ),
         if (solo)
           (sheetSoloSettings?.call(renameRow, (settings) => settings) ??
               soloSettings?.call(renameRow) ??

@@ -792,6 +792,7 @@ class ChannelActions {
   Future<void> addReaction(
     String eventId,
     String emoji, {
+    required String channelId,
     required String targetAuthor,
   }) async {
     final shortcode = normalizeShortcode(emoji);
@@ -803,6 +804,7 @@ class ChannelActions {
       kind: EventKind.reaction,
       content: emoji,
       tags: [
+        ['h', channelId],
         ['e', eventId],
         ['p', targetAuthor],
         if (shortcode != null && emojiUrl != null)

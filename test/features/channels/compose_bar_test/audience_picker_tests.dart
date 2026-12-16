@@ -158,7 +158,7 @@ void audiencePickerTests() {
       tester.getRect(check).left,
       greaterThan(tester.getRect(label).right),
     );
-    expect(tester.widget<AppMenuRow>(ada).showSelectedFill, isFalse);
+    expect(tester.widget<AppMenuRow>(ada).useSelectionCheckmark, isTrue);
     expect(find.byIcon(BuzzIcons.check), findsOneWidget);
     Future<void> checkMotion(String key, String stable) async {
       await tester.tap(find.byKey(ValueKey('audience-row-$key')));
