@@ -162,10 +162,11 @@ class RosterTrust {
   /// Whether [channelId] has a signer but no accepted list yet, so its
   /// membership is not known: it can't be called empty or left.
   bool needsEntry(String channelId) =>
-      supported && _chains.needsEntry(channelId);
+      supported && _chains.needsEntry(relay, channelId);
 
   /// Whether [channelId]'s membership may be replaced by a list its signer
-  /// has yet to publish, so a read must look for it.
+  /// has yet to publish, or hasn't been read since a handoff or upgrade, so a
+  /// read must look for it.
   bool provisional(String channelId) =>
       supported && _chains.provisional(channelId);
 
@@ -173,6 +174,7 @@ class RosterTrust {
   /// accepts, minus the ones a newer accepted list replaced.
   List<NostrEvent> current(String channelId, Iterable<NostrEvent> lists) {
     final counted = follow(channelId, lists);
+    if (needsEntry(channelId)) return const [];
     final head = supported ? _chains.headId(channelId) : null;
     return head == null
         ? counted
@@ -251,7 +253,7 @@ class RosterTrust {
       settled:
           walk.complete &&
           !contradicts(channelId, metadata) &&
-          !_chains.needsEntry(channelId),
+          !needsEntry(channelId),
     );
   }
 
@@ -419,7 +421,10 @@ Future<MemberLists> acceptMemberLists(
     // Metadata that names another signer means the channel has moved on, by
     // a handoff or upgrade the candidates may not show; and a chain with no
     // list of its signer yet needs it, which a read by `#p` never returns
-    // once it leaves the viewer out, and which beats a creator's entry list:
+    // once it leaves the viewer out, and which beats a creator's entry list;
+    // and a newest list signed by an earlier key (a handoff or upgrade the
+    // relay serves for good) is the viewer's only list until the signer's own
+    // one is read, which the same `#p` read can't show once it drops them:
     // walk the chain.
     var complete = true;
     if (trust.contradicts(id, metadata[id]) || trust.provisional(id)) {

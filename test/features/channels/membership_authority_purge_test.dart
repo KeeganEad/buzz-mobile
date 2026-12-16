@@ -366,6 +366,189 @@ void main() {
       }
     });
   }
+
+  // The signer moved while the phone was away, through a handoff or upgrade
+  // list that still names the viewer, and the relay keeps serving that list
+  // for good. Once the new signer's list drops the viewer, a read by `#p`
+  // never returns it, so the old list is the only one that names them. The
+  // phone that holds it must read the new signer's lists, or it keeps the
+  // channel: the metadata can't say so, because a removed viewer can no longer
+  // read it.
+  for (final (name, ordinary, step, drop, metadataStays, purged)
+      in <
+        (
+          String,
+          bool,
+          void Function(_Relay, NostrEvent listing),
+          void Function(_Relay, NostrEvent listing),
+          bool,
+          bool,
+        )
+      >[
+        (
+          'a handoff list that names the viewer, then the new authority drops them',
+          false,
+          (r, listing) => r
+            ..remove(listing)
+            ..add(r.metadata(r.successor, at: 5))
+            ..add(
+              r.list(
+                r.authority,
+                withViewer: true,
+                at: 10,
+                names: r.successor.public,
+              ),
+            ),
+          (r, _) => r.add(r.list(r.successor, withViewer: false, at: 20)),
+          true,
+          true,
+        ),
+        (
+          'the same, with the metadata no longer readable to the removed viewer',
+          false,
+          (r, listing) => r
+            ..remove(listing)
+            ..add(r.metadata(r.successor, at: 5))
+            ..add(
+              r.list(
+                r.authority,
+                withViewer: true,
+                at: 10,
+                names: r.successor.public,
+              ),
+            ),
+          (r, _) => r.add(r.list(r.successor, withViewer: false, at: 20)),
+          false,
+          true,
+        ),
+        (
+          'an upgrade list that names the viewer, then the new authority drops them',
+          true,
+          (r, listing) => r
+            ..remove(listing)
+            ..add(r.metadata(r.successor, at: 5))
+            ..add(
+              r.list(
+                r.owner,
+                withViewer: true,
+                at: 10,
+                names: r.successor.public,
+                owner: true,
+              ),
+            ),
+          (r, _) => r.add(r.list(r.successor, withViewer: false, at: 20)),
+          false,
+          true,
+        ),
+        (
+          // The relay signs a list in the same step as the handoff, so the
+          // phone holds it. The relay's later list, which it may or may not be
+          // allowed to read, replaces it, and the handoff list is older.
+          'a handoff to none that names the viewer, then the relay drops them',
+          false,
+          (r, listing) => r
+            ..remove(listing)
+            ..add(r.metadata(null, at: 5))
+            ..add(r.list(r.authority, withViewer: true, at: 10, names: 'none'))
+            ..add(r.list(null, withViewer: true, at: 15, owner: true)),
+          (r, _) => r
+            ..dropRelayLists()
+            ..add(r.list(null, withViewer: false, at: 20, owner: true)),
+          false,
+          true,
+        ),
+        (
+          'the same, with the relay\'s list unreadable to the removed viewer',
+          false,
+          (r, listing) => r
+            ..remove(listing)
+            ..add(r.metadata(null, at: 5))
+            ..add(r.list(r.authority, withViewer: true, at: 10, names: 'none'))
+            ..add(r.list(null, withViewer: true, at: 15, owner: true)),
+          (r, _) => r.dropRelayLists(),
+          false,
+          true,
+        ),
+        (
+          // The phone last read the authority's own list, then the channel
+          // went to the relay and dropped the viewer. It sees only the handoff
+          // list, which the relay serves for good; the relay's list, which
+          // always exists, is not readable to the viewer, so the handoff list
+          // can't vouch for them.
+          'a handoff to none the phone never saw, then the relay drops the viewer',
+          false,
+          (r, listing) {},
+          (r, listing) => r
+            ..remove(listing)
+            ..add(r.metadata(null, at: 5))
+            ..add(r.list(r.authority, withViewer: true, at: 10, names: 'none')),
+          true,
+          false,
+        ),
+      ]) {
+    test('a held handoff list does not keep a removed viewer: $name', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final directory = await Directory.systemTemp.createTemp('buzz-nip-ma');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = SavedMessageStore(
+        root: () async => directory,
+        diagnostics: const NoopDiagnosticReporter(),
+      );
+      final relay = FakeRelay(membershipAuthority: true);
+      final held = _Relay(relay);
+      final listing = ordinary
+          ? held.list(null, withViewer: true, owner: true)
+          : held.list(held.authority, withViewer: true);
+      relay.seed([held.metadata(ordinary ? null : held.authority), listing]);
+      final container = ProviderContainer(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+          savedMessageScopeProvider.overrideWithValue(_scope),
+          savedMessageStoreProvider.overrideWithValue(store),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      final connected = Completer<void>();
+      container.listen(relaySessionProvider, (_, state) {
+        if (state.status == SessionStatus.connected && !connected.isCompleted) {
+          connected.complete();
+        }
+      }, fireImmediately: true);
+      await connected.future;
+      expect(
+        (await container.read(channelsProvider.future)).single.isMember,
+        isTrue,
+      );
+      final ticket = store.capture(_scope, _page);
+
+      // The phone sees the change of hands, and the list that names it.
+      step(held, listing);
+      await container.read(channelsProvider.notifier).refresh();
+      expect(
+        container.read(channelsProvider).value!.where((c) => c.isMember),
+        hasLength(1),
+        reason: 'the handoff list is the membership until the next signer\'s',
+      );
+      expect(store.isCurrent(ticket), isTrue);
+
+      // The new signer drops the viewer; the old list still names them.
+      drop(held, listing);
+      if (!metadataStays) {
+        relay.stored.removeWhere((e) => e.kind == 39000);
+      }
+      await container.read(channelsProvider.notifier).refresh();
+
+      expect(
+        container.read(channelsProvider).value!.where((c) => c.isMember),
+        isEmpty,
+        reason: 'a superseded handoff list names no one',
+      );
+      expect(store.isCurrent(ticket), !purged);
+    });
+  }
 }
 
 /// The lists and metadata of one managed channel, and the keys signing them.
@@ -381,6 +564,11 @@ class _Relay {
   final _base = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   void add(NostrEvent event) => relay.stored.add(event);
+
+  /// The relay replaced its own lists, which it keeps only the newest of.
+  void dropRelayLists() => relay.stored.removeWhere(
+    (e) => e.kind == 39002 && e.pubkey == relay.relayKeys.public,
+  );
   void remove(NostrEvent event) => relay.stored.remove(event);
 
   /// A list signed by [author] (the relay when null), [at] seconds after the

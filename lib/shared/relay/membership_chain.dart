@@ -69,19 +69,32 @@ class ChannelChains {
   /// The id of the newest list [channelId]'s chain accepted.
   String? headId(String channelId) => _chains[channelId]?.head?.id;
 
-  /// Whether [channelId] is seeded but no list has been accepted for it yet:
-  /// its membership is unknown (see [follow]).
-  bool needsEntry(String channelId) {
+  /// Whether [channelId]'s membership is unknown (see [follow]): it is seeded
+  /// but no list has been accepted for it yet, or the relay signs it again
+  /// (after a handoff to `none`) and the newest list is still the handoff
+  /// list. NIP-MA (Handoff) has the relay sign its first list in the same
+  /// step as that handoff, so one it hasn't shown this reader is one that
+  /// doesn't list them, and a viewer it dropped can't read it. The handoff
+  /// list, which the relay serves for good, can't speak for them.
+  bool needsEntry(String relay, String channelId) {
     final chain = _chains[channelId];
-    return chain != null && chain.head == null;
+    if (chain == null) return false;
+    final head = chain.head;
+    return head == null || (chain.signer == relay && head.signer != relay);
   }
 
   /// Whether [channelId]'s membership may still be replaced by a list its
-  /// signer hasn't published: no list yet, or only the creator's entry (see
-  /// [follow]). A read looks for the signer's own list while this holds.
+  /// signer hasn't published, or one the client hasn't read: no list yet, only
+  /// the creator's entry (see [follow]), or a newest list signed by another
+  /// key than the signer now. That is a handoff or upgrade, which the relay
+  /// serves for good and a `#p` read keeps returning while it names the
+  /// viewer, even after the signer's own list drops them. A read looks for the
+  /// signer's own list while this holds.
   bool provisional(String channelId) {
     final chain = _chains[channelId];
-    return chain != null && (chain.head == null || chain.head!.entry);
+    if (chain == null) return false;
+    final head = chain.head;
+    return head == null || head.entry || head.signer != chain.signer;
   }
 
   /// Starts [channelId] at [signer], the key its relay-signed metadata names
