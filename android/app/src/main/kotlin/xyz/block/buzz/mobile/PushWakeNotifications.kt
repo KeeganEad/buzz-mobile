@@ -1,5 +1,6 @@
 package xyz.block.buzz.mobile
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -113,10 +114,7 @@ internal data class GenericPost(val posted: Boolean, val alerted: Boolean)
  * Posts what a push wake found: one `MessagingStyle` notification per
  * conversation, and the generic one for a wake that found nothing in time.
  * What the generic one waits on is kept in [pending], since it has to
- * outlive the wake that posted it, and so is when it alerted, which a post
- * made silently or in a channel the user turned off does not do (see
- * [postGeneric]). Messages it alerted for are then posted without a second
- * alert (see [postConversations]).
+ * outlive the wake that posted it.
  */
 internal class WakeNotifier(
     private val context: Context,
@@ -184,13 +182,6 @@ internal class WakeNotifier(
      * keeps them from alerting, for a result that replaces a generic
      * notification its wake posted with an alert.
      *
-     * A conversation is also kept from alerting when a generic notification
-     * is on record and every message this post adds to it was created by the
-     * time that one first alerted (see [PendingGeneric.alertedFor]): an
-     * earlier wake could not read them and alerted with it instead. One that
-     * adds a message created since alerts, unless [silent], and so does
-     * every one when the generic notification has not alerted.
-     *
      * Returns whether any conversation was posted to alert.
      */
     fun postConversations(
@@ -204,9 +195,6 @@ internal class WakeNotifier(
         fun icon(key: String): IconCompat? = icons.getOrPut(key) {
             avatars[key]?.let { png -> decodeAvatar(png)?.let { IconCompat.createWithBitmap(it) } }
         }
-        // Read before the caller removes the generic notification and its
-        // record, which it does once these are posted.
-        val generic = pending.read()
         var alerted = false
         for ((conversationId, messages) in notifications.groupBy { it.conversationId }) {
             val oldestFirst = messages.sortedWith(compareBy({ it.createdAtMillis }, { it.eventId }))
@@ -228,8 +216,6 @@ internal class WakeNotifier(
                     .also { it.extras.putString(EVENT_ID_EXTRA, message.eventId) }
             }
             for (message in withRunIcons(retained + added, ::icon)) style.addMessage(message)
-            val quiet = silent || generic?.alertedFor(added.map { it.timestamp }) == true
-            if (!quiet) alerted = true
             val tap = PendingIntent.getActivity(
                 context,
                 0,
@@ -247,10 +233,13 @@ internal class WakeNotifier(
                 // Only a group's summary alerts, and conversations here have
                 // none, so this keeps the notification from alerting.
                 .setGroupAlertBehavior(
-                    if (quiet) NotificationCompat.GROUP_ALERT_SUMMARY else NotificationCompat.GROUP_ALERT_ALL,
+                    if (silent) NotificationCompat.GROUP_ALERT_SUMMARY else NotificationCompat.GROUP_ALERT_ALL,
                 )
                 .build()
-            AgeRestriction.unlessRestricted { manager.notify(tag, CONVERSATION_ID, notification) }
+            AgeRestriction.unlessRestricted {
+                manager.notify(tag, CONVERSATION_ID, notification)
+                if (!silent && channelCanAlert(newest.category.channelId)) alerted = true
+            }
         }
         return alerted
     }
@@ -313,10 +302,8 @@ internal class WakeNotifier(
      * which it missed. One posted while none is showing is a new
      * notification, with a new record (see [PendingGeneric.afterNewPost]).
      *
-     * Returns whether the post alerted, which is also what the record is
-     * told (see [PendingGeneric.alertedAtMillis]). It does not when it is
-     * [silent], when the user has turned the "Other" channel off or down
-     * (see [otherChannelAlerts]), or when nothing was posted.
+     * Returns whether the post could alert (see [channelCanAlert]). Nothing
+     * alerted when the post was [silent] or the age restriction stopped it.
      */
     fun postGeneric(
         silent: Boolean = false,
@@ -324,7 +311,7 @@ internal class WakeNotifier(
         failedCommunityIds: Set<String>? = null,
     ): Boolean {
         val showing = activeGeneric()
-        val alerts = !silent && otherChannelAlerts()
+        val alerts = !silent && channelCanAlert(OTHER_CHANNEL)
         var alerted = false
         val tap = PendingIntent.getActivity(
             context,
@@ -343,7 +330,7 @@ internal class WakeNotifier(
             .setSilent(silent)
             .addExtras(Bundle().apply { putBoolean(LOST_EXTRA, lost || isLost(showing)) })
         AgeRestriction.unlessRestricted {
-            pending.recordFailure(failedCommunityIds, newNotification = showing == null, alerts = alerts)
+            pending.recordFailure(failedCommunityIds, newNotification = showing == null)
             manager.notify(GENERIC_TAG, GENERIC_ID, builder.build())
             alerted = alerts
         }
@@ -351,14 +338,22 @@ internal class WakeNotifier(
     }
 
     /**
-     * Whether a post in the "Other" channel alerts: the channel still has
-     * the importance it was created with, or more. The user can turn the
-     * channel off, where a post shows nothing, or down to silent, where it
-     * shows without a sound. A missing channel shows nothing either.
+     * Whether this channel can make a sound or vibrate. Under Do Not Disturb
+     * we conservatively count no alert, even for a bypass channel: Android
+     * can filter sound and vibration separately. Trying the message's own
+     * channel is safer than suppressing it on an uncertain generic alert.
+     * The ringer and device volume are not evidence of a channel preference.
      */
-    private fun otherChannelAlerts(): Boolean {
-        val importance = manager.getNotificationChannelCompat(OTHER_CHANNEL)?.importance ?: return false
-        return importance >= NotificationManagerCompat.IMPORTANCE_DEFAULT
+    private fun channelCanAlert(channelId: String): Boolean {
+        val channel = manager.getNotificationChannelCompat(channelId)
+        val system = context.getSystemService(NotificationManager::class.java)
+        return WakeAlertPolicy.canAlert(
+            notificationsEnabled = manager.areNotificationsEnabled(),
+            importance = channel?.importance ?: NotificationManagerCompat.IMPORTANCE_NONE,
+            hasSound = channel?.sound != null,
+            vibrates = channel?.shouldVibrate() == true,
+            interruptionsAllowed = system.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL,
+        )
     }
 
     /**
