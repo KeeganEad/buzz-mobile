@@ -2,12 +2,14 @@ part of '../compose_bar.dart';
 
 /// The agents this message goes to, as faces in the composer's tool row.
 /// Tapping it opens the agent menu above the composer.
-class _AudienceStack extends StatelessWidget {
+class _AudienceStack extends HookWidget {
   const _AudienceStack({
     required this.agents,
     required this.selected,
+    required this.chatPortrait,
     required this.onTap,
     required this.enabled,
+    required this.reducedMotion,
   });
 
   /// The chat's agents, for each selected key's face and name.
@@ -15,24 +17,23 @@ class _AudienceStack extends StatelessWidget {
 
   /// The keys this message goes to, in the order they are shown.
   final List<String> selected;
+  final ComposerAudienceAgent? chatPortrait;
   final VoidCallback onTap;
   final bool enabled;
+  final bool reducedMotion;
 
-  /// A face fills a composer button. Character art sits inset on its
-  /// plate, so at icon size it reads smaller than the icons beside it.
-  static const _face = Grid.md;
+  /// Keep the visual plate independent of the composer tap target.
+  static const _face = 26.0;
+  static const _target = Grid.md;
 
   /// How far each face sits from the one before it.
-  static const _step = Grid.sm;
+  static const _step = 20.0;
 
   /// The clear band cut around a face where it covers the next one.
   static const _gap = Grid.quarter;
 
   /// Faces shown before the rest collapse into a count.
   static const _maxFaces = 3;
-
-  /// The room between the attachment button and the first face.
-  static const leadingGap = Grid.half;
 
   /// The room between the last face and the message field.
   static const trailingGap = Grid.xxs;
@@ -41,27 +42,46 @@ class _AudienceStack extends StatelessWidget {
 
   /// The width the stack takes for [selectedCount] recipients.
   static double widthFor(int selectedCount) {
-    final slots = math.max(1, _slots(selectedCount));
-    return _face + _step * (slots - 1);
+    return _target + _step * (math.max(1, _slots(selectedCount)) - 1);
   }
 
   @override
   Widget build(BuildContext context) {
     final byKey = {for (final agent in agents) agent.pubkey: agent};
     final faces = [
+      if (selected.isEmpty && chatPortrait != null) chatPortrait!,
       for (final key in selected.take(_maxFaces))
-        byKey[key] ??
-            ComposerAudienceAgent(pubkey: key, label: '', avatarUrl: null),
+        byKey[key] ?? ComposerAudienceAgent(pubkey: key, label: ''),
     ];
     final more = selected.length - faces.length;
     final names = [
       for (final key in selected)
         if (byKey[key]?.label case final label? when label.isNotEmpty) label,
     ];
-    final slots = [
-      for (final agent in faces) _AudienceFace(agent: agent, size: _face),
-      if (more > 0) _AudienceCount(count: more, size: _face),
-    ];
+    final slots = <Object, Widget>{
+      for (final agent in faces)
+        agent.pubkey: _AudienceFace(agent: agent, size: _face),
+      if (more > 0) #overflow: _AudienceCount(count: more, size: _face),
+      if (faces.isEmpty)
+        #empty: Icon(
+          BuzzIcons.bot,
+          size: Grid.sm,
+          color: context.colors.onSurfaceVariant,
+        ),
+    };
+    // Keep outgoing faces mounted only through their exit. Key by agent so a
+    // new selection never restarts the animation of the remaining faces.
+    final retained = useRef(<Object, ({int index, Widget face})>{}).value;
+    final revision = useState(0);
+    if (reducedMotion) retained.clear();
+    for (final (index, key) in slots.keys.indexed) {
+      retained[key] = (index: index, face: slots[key]!);
+    }
+    final entries = retained.entries.toList()
+      ..sort((a, b) => b.value.index.compareTo(a.value.index));
+    final duration = reducedMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 220);
     return Semantics(
       button: true,
       enabled: enabled,
@@ -76,41 +96,52 @@ class _AudienceStack extends StatelessWidget {
           onTap: enabled ? () => _runComposerAction(onTap) : null,
           child: SizedBox(
             width: widthFor(selected.length),
-            height: _face,
-            child: Center(
-              child: slots.isEmpty
-                  // No one chosen yet: the bot outline invites a pick.
-                  ? Icon(
-                      BuzzIcons.bot,
-                      size: Grid.sm,
-                      color: context.colors.onSurfaceVariant,
-                    )
-                  : SizedBox(
-                      width: _face + _step * (slots.length - 1),
-                      height: _face,
-                      child: Stack(
-                        children: [
-                          // The first face sits whole; each later one is cut
-                          // back where the face before it overlaps, so the
-                          // stack reads on glass as well as on a solid fill.
-                          for (var i = slots.length - 1; i >= 0; i--)
-                            PositionedDirectional(
-                              start: _step * i,
-                              top: 0,
-                              child: i == 0
-                                  ? slots[i]
-                                  : ClipPath(
-                                      clipper: _AudienceNotch(
-                                        step: _step,
-                                        gap: _gap,
-                                        direction: Directionality.of(context),
-                                      ),
-                                      child: slots[i],
-                                    ),
-                            ),
-                        ],
+            height: _target,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                for (final entry in entries)
+                  AnimatedPositionedDirectional(
+                    key: ValueKey(entry.key),
+                    duration: duration,
+                    curve: Curves.easeInOutCubic,
+                    start: (_target - _face) / 2 + entry.value.index * _step,
+                    top: (_target - _face) / 2,
+                    width: _face,
+                    height: _face,
+                    child: TweenAnimationBuilder<double>(
+                      duration: duration,
+                      curve: Curves.easeInOut,
+                      tween: Tween(
+                        begin: reducedMotion ? 1.0 : 0.0,
+                        end: slots.containsKey(entry.key) ? 1.0 : 0.0,
                       ),
+                      onEnd: () {
+                        if (!slots.containsKey(entry.key) && context.mounted) {
+                          retained.remove(entry.key);
+                          revision.value++;
+                        }
+                      },
+                      builder: (context, value, face) => Opacity(
+                        opacity: value,
+                        child: Transform.scale(
+                          scale: 0.65 + 0.35 * value,
+                          child: face,
+                        ),
+                      ),
+                      child: entry.value.index == 0
+                          ? entry.value.face
+                          : ClipPath(
+                              clipper: _AudienceNotch(
+                                step: _step,
+                                gap: _gap,
+                                direction: Directionality.of(context),
+                              ),
+                              child: entry.value.face,
+                            ),
                     ),
+                  ),
+              ],
             ),
           ),
         ),

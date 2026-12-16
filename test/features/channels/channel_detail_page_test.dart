@@ -1043,15 +1043,13 @@ void main() {
             find.byKey(const ValueKey('channel-header-name')),
             findsOneWidget,
           );
-          // A Solo header is the chat's name; who is in it lives in the
-          // composer and at the top of chat settings.
           final headerPortraits = find.byKey(
             const ValueKey('dm-header-avatar'),
           );
-          expect(headerPortraits, personalChat ? findsNothing : findsOneWidget);
+          expect(headerPortraits, findsOneWidget);
           expect(
             find.byKey(const ValueKey('channel-header-icon')),
-            personalChat ? findsOneWidget : findsNothing,
+            findsNothing,
           );
           final Finder roster;
           if (personalChat) {

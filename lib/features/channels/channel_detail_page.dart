@@ -562,7 +562,6 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
         isConnectionInProgress &&
         !messagesNotifier.hasLoadedMessages &&
         !timeline.isShowingPreview;
-    // A Solo chat's header has no portraits, so it reserves no room for them.
     final soloHeader = personalChat || resolvedChannel.isSolo;
     final appBarTitleContentHeight =
         defaultTargetPlatform == TargetPlatform.android
@@ -570,7 +569,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
             48.0,
             _scaledTextHeight(context, context.textTheme.titleSmall!) + 8,
           )
-        : _twoLineAppBarTitleContentHeight(context) + (soloHeader ? 0 : 64);
+        : _twoLineAppBarTitleContentHeight(context) + 64;
 
     // Opening a forum, a DM or a Solo chat reads the whole channel: a forum
     // has no timeline to read row by row, and a DM or a Solo chat is all for
@@ -649,6 +648,24 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       soloMembers: headerMembers,
       personalChat: personalChat,
     );
+    var audience = assistant.audience;
+    if (audience != null &&
+        audience.agents.isEmpty &&
+        dmHeader.avatars.length == 1) {
+      final portrait = dmHeader.avatars.single;
+      if (portrait.avatarIsAgent && portrait.avatarIdentity != null) {
+        audience = ComposerAudience(
+          agents: audience.agents,
+          toolbar: audience.toolbar,
+          onToolbarChanged: audience.onToolbarChanged,
+          chatPortrait: ComposerAudienceAgent(
+            pubkey: portrait.avatarIdentity!,
+            label: portrait.label,
+            avatarUrl: portrait.imageUrl,
+          ),
+        );
+      }
+    }
     // Picker changes rebuild the conversation while its modal route is open.
     // Read the latest controls whenever returning to settings.
     final chatSettingsControls = useRef((
@@ -783,7 +800,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       refreshNotice: refreshNotice,
       outboxRows: outboxRows,
       selectedAssistant: assistant.selected,
-      audience: assistant.audience,
+      audience: audience,
       openAssistantPicker: assistant.openPicker,
       assistantNotice: assistant.pendingNotice,
       assistantBusy:

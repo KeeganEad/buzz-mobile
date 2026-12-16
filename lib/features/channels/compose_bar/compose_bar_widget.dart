@@ -14,7 +14,7 @@ class ComposeBar extends HookConsumerWidget {
   final ComposeBarOnQueueText? onQueueText;
   final Future<void> Function()? onMissingRecipient;
 
-  /// Solo's agents and toolbar; replaces the emoji button with their stack.
+  /// Solo's agents and toolbar, shown when the composer expands.
   final ComposerAudience? audience;
 
   /// Temporarily freezes composition while its destination is being changed.
@@ -970,6 +970,7 @@ class ComposeBar extends HookConsumerWidget {
           );
     final (audiencePicker, audienceSlot) = _useAudienceControls(
       open: audienceOpen,
+      reducedMotion: reducedMotion,
       enabled: !readOnly,
       query: pickerQuery,
       audience: audience,
@@ -1101,11 +1102,11 @@ class ComposeBar extends HookConsumerWidget {
         enabled:
             _usesMobileComposer && !interactionLocked && !voiceNote.isRecording,
         suggestions:
-            defaultTargetPlatform == TargetPlatform.iOS &&
-                (audiencePicker != null ||
-                    (chooserOpen && emojiSuggestions.isNotEmpty) ||
-                    mentionChooser.query != null ||
-                    channelQuery.value != null)
+            audiencePicker != null ||
+                defaultTargetPlatform == TargetPlatform.iOS &&
+                    ((chooserOpen && emojiSuggestions.isNotEmpty) ||
+                        mentionChooser.query != null ||
+                        channelQuery.value != null)
             ? suggestionPanel
             : null,
         onDismissSuggestions: () {
@@ -1132,6 +1133,7 @@ class ComposeBar extends HookConsumerWidget {
             _ComposerOverlayPortal(
               controller: suggestionOverlayController,
               suppressed:
+                  (_usesMobileComposer && audiencePicker != null) ||
                   defaultTargetPlatform == TargetPlatform.iOS ||
                   (defaultTargetPlatform == TargetPlatform.android &&
                       attachmentSurface.value != _AttachmentSurface.closed) ||

@@ -1,6 +1,87 @@
 part of '../compose_bar_test.dart';
 
 void audiencePickerTests() {
+  testWidgets(
+    'Solo picker zooms only on iOS and keeps focus on both platforms',
+    (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
+      final audience = ValueNotifier<ComposerAudience?>(
+        ComposerAudience(
+          agents: const [ComposerAudienceAgent(pubkey: 'a', label: 'Ada')],
+          toolbar: const ['a'],
+          onToolbarChanged: (_) {},
+        ),
+      );
+      addTearDown(audience.dispose);
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: _testUploadService(nostr.Keys.generate().nsec),
+          draftMembers: const [],
+          audience: audience,
+          onSend:
+              (
+                content,
+                mentions, {
+                mediaTags = const <List<String>>[],
+              }) async {},
+        ),
+      );
+      await _expandComposer(tester);
+      final trigger = find.byKey(const ValueKey('composer-audience'));
+      final row = find.byKey(const ValueKey('audience-row-a'));
+      final source = tester.getCenter(trigger);
+      await tester.tap(trigger);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final opening = tester.getCenter(row);
+      await tester.pumpAndSettle();
+      final open = tester.getCenter(row);
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final context = tester.element(row);
+        final card = tester.widget<Material>(
+          find.ancestor(of: row, matching: find.byType(Material)).first,
+        );
+        expect(card.color, appPopoverColor(context));
+        expect(card.shape, appPopoverShape(context));
+        expect(card.elevation, appPopoverElevation);
+        expect(card.shadowColor, appPopoverShadowColor(context));
+        expect(opening, open);
+      } else {
+        expect((opening - source).distance, lessThan((open - source).distance));
+      }
+      await tester.tap(trigger);
+      await tester.pump();
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        expect(row, findsNothing);
+      } else {
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(
+          (tester.getCenter(row) - source).distance,
+          lessThan((open - source).distance),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(row, findsNothing);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+        isTrue,
+      );
+    },
+    variant: TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
   testWidgets('the Solo picker toggles who the draft addresses and keeps the '
       'last agent', (tester) async {
     final audience = ValueNotifier<ComposerAudience?>(null);
@@ -14,7 +95,12 @@ void audiencePickerTests() {
       toolbar: toolbar,
       onToolbarChanged: setToolbar,
     );
-    setToolbar(['a']);
+    audience.value = ComposerAudience(
+      agents: const [],
+      toolbar: const [],
+      onToolbarChanged: setToolbar,
+      chatPortrait: const ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
+    );
     await tester.pumpWidget(
       _buildComposeBar(
         uploadService: _testUploadService(nostr.Keys.generate().nsec),
@@ -24,7 +110,23 @@ void audiencePickerTests() {
             (content, mentions, {mediaTags = const <List<String>>[]}) async {},
       ),
     );
+    expect(find.byTooltip('Emoji'), findsOneWidget);
+    expect(find.byKey(const ValueKey('composer-audience')), findsNothing);
     await _expandComposer(tester);
+    expect(find.byTooltip('Emoji'), findsOneWidget);
+    final stack = find.byKey(const ValueKey('composer-audience'));
+    final face = find.descendant(of: stack, matching: find.byType(AvatarImage));
+    expect(tester.widget<AvatarImage>(face).isAgent, isTrue);
+    expect(tester.getSize(face), const Size.square(26));
+    expect(tester.getSize(stack), const Size.square(32));
+    expect(tester.getCenter(face), tester.getCenter(stack));
+    expect(
+      find.descendant(of: stack, matching: find.text('A')),
+      findsOneWidget,
+    );
+    expect(audience.value!.toolbar, isEmpty);
+    setToolbar(['a']);
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('composer-audience')));
@@ -44,16 +146,56 @@ void audiencePickerTests() {
     }
 
     expect(selected(), ['a']);
-    await toggle('b');
+    final ada = find.byKey(const ValueKey('audience-row-a'));
+    final avatar = find.descendant(of: ada, matching: find.byType(AvatarImage));
+    final label = find.descendant(of: ada, matching: find.text('Ada'));
+    final check = find.descendant(
+      of: ada,
+      matching: find.byIcon(BuzzIcons.check),
+    );
+    expect(tester.getRect(label).left - tester.getRect(avatar).right, 8);
+    expect(
+      tester.getRect(check).left,
+      greaterThan(tester.getRect(label).right),
+    );
+    expect(tester.widget<AppMenuRow>(ada).showSelectedFill, isFalse);
+    expect(find.byIcon(BuzzIcons.check), findsOneWidget);
+    Future<void> checkMotion(String key, String stable) async {
+      await tester.tap(find.byKey(ValueKey('audience-row-$key')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 110));
+      Finder slot(String id) => find.descendant(
+        of: stack,
+        matching: find.byKey(ValueKey<Object>(id)),
+      );
+      double opacity(String id) => tester
+          .widget<Opacity>(
+            find.descendant(of: slot(id), matching: find.byType(Opacity)).first,
+          )
+          .opacity;
+      expect(opacity(key), closeTo(0.5, 0.02));
+      expect(opacity(stable), 1);
+      final transform = tester.widget<Transform>(
+        find.descendant(of: slot(key), matching: find.byType(Transform)).first,
+      );
+      expect(transform.transform.entry(0, 0), closeTo(0.825, 0.02));
+      await tester.pump(const Duration(milliseconds: 110));
+      await tester.pumpAndSettle();
+    }
+
+    await checkMotion('b', 'a');
     expect(audience.value!.toolbar, ['a', 'b']);
     expect(selected(), ['a', 'b']);
-    await toggle('a');
+    expect(find.byIcon(BuzzIcons.check), findsNWidgets(2));
+    await checkMotion('a', 'b');
+    expect(find.descendant(of: stack, matching: find.text('A')), findsNothing);
     expect(audience.value!.toolbar, ['b']);
     expect(selected(), ['b']);
     // The draft always keeps someone to address.
     await toggle('b');
     expect(audience.value!.toolbar, ['b']);
     expect(selected(), ['b']);
+    expect(find.byIcon(BuzzIcons.check), findsOneWidget);
     // Toggling edits who it goes to, never the text, and the menu stays open.
     expect(find.text('hello'), findsOneWidget);
     expect(find.byKey(const ValueKey('audience-picker')), findsOneWidget);

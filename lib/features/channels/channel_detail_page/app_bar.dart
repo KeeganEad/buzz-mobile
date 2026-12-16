@@ -24,11 +24,8 @@ class _ConversationAppBarTitle extends StatelessWidget {
     required this.presence,
     required this.onTap,
     this.avatars = const [],
-    this.icon,
   });
 
-  /// The conversation's kind, before its name, as its navigation row shows.
-  final IconData? icon;
   final Channel channel;
   final List<IosNavigationAction> avatars;
   final String label;
@@ -155,17 +152,6 @@ class _ConversationAppBarTitle extends StatelessWidget {
                         semanticLabel: 'Private conversation',
                       ),
                       const SizedBox(width: Grid.quarter),
-                    ],
-                    if (icon != null) ...[
-                      ExcludeSemantics(
-                        child: Icon(
-                          icon,
-                          key: ValueKey('$prefix-header-icon'),
-                          size: Grid.inventoryIconSize,
-                          color: context.colors.onSurface,
-                        ),
-                      ),
-                      const SizedBox(width: Grid.inventoryLabelGap),
                     ],
                     Flexible(
                       child: Text(
@@ -344,9 +330,6 @@ FrostedAppBar _useChannelAppBar(
   required List<NostrEvent>? huddleEvents,
   required String? voiceAgent,
   required Future<void> Function() openChannelDetails,
-
-  /// A chat alone with agents: its header is the chat's name, and who is in
-  /// it lives in the composer and in chat settings.
   bool solo = false,
 }) {
   final openDetailsAction = useRef(openChannelDetails);
@@ -371,7 +354,7 @@ FrostedAppBar _useChannelAppBar(
   final openDetails = stableStreamChrome
       ? openLatestChannelDetails
       : openChannelDetails;
-  final avatars = solo ? const <IosNavigationAction>[] : dmHeader.avatars;
+  final avatars = dmHeader.avatars;
   FrostedAppBar buildHeader() => FrostedAppBar(
     horizontalInset: androidHeader ? Grid.gutter : Grid.xxs,
     bottomHeight: headerBottom,
@@ -385,7 +368,6 @@ FrostedAppBar _useChannelAppBar(
     nativeSubtitle: '',
     nativeEphemeralLabel: retentionLabel,
     nativeTitleAvatars: avatars,
-    nativeTitleSymbol: solo ? 'message.circle' : null,
     nativeTitleMaxWidth: headerTitleMaxWidth,
     // Loaded content stays readable while it reconnects and catches up;
     // the title capsule shows that it is not current yet.
@@ -414,7 +396,6 @@ FrostedAppBar _useChannelAppBar(
     title: _ConversationAppBarTitle(
       channel: resolvedChannel,
       avatars: avatars,
-      icon: solo ? BuzzIcons.messageCircle : null,
       label: dmHeader.label,
       subtitle: '',
       presence: null,

@@ -365,8 +365,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     // beneath the entire control area, not just the status indicators.
     let glassBackedControls: Bool
     if #available(iOS 26.0, *) {
-      let barTitle = content.navigationItem.titleView as? NavigationTitleView
-      glassBackedControls = barTitle?.hasCapsule == true || paneTitle is NavigationTitleView || floatingTitle != nil
+      glassBackedControls = content.navigationItem.titleView is NavigationTitleView || paneTitle is NavigationTitleView || floatingTitle != nil
     } else {
       glassBackedControls = false
     }
@@ -701,9 +700,6 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       }
       if let label = args["ephemeralLabel"] as? String {
         button.setEphemeralStatus(label)
-      }
-      if let symbol = args["titleSymbol"] as? String {
-        button.setIcon(NativeTabler.image(symbol, size: 20))
       }
       refreshBar.color = args["titleRefreshColor"] is NSNumber ? Self.color(args["titleRefreshColor"]) : color
       button.attachRefreshBar(refreshBar)

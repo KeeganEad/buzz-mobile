@@ -81,7 +81,11 @@ class _ComposerInputTray extends HookWidget {
             : suggestions ?? const SizedBox.shrink();
         final width = math.min(
           availableWidth,
-          attachmentOpen && attachmentSurface.value == _AttachmentSurface.menu
+          !attachmentOpen &&
+                  suggestions?.key == const ValueKey('audience-picker')
+              ? 264.0
+              : attachmentOpen &&
+                    attachmentSurface.value == _AttachmentSurface.menu
               ? 280.0
               : attachmentOpen &&
                     defaultTargetPlatform == TargetPlatform.android
@@ -111,6 +115,39 @@ class _ComposerInputTray extends HookWidget {
           );
           if (photos) panel = SingleChildScrollView(child: panel);
         }
+        final source = !android && content is _AudiencePicker
+            ? content.source.currentContext?.findRenderObject()
+            : null;
+        final pivot = source is RenderBox && source.attached && source.hasSize
+            ? source.localToGlobal(source.size.center(Offset.zero)) -
+                  Offset(origin.dx, anchor)
+            : Offset.zero;
+        final boundedPanel = ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: maxHeight,
+            minWidth: width,
+            maxWidth: width,
+          ),
+          child: panel,
+        );
+        // Android agent rows draw the same popover as mention and emoji
+        // suggestions. Only the attachment tray needs the tool strip there.
+        final surface = android && content is _AudiencePicker
+            ? boundedPanel
+            : _ComposerGlassScope(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: _ComposerToolStripGlass(
+                    canvasSize: Size(availableWidth, maxHeight),
+                    phase: attachmentOpen
+                        ? attachmentSurface.value.name
+                        : suggestions != null
+                        ? 'suggestions'
+                        : 'strip',
+                    child: boundedPanel,
+                  ),
+                ),
+              );
         return Positioned(
           left: origin.dx,
           bottom: info.overlaySize.height - anchor,
@@ -127,27 +164,13 @@ class _ComposerInputTray extends HookWidget {
                   consumeOutsideTaps: expanded,
                   onTapOutside: expanded ? (_) => type() : null,
                   child: TextFieldTapRegion(
-                    child: _ComposerGlassScope(
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: _ComposerToolStripGlass(
-                          canvasSize: Size(availableWidth, maxHeight),
-                          phase: attachmentOpen
-                              ? attachmentSurface.value.name
-                              : suggestions != null
-                              ? 'suggestions'
-                              : 'strip',
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight: maxHeight,
-                              minWidth: width,
-                              maxWidth: width,
-                            ),
-                            child: panel,
-                          ),
-                        ),
-                      ),
-                    ),
+                    child: !android && content is _AudiencePicker
+                        ? _AudienceZoom(
+                            picker: content,
+                            pivot: pivot,
+                            child: surface,
+                          )
+                        : surface,
                   ),
                 ),
               ),

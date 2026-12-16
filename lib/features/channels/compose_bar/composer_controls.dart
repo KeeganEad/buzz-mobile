@@ -36,8 +36,7 @@ class _ComposerControls extends StatelessWidget {
   final TextStyle textStyle;
   final VoidCallback onEmoji;
 
-  /// Solo's agent stack, in the emoji button's place; emoji stays on the
-  /// keyboard.
+  /// The expanded Solo composer shows recipients beside the emoji button.
   final ({Widget stack, double width})? audienceSlot;
   final Animation<double> dictationTurns;
   final bool reducedMotion;
@@ -56,9 +55,8 @@ class _ComposerControls extends StatelessWidget {
         // The smile outline sits 6 pt inside its button. Send fills its circle.
         const leadingStep = buttonWidth + Grid.xxs;
         const trailingStep = leadingStep + 6;
-        final audienceLeft = audienceSlot == null
-            ? leadingStep
-            : buttonWidth + _AudienceStack.leadingGap;
+        // The 26 pt plate extends 5 pt farther than the plus on either side.
+        const audienceLeft = 2 * leadingStep + 5;
         final leading = switch (audienceSlot) {
           null => leadingStep + buttonWidth + 2,
           final slot => audienceLeft + slot.width + _AudienceStack.trailingGap,
@@ -113,7 +111,12 @@ class _ComposerControls extends StatelessWidget {
                 bottom: (buttonWidth + _composerRowGap) * rowProgress,
               ),
               child: Transform.translate(
-                offset: Offset(stacked ? leading * (1 - rowProgress) : 0, 0),
+                offset: Offset(
+                  stacked
+                      ? (leadingStep + buttonWidth + 2) * (1 - rowProgress)
+                      : 0,
+                  0,
+                ),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(minHeight: buttonWidth),
                   child: Align(alignment: Alignment.centerLeft, child: child),
@@ -159,23 +162,30 @@ class _ComposerControls extends StatelessWidget {
                   ),
                 ),
                 Positioned(
-                  left: audienceLeft,
+                  left: leadingStep,
                   bottom: 0,
-                  width: audienceSlot?.width ?? buttonWidth,
-                  child: Center(
-                    child:
-                        audienceSlot?.stack ??
-                        SizedBox.square(
-                          dimension: buttonWidth,
-                          child: IconButton(
-                            tooltip: 'Emoji',
-                            style: _composerIconStyle,
-                            icon: const Icon(BuzzIcons.smile, size: 24),
-                            onPressed: enabled ? onEmoji : null,
-                          ),
-                        ),
+                  child: SizedBox.square(
+                    dimension: buttonWidth,
+                    child: IconButton(
+                      tooltip: 'Emoji',
+                      style: _composerIconStyle,
+                      icon: const Icon(BuzzIcons.smile, size: 24),
+                      onPressed: enabled ? onEmoji : null,
+                    ),
                   ),
                 ),
+                if (audienceSlot case final slot?)
+                  Positioned(
+                    left: audienceLeft,
+                    bottom: 0,
+                    width: slot.width,
+                    child: Opacity(
+                      opacity: inlineWhileFocused
+                          ? 1
+                          : const Interval(0.65, 1).transform(expansion),
+                      child: slot.stack,
+                    ),
+                  ),
                 if (showDictate)
                   AnimatedPositioned(
                     duration: transitionDuration,

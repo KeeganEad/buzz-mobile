@@ -44,6 +44,8 @@ class AppMenuRow extends StatelessWidget {
     this.leading,
     this.trailing,
     this.selected = false,
+    this.showSelectedFill = true,
+    this.leadingGap = Grid.twelve,
     super.key,
   });
 
@@ -51,6 +53,8 @@ class AppMenuRow extends StatelessWidget {
   final Widget? leading;
   final Widget? trailing;
   final bool selected;
+  final bool showSelectedFill;
+  final double leadingGap;
 
   final VoidCallback onTap;
 
@@ -63,7 +67,9 @@ class AppMenuRow extends StatelessWidget {
     // Ink paints the selected fill beneath the press and focus highlight.
     final row = Ink(
       decoration: BoxDecoration(
-        color: selected ? context.buzz.affordanceFloatingSelected : null,
+        color: selected && showSelectedFill
+            ? context.buzz.affordanceFloatingSelected
+            : null,
         borderRadius: _radius,
       ),
       // At least a touch target tall, growing with large text.
@@ -81,10 +87,7 @@ class AppMenuRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                if (leading != null) ...[
-                  leading!,
-                  const SizedBox(width: Grid.twelve),
-                ],
+                if (leading != null) ...[leading!, SizedBox(width: leadingGap)],
                 // The label wraps rather than hiding text at large sizes.
                 Expanded(
                   child: Text(

@@ -20,7 +20,11 @@ class ComposerAudience {
     required this.agents,
     required this.toolbar,
     required this.onToolbarChanged,
+    this.chatPortrait,
   });
+
+  /// Display only. A cached portrait never adds a recipient.
+  final ComposerAudienceAgent? chatPortrait;
 
   /// The agents the picker offers, in display order.
   final List<ComposerAudienceAgent> agents;
@@ -229,12 +233,13 @@ List<String> _audienceRecipients(
   ComposerAudience? audience,
 ) => (useState(false), useRef(audience)..value = audience);
 
-/// The picker in the chooser's slot, and the stack in the emoji button's
-/// place with the width its slot takes. A tap on the stack takes the slot
+/// The picker in the chooser's slot and the stack beside the emoji button.
+/// A tap on the stack takes the slot
 /// from whatever tag, channel or emoji query holds it; the next change to the
 /// query hands the slot back.
 (Widget?, ({Widget stack, double width})?) _useAudienceControls({
   required ValueNotifier<bool> open,
+  required bool reducedMotion,
   required bool enabled,
   required (String?, String?) query,
   required ComposerAudience? audience,
@@ -250,35 +255,73 @@ List<String> _audienceRecipients(
     }
     return null;
   }, [query]);
+  final source = useMemoized(() => GlobalKey());
+  final zoom = useAnimationController(
+    duration: const Duration(milliseconds: 320),
+    reverseDuration: const Duration(milliseconds: 220),
+  );
+  final closing = useState(false);
+  final show =
+      audience != null &&
+      open.value &&
+      !(queryActive && query != coveredQuery.value);
+  final animate = defaultTargetPlatform == TargetPlatform.iOS && !reducedMotion;
+  useEffect(() {
+    if (!animate || queryActive && !show || audience == null) {
+      zoom.value = show ? 1 : 0;
+      closing.value = false;
+    } else if (show) {
+      closing.value = false;
+      zoom.forward();
+    } else if (!zoom.isDismissed) {
+      closing.value = true;
+      zoom.reverse().then((_) => closing.value = false);
+    }
+    return null;
+  }, [show, animate, queryActive, audience == null]);
   if (audience == null) return (null, null);
   final selected = _audienceSelected(controller, audience);
-  final picker = !open.value || (queryActive && query != coveredQuery.value)
+  void toggle(String pubkey) {
+    final current = latest.value;
+    if (current == null || !current.agents.any((a) => a.pubkey == pubkey)) {
+      return;
+    }
+    _toggleAudienceAgent(
+      controller: controller,
+      audience: current,
+      pubkey: pubkey,
+    );
+  }
+
+  final picker = !show && !closing.value
       ? null
-      : KeyedSubtree(
+      : _AudiencePicker(
           key: const ValueKey('audience-picker'),
-          child: TextFieldTapRegion(
-            child: _AudiencePicker(
-              agents: audience.agents,
-              selected: selected,
-              onToggle: (pubkey) => _toggleAudienceAgent(
-                controller: controller,
-                audience: latest.value!,
-                pubkey: pubkey,
-              ),
-            ),
-          ),
+          agents: audience.agents,
+          selected: selected,
+          onToggle: toggle,
+          source: source,
+          zoom: zoom,
         );
   return (
     picker,
     (
-      stack: _AudienceStack(
-        agents: audience.agents,
-        selected: selected,
-        enabled: enabled,
-        onTap: () {
-          coveredQuery.value = query;
-          open.value = !open.value;
-        },
+      stack: KeyedSubtree(
+        key: source,
+        child: _AudienceStack(
+          reducedMotion: reducedMotion,
+          agents: audience.agents,
+          selected: selected,
+          chatPortrait:
+              audience.agents.isEmpty && _typedTags(controller).isEmpty
+              ? audience.chatPortrait
+              : null,
+          enabled: enabled,
+          onTap: () {
+            coveredQuery.value = query;
+            open.value = !open.value;
+          },
+        ),
       ),
       width: _AudienceStack.widthFor(selected.length),
     ),

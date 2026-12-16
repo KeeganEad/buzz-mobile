@@ -344,7 +344,7 @@ class _ComposeBarLayout extends HookWidget {
                     reducedMotion: resizeDuration == Duration.zero,
                     draft: controller.text,
                     onEmoji: onEmoji,
-                    audienceSlot: audienceSlot,
+                    audienceSlot: isExpanded ? audienceSlot : null,
                     enabled: !readOnly,
                     onAttachments: onAttachmentTap,
                     attachmentSurface: attachmentSurface,
