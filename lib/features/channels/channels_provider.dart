@@ -17,6 +17,7 @@ import '../../shared/home/home_feed_snapshot_storage.dart';
 import '../../shared/theme/theme_provider.dart';
 import '../../shared/utils/string_utils.dart';
 import 'channel.dart';
+import 'channel_metadata_values.dart';
 import 'channel_messages_provider.dart' show channelMessagesProvider;
 import 'channel_typing_provider.dart' show channelTypingProvider;
 import 'huddle_lifecycle_provider.dart' show huddleLifecycleProvider;
@@ -44,7 +45,7 @@ part 'channel_member_snapshots.dart';
 part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
-part 'channels_provider_edits.dart';
+part 'channel_metadata_sync.dart';
 part 'channel_thread_follows.dart';
 part 'channel_latest_activity.dart';
 
@@ -89,7 +90,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final Set<String> _terminallyClosedLiveChunks = {};
   // This client's own confirmed joins and removals that replicas may lag.
   final Set<String> _confirmedJoins = {}, _confirmedRemovals = {};
-  DateTime? _ownEditReadsUntil;
   // Refused for good, so left alone until the next connection.
   final Set<String> _refusedLiveChunks = {};
   String? _subscriptionRelayBaseUrl;
@@ -173,6 +173,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Ref get _lifecycleRef => ref;
   AsyncValue<List<Channel>> get _listState => state;
   set _listState(AsyncValue<List<Channel>> value) => state = value;
+  ChannelMetadataValues get _metadataValues =>
+      ref.read(channelMetadataValuesProvider.notifier);
 
   /// The member snapshot already returned while loading the channel list.
   ///
@@ -279,6 +281,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       if (listed == null || !ref.exists(_openedAheadProvider)) return;
       ref.read(_openedAheadProvider.notifier).dropListed(listed);
     });
+    ref.listen(
+      channelMetadataValuesProvider,
+      (_, values) => _showValues(values),
+    );
     _saveSnapshot = pubkey == null
         ? null
         : _captureSnapshotWriter(pubkey, relayBaseUrl);
@@ -402,6 +408,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final saveSnapshot = _saveSnapshot;
 
     final session = ref.read(relaySessionProvider.notifier);
+    final metadataScope = _metadataValues.scope;
 
     // Acquire request ownership before the first relay await. Every channel-list
     // path uses this fence so completion order cannot let an older ordinary,
@@ -426,7 +433,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // send those reads together instead of one round trip after another. A
     // user with no memberships must still continue to directory discovery.
     final memberChannelIdList = memberChannelIds.toList();
-    final memberMetasRequest = _fetchMemberMetas(session, memberChannelIdList);
+    final memberMetasRequest = memberChannelIds.isEmpty
+        ? Future.value(const <NostrEvent>[])
+        : session.fetchHistory(
+            NostrFilters.channelMetadata(memberChannelIdList),
+          );
     final hiddenDmIdsRequest = _fetchHiddenDmIds(session, myPk);
     final huddleStartsRequest = _fetchHuddleStarts(
       session,
@@ -456,15 +467,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // private channels and DMs below so discovery fails closed if that contract
     // ever regresses. The composite cursor preserves tied-timestamp rows.
     if (fetchDirectory) {
-      final read = await _refreshCoordinator.loadDirectory(
-        session,
-        fence,
-        strong: _readsFromWriter,
-      );
+      final read = await _refreshCoordinator.loadDirectory(session, fence);
       if (read != null) _installFullRead(read, fence.scope);
     }
     fence.ensureCurrent();
     _takeNewerDirectoryRevisions(memberMetas, fence.scope);
+    _metadataValues.offer(memberMetas, scope: metadataScope);
+    final metadata = _lifecycleRef.read(channelMetadataValuesProvider);
     final directoryMetas = _directoryMetas;
 
     // Merge and dedupe by `d` tag. Kind:39000 is parameterized-replaceable,
@@ -527,7 +536,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final latestRequested = [
       for (final entry in visibleMetas)
         if (memberChannelIds.contains(entry.value.id) &&
-            !entry.value.isArchived &&
+            !(metadata[entry.value.id]?.isArchived ?? entry.value.isArchived) &&
             !listed.contains(entry.value.id))
           entry.value,
     ];
@@ -570,11 +579,16 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       channels.add(channel);
     }
 
+    // Every screen shows the shared values, which can hold an accepted edit
+    // that a lagging replica's revision predates.
+    final shownValues = _lifecycleRef.read(channelMetadataValuesProvider);
     for (var i = 0; i < channels.length; i++) {
       final count = rosters.memberCounts[channels[i].id];
       if (count != null) {
         channels[i] = channels[i].copyWith(memberCount: count);
       }
+      channels[i] =
+          shownValues[channels[i].id]?.applyTo(channels[i]) ?? channels[i];
     }
 
     // Step 3: fetch the most recent message per channel to populate lastMessageAt.
@@ -685,6 +699,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           channel.visibility == 'private' &&
           _verifiedHuddleIds.contains(channel.id),
     );
+    _metadataValues.retain({
+      for (final channel in channels) channel.id,
+      for (final event in _directoryMetas) ?event.getTagValue('d'),
+    });
     saveSnapshot?.call(channels, _hiddenDmIds);
     // Publish the list before optional immutable receipt reconciliation.
     final generation = _buildGeneration;
@@ -1063,6 +1081,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// connected session. Like directory discovery, a private channel or DM
   /// opens only from the member list. Returns null when no channel qualifies.
   Future<Channel?> fetchOpenChannel(String channelId) async {
+    final metadataScope = _metadataValues.scope;
     final metas = await ref
         .read(relaySessionProvider.notifier)
         .fetchHistory(NostrFilters.channelMetadata([channelId]));
@@ -1073,7 +1092,12 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (latest == null) return null;
     final data = ChannelData.fromEvent(latest);
     if (data.visibility == 'private' || data.channelType == 'dm') return null;
-    return _channelFromMeta(latest, data, isMember: false);
+    _metadataValues.offer([latest], scope: metadataScope);
+    final channel = _channelFromMeta(latest, data, isMember: false);
+    return ref
+            .read(channelMetadataValuesProvider)[channelId]
+            ?.applyTo(channel) ??
+        channel;
   }
 
   /// Makes the directory available to a reader that just opened: restores

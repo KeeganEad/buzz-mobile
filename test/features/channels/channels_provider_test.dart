@@ -31,6 +31,8 @@ import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart'
 import 'package:buzz/features/channels/channel_unread.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/pending_channel_edits.dart';
+import 'package:buzz/features/channels/channel_metadata_values.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_storage.dart';
 import 'package:buzz/features/channels/saved_channel_page.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
@@ -4542,14 +4544,12 @@ void main() {
   );
 
   test(
-    'archive transition invalidates cached channelDetailsProvider',
+    'an archive from elsewhere reaches a chat whose details were read before '
+    'it',
     () async {
-      // Codex review v2 caught: if a TTL channel is opened (caching its
-      // ChannelDetails) and then the reaper archives it, the cached details
-      // — built from the pre-archive kind:39000 — would clobber the newer
-      // archivedAt set on the base Channel during `mergeDetails`. We invalidate
-      // the details provider when the archived state flips so the next
-      // mergeDetails sees fresh data.
+      // If a TTL channel is opened (caching its ChannelDetails) and then the
+      // reaper archives it, the cached details, built from the pre-archive
+      // kind:39000, must not hide the newer archive state.
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, myPk)],
         metadata: [_meta(id: _channelA, name: 'active')],
@@ -4562,46 +4562,28 @@ void main() {
       expect(initial.single.isArchived, isFalse);
 
       // Prime the detail cache.
-      final detailsFiltersBefore = session.historyFilters
-          .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
-          .length;
       await container.read(channelDetailsProvider(_channelA).future);
-      final detailsFetchesAfterPrime =
-          session.historyFilters
-              .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
-              .length -
-          detailsFiltersBefore;
-      expect(detailsFetchesAfterPrime, 1);
 
       // Simulate the reaper auto-archiving the channel by swapping the
-      // metadata the fake returns, then refreshing the channels provider.
+      // metadata the fake returns for a newer revision, then refreshing the
+      // channels provider.
       session.metadata
         ..clear()
-        ..add(_meta(id: _channelA, name: 'active', archived: true));
+        ..add(
+          _meta(id: _channelA, name: 'active', archived: true, createdAt: 2),
+        );
       await container.read(channelsProvider.notifier).refresh();
       final refreshed = container.read(channelsProvider).value!;
       expect(refreshed.single.isArchived, isTrue);
 
-      // Take a fresh baseline AFTER the refresh — the refresh itself issues a
-      // `kinds:[39000], #d:[id]` query as part of channel metadata refetch and
-      // we must not count that toward our invalidation assertion. Only the
-      // fetch triggered by the second `channelDetailsProvider` read should be
-      // attributed to invalidation.
-      final detailsFiltersAfterRefresh = session.historyFilters
-          .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
-          .length;
-
-      // Reading the details provider again must trigger a fresh fetch — proving
-      // the prior cache was invalidated by the archive transition. Without
-      // invalidation, Riverpod would return the cached pre-archive details and
-      // no new `kinds:[39000], #d:[id]` filter would be sent.
-      await container.read(channelDetailsProvider(_channelA).future);
-      final detailsFetchesFromInvalidation =
-          session.historyFilters
-              .where((f) => f.kinds.contains(39000) && f.tags['#d'] != null)
-              .length -
-          detailsFiltersAfterRefresh;
-      expect(detailsFetchesFromInvalidation, greaterThan(0));
+      // The open chat's header is its details under the shared value.
+      final details = await container.read(
+        channelDetailsProvider(_channelA).future,
+      );
+      final header = container
+          .read(channelMetadataValuesProvider)[_channelA]!
+          .applyTo(refreshed.single.mergeDetails(details));
+      expect(header.isArchived, isTrue);
     },
   );
 

@@ -24,6 +24,7 @@ import 'channel.dart';
 import 'channel_metadata_updates.dart';
 import 'channel_sections/channel_sections_provider.dart';
 import 'channels_provider.dart';
+import 'channel_metadata_values.dart';
 import 'pending_channel_edits.dart';
 import 'saved_channel_page.dart';
 
@@ -351,6 +352,8 @@ final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
   channelId,
 ) async {
   final session = ref.watch(relaySessionProvider.notifier);
+  final values = ref.read(channelMetadataValuesProvider.notifier);
+  final valuesScope = values.scope;
   final events = await session.fetchHistory(
     NostrFilter(
       kinds: [39000],
@@ -366,6 +369,9 @@ final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
     ref.read(channelsProvider.notifier).forgetDirectoryChannel(channelId);
     throw Exception('Channel not found: $channelId');
   }
+  // Screens show the shared value, which this revision replaces only when
+  // it is newer.
+  values.offer(events, scope: valuesScope);
   return channelDetailsFromEvent(events.first);
 });
 

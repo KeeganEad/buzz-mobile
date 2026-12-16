@@ -102,6 +102,7 @@ import 'typing_motion_preview.dart';
 import 'huddle_agents_provider.dart';
 import 'channel_ids_by_name_provider.dart';
 import 'channels_provider.dart';
+import 'channel_metadata_values.dart';
 import 'pending_channel_edits.dart';
 import 'unread_badge/observed_unread_event.dart';
 import 'compose_bar.dart';
@@ -332,17 +333,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final baseChannel = listedChannel ?? channel;
     final merged =
         detailsAsync.whenData(baseChannel.mergeDetails).value ?? baseChannel;
-    // A joined chat's list entry holds this client's accepted edits; a details
-    // read from before the relay caught up can't put the old name back. An
-    // unjoined chat's entry comes from the saved directory, which a fresh
-    // details read can correct.
-    final relayChannel = listedChannel == null || !listedChannel.isMember
-        ? merged
-        : merged.copyWith(
-            name: listedChannel.name,
-            description: listedChannel.description,
-            archivedAt: listedChannel.archivedAt,
-          );
+    // Every screen shows the channel's shared value: the newest revision the
+    // list, directory or details read, with this client's accepted edits.
+    final relayChannel = watchChannelMetadata(ref, merged);
     // A rename or archive sent from here shows before the relay confirms it.
     final resolvedChannel =
         applyPendingChannelEdits(

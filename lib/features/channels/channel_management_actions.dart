@@ -547,8 +547,8 @@ class ChannelActions {
     await _finishConfirmedRemoval(channelId, scope);
   }
 
-  /// Updates the user-editable channel metadata. The new values show at once,
-  /// until the relay list reflects them or rejects the write.
+  /// Updates the user-editable channel metadata. The new values show at once
+  /// and stay once the relay accepts them (see [PendingChannelEdits]).
   Future<void> updateChannel({
     required String channelId,
     String? name,
@@ -571,8 +571,6 @@ class ChannelActions {
         );
       },
     );
-    _ensureCommunityValid();
-    _invalidateChannelDetails(channelId);
   }
 
   Future<void> convertSolo(
@@ -632,8 +630,8 @@ class ChannelActions {
   Future<void> unarchiveChannel(String channelId) =>
       _setChannelArchived(channelId, archived: false);
 
-  /// Shows the new archived state at once, until the relay list reflects it
-  /// or rejects the write.
+  /// Shows the new archived state at once; it stays once the relay accepts
+  /// it (see [PendingChannelEdits]).
   Future<void> _setChannelArchived(
     String channelId, {
     required bool archived,
@@ -651,8 +649,6 @@ class ChannelActions {
         );
       },
     );
-    _ensureCommunityValid();
-    _invalidateChannelDetails(channelId);
   }
 
   /// Deletes the channel. It leaves the list at once and comes back if the

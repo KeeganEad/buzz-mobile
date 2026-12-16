@@ -681,8 +681,6 @@ const _filterKeys = {
   'limit',
   'before_id',
   'page',
-  // One store and no replicas, so every read already sees the latest writes.
-  'consistency',
 };
 const _windowKeys = {
   'top_level',

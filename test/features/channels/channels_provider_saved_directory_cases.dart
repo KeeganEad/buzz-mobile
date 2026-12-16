@@ -143,6 +143,82 @@ void _savedDirectoryCases() {
     await app.expectSaved([]);
   });
 
+  test('a channel deleted while no directory is held, or while the saved '
+      'copy is being restored, does not come back on relaunch', () async {
+    final app = await _SavedDirectoryHarness.create(
+      _FakeRelaySession(
+        memberships: const [],
+        metadata: [
+          _meta(id: _channelA, name: 'general'),
+          _meta(id: _channelB, name: 'doomed'),
+          _meta(id: _channelC, name: 'doomed later'),
+        ],
+      ),
+    );
+    await app.launch();
+    await app.open();
+    await app.expectSaved(['doomed', 'doomed later', 'general']);
+
+    await app.relaunch();
+    app.session.metadata = [
+      app.session.metadata.first,
+      app.session.metadata.last,
+    ];
+    // As an accepted delete does, before any reader opened the directory.
+    app.channels.forgetDirectoryChannel(_channelB);
+    await app.expectSaved(['doomed later', 'general']);
+    await app.relaunch();
+    await app.open();
+    expect(app.unjoined(), ['doomed later', 'general']);
+
+    // The next launch is still opening the saved file when a delete lands.
+    app.container.dispose();
+    app.session = _FakeRelaySession(
+      memberships: const [],
+      metadata: [app.session.metadata.first],
+    );
+    final file = Completer<File?>();
+    await app.launch(storage: OpenChannelDirectoryStorage(file.future));
+    final opened = app.channels.ensureDirectoryLoaded();
+    await _settle();
+    app.channels.forgetDirectoryChannel(_channelC);
+    file.complete(app.file);
+    await opened;
+    await _settle();
+    expect(app.unjoined(), ['general']);
+    await app.expectSaved(['general']);
+  });
+
+  test('a directory read that lands after a newer member read keeps the '
+      'newer revision in the saved copy', () async {
+    final app = await _SavedDirectoryHarness.create(
+      _FakeRelaySession(
+        memberships: [_membership(_channelA, 'me')],
+        metadata: [_meta(id: _channelA, name: 'general', createdAt: 100)],
+      ),
+    );
+    await app.launch();
+    await app.open();
+    await app.expectSaved(['general']);
+
+    // A full read starts, then the member list reads a rename.
+    app.session.pauseNextDirectoryQuery();
+    final retry = app.channels.retryDirectory(directoryOnly: true);
+    await app.session.nextDirectoryQueryStarted;
+    app.session.metadata = [
+      _meta(id: _channelA, name: 'renamed', createdAt: 200),
+    ];
+    await app.channels.refresh();
+    await app.expectSaved(['renamed']);
+
+    // The full read answers with the revision from before the rename.
+    app.session.resumePausedDirectoryQuery();
+    await retry;
+    await _settle();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(app.saved(), ['renamed']);
+  });
+
   test('a catch-up starts before the last read, by device clock', () async {
     final app = await _SavedDirectoryHarness.create(
       _FakeRelaySession(memberships: const []),

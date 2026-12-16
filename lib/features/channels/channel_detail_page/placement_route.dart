@@ -36,7 +36,10 @@ class ChannelDetailPage extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final details = ref.watch(channelDetailsProvider(channel.id)).value;
-    final current = details == null ? channel : channel.mergeDetails(details);
+    final current = watchShownChannel(
+      ref,
+      details == null ? channel : channel.mergeDetails(details),
+    );
     // A forum reply opened from Home shows the post's thread, not the channel.
     final forumThread =
         current.isForum && focusComposer && initialThreadRootId != null;
@@ -90,7 +93,7 @@ class ChannelDetailPage extends HookConsumerWidget {
         groups == null &&
         lookup.isLoading) {
       return FrostedScaffold(
-        appBar: FrostedAppBar(title: Text(channel.name)),
+        appBar: FrostedAppBar(title: Text(current.name)),
         body: const Center(child: BuzzLoadingIndicator()),
       );
     }

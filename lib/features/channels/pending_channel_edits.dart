@@ -4,6 +4,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/relay/relay.dart';
 import 'channel.dart';
+import 'channel_metadata_values.dart';
 import 'channels_provider.dart';
 
 /// A rename, description change, archive, unarchive or delete this client has
@@ -65,14 +66,12 @@ typedef ChannelDetailsDraft = ({String? name, String? description});
 
 /// Edits sent from this client that the relay hasn't accepted yet, by channel.
 ///
-/// The relay-backed list in [channelsProvider] stays as the relay last
-/// reported it, with accepted edits written into it on OK
-/// ([ChannelsNotifierEdits]). Screens show it through
-/// [listedChannelsProvider], which puts these edits on top. A write that
-/// fails only removes its edit, so whatever the relay reported meanwhile
-/// (such as a rename from another device) shows instead of the value from
-/// before the edit. An accepted edit moves into [channelsProvider] in the
-/// same step, so nothing flashes.
+/// Screens show each channel's shared value ([channelMetadataValuesProvider])
+/// with these edits on top, in the order they were sent. An accepted edit is
+/// written into that value and leaves this list in the same step, so nothing
+/// flashes. A write that fails only removes its edit, so whatever the relay
+/// reported meanwhile (such as a rename from another device) shows instead of
+/// the value from before the edit.
 ///
 /// Edits, their write queues and failed drafts belong to one relay and
 /// signer, and are dropped when either changes.
@@ -100,7 +99,8 @@ class PendingChannelEdits
 
   /// Shows [edit] for [channelId] at once, then runs [write] after any earlier
   /// write for that channel has settled. A failed write removes its edit and
-  /// propagates; an accepted one moves into [channelsProvider].
+  /// propagates; an accepted one is written into the channel's shared value.
+  /// The next write for the channel starts as soon as this one settles.
   Future<void> run(
     String channelId,
     PendingChannelEdit edit,
@@ -111,6 +111,9 @@ class PendingChannelEdits
       ...state,
       channelId: [...?state[channelId], edit],
     };
+    // The shared value when the write is sent. The edit is written into it
+    // only while it still holds that revision.
+    ChannelMetadataValue? sentOver;
     final previous = _queues[channelId] ?? Future<void>.value();
     final next = previous
         .catchError((Object _) {})
@@ -121,6 +124,7 @@ class PendingChannelEdits
               'The community or identity changed before this write was sent.',
             );
           }
+          sentOver = ref.read(channelMetadataValuesProvider)[channelId];
           return write();
         })
         .catchError((Object error, StackTrace stackTrace) {
@@ -139,20 +143,40 @@ class PendingChannelEdits
       (_) {
         if (scope != _scope || !ref.mounted) return;
         _supersedeFailedDraft(channelId, edit);
+        final channels = ref.read(channelsProvider.notifier);
+        void removeAfterRefresh() => unawaited(
+          channels.refresh().whenComplete(() {
+            if (scope == _scope && ref.mounted) _remove(channelId, edit);
+          }),
+        );
+        if (edit.deleted) {
+          // The relay can accept a delete whose removal then fails, so the
+          // list keeps the channel until it is read again. The edit hides it
+          // until that read settles. The saved directory forgets it now.
+          channels.forgetDirectoryChannel(channelId);
+          removeAfterRefresh();
+          return;
+        }
+        if (sentOver == null) {
+          // No revision of this channel was read yet (the list came from the
+          // saved snapshot), so there is no value to write the edit into. It
+          // stays on top until the read after the write settles.
+          removeAfterRefresh();
+          return;
+        }
         ref
-            .read(channelsProvider.notifier)
-            .noteConfirmedEdit(
+            .read(channelMetadataValuesProvider.notifier)
+            .fold(
               channelId,
+              sentOver,
               name: edit.name,
               description: edit.description,
               archived: edit.archived,
-              deleted: edit.deleted,
+              now: DateTime.now(),
             );
         _remove(channelId, edit);
         // As before this edit was instant, the list reloads after the write.
-        // Shortly after an own edit, list reads go to the writer, so this one
-        // can't bring the old value back.
-        unawaited(ref.read(channelsProvider.notifier).refresh());
+        unawaited(channels.refresh());
       },
       onError: (Object _) {
         if (scope == _scope && ref.mounted) _remove(channelId, edit);
@@ -222,44 +246,36 @@ final pendingChannelEditsProvider =
       Map<String, List<PendingChannelEdit>>
     >(PendingChannelEdits.new);
 
-/// The channel list as screens show it: [channelsProvider] with this client's
-/// [pendingChannelEditsProvider] applied. Unedited channels keep their
-/// identity, so rows that didn't change don't rebuild.
+/// The channel list as screens show it: [channelsProvider] with each
+/// channel's shared value and this client's [pendingChannelEditsProvider]
+/// applied. Unedited channels keep their identity, so rows that didn't change
+/// don't rebuild.
 final listedChannelsProvider = Provider<AsyncValue<List<Channel>>>((ref) {
   final channels = ref.watch(channelsProvider);
+  final values = ref.watch(channelMetadataValuesProvider);
   final edits = ref.watch(pendingChannelEditsProvider);
-  if (edits.isEmpty) return channels;
-  return channels.whenData(
-    (list) => [
-      for (final channel in list)
-        ?applyPendingChannelEdits(channel, edits[channel.id]),
-    ],
-  );
+  final list = channels.value;
+  if (list == null || (values.isEmpty && edits.isEmpty)) return channels;
+  var changed = false;
+  final shown = <Channel>[];
+  for (final channel in list) {
+    final edited = applyPendingChannelEdits(
+      values[channel.id]?.applyTo(channel) ?? channel,
+      edits[channel.id],
+    );
+    changed |= !identical(edited, channel);
+    if (edited != null) shown.add(edited);
+  }
+  return changed ? channels.whenData((_) => shown) : channels;
 });
 
-/// [channel] as a screen opened on it shows it now: its name, description
-/// and archived state from the relay list's entry when the list has it as
-/// joined (an unjoined entry comes from the saved directory and may be older
-/// than [channel]), then this client's pending edits on top. The rest comes from [channel], which
-/// may know more than the list (such as a DM that just grew). A screen
-/// holding a snapshot uses this so a rejected edit or another device's change
-/// replaces what the snapshot captured.
+/// [channel] as a screen opened on it shows it now: its shared value (see
+/// [ChannelMetadataValues]), then this client's pending edits on top. The
+/// rest comes from [channel], which may know more than the list (such as a
+/// DM that just grew). A screen holding a snapshot uses this so a rejected
+/// edit or another device's change replaces what the snapshot captured.
 Channel watchShownChannel(WidgetRef ref, Channel channel) {
-  final listed = ref.watch(
-    channelsProvider.select((channels) {
-      for (final listed in channels.value ?? const <Channel>[]) {
-        if (listed.id == channel.id) return listed;
-      }
-      return null;
-    }),
-  );
-  final base = listed == null || !listed.isMember
-      ? channel
-      : channel.copyWith(
-          name: listed.name,
-          description: listed.description,
-          archivedAt: listed.archivedAt,
-        );
+  final base = watchChannelMetadata(ref, channel);
   return applyPendingChannelEdits(
         base,
         ref.watch(pendingChannelEditsProvider.select((e) => e[channel.id])),

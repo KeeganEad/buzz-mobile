@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channel_metadata_values.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_storage.dart';
 import 'package:buzz/features/channels/channel_sections/workspace_layout.dart';
@@ -1095,6 +1096,24 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    // The list read offers the channel's revision, as the relay's does, so
+    // the accepted edit is written into it.
+    ProviderScope.containerOf(
+      tester.element(find.byType(Scaffold).first),
+    ).read(channelMetadataValuesProvider.notifier).offer([
+      NostrEvent(
+        id: 'meta-1',
+        pubkey: 'relay',
+        createdAt: 1,
+        kind: 39000,
+        tags: [
+          ['d', 'channel-id'],
+          ['name', 'general'],
+        ],
+        content: '',
+        sig: 'sig',
+      ),
+    ]);
     await tester.tap(find.text('Open actions'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Manage conversation'));

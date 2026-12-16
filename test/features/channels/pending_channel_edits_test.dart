@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_metadata_values.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/pending_channel_edits.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -27,15 +28,33 @@ Channel _channel({
   archivedAt: archived ? DateTime.utc(2026, 2) : null,
 );
 
+/// A kind 39000 revision of the channel, as a relay read returns it.
+NostrEvent _revision(int createdAt, {required String name}) => NostrEvent(
+  id: 'meta-$createdAt',
+  pubkey: 'relay',
+  createdAt: createdAt,
+  kind: 39000,
+  tags: [
+    ['d', _id],
+    ['name', name],
+  ],
+  content: '',
+  sig: 'sig',
+);
+
 /// A relay list the test moves by hand.
 class _Channels extends ChannelsNotifier {
   int refreshes = 0;
+  Completer<void>? held;
 
   @override
   Future<List<Channel>> build() async => [_channel()];
 
   @override
-  Future<void> refresh({bool fetchDirectory = false}) async => refreshes++;
+  Future<void> refresh({bool fetchDirectory = false}) async {
+    refreshes++;
+    await held?.future;
+  }
 }
 
 class _RelayConfig extends RelayConfigNotifier {
@@ -67,10 +86,14 @@ void main() {
   PendingChannelEdits edits() =>
       container.read(pendingChannelEditsProvider.notifier);
 
-  test('an accepted edit moves into the relay list in the same step, and '
-      'the list reloads', () {
+  ChannelMetadataValues values() =>
+      container.read(channelMetadataValuesProvider.notifier);
+
+  test('an accepted edit is written into the shared value in the same '
+      'step, keeping its revision, and the list reloads', () {
     fakeAsync((async) {
       start(async);
+      values().offer([_revision(1, name: 'general')]);
       final shownNames = <String?>[];
       container.listen(
         listedChannelsProvider,
@@ -90,9 +113,35 @@ void main() {
       write.complete();
       async.flushMicrotasks();
       expect(container.read(pendingChannelEditsProvider), isEmpty);
-      expect(container.read(channelsProvider).value!.single.name, 'renamed');
+      final value = container.read(channelMetadataValuesProvider)[_id]!;
+      expect(value.name, 'renamed');
+      expect(value.revision.createdAt, 1);
       expect(shownNames, everyElement('renamed'));
       expect(channels.refreshes, 1);
+      container.dispose();
+    });
+  });
+
+  test('an edit accepted before any revision was read stays on top until '
+      'the read after it settles', () {
+    fakeAsync((async) {
+      start(async);
+      channels.held = Completer<void>();
+      unawaited(
+        edits().run(
+          _id,
+          PendingChannelEdit.details(name: 'renamed'),
+          () async {},
+        ),
+      );
+      async.flushMicrotasks();
+      expect(channels.refreshes, 1);
+      expect(shown()!.name, 'renamed');
+      values().offer([_revision(2, name: 'renamed')]);
+      channels.held!.complete();
+      async.flushMicrotasks();
+      expect(container.read(pendingChannelEditsProvider), isEmpty);
+      expect(shown()!.name, 'renamed');
       container.dispose();
     });
   });
@@ -176,6 +225,7 @@ void main() {
       expect(shown()!.name, 'general');
 
       // A write in the new scope doesn't wait behind the old one.
+      values().offer([_revision(1, name: 'general')]);
       var sent = false;
       unawaited(
         edits().run(_id, PendingChannelEdit.details(name: 'new'), () async {

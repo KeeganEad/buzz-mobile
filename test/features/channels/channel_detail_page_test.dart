@@ -123,6 +123,7 @@ import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/pending_channel_edits.dart';
+import 'package:buzz/features/channels/channel_metadata_values.dart';
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
@@ -7320,6 +7321,25 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // The list read offers the channel's revision, as the relay's does, so
+      // the accepted edit is written into it.
+      ProviderScope.containerOf(
+        tester.element(find.byType(Scaffold).first),
+      ).read(channelMetadataValuesProvider.notifier).offer([
+        NostrEvent(
+          id: 'meta-1',
+          pubkey: 'relay',
+          createdAt: 1,
+          kind: 39000,
+          tags: [
+            ['d', _channelId],
+            ['name', 'general'],
+            ['about', 'General discussion'],
+          ],
+          content: '',
+          sig: 'sig',
+        ),
+      ]);
 
       await tester.tap(
         find.byKey(const ValueKey('channel-header-settings-trigger')),
@@ -20036,38 +20056,58 @@ void main() {
       expect(badge, findsNothing);
     });
 
-    // A joined chat's list entry holds this client's accepted edits, newer
-    // than a details read from a lagging replica. An unjoined chat's entry
-    // comes from the saved directory, which a fresh details read corrects.
+    // The header shows the channel's shared value, the newest revision any
+    // read has seen, whether or not the chat is joined.
     for (final joined in [true, false]) {
-      testWidgets('the header shows the ${joined ? 'list' : 'details'} '
-          'name, description and archive state of a '
-          '${joined ? 'joined' : 'unjoined'} chat', (tester) async {
-        Channel stream({required String name, DateTime? archivedAt}) => Channel(
+      testWidgets('the header of ${joined ? 'a joined' : 'an unjoined'} chat '
+          "shows the newest revision's name, description and archive state", (
+        tester,
+      ) async {
+        final general = Channel(
           id: _channelId,
-          name: name,
+          name: 'general',
           channelType: 'stream',
           visibility: 'open',
-          description: name == 'renamed' ? 'new topic' : '',
+          description: '',
           createdBy: 'self',
           createdAt: DateTime(2025),
           memberCount: 2,
           isMember: joined,
-          archivedAt: archivedAt,
         );
-        final general = stream(name: 'general');
-        final renamed = stream(name: 'renamed', archivedAt: DateTime(2026));
-        final (listed, details) = joined
-            ? (renamed, general)
-            : (general, renamed);
+        NostrEvent revision(int at, {required String name}) => NostrEvent(
+          id: 'meta-$at',
+          pubkey: 'relay',
+          createdAt: at,
+          kind: 39000,
+          tags: [
+            ['d', _channelId],
+            ['name', name],
+            if (name == 'renamed') ...[
+              ['about', 'new topic'],
+              ['archived', 'true'],
+            ],
+          ],
+          content: '',
+          sig: 'sig',
+        );
         await tester.pumpWidget(
           _buildTestable(
             messages: const [],
             channel: general,
-            channelsNotifier: _FakeChannelsNotifier([listed]),
-            channelDetails: () => ChannelDetails.fromChannel(details),
+            channelsNotifier: _FakeChannelsNotifier([general]),
+            channelDetails: () => ChannelDetails.fromChannel(general),
           ),
         );
+        await tester.pumpAndSettle();
+        final values = ProviderScope.containerOf(
+          tester.element(find.byType(Scaffold).first),
+        ).read(channelMetadataValuesProvider.notifier);
+        values.offer([revision(2, name: 'renamed')]);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('renamed'), findsWidgets);
+        expect(find.textContaining('general'), findsNothing);
+        // An older revision read later doesn't take it back.
+        values.offer([revision(1, name: 'general')]);
         await tester.pumpAndSettle();
         expect(find.textContaining('renamed'), findsWidgets);
         expect(find.textContaining('general'), findsNothing);
