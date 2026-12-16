@@ -2667,9 +2667,18 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
     testWidgets(
-      'Duo Summary starts empty without dismissing the Messages chat',
+      'Duo tabs share an empty state without dismissing the Messages chat',
       (tester) async {
         await openDuo(tester);
+        final hint = find.text('Read and reply to messages here.');
+        final badge = find.ancestor(
+          of: find.byIcon(BuzzIcons.messageCircle),
+          matching: find.byType(CircleAvatar),
+        );
+        expect(tester.getSize(badge), const Size.square(64));
+        // Between the divider and the rail, excluding both.
+        expect(tester.getCenter(badge).dx, (376 + 875) / 2);
+        expect(hint, findsOneWidget);
         late Route<Object?> route;
         ConversationPaneScope.maybeOf(
           tester.element(find.text('Personal workspace')),
@@ -2682,10 +2691,12 @@ void main() {
           find.byType(Navigator, skipOffstage: false).first,
         );
         expect(isOpenChannelShown(route, top()), isTrue);
+        expect(hint, findsNothing);
         selectTab(tester, MobileTab.home);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
         expect(find.text('Select a conversation'), findsOneWidget);
+        expect(hint, findsOneWidget);
         expect(find.text('Conversation'), findsNothing);
         selectTab(tester, MobileTab.messages);
         await tester.pumpAndSettle();
@@ -2693,12 +2704,17 @@ void main() {
         selectTab(tester, MobileTab.activity);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
+        expect(hint, findsOneWidget);
+        selectTab(tester, MobileTab.search);
+        await tester.pumpAndSettle();
+        expect(hint, findsOneWidget);
         selectTab(tester, MobileTab.home);
         await tester.pumpAndSettle();
         expect(find.text('Select a conversation'), findsOneWidget);
         tester.view.physicalSize = const Size(466, 678);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
+        expect(hint, findsNothing);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );

@@ -17,6 +17,7 @@ import 'covered_route_keyboard_insets.dart';
 import 'ios_navigation_metrics.dart';
 import 'duo_workspace_scaffold.dart';
 
+import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
 
 part 'adaptive_conversation_pane/bottom_controls_clearance.dart';
@@ -428,6 +429,45 @@ class _ConversationPaneActive extends InheritedWidget {
       active != oldWidget.active || shown != oldWidget.shown;
 }
 
+const _conversationPrompt = 'Select a conversation';
+
+class _DuoConversationPrompt extends StatelessWidget {
+  const _DuoConversationPrompt();
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.all(Grid.gutter),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircleAvatar(
+            radius: Grid.md,
+            backgroundColor: context.controlSurface,
+            foregroundColor: context.colors.onSurface,
+            child: const Icon(BuzzIcons.messageCircle, size: Grid.md),
+          ),
+          const SizedBox(height: Grid.xs),
+          Text(
+            _conversationPrompt,
+            textAlign: TextAlign.center,
+            style: context.textTheme.titleMedium,
+          ),
+          const SizedBox(height: Grid.half),
+          Text(
+            'Read and reply to messages here.',
+            textAlign: TextAlign.center,
+            style: context.textTheme.bodyMedium?.copyWith(
+              color: context.colors.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Keeps both the list and its detail navigator mounted across compact/regular
 /// layouts, so opening or closing Duo does not recreate the composer or thread.
 class AdaptiveConversationPane extends HookConsumerWidget {
@@ -436,8 +476,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     required this.list,
     this.active = true,
     this.strip,
-    this.emptyLabel = 'Select a conversation',
-    this.emptyContent,
+    this.emptyLabel,
     this.listWidthFraction,
     this.preferredListWidth,
     this.persistentSelection = false,
@@ -474,8 +513,9 @@ class AdaptiveConversationPane extends HookConsumerWidget {
 
   /// Preferred sidebar width, capped at half the usable area for narrow windows.
   final double? preferredListWidth;
-  final String emptyLabel;
-  final Widget? emptyContent;
+
+  /// Non-conversation destinations supply their own prompt.
+  final String? emptyLabel;
   final FoldStrip? strip;
   final ConversationPaneController controller;
   final Widget list;
@@ -580,19 +620,26 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             final detailLeft = wide
                 ? listWidth + leftInset + (book == null ? 1 : 0)
                 : 0.0;
+            final detailInsets = EdgeInsets.only(
+              left: wide ? (book?.width ?? 0) / 2 : leftInset,
+              right: rightInset,
+            );
             Widget emptyDetail() => Material(
               color: context.colors.surface,
               child: Center(
-                child:
-                    emptyContent ??
-                    Text(
-                      emptyLabel,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        decoration: TextDecoration.none,
+                child: strip != null && emptyLabel == null
+                    ? Padding(
+                        padding: detailInsets,
+                        child: const _DuoConversationPrompt(),
+                      )
+                    : Text(
+                        emptyLabel ?? _conversationPrompt,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          decoration: TextDecoration.none,
+                        ),
                       ),
-                    ),
               ),
             );
             return TweenAnimationBuilder<Offset>(
@@ -694,10 +741,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                             child: DuoToolbarScope(
                               strip: strip,
                               leadingSlots: wide ? listToolbarSlots : 0,
-                              contentInsets: EdgeInsets.only(
-                                left: wide ? (book?.width ?? 0) / 2 : leftInset,
-                                right: rightInset,
-                              ),
+                              contentInsets: detailInsets,
                               active: detailShown && selected != null,
                               child: Semantics(
                                 container: true,
@@ -1087,7 +1131,7 @@ Future<void> openConversationPane(
 class AdaptiveConversationDestination extends HookConsumerWidget {
   const AdaptiveConversationDestination({
     required this.child,
-    this.emptyLabel = 'Select a conversation',
+    this.emptyLabel,
     this.listWidthFraction,
     this.controller,
     this.persistentSelection = false,
@@ -1112,7 +1156,7 @@ class AdaptiveConversationDestination extends HookConsumerWidget {
   /// Preferred sidebar width, capped to preserve room for its detail pane.
   final double? preferredListWidth;
   final double? listWidthFraction;
-  final String emptyLabel;
+  final String? emptyLabel;
   final Widget child;
 
   @override

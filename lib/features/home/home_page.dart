@@ -1117,15 +1117,6 @@ class HomePage extends HookConsumerWidget {
                   expandList: expandHome,
                   showPlaceholder: emptySummary,
                   listToolbarSlots: railSlots,
-                  emptyContent: strip == null || emptySummary
-                      ? null
-                      : Image.asset(
-                          'assets/images/buzz-icon.png',
-                          width: 80,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                          colorBlendMode: BlendMode.srcIn,
-                          semanticLabel: 'Buzz',
-                        ),
                   // One wrapper at every width keeps the list mounted, and
                   // its scroll position, when a resize crosses the breakpoint.
                   list: Builder(
