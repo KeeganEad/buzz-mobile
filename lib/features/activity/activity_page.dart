@@ -490,9 +490,20 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     void markItemRead(InboxItem item) {
-      if (keepInUnread(item)) openedUnread.value = null;
+      final held = keepInUnread(item);
+      if (held) openedUnread.value = null;
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
+      // The pane can read the selection before the user clears its held
+      // row. Publish only those messages, leaving unseen siblings unread.
+      if (held && !attentionRows.contains(item)) {
+        final marks = {
+          for (final event in item.groupItems) event.id: event.createdAt,
+        };
+        inbox.clearUnread(marks.keys);
+        notifier.markMessagesRead(marks);
+        return;
+      }
       // Partial rows retain precise per-message marks.
       if (attentionRows.contains(item)) {
         final marks =

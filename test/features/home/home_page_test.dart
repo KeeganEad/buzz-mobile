@@ -4711,7 +4711,10 @@ void main() {
     tester.view.padding = tester.view.viewPadding;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(await buildHome());
+    final reads = _DuoReads();
+    await tester.pumpWidget(
+      await buildHome(overrides: [readStateProvider.overrideWith(() => reads)]),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('All Activity'));
     await tester.pumpAndSettle();
@@ -4781,6 +4784,20 @@ void main() {
     await tester.tap(row(0));
     await tester.pumpAndSettle();
     expect(tester.getRect(row(0)), before);
+    reads.contexts.clear();
+    tester.widget<InboxReadSwipe>(swipe).onAction();
+    await tester.pumpAndSettle();
+    expect(reads.messages, {'mention-0': now});
+    expect(reads.contexts, isNot(contains('channel')));
+    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
+    expect(
+      tester
+          .widget<InboxReadSwipe>(
+            find.ancestor(of: row(1), matching: find.byType(InboxReadSwipe)),
+          )
+          .isRead,
+      isFalse,
+    );
     await tester.tap(row(1));
     await tester.pumpAndSettle();
     expect(highlight(0), findsNothing);
@@ -5666,4 +5683,21 @@ class _NonlinearTextScaler extends TextScaler {
 
   @override
   int get hashCode => factor.hashCode;
+}
+
+class _DuoReads extends ReadStateNotifier {
+  final messages = <String, int>{};
+  final contexts = <String>[];
+
+  @override
+  void markMessagesRead(Map<String, int> marks) => messages.addAll(marks);
+
+  @override
+  void markContextRead(
+    String contextId,
+    int unixTimestamp, {
+    bool clearForcedMessages = false,
+    bool explicit = false,
+    bool fromReadingDwell = false,
+  }) => contexts.add(contextId);
 }
