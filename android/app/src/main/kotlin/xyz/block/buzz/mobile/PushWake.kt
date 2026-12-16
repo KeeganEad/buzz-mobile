@@ -116,6 +116,9 @@ internal object PushWake {
         private var answered = false
         // A new state for each run: no earlier wake's post can silence it.
         private val generic = WakeGenericState()
+        // Refreshing an earlier wake's card does not make it ours to remove.
+        // Keep ownership through asynchronous cancellation until this run ends.
+        private var createdGeneric = false
         private var finished = false
         // One fact per run, not a set of communities and not saved.
         private var foregroundSeen = false
@@ -137,7 +140,7 @@ internal object PushWake {
             foregroundSeen = true
             // Keep ownership until the result/timeout, even though cancellation
             // is asynchronous. A later result must not infer it from Android.
-            if (generic.shown) notifier.finishForegroundWake(postedThisWake = true, failedCommunityIds = null)
+            if (createdGeneric) notifier.finishForegroundWake(postedThisWake = true, failedCommunityIds = null)
         }
 
         fun join(latch: CountDownLatch) {
@@ -252,6 +255,7 @@ internal object PushWake {
                 map["unreported"] == true -> {
                     val silent = generic.shown || alerted
                     val kept = notifier.keepGeneric(generic.shown, silent, failed)
+                    createdGeneric = createdGeneric || kept.created
                     if (kept.posted) generic.posted(kept.alerted)
                 }
                 notifications.isEmpty() && map["incomplete"] == true -> showGeneric(failed)
@@ -275,9 +279,14 @@ internal object PushWake {
 
         /** Post or name what failed, unless the foreground app took over this wake. */
         private fun showGeneric(failed: Set<String>? = null, silent: Boolean = false) {
+            if (foregroundSeen) {
+                removeGeneric(failed)
+                return
+            }
             val postedThisWake = generic.shown
             generic.posted(alerted = false)
-            val standIn = notifier.standIn(failed, foregroundSeen, postedThisWake, silent)
+            val standIn = notifier.standIn(failed, false, postedThisWake, silent)
+            createdGeneric = createdGeneric || standIn.created
             if (standIn.posted) generic.posted(standIn.alerted) else generic.removed()
         }
 
@@ -287,7 +296,7 @@ internal object PushWake {
          */
         private fun removeGeneric(failed: Set<String>?) {
             if (foregroundSeen) {
-                notifier.finishForegroundWake(generic.shown, failed)
+                notifier.finishForegroundWake(createdGeneric, failed)
                 generic.removed()
             } else if (!notifier.cancelGeneric(failed)) {
                 generic.removed()
@@ -300,7 +309,7 @@ internal object PushWake {
             main.removeCallbacks(genericCheck)
             main.removeCallbacks(watchdog)
             // No result at all (watchdog, failed engine): the wake must not be silent.
-            if (foregroundSeen && (!answered || generic.shown)) removeGeneric(null)
+            if (foregroundSeen && (!answered || createdGeneric)) removeGeneric(null)
             else if (!answered) showGeneric()
             engine?.destroy()
             engine = null

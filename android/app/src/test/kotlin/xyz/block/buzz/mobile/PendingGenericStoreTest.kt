@@ -113,8 +113,14 @@ class PendingGenericStoreTest {
         )
         for (row in rows) {
             store.clear()
+            clock = 1_000
             if (row.earlierRecord) {
-                store.recordFailure(setOf("a", "b"), newNotification = true)
+                store.recordFailure(setOf("b"), newNotification = true)
+                // The later wake's timer only refreshes the showing card.
+                clock = 2_000
+                val refreshed = earlier
+                assertEquals(refreshed, store.recordFailure(null, newNotification = false), row.why)
+                assertEquals(refreshed, savedRecord(), row.why)
                 // The report itself leaves B waiting, at the original time.
                 assertEquals(earlier, store.recordSeenInForeground("a"), row.why)
                 assertEquals(earlier, savedRecord(), row.why)

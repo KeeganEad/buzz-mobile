@@ -8,6 +8,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.StandardMethodCodec
+import java.nio.ByteBuffer
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -161,7 +165,11 @@ class WakeNotifierGenericTest {
                 if (postedThisWake) {
                     paceUpdate()
                     assertEquals(
-                        GenericPost(posted = true, alerted = true),
+                        GenericPost(
+                            posted = true,
+                            alerted = notifier.channelCanAlert(WakeNotifier.OTHER_CHANNEL),
+                            created = true,
+                        ),
                         notifier.standIn(failed, seenInForeground = false, postedThisWake = false),
                     )
                     awaitGeneric(Generic.SHOWING)
@@ -245,7 +253,7 @@ class WakeNotifierGenericTest {
                 clock += 100
                 if (shownThisWake) {
                     paceUpdate()
-                    assertTrue(notifier.postGeneric(failedCommunityIds = failed))
+                    assertTrue(notifier.postGeneric(failedCommunityIds = failed).created)
                     awaitGeneric(Generic.SHOWING)
                 }
                 assertEquals(
@@ -270,9 +278,13 @@ class WakeNotifierGenericTest {
             }
         }
 
-        // Nothing posted this wake yet: the kept card is posted, and alerts.
+        // Nothing posted this wake yet: the kept card is posted, and tries to alert.
         assertEquals(
-            GenericPost(posted = true, alerted = true),
+            GenericPost(
+                posted = true,
+                alerted = notifier.channelCanAlert(WakeNotifier.OTHER_CHANNEL),
+                created = true,
+            ),
             notifier.keepGeneric(shownThisWake = false, silent = false),
         )
         awaitGeneric(Generic.LOST)
@@ -332,7 +344,7 @@ class WakeNotifierGenericTest {
             val postingWake = WakeGenericState()
             val genericCanAlert = notifier.channelCanAlert(WakeNotifier.OTHER_CHANNEL)
             val conversationCanAlert = notifier.channelCanAlert(WakeCategory.DIRECT_MESSAGE.channelId)
-            val genericAlerted = notifier.postGeneric(silent = row.genericSilent, failedCommunityIds = setOf(FIRST))
+            val genericAlerted = notifier.postGeneric(silent = row.genericSilent, failedCommunityIds = setOf(FIRST)).alerted
             postingWake.posted(genericAlerted)
             awaitGeneric(Generic.SHOWING)
             assertEquals(!row.genericSilent && genericCanAlert, genericAlerted, row.why)
@@ -360,6 +372,129 @@ class WakeNotifierGenericTest {
             }
             notifier.cancelGeneric()
             awaitGeneric(Generic.NONE)
+        }
+    }
+
+    @Test fun refreshedCardStaysWithTheEarlierWakeThroughThePluginAndRun() {
+        // Drive the real timer, plugin handler, result and finish on the main
+        // thread. Reflection avoids starting a Flutter engine or waiting for
+        // wall-clock timers; only the transport/engine boundary is omitted.
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val runClass = Class.forName("xyz.block.buzz.mobile.PushWake\$Run")
+        val constructor = runClass.getDeclaredConstructor(android.content.Context::class.java).apply {
+            isAccessible = true
+        }
+        val activeRun = PushWake::class.java.getDeclaredField("run").apply { isAccessible = true }
+        val timer = runClass.getDeclaredField("genericCheck").apply { isAccessible = true }
+        val result = runClass.getDeclaredMethod("handleResult", Any::class.java).apply { isAccessible = true }
+        val finish = runClass.getDeclaredMethod("finish", String::class.java).apply { isAccessible = true }
+        val messenger = ReportMessenger()
+        lateinit var plugin: PushNotificationOpenPlugin
+        instrumentation.runOnMainSync {
+            plugin = PushNotificationOpenPlugin(context, messenger, isForeground = { true })
+        }
+        try {
+            // Both ordinary and lost earlier cards survive A's report after
+            // the timer, remain if B fails, and settle normally if B answers.
+            // A lost card with no remaining record stays until another report.
+            for (lost in listOf(false, true)) {
+                for (bFails in listOf(true, false)) {
+                    paceUpdate()
+                    notifier.postGeneric(lost = lost, failedCommunityIds = setOf(SECOND))
+                    val original = awaitGeneric(if (lost) Generic.LOST else Generic.SHOWING)!!
+                    val record = pending.read()
+                    lateinit var current: Any
+                    instrumentation.runOnMainSync {
+                        current = constructor.newInstance(context)
+                        activeRun.set(null, current)
+                    }
+                    try {
+                        paceUpdate()
+                        instrumentation.runOnMainSync { (timer.get(current) as Runnable).run() }
+                        awaitRepost(original, if (lost) Generic.LOST else Generic.SHOWING)
+                        assertEquals(record, pending.read())
+                        instrumentation.runOnMainSync { messenger.report(FIRST) }
+                        drain()
+                        assertEquals(if (lost) Generic.LOST else Generic.SHOWING, generic())
+                        assertEquals(record, pending.read())
+                        instrumentation.runOnMainSync {
+                            result.invoke(current, mapOf(
+                                "notifications" to emptyList<Any>(),
+                                "failedCommunityIds" to if (bFails) listOf(SECOND) else emptyList<String>(),
+                                "incomplete" to bFails,
+                                "unreported" to lost,
+                            ))
+                            finish.invoke(current, "test_result")
+                        }
+                        drain()
+                        assertEquals(if (bFails) record else null, pending.read())
+                        assertEquals(if (bFails || lost) {
+                            if (lost) Generic.LOST else Generic.SHOWING
+                        } else Generic.NONE, generic())
+                    } finally {
+                        instrumentation.runOnMainSync { finish.invoke(current, "test_cleanup") }
+                    }
+                    instrumentation.runOnMainSync { messenger.report(SECOND) }
+                    awaitGeneric(Generic.NONE)
+                    assertNull(pending.read())
+                }
+            }
+            // In contrast, a card actually created by this timer belongs to
+            // this wake and goes immediately, even for an unrelated report.
+            lateinit var current: Any
+            instrumentation.runOnMainSync {
+                current = constructor.newInstance(context)
+                activeRun.set(null, current)
+            }
+            try {
+                paceUpdate()
+                instrumentation.runOnMainSync { (timer.get(current) as Runnable).run() }
+                awaitGeneric(Generic.SHOWING)
+                instrumentation.runOnMainSync {
+                    messenger.report(FIRST)
+                    result.invoke(current, mapOf(
+                        "notifications" to emptyList<Any>(),
+                        "failedCommunityIds" to listOf(SECOND),
+                        "incomplete" to true,
+                        "unreported" to true,
+                    ))
+                    finish.invoke(current, "test_result")
+                }
+                awaitGeneric(Generic.NONE)
+                assertNull(pending.read())
+            } finally {
+                instrumentation.runOnMainSync { finish.invoke(current, "test_cleanup") }
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                plugin.dispose()
+                activeRun.set(null, null)
+            }
+        }
+    }
+
+    private class ReportMessenger : BinaryMessenger {
+        private var handler: BinaryMessenger.BinaryMessageHandler? = null
+
+        fun report(communityId: String) {
+            val message = StandardMethodCodec.INSTANCE.encodeMethodCall(
+                MethodCall("communitySeenInForeground", mapOf("communityId" to communityId)),
+            )
+            message.flip()
+            var replied = false
+            handler!!.onMessage(message) { response ->
+                response!!.flip()
+                assertEquals(true, StandardMethodCodec.INSTANCE.decodeEnvelope(response))
+                replied = true
+            }
+            assertTrue(replied)
+        }
+
+        override fun send(channel: String, message: ByteBuffer?) = Unit
+        override fun send(channel: String, message: ByteBuffer?, callback: BinaryMessenger.BinaryReply?) = Unit
+        override fun setMessageHandler(channel: String, handler: BinaryMessenger.BinaryMessageHandler?) {
+            assertEquals("buzz/push", channel)
+            this.handler = handler
         }
     }
 

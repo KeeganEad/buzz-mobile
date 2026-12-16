@@ -109,7 +109,12 @@ internal data class WakeNotification(
  * has it [posted], and whether a post that step made [alerted]. One made
  * silently, or in a channel that does not alert, did not.
  */
-internal data class GenericPost(val posted: Boolean, val alerted: Boolean)
+internal data class GenericPost(
+    val posted: Boolean,
+    val alerted: Boolean,
+    /** This post created a notification, rather than refreshing one already showing. */
+    val created: Boolean = false,
+)
 
 /**
  * Posts what a push wake found: one `MessagingStyle` notification per
@@ -312,17 +317,19 @@ internal class WakeNotifier(
      * which it missed. One posted while none is showing is a new
      * notification, with a new record (see [PendingGeneric.afterNewPost]).
      *
-     * Returns whether the post could alert (see [channelCanAlert]). Nothing
-     * alerted when the post was [silent] or the age restriction stopped it.
+     * Returns whether the post could alert (see [channelCanAlert]) and whether
+     * it created the notification. A refresh does not take ownership from an
+     * earlier wake. Nothing alerted or was created if the age gate stopped it.
      */
     fun postGeneric(
         silent: Boolean = false,
         lost: Boolean = false,
         failedCommunityIds: Set<String>? = null,
-    ): Boolean {
+    ): GenericPost {
         val showing = activeGeneric()
         val alerts = !silent && channelCanAlert(OTHER_CHANNEL)
         var alerted = false
+        var created = false
         val tap = PendingIntent.getActivity(
             context,
             GENERIC_ID,
@@ -343,8 +350,9 @@ internal class WakeNotifier(
             pending.recordFailure(failedCommunityIds, newNotification = showing == null)
             manager.notify(GENERIC_TAG, GENERIC_ID, builder.build())
             alerted = alerts
+            created = showing == null
         }
-        return alerted
+        return GenericPost(posted = true, alerted = alerted, created = created)
     }
 
     /**
@@ -396,7 +404,7 @@ internal class WakeNotifier(
         postedThisWake: Boolean,
         silent: Boolean = false,
     ): GenericPost = when (PendingGeneric.standInAfter(seenInForeground, postedThisWake)) {
-        WakeStandIn.POST -> GenericPost(true, postGeneric(silent = silent, failedCommunityIds = failedCommunityIds))
+        WakeStandIn.POST -> postGeneric(silent = silent, failedCommunityIds = failedCommunityIds)
         WakeStandIn.NAME -> {
             failedCommunityIds?.let { genericWaitsOn(it) }
             GenericPost(posted = true, alerted = false)
@@ -467,7 +475,7 @@ internal class WakeNotifier(
             return GenericPost(posted = false, alerted = false)
         }
         if (shownThisWake && activeGeneric() == null) return GenericPost(posted = false, alerted = false)
-        return GenericPost(true, postGeneric(silent, lost = true, failedCommunityIds = failedCommunityIds))
+        return postGeneric(silent, lost = true, failedCommunityIds = failedCommunityIds)
     }
 
     private fun isLost(generic: StatusBarNotification?): Boolean =

@@ -158,9 +158,14 @@ class PendingGenericTest {
 
     @Test
     fun aForegroundWakeRemovesItsOwnCardButSettlesAnEarlierRecordNormally() {
-        // A's report has already removed A from the earlier record. B
-        // still needs its cue unless this wake posted the card itself.
-        val earlier = waiting.afterSeenInForeground("a")
+        // An earlier B card survives A's unrelated report, even after the
+        // running wake refreshed it. Only a card it created belongs to it.
+        // A later wake's 2-second refresh preserves the earlier record. It
+        // did not create the card, so A's report must not erase B at result.
+        val original = waiting.copy(failedCommunityIds = setOf("b"))
+        val refreshed = PendingGeneric.afterFailure(original, null, NOW)
+        assertEquals(original, refreshed)
+        val earlier = refreshed.afterSeenInForeground("a")
         assertEquals(PendingGeneric(1_000, setOf("b")), earlier)
         val b = setOf("b")
         val c = setOf("c")
