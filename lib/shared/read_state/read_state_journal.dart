@@ -5,19 +5,29 @@ const _viewportReadByteLimit = 32 * 1024;
 
 /// The local journal: this installation's durable read-state copy.
 extension ReadStateJournal on ReadStateManager {
-  /// A local write or a confirmed relay read covers an explicit swipe.
-  /// Device-only seeds and dwell receipts alone do not.
-  int? publishableTimestamp(String key) =>
-      maxReadAt([_localContexts[key], _confirmedContexts[key]]);
+  /// Only device-only advances need extra provenance. Remember the
+  /// shared timestamp underneath a seed or passive receipt (zero if none).
+  int? publishableTimestamp(String key) {
+    final before = _deviceOnly[key];
+    if (before == null) return _effectiveState[key];
+    return before == 0 ? null : before;
+  }
+
+  void _recordSharedRead(String key, int timestamp) {
+    final before = _deviceOnly[key];
+    if (before == null) return;
+    if (timestamp >= (_effectiveState[key] ?? 0)) {
+      _deviceOnly.remove(key);
+    } else if (timestamp > before) {
+      _deviceOnly[key] = timestamp;
+    }
+  }
 
   _ApplyRemoteContextResult _applyRemoteContextTimestamp({
     required String contextId,
     required int timestamp,
   }) {
-    _confirmedContexts[contextId] = max(
-      _confirmedContexts[contextId] ?? 0,
-      timestamp,
-    );
+    _recordSharedRead(contextId, timestamp);
     final current = _effectiveState[contextId] ?? 0;
     final next = max(current, timestamp);
     final result = next == current
@@ -72,8 +82,16 @@ extension ReadStateJournal on ReadStateManager {
       _clientId = journal['clientId'] as String;
       _effectiveState.addAll(contexts(journal['observed']));
       _localContexts.addAll(contexts(journal['local']));
-      if (journal['confirmed'] case final Map confirmed) {
-        _confirmedContexts.addAll(contexts(confirmed));
+      if (journal['deviceOnly'] case final Map deviceOnly) {
+        _deviceOnly.addAll(contexts(deviceOnly));
+      } else if (journal['confirmed'] case final Map confirmed) {
+        for (final MapEntry(:key, :value) in _effectiveState.entries) {
+          final shared = max(
+            _localContexts[key] ?? 0,
+            confirmed[key] as int? ?? 0,
+          );
+          if (shared < value) _deviceOnly[key] = shared;
+        }
       }
       _expiryWatermark = _savedExpiryWatermark =
           (journal['expiryWatermark'] as int?) ?? 0;
@@ -264,6 +282,7 @@ extension ReadStateJournal on ReadStateManager {
         _effectiveState,
         nowUnixSeconds: _now(),
       );
+      _deviceOnly.removeWhere((key, _) => !observed.containsKey(key));
       // Every retained register keeps its frontier, an explicit 0 included.
       for (final channelId in {
         ..._overrides.keys,
@@ -278,10 +297,7 @@ extension ReadStateJournal on ReadStateManager {
         'clientId': _clientId,
         'observed': observed,
         'local': _localContexts,
-        'confirmed': pruneStaleContexts(
-          _confirmedContexts,
-          nowUnixSeconds: _now(),
-        ),
+        if (_deviceOnly.isNotEmpty) 'deviceOnly': _deviceOnly,
         'overrides': canonicalOverrideEntries(
           _overrides,
           _frontierOf,

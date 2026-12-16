@@ -268,7 +268,7 @@ class ReadStateManager {
 
   final Map<String, int> _effectiveState = {};
   final Map<String, int> _localContexts = {};
-  final Map<String, int> _confirmedContexts = {};
+  final Map<String, int> _deviceOnly = {};
   final List<String> _slots = [];
   List<Map<String, int>> _placement = [];
   final Map<String, Map<String, int>> _published = {};
@@ -648,6 +648,11 @@ class ReadStateManager {
     final local = _localContexts[contextId] ?? 0;
     final localAdvanced = publishable && unixTimestamp > local;
     if (unixTimestamp <= current && !localAdvanced) return false;
+    if (publishable) {
+      _recordSharedRead(contextId, unixTimestamp);
+    } else {
+      _deviceOnly.putIfAbsent(contextId, () => current);
+    }
     _effectiveState[contextId] = max(current, unixTimestamp);
     if (localAdvanced) _localContexts[contextId] = unixTimestamp;
     return true;

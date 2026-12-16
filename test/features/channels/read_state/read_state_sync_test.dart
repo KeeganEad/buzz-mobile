@@ -881,6 +881,48 @@ void main() {
     expect(readStateBlobs().single, {message: clock - 20});
   });
 
+  test(
+    'peer reads survive offline restart without a duplicate journal map',
+    () async {
+      final phone = await device('phone');
+      final desktop = await device('desktop');
+      desktop.markMessagesRead({
+        for (var i = 0; i < 900; i++)
+          i.toRadixString(16).padLeft(64, '0'): clock - 1,
+      });
+      await sync(desktop, phone);
+      await phone.flush(foldViewportReads: true);
+      final key = prefs.getKeys().singleWhere(
+        (k) =>
+            k.startsWith('buzz.nip-rs.journal.v1:') &&
+            k.contains('phone.example'),
+      );
+      final journal = jsonDecode(prefs.getString(key)!) as Map;
+      expect(journal['observed'], hasLength(900));
+      expect(journal.containsKey('confirmed'), isFalse);
+      expect(journal['deviceOnly'] ?? {}, isEmpty);
+      journal.remove('deviceOnly');
+      await prefs.setString(key, jsonEncode(journal));
+      final restored = localDevice(prefs);
+      expect(restored.publishableTimestamp(msgContextKey('0' * 64)), clock - 1);
+    },
+  );
+
+  test(
+    'a newer local seed retains the lower peer frontier after restart',
+    () async {
+      final phone = await device('phone');
+      final desktop = await device('desktop');
+      desktop.markContextRead(channel, clock - 30, explicit: true);
+      await sync(desktop, phone);
+      phone.seedContextRead(channel, clock - 10);
+      await phone.flush(foldViewportReads: true);
+      final restored = localDevice(prefs);
+      expect(restored.getEffectiveTimestamp(channel), clock - 10);
+      expect(restored.publishableTimestamp(channel), clock - 30);
+    },
+  );
+
   test('held swipe omits 899 replies covered by a peer channel read', () async {
     final phone = await device('phone');
     final desktop = await device('desktop');

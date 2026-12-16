@@ -585,6 +585,9 @@ void main() {
     ('unread', 900, 200),
     ('hidden override', 900, 0),
     ('threads', 900, 0),
+    ('threads', 900, 999),
+    ('people', 900, 999),
+    ('people', 900, 984),
     ('attention', 17, 0),
     ('broadcasts', 17, 0),
     ('mixed dwell', 900, 0),
@@ -620,6 +623,8 @@ void main() {
         buildInboxItems(alreadyRead ? [reply(1001)] : shown),
       );
       addTearDown(inbox.dispose);
+      final sender = ValueNotifier(selection == 'people' ? 'People' : 'Anyone');
+      addTearDown(sender.dispose);
       final filter = ValueNotifier(
         selection == 'threads' || selection == 'attention'
             ? InboxFilter.thread
@@ -645,6 +650,7 @@ void main() {
           listToolbarSlots: 1,
           child: ActivityPage(
             typeFilter: filter,
+            senderFilter: sender,
             attentionGroups: selection == 'attention'
                 ? attentionGroupsProvider
                 : null,
@@ -705,9 +711,10 @@ void main() {
               createdAt: late,
               pubkey: author,
               kind: 9,
-              tags: const [
-                ['h', 'mobile'],
-                ['e', nestedParentId, '', 'reply'],
+              tags: [
+                const ['h', 'mobile'],
+                const ['e', nestedParentId, '', 'reply'],
+                if (selection == 'threads') const ['broadcast', '1'],
               ],
               content: 'Late',
               sig: '',
@@ -798,7 +805,7 @@ void main() {
         );
         return;
       }
-      if (late < 985) {
+      if (late < 985 && selection != 'people') {
         expect(peer, {threadContextKey(nestedParentId): 1000});
         expect(
           find.textContaining('Try again after it refreshes'),
@@ -827,6 +834,7 @@ void main() {
     (false, false, true, false, true),
     (false, false, false, true, false),
     (false, false, false, true, true),
+    (false, true, false, true, true),
   ]) {
     testWidgets(
       'one read per conversation (People $people, selected $selected, incomplete $incomplete, cold $cold) during ${refreshing ? 'refresh' : 'partial Activity'}',

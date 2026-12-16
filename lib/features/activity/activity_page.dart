@@ -419,7 +419,7 @@ class ActivityPage extends HookConsumerWidget {
     }
 
     // Recheck the window on release for manual unreads and late replies.
-    (String, int)? readFrontier(
+    (String, int, bool)? readFrontier(
       InboxItem item,
       String id,
       Map<String, int> marks,
@@ -428,24 +428,17 @@ class ActivityPage extends HookConsumerWidget {
       final latest = marks.values.reduce(max);
       final directory = ref.read(channelsProvider.notifier);
       final feed = ref.read(activityProvider);
-      // The Threads filter includes ordinary replies even during refresh.
-      // As with unfiltered history, check all hidden events before writing.
+      // Filtered history has the same visible messages before and after
+      // selection. Only attention rows depend on a complete window.
+      final history = keepInUnread(item) && !attentionRows.contains(item);
       final fullRow =
-          keepInUnread(item) &&
+          history &&
           (!rowsArePartial ||
               (byThread &&
                   sender.value == 'Anyone' &&
                   item.threadRootId != null &&
-                  !isDm(id))) &&
-          !attentionRows.contains(item);
-      // A sender filter can still show every unread reply. Check the
-      // actual hidden events below even if an unrelated query failed.
-      final history =
-          keepInUnread(item) &&
-          !attentionRows.contains(item) &&
-          directory.hasCompleteUnreadWindow(id);
-      if (!fullRow &&
-          !history &&
+                  !isDm(id)));
+      if (!history &&
           (!directory.hasCompleteUnreadWindow(id) ||
               feed.isLoading ||
               feed.asData?.value.complete != true)) {
@@ -454,7 +447,7 @@ class ActivityPage extends HookConsumerWidget {
       final current = attentionGroups == null
           ? null
           : ref.read(attentionGroups!);
-      if (current == null && !fullRow && !history) return null;
+      if (current == null && !history) return null;
       final observed = directory.observedUnreadEventsByChannel[id];
       bool missing(String key, int at) =>
           at <= latest && !displayed.containsKey(key);
@@ -478,7 +471,7 @@ class ActivityPage extends HookConsumerWidget {
         final frontier = activityContextKey(id);
         return notifier.coversUndisplayedMark(id, frontier, displayed)
             ? null
-            : (frontier, latest);
+            : (frontier, latest, false);
       }
       // A broadcast or root mention sits in the thread row but needs
       // its own mark. Never advance a channel timestamp for that row.
@@ -496,7 +489,9 @@ class ActivityPage extends HookConsumerWidget {
       bool hidden(FeedItem e) =>
           e.channelId == id &&
           missing(e.id, e.createdAt) &&
-          (!threadOnly || threadReferenceOf(e.tags).rootId == root);
+          (!threadOnly ||
+              (isThreadReply(e.tags) &&
+                  threadReferenceOf(e.tags).rootId == root));
       var through = latest;
       for (final group in current ?? const <AttentionGroup>[]) {
         for (final e in group.events) {
@@ -516,8 +511,11 @@ class ActivityPage extends HookConsumerWidget {
       }
       if (observed != null) {
         for (final e in observed.values) {
+          final tags = (e.activityEvent ?? e.recapEvent)?.tags;
           if (missing(e.id, e.createdAt) &&
-              (!threadOnly || e.rootId == root) &&
+              (!threadOnly ||
+                  (e.rootId == root &&
+                      (tags == null || isThreadReply(tags)))) &&
               e.createdAt >
                   (observedUnreadEventReadAt(e, id, reads.effectiveTimestamp) ??
                       0)) {
@@ -525,8 +523,8 @@ class ActivityPage extends HookConsumerWidget {
           }
         }
       }
-      if (through < latest && !fullRow) return null;
-      return (frontier, through);
+      if (through < latest && !history) return null;
+      return (frontier, through, fullRow);
     }
 
     void markItemRead(InboxItem item) {
@@ -572,6 +570,7 @@ class ActivityPage extends HookConsumerWidget {
           if (readFrontier(item, id, marks, displayed) case (
             final frontier,
             final through,
+            final fullRow,
           )) {
             final (:timestamp, :exceptions) = inboxReadPlan(
               item,
@@ -579,6 +578,7 @@ class ActivityPage extends HookConsumerWidget {
               through,
               marks,
               individual,
+              fullRow: fullRow,
             );
             acceptRead();
             if (timestamp != null) {

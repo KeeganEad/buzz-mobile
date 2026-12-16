@@ -153,16 +153,17 @@ List<String> groupedInboxItemIds(InboxItem item) {
 
 const inboxSwipeExceptionLimit = 16;
 
-/// Only a whole conversation can cross a late reply. The caller excludes
-/// filtered gaps and hidden manual unreads before choosing this frontier.
+/// Only a whole conversation can cross a late reply. A filter can hide
+/// earlier unreads, so its timestamp always stops before the gap.
 /// Individual receipts never advance the conversation timestamp.
 ({int? timestamp, Map<String, int> exceptions}) inboxReadPlan(
   InboxItem item,
   String frontier,
   int through,
   Map<String, int> marks,
-  Map<String, int> individual,
-) {
+  Map<String, int> individual, {
+  required bool fullRow,
+}) {
   final root = item.threadRootId;
   final thread = root != null && frontier == threadContextKey(root);
   final exceptions = <String, int>{};
@@ -183,7 +184,7 @@ const inboxSwipeExceptionLimit = 16;
   }
   // For a large swipe, include late arrivals up to the newest displayed
   // ordinary reply instead of publishing hundreds of message marks.
-  if (afterGap.length > inboxSwipeExceptionLimit) {
+  if (fullRow && afterGap.length > inboxSwipeExceptionLimit) {
     through = latest!;
   } else {
     exceptions.addAll(afterGap);
