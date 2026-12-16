@@ -693,7 +693,7 @@ class CatchUpPage extends HookConsumerWidget {
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.half),
           sliver: _HeldFeedPosition(
-            idAt: (index) => ordered.elementAtOrNull(index + 1)?.id,
+            rowAt: (index) => ordered.elementAtOrNull(index + 1),
             sliver: SliverList.builder(
               itemCount: ordered.length - 1,
               findChildIndexCallback: (key) {

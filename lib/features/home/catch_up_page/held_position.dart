@@ -3,32 +3,33 @@ part of '../catch_up_page.dart';
 /// Keeps the card at the top of the screen where it is when cards above it
 /// arrive, leave or change height. Wraps the feed's card list.
 class _HeldFeedPosition extends SingleChildRenderObjectWidget {
-  const _HeldFeedPosition({required this.idAt, required Widget sliver})
+  const _HeldFeedPosition({required this.rowAt, required Widget sliver})
     : super(child: sliver);
 
-  /// The id of the card at a list index, or null past the end.
-  final String? Function(int index) idAt;
+  /// The card at a list index with its place in the sort order, or null past
+  /// the end.
+  final _FeedRow? Function(int index) rowAt;
 
   @override
   _RenderHeldFeedPosition createRenderObject(BuildContext context) =>
-      _RenderHeldFeedPosition(idAt);
+      _RenderHeldFeedPosition(rowAt);
 
   @override
   void updateRenderObject(
     BuildContext context,
     _RenderHeldFeedPosition renderObject,
-  ) => renderObject.idAt = idAt;
+  ) => renderObject.rowAt = rowAt;
 }
 
 class _RenderHeldFeedPosition extends RenderProxySliver {
-  _RenderHeldFeedPosition(this.idAt);
+  _RenderHeldFeedPosition(this.rowAt);
 
-  String? Function(int index) idAt;
+  _FeedRow? Function(int index) rowAt;
 
   // The first card showing at the last layout, the card after it, and where
   // it sat in the feed.
-  String? _held;
-  String? _heldNext;
+  _FeedRow? _held;
+  _FeedRow? _heldNext;
   double _heldOffset = 0;
 
   @override
@@ -49,8 +50,8 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       _heldNext = null;
       return;
     }
-    String? first;
-    String? firstNext;
+    _FeedRow? first;
+    _FeedRow? firstNext;
     var firstOffset = 0.0;
     double? moved;
     for (
@@ -62,19 +63,19 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       final offset = data.layoutOffset;
       final index = data.index;
       if (offset == null || index == null) continue;
-      final id = idAt(index);
-      if (id == null) continue;
+      final row = rowAt(index);
+      if (row == null) continue;
       final inFeed = constraints.precedingScrollExtent + offset;
-      // Follow the held card only while the same card comes after it. When
-      // it moved within the feed, as when a reply re-sorts it, the cards
-      // around it did not, so stay put and hold the new top card instead.
-      if (id == _held && idAt(index + 1) == _heldNext) {
+      // Follow the held card only while it and the card after it keep their
+      // place in the sort order. When a reply re-sorts either of them, the
+      // cards around them did not move, so stay put and hold the new top card.
+      if (row == _held && rowAt(index + 1) == _heldNext) {
         moved = inFeed - _heldOffset;
       }
       // The card across the top edge is the last one that starts above it.
       if (first == null || offset <= top) {
-        first = id;
-        firstNext = idAt(index + 1);
+        first = row;
+        firstNext = rowAt(index + 1);
         firstOffset = inFeed;
       }
     }
