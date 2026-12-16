@@ -1235,7 +1235,10 @@ class HomePage extends HookConsumerWidget {
         unawaited(Navigator.of(context).maybePop());
         return true;
       },
-      child: workspace,
+      child: DuoWorkspaceSplit(
+        strip: hasRail && wide ? strip : null,
+        child: workspace,
+      ),
     );
     return defaultTargetPlatform == TargetPlatform.android
         ? MenuSnapshotBoundary(child: shortcuts)

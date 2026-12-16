@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
+import '../../shared/widgets/ios_navigation_metrics.dart';
 import '../../shared/widgets/mobile_tab_footer_backdrop.dart';
 import '../../shared/widgets/navigation_button_surface.dart';
 
@@ -340,6 +341,13 @@ class _IosHomeTabs extends HookWidget {
       final channel = bridge.value;
       if (channel == null) return null;
       channel.setMethodCallHandler((call) async {
+        if (call.method == 'railGeometry' && context.mounted) {
+          IosNavigationMetrics.updateRail(
+            context,
+            call.arguments as Map<Object?, Object?>,
+          );
+          return;
+        }
         if (call.method == 'selected') {
           switch (call.arguments) {
             case 'messages':

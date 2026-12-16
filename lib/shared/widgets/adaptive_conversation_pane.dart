@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -20,6 +21,7 @@ import '../theme/theme.dart';
 
 part 'adaptive_conversation_pane/bottom_controls_clearance.dart';
 part 'adaptive_conversation_pane/centered_conversation.dart';
+part 'adaptive_conversation_pane/duo_workspace_split.dart';
 
 /// Duo uses the phone navigation model in portrait, even on its large display.
 /// Callers inside a pane supply the full window size.
@@ -546,7 +548,12 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             final wide =
                 (!requireFoldForSplit || strip != null) &&
                 usesConversationPanes(context, strip: strip);
-            final book = wide ? bookDivisionOf(context) : null;
+            final workspace =
+                wide && strip != null && preferredListWidth != null
+                ? DuoWorkspaceSplit.of(context)
+                : null;
+            final book =
+                workspace?.book ?? (wide ? bookDivisionOf(context) : null);
             final selected = controller.selectedId;
             final placeholder = wide && showPlaceholder && selected != null;
             final detailActive = active && !expandList && !placeholder;
@@ -559,7 +566,9 @@ class AdaptiveConversationPane extends HookConsumerWidget {
               .._compactSelection = !wide && selected != null;
             // Pane surfaces meet at the fold so their header backdrops remain
             // continuous. Content insets below keep controls out of its bounds.
-            final listWidth = wide
+            final listWidth = workspace != null
+                ? workspace.divider - leftInset
+                : wide
                 ? _splitListWidth(
                     contentWidth,
                     book,
@@ -568,8 +577,9 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                     listWidthFraction,
                   )
                 : constraints.maxWidth;
-            final detailLeft =
-                book?.center.dx ?? (wide ? listWidth + leftInset + 1 : 0.0);
+            final detailLeft = wide
+                ? listWidth + leftInset + (book == null ? 1 : 0)
+                : 0.0;
             Widget emptyDetail() => Material(
               color: context.colors.surface,
               child: Center(
@@ -587,7 +597,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             );
             return TweenAnimationBuilder<Offset>(
               tween: Tween(end: Offset(listWidth, detailLeft)),
-              duration: wide && !MediaQuery.disableAnimationsOf(context)
+              duration:
+                  workspace == null &&
+                      wide &&
+                      !MediaQuery.disableAnimationsOf(context)
                   ? const Duration(milliseconds: 240)
                   : Duration.zero,
               curve: Curves.easeInOutCubic,

@@ -121,6 +121,51 @@ final class NavigationRefreshBar: UIView {
 }
 
 
+extension UIView {
+  func reportRailGeometry(to channel: FlutterMethodChannel) {
+    #if canImport(UIKit, _version: 9127.0.85)
+    guard #available(iOS 27.1, *), let window else { return }
+    let inset = window.safeAreaInsets
+    let right = inset.right > 0 && inset.left == 0
+    let left = inset.left > 0 && inset.right == 0
+    guard inset.top == 0, right || left else { return }
+    let strip = CGRect(x: right ? window.bounds.width - inset.right : 0,
+                       y: 0, width: right ? inset.right : inset.left,
+                       height: window.bounds.height)
+    // Reserved-region frames include interactive margins. Remove those
+    // before finding the hardware axis; the safe-area strip is asymmetric.
+    let regions = window.reservedRegions(kind: .occlusion)
+      .filter { $0.isActive && $0.frame.intersects(strip) && $0.frame.midY < window.bounds.midY }
+      .sorted { $0.frame.minY < $1.frame.minY }
+    // Some hosts don't expose occlusions. The full safe-area inset includes
+    // content clearance; use UIKit's outer layout margin for the control,
+    // rather than centering it in that asymmetric inset.
+    guard let root = window.rootViewController else { return }
+    // Read the unobstructed edge: the strip-side margin has already been
+    // expanded to the safe area, while Flutter's controller reports a zero
+    // systemMinimumLayoutMargins despite its view's actual UIKit margins.
+    let margins = root.view.layoutMargins
+    let outerMargin = right ? margins.left : margins.right
+    let marginCenter = right ? window.bounds.width - outerMargin - 28 : outerMargin + 28
+    let center = regions.first.map { $0.frame.inset(by: $0.margins).midX } ?? marginCenter
+    guard strip.contains(CGPoint(x: center, y: strip.midY)) else { return }
+    let division = window.reservedRegions(kind: .division)
+      .first { $0.isActive && $0.frame.height >= window.bounds.height - 1
+        && $0.frame.minX > 0 && $0.frame.maxX < window.bounds.width }
+    let fold: Any = division.map { region -> Any in
+      [region.frame.minX, region.frame.minY, region.frame.width, region.frame.height]
+    } ?? NSNull()
+    let values: [String: Any] = ["bookDivision": fold, "centerX": center,
+                               "topClearance": regions.map { $0.frame.maxY }.max() as Any? ?? NSNull(),
+                               "windowWidth": window.bounds.width,
+                               "windowHeight": window.bounds.height]
+    DispatchQueue.main.async {
+      channel.invokeMethod("railGeometry", arguments: values)
+    }
+    #endif
+  }
+}
+
 private final class NavigationClipView: UIView {
   var onLayout: (() -> Void)?
   override func didMoveToWindow() {
@@ -312,7 +357,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       return
     }
     if standaloneControl {
-      reportRailGeometry()
+      container.reportRailGeometry(to: channel)
       if let surface = standaloneSurface {
         let size = surface.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         surface.frame = CGRect(x: (container.bounds.width - size.width) / 2,
@@ -474,49 +519,6 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       }
     }
     reportAvatarBounds()
-  }
-
-  private func reportRailGeometry() {
-    #if canImport(UIKit, _version: 9127.0.85)
-    guard #available(iOS 27.1, *), let window = container.window else { return }
-    let inset = window.safeAreaInsets
-    let right = inset.right > 0 && inset.left == 0
-    let left = inset.left > 0 && inset.right == 0
-    guard inset.top == 0, right || left else { return }
-    let strip = CGRect(x: right ? window.bounds.width - inset.right : 0,
-                       y: 0, width: right ? inset.right : inset.left,
-                       height: window.bounds.height)
-    // Reserved-region frames include interactive margins. Remove those
-    // before finding the hardware axis; the safe-area strip is asymmetric.
-    let regions = window.reservedRegions(kind: .occlusion)
-      .filter { $0.isActive && $0.frame.intersects(strip) && $0.frame.midY < window.bounds.midY }
-      .sorted { $0.frame.minY < $1.frame.minY }
-    // Some hosts don't expose occlusions. The full safe-area inset includes
-    // content clearance; use UIKit's outer layout margin for the control,
-    // rather than centering it in that asymmetric inset.
-    guard let root = window.rootViewController else { return }
-    // Read the unobstructed edge: the strip-side margin has already been
-    // expanded to the safe area, while Flutter's controller reports a zero
-    // systemMinimumLayoutMargins despite its view's actual UIKit margins.
-    let margins = root.view.layoutMargins
-    let outerMargin = right ? margins.left : margins.right
-    let marginCenter = right ? window.bounds.width - outerMargin - 28 : outerMargin + 28
-    let center = regions.first.map { $0.frame.inset(by: $0.margins).midX } ?? marginCenter
-    guard strip.contains(CGPoint(x: center, y: strip.midY)) else { return }
-    let division = window.reservedRegions(kind: .division)
-      .first { $0.isActive && $0.frame.height >= window.bounds.height - 1
-        && $0.frame.minX > 0 && $0.frame.maxX < window.bounds.width }
-    let fold: Any = division.map { region -> Any in
-      [region.frame.minX, region.frame.minY, region.frame.width, region.frame.height]
-    } ?? NSNull()
-    let values: [String: Any] = ["bookDivision": fold, "centerX": center,
-                               "topClearance": regions.map { $0.frame.maxY }.max() as Any? ?? NSNull(),
-                               "windowWidth": window.bounds.width,
-                               "windowHeight": window.bounds.height]
-    DispatchQueue.main.async { [weak self] in
-      self?.channel.invokeMethod("railGeometry", arguments: values)
-    }
-    #endif
   }
 
   private func reportAvatarBounds() {

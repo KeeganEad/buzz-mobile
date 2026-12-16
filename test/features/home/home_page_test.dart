@@ -2258,6 +2258,69 @@ void main() {
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets('Duo shares a draggable divider and follows the book fold', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(IosNavigationMetricsHost(child: await buildHome()));
+    await tester.pumpAndSettle();
+    final divider = find.byKey(const ValueKey('duo-divider'));
+    final updates = find.byType(CatchUpPage);
+    final original = tester.element(updates);
+    expect(tester.getSize(updates).width, 375);
+    final drag = await tester.startGesture(tester.getCenter(divider));
+    await drag.moveBy(const Offset(50, 0));
+    await tester.pump();
+    expect(tester.getSize(updates).width, 425);
+    await drag.moveBy(const Offset(100, 0));
+    await tester.pump();
+    expect(tester.getSize(updates).width, 475.5);
+    await drag.moveBy(const Offset(-100, 0));
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(tester.getSize(updates).width, 425);
+    expect(tester.element(updates), same(original));
+
+    Future<void> fold(bool book) async {
+      await binding.defaultBinaryMessenger.handlePlatformMessage(
+        homeTabs!.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('railGeometry', {
+            'windowWidth': 951,
+            'windowHeight': 669,
+            'centerX': 920,
+            'bookDivision': book ? [470, 0, 12, 669] : null,
+          }),
+        ),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await fold(true);
+    expect(divider, findsNothing);
+    expect(tester.getSize(updates).width, 476);
+    expect(tester.element(updates), same(original));
+    await tester.tap(find.text('All Activity'));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(ActivityPage)).width, 476);
+    await fold(false);
+    expect(tester.getSize(find.byType(ActivityPage)).width, 425);
+    await selectNativeTab('messages');
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(ChannelsPage)).width, 425);
+    await selectNativeTab('search');
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(SearchPage)).width, 425);
+    await tester.drag(divider, const Offset(-160, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(SearchPage)).width, 375);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('Duo centers Inbox, Messages and Search filters on one line', (
     tester,
   ) async {

@@ -130,6 +130,7 @@ private final class HomeTabHost: UIView {
 // Rotate only the UIKit control. Its Flutter host and hit-test frame stay vertical.
 private final class RailTabBarHost: UIView {
   let bar = UITabBar()
+  var geometryChannel: FlutterMethodChannel?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -151,6 +152,9 @@ private final class RailTabBarHost: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    // Reading reserved regions here lets UIKit invalidate the persistent
+    // rail when a fold changes without resizing the window.
+    if let geometryChannel { reportRailGeometry(to: geometryChannel) }
     // The floating tab bar includes a 20-point margin at each end.
     // UIKit also reserves a bottom inset, which rotates onto the side of the rail.
     let bottomInset: CGFloat = 22
@@ -192,6 +196,7 @@ private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDeleg
       return item
     }
     host.bar.delegate = self
+    host.geometryChannel = channel
     update(arguments)
     channel.setMethodCallHandler { [weak self] call, result in
       guard call.method == "update" else { result(FlutterMethodNotImplemented); return }

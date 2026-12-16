@@ -196,20 +196,11 @@ class _InboxPager extends StatelessWidget {
   Widget build(BuildContext context) {
     final pane = DuoToolbarScope.maybeOf(context);
     final strip = pane?.strip;
-    final book = split ? bookDivisionOf(context) : null;
+    final workspace = split ? DuoWorkspaceSplit.of(context) : null;
+    final book = workspace?.book;
     final left = strip?.side == FoldStripSide.left ? strip!.width : 0.0;
     final right = (book?.width ?? 0) / 2;
-    final window =
-        View.of(context).physicalSize / View.of(context).devicePixelRatio;
-    final width = split && strip != null
-        ? book?.center.dx ??
-              left +
-                  splitListContentWidth(
-                    context,
-                    window.width - strip.width,
-                    preferred: duoMessagesListWidth,
-                  )
-        : null;
+    final width = workspace?.divider;
     Widget page(int index, Widget child) => AnimatedBuilder(
       animation: progress,
       child: child,
