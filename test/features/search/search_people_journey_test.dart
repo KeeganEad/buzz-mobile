@@ -44,8 +44,9 @@ import '../../helpers/widget_helpers.dart';
 // the row's name lookup does not read them a second time, and lists a person
 // the cache already holds, or the community has verified, without waiting
 // for a read, and one the community verifies while their key's read is
-// retried. A key's read waits out a rate limit, as the session holds it,
-// but is not sent again during one. A read the relay
+// retried. A key's read waits out a rate limit, and for a socket that is
+// down, as the session holds it, but is not sent again during either. A read
+// the relay
 // or the connection drops is sent again quietly, up to three times, while
 // People is on screen: listed by the filter, with Search open, uncovered and
 // the app in use. A read still in flight when its answer stops being wanted
@@ -104,6 +105,9 @@ final _finn = 'cb' * 32;
 // limiting this client.
 final _lou = 'c8' * 32;
 final _mio = 'c9' * 32;
+// Found only by their public key, and searched for while the session's
+// socket is down.
+final _ora = 'cc' * 32;
 
 String _npub(String pubkey) =>
     nostr.Nip19.encode(prefix: nostr.Nip19Prefix.npub, data: pubkey);
@@ -1099,6 +1103,43 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(reads(_mio), 1);
 
+    // Nor is a key's read sent again while the session's socket is down. The
+    // session holds a read asked for then, and sends it when the next
+    // connection authenticates, whatever has been typed since. The relay
+    // drops the first read of Ora's profile, and the socket drops during the
+    // wait before the second. That one is not sent: the spinner settles when
+    // the wait ends, and nothing is read when the socket is back, 5 s later.
+    session.profiles[_ora] = _profile(_ora, {'display_name': 'Ora Finch'});
+    session.closes[_ora] = 'error: database unavailable';
+    await type(_ora);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(reads(_ora), 1);
+    expect(spinner, findsOneWidget);
+    session.dropSocket();
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+    session.restoreSocket();
+    await tester.pump(const Duration(seconds: 10));
+    expect(reads(_ora), 1);
+    expect(_row(_ora), findsNothing);
+    // A key's first read does wait for the socket, as the message search of
+    // the same text does. Typed while it is down, Ora's key reads nothing
+    // more until the connection is back, and then lists them.
+    session.dropSocket();
+    await type(_npub(_ora));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 3));
+    expect(reads(_ora), 1);
+    expect(_row(_ora), findsNothing);
+    session.restoreSocket();
+    await tester.pumpAndSettle();
+    expect(_inRow(_ora, 'Ora Finch'), findsOneWidget);
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_ora), 2);
+
     // This device now knows more people than one turn of the event loop
     // reads: the profile cache is read 2,000 entries at a time, with a turn
     // between two slices, held here after the first. The relay has been
@@ -1320,7 +1361,30 @@ class _PeopleSession extends RecipientDirectorySession {
         const {},
         // Counted in the test's fake time, as its timer is.
         rateLimit: RelayRateLimitGate(now: () => clock.now()),
-      );
+      ) {
+    // A session's socket is down until it connects, and this one never
+    // connects a real one.
+    debugSetSessionStatus(SessionStatus.connected);
+  }
+
+  // Completed when the socket that dropped is connected again.
+  Completer<void>? _socketBack;
+
+  /// The session's socket drops. Until it is back the session holds every
+  /// socket read asked of it, and says so
+  /// ([RelaySessionHeldReads.holdsReads]).
+  void dropSocket() {
+    debugSetSessionStatus(SessionStatus.disconnected);
+    _socketBack = Completer<void>();
+  }
+
+  /// The next connection has authenticated: the session sends the reads it
+  /// still holds.
+  void restoreSocket() {
+    debugSetSessionStatus(SessionStatus.connected);
+    _socketBack?.complete();
+    _socketBack = null;
+  }
 
   /// The relay rate limits this client for [seconds], as it does when it
   /// ends a read with `rate-limited:` and a time to retry in.
@@ -1495,6 +1559,22 @@ class _PeopleSession extends RecipientDirectorySession {
     // The session sends no socket read while the relay rate limits it: each
     // one waits for the limit to end.
     if (rateLimit!.isActive) await rateLimit!.wait();
+    // Nor does it send one while its socket is down. It holds the read for
+    // the next connection, inside the read's own timeout: a read still held
+    // when that ends fails, and is not sent.
+    if (_socketBack case final back?) {
+      final sent = await Future.any([
+        back.future.then((_) => true),
+        Future.delayed(timeout, () => false),
+      ]);
+      if (!sent) {
+        throw RelayTimeoutException(
+          RelayCall.history,
+          'Relay history request timed out after $timeout',
+          timeout,
+        );
+      }
+    }
     requests++;
     if (filter.search case final text?) messageSearches.add(text);
     // The profile cache's batch read: kind:0 by author.

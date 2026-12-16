@@ -633,8 +633,8 @@ class SearchNotifier extends Notifier<SearchState> {
   /// desktop search does ([ReadRetries]): at most three more requests, and
   /// only while People is on screen ([setPeopleShown]). None is sent later
   /// than [readRetryWindow] after the first read, however late its wait
-  /// ends, and a public key's read is not sent again while the relay is
-  /// rate limiting the session ([_retryWouldWait]). The spinner stays until
+  /// ends, and a public key's read is not sent again while the session
+  /// would hold it ([_retryWouldWait]). The spinner stays until
   /// the last of them ends, so "No results" never shows before rows that are
   /// on the way.
   ///
@@ -730,18 +730,19 @@ class SearchNotifier extends Notifier<SearchState> {
   }
 
   /// Whether the session would hold a retry of the people read for [query]
-  /// until the relay's rate limit ends
-  /// ([RelaySessionRateLimit.isRateLimited]). It holds a public key's read,
-  /// which goes over the socket, for as long as the limit lasts, and then
-  /// sends it whatever has been typed since: that read takes no abort. A
-  /// name search goes over HTTP, which the limit does not hold.
+  /// in place of sending it ([RelaySessionHeldReads.holdsReads]). It holds a
+  /// public key's read, which goes over the socket, while the relay rate
+  /// limits it and while its socket is down, and then sends it whatever has
+  /// been typed since: that read takes no abort. A name search goes over
+  /// HTTP, which neither holds.
   ///
-  /// Asked in the turn the retry would be sent in, so no limit can start
-  /// between this answer and the session's own check. A key's first read is
-  /// not asked about: it waits the limit out, as the message search does.
+  /// Asked in the turn the retry would be sent in, so no limit can start and
+  /// no socket can drop between this answer and the session's own check. A
+  /// key's first read is not asked about: it waits, as the message search of
+  /// the same text does.
   bool _retryWouldWait(String query) =>
       typedPublicKey(query) != null &&
-      ref.read(relaySessionProvider.notifier).isRateLimited;
+      ref.read(relaySessionProvider.notifier).holdsReads;
 
   /// Publishes [people] and the spinner, unless both are as published.
   void _publishPeople(List<DirectoryUser> people) {

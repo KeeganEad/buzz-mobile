@@ -20,7 +20,7 @@ class RecipientDirectorySession extends RelaySessionNotifier {
   }) : super(rateLimitGate: rateLimit);
 
   /// The session's pause while the relay rate limits it, which the session
-  /// reports as [RelaySessionRateLimit.isRateLimited].
+  /// reports through [RelaySessionHeldReads.holdsReads].
   final RelayRateLimitGate? rateLimit;
 
   /// Display names by public key.
