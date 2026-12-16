@@ -263,7 +263,9 @@ _ComposerOutbox _useComposeDraftLifecycle({
             threadHeadId: threadHeadId,
             text: text,
             attachments: attachments.saved,
-            soloToolbar: audienceRef.value?.toolbar,
+            soloToolbar: audienceRef.value?.loading == true
+                ? null
+                : audienceRef.value?.toolbar,
             mentions: bindings,
             mentionsInvalid: invalid,
             transcriptionId: voiceNote.value.insertedTranscriptionId.value,

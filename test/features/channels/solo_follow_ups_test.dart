@@ -98,6 +98,77 @@ void main() {
     },
   );
   testWidgets(
+    'unrelated frames skip the composer and overlapping rows stay ordered',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'solo-queue-follow-ups': true});
+      final prefs = await SharedPreferences.getInstance();
+      final activity = _Activity();
+      final container = ProviderContainer(
+        overrides: [
+          savedPrefsProvider.overrideWithValue(prefs),
+          meSyncProvider.overrideWithValue(_Sync()),
+          observerRelayProvider.overrideWith(() => activity),
+        ],
+      );
+      addTearDown(container.dispose);
+      var builds = 0;
+      final sent = <String>[];
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: Scaffold(
+              body: SoloFollowUps(
+                scope: 'ordered',
+                channelId: 'chat',
+                agent: 'agent',
+                agents: const {'agent', 'b', 'c', 'd'},
+                connected: true,
+                busy: false,
+                busyAgents: const {'agent'},
+                composer:
+                    (submit, [text, queue, onEditChanged, removeEmptyEdit]) {
+                      builds++;
+                      return queue ?? const SizedBox();
+                    },
+                send: (text, keys, {mediaTags = const []}) async {
+                  sent.add(text);
+                  ComposerSendOrigin.didInsertLocalMessage();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final before = builds;
+      activity.complete('elsewhere', 1);
+      await tester.pumpAndSettle();
+      expect(builds, before);
+      final store = container.read(soloQueueStore('ordered'));
+      for (final keys in [
+        ['agent', 'b'],
+        ['b', 'c'],
+        ['d'],
+      ]) {
+        store.rows.add({
+          'text': keys.join(','),
+          'mentions': keys,
+          'agents': keys,
+          'media': [],
+          'agent': keys.first,
+        });
+      }
+      store.changed();
+      await tester.pumpAndSettle();
+      expect(sent, ['d']);
+      await tester.pump(const Duration(seconds: 9));
+      await tester.pumpAndSettle();
+      expect(sent, ['d']);
+    },
+  );
+
+  testWidgets(
     'completion or expired agent activity releases one follow-up at a time',
     (tester) async {
       SharedPreferences.setMockInitialValues({'solo-queue-follow-ups': true});

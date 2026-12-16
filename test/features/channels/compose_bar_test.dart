@@ -8013,6 +8013,47 @@ void main() {
         expect(find.byType(AlertDialog), findsNothing);
       });
 
+      testWidgets(
+        'Solo member error Retry takes the current draft and toolbar together',
+        (tester) async {
+          final signer = nostr.Keys.generate();
+          final audience = ValueNotifier<ComposerAudience?>(null);
+          addTearDown(audience.dispose);
+          void pick(String key) => audience.value = ComposerAudience(
+            agents: const [
+              ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
+              ComposerAudienceAgent(pubkey: 'b', label: 'Bo'),
+            ],
+            toolbar: [key],
+            onToolbarChanged: (_) {},
+          );
+          pick('a');
+          final sent = <String>[];
+          await tester.pumpWidget(
+            _buildComposeBar(
+              audience: audience,
+              uploadService: _testUploadService(signer.nsec),
+              currentPubkey: signer.public,
+              loadMembers: () async => throw StateError('offline'),
+              channels: [_makeCurrentChannel()],
+              searchPeople: (query) async => [maryJane],
+              onSend: (text, keys, {mediaTags = const []}) async {
+                sent.addAll([text, ...keys]);
+              },
+            ),
+          );
+          await mentionMaryAndSend(tester);
+          expect(sent, isEmpty);
+          pick('b');
+          await tester.pump();
+          await tester.enterText(find.byType(TextField), 'edited');
+          await tester.pump();
+          await tester.tap(find.text('Retry'));
+          await tester.pumpAndSettle();
+          expect(sent, ['edited', 'b']);
+        },
+      );
+
       testWidgets('Invite after a community switch adds nobody', (
         tester,
       ) async {

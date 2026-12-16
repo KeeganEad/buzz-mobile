@@ -75,15 +75,174 @@ void audiencePickerTests() {
       container.read(composeDraftsProvider).single.soloDestination,
       contains('c' * 64),
     );
+    expect(container.read(composeDraftsProvider).single.soloToolbar, [
+      'a',
+      'b',
+    ]);
+    audience.value = ComposerAudience(
+      agents: audience.value!.agents,
+      toolbar: const ['b'],
+      onToolbarChanged: (_) {},
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry'));
+    await _pumpUntilUpload(
+      tester,
+      () => uploads == 2 && find.text('Retry').evaluate().isNotEmpty,
+    );
     members.clear();
     container.invalidate(channelMembersProvider('channel-1'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
-    expect(uploads, 1);
+    expect(uploads, 2);
     expect(find.text('Retry'), findsOneWidget);
     expect(find.textContaining('Recipients changed'), findsOneWidget);
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(drafts.draftFor('channel-1')!.soloToolbar, ['a', 'b']);
+    // Simulate an older failed upload with just a bare agent destination.
+    drafts.save(
+      key: 'channel-1',
+      channelId: 'channel-1',
+      text: 'photo',
+      soloToolbar: ['b'],
+    );
+    final finish = drafts.beginUpload('channel-1', soloDestination: 'b')!;
+    await finish(false);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry'));
+    await _pumpUntilUpload(
+      tester,
+      () => uploads == 3 && find.text('Retry').evaluate().isNotEmpty,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Solo resolves pasted names and replaces unavailable picks', (
+    tester,
+  ) async {
+    final audience = ValueNotifier<ComposerAudience?>(null);
+    addTearDown(audience.dispose);
+    final bo = 'b' * 64;
+    void pick(List<String> keys) => audience.value = ComposerAudience(
+      agents: [
+        const ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
+        ComposerAudienceAgent(pubkey: bo, label: 'Bo'),
+      ],
+      toolbar: keys,
+      onToolbarChanged: pick,
+    );
+    pick(['departed']);
+    await tester.pumpWidget(
+      _buildComposeBar(
+        audience: audience,
+        members: [
+          ChannelMember(
+            pubkey: bo,
+            displayName: 'Bo',
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ],
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        onSend: (_, _, {mediaTags = const []}) async {},
+      ),
+    );
+    await _expandComposer(tester);
+    final stack = find.byKey(const ValueKey('composer-audience'));
+    Future<void> tap(Finder target) async {
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    final ada = find.byKey(const ValueKey('audience-row-a'));
+    final bob = find.byKey(ValueKey('audience-row-$bo'));
+    await tap(stack);
+    await tap(ada);
+    expect(audience.value!.toolbar, ['a']);
+    await tap(stack);
+    await tester.enterText(find.byType(TextField), 'draft');
+    await tester.pumpAndSettle();
+    audience.value = ComposerAudience(
+      agents: const [],
+      toolbar: const [],
+      loading: true,
+      onToolbarChanged: pick,
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField),
+      'draft edited during loading',
+    );
+    await tester.pumpAndSettle();
+    final drafts = ProviderScope.containerOf(
+      tester.element(find.byType(ComposeBar)),
+    ).read(composeDraftsProvider.notifier);
+    expect(drafts.draftFor('channel-1')!.soloToolbar, ['a']);
+    pick(['a']);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '@Bo hello');
+    await tester.pumpAndSettle();
+    await tap(stack);
+    expect(tester.widget<AppMenuRow>(bob).selected, isTrue);
+    expect(tester.widget<AppMenuRow>(ada).selected, isFalse);
+    await tap(ada);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '@Ada @Bo hello',
+    );
+    await tap(bob);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '@Ada hello',
+    );
+  });
+
+  testWidgets('Solo Android Back dismisses Agents on a collapsed pushed chat', (
+    tester,
+  ) async {
+    final audience = ValueNotifier<ComposerAudience?>(
+      ComposerAudience(
+        agents: const [ComposerAudienceAgent(pubkey: 'a', label: 'Ada')],
+        toolbar: const ['a'],
+        onToolbarChanged: (_) {},
+      ),
+    );
+    addTearDown(audience.dispose);
+    await tester.pumpWidget(
+      _buildComposeBar(
+        audience: audience,
+        wrapPage: (page) => Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => page)),
+            child: const Text('Open chat'),
+          ),
+        ),
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        onSend: (_, _, {mediaTags = const []}) async {},
+      ),
+    );
+    await tester.tap(find.text('Open chat'));
+    await tester.pumpAndSettle();
+    await _expandComposer(tester);
+    await tester.enterText(find.byType(TextField), 'my draft');
+    await tester.pumpAndSettle();
+    tester.widget<TextField>(find.byType(TextField)).focusNode!.unfocus();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('composer-audience')));
+    await tester.pumpAndSettle();
+    final picker = find.byKey(const ValueKey('audience-picker'));
+    expect(picker, findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(picker, findsNothing);
+    expect(find.text('my draft'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Open chat'), findsOneWidget);
   });
 
   testWidgets('Solo freezes recipients and ownership before a roster refresh', (

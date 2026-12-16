@@ -150,14 +150,20 @@ class _QueueView {
     }
   }
 
-  _Row? get nextForAgent => rows
-      .where(
-        (row) =>
-            ((row['mentions'] as List).isNotEmpty ||
-                row['agent'] == widget.agent) &&
-            !blocked(targets(row)),
-      )
-      .firstOrNull;
+  _Row? get nextForAgent {
+    final earlier = <String>{};
+    for (final row in rows) {
+      final keys = targets(row);
+      if (((row['mentions'] as List).isNotEmpty ||
+              row['agent'] == widget.agent) &&
+          !blocked(keys) &&
+          !keys.any(earlier.contains)) {
+        return row;
+      }
+      earlier.addAll(keys);
+    }
+    return null;
+  }
 
   void scheduleDelivery() {
     if (rows.isEmpty || sending) return;
@@ -377,40 +383,38 @@ class _QueueView {
         ...widget.agents,
         ...rows.expand(targets),
       };
-      final activity = ref.watch(
-        observerRelayProvider.select((state) {
-          final result = <String, (int, int)>{};
-          for (final key in watched) {
+      // Records compare by value, so unrelated streaming frames do not
+      // rebuild the queue or its composer.
+      for (final key in watched) {
+        final activity = ref.watch(
+          observerRelayProvider.select((state) {
             var started = 0, finished = 0;
             for (final frame
                 in state.framesByAgent[key] ?? const <ObserverFrame>[]) {
-              if (frame.channelId != widget.channelId) continue;
+              if (frame.channelId != widget.channelId ||
+                  (frame.kind != 'turn_started' &&
+                      frame.kind != 'turn_liveness' &&
+                      frame.kind != 'turn_completed')) {
+                continue;
+              }
               final time =
                   DateTime.tryParse(frame.timestamp)?.millisecondsSinceEpoch ??
                   0;
-              if ((frame.kind == 'turn_started' ||
-                      frame.kind == 'turn_liveness') &&
-                  time > started) {
+              if (frame.kind == 'turn_completed') {
+                if (time > finished) finished = time;
+              } else if (time > started) {
                 started = time;
               }
-              if (frame.kind == 'turn_completed' && time > finished) {
-                finished = time;
-              }
             }
-            if (started != 0 || finished != 0) {
-              result[key] = (started, finished);
-            }
-          }
-          return result;
-        }),
-      );
-      for (final entry in activity.entries) {
-        if (activityByAgent[entry.key] == entry.value) continue;
-        activityByAgent[entry.key] = entry.value;
-        if (entry.value.$1 > entry.value.$2) {
-          holdForActivity(heartbeatGrace, [entry.key]);
+            return (started, finished);
+          }),
+        );
+        if (activity == (0, 0) || activityByAgent[key] == activity) continue;
+        activityByAgent[key] = activity;
+        if (activity.$1 > activity.$2) {
+          holdForActivity(heartbeatGrace, [key]);
         } else {
-          leases.remove(entry.key)?.cancel();
+          leases.remove(key)?.cancel();
         }
       }
     }

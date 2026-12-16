@@ -84,12 +84,11 @@ useMeChatAssistant(
   final saved = enabled ? ref.watch(_savedAssistantProvider(key)) : null;
   final container = ProviderScope.containerOf(context, listen: false);
   final busy = useState(false);
-  final List<AgentDirectoryEntry> agents = enabled
-      ? ref.watch(meAssistantsProvider).value ?? []
-      : [];
-  final members = enabled
-      ? ref.watch(channelMembersProvider(channelId)).value ?? []
-      : [];
+  final inventory = enabled ? ref.watch(meAssistantsProvider) : null;
+  final roster = enabled ? ref.watch(channelMembersProvider(channelId)) : null;
+  final ready = inventory?.hasValue == true && roster?.hasValue == true;
+  final agents = inventory?.value ?? const <AgentDirectoryEntry>[];
+  final members = roster?.value ?? const [];
   final available = {
     for (final agent in agents)
       if (members.any((member) => member.pubkey == agent.pubkey)) agent.pubkey,
@@ -101,20 +100,38 @@ useMeChatAssistant(
       viewer: sync?.pubkey ?? '',
       messages: messages,
     ),
-    [key, saved, initial, available.join(','), messages.isEmpty],
+    [key, saved, initial, available.join(','), messages],
   );
   // A pick whose agents have all left the chat falls back to the seed, so
   // the stack never shows empty while the chat still has agents.
   final draftKey = composeDraftKey(channelId);
-  final savedPick = enabled
-      ? ref.watch(soloToolbarPickProvider(channelId)) ?? restored
+  void pickToolbar(List<String> next) {
+    container.read(soloToolbarPickProvider(channelId).notifier).set(next);
+    // A standalone header has no mounted composer to update.
+    if (!container.exists(composeDraftsProvider)) return;
+    final drafts = container.read(composeDraftsProvider.notifier);
+    final draft = drafts.draftFor(draftKey);
+    if (draft == null || draft.outboxId != null) return;
+    drafts.save(
+      key: draftKey,
+      channelId: channelId,
+      text: draft.text,
+      mentions: draft.mentions,
+      mentionsInvalid: draft.mentionsInvalid,
+      soloToolbar: next,
+    );
+  }
+
+  final livePick = enabled
+      ? ref.watch(soloToolbarPickProvider(channelId))
       : null;
+  final savedPick = restored ?? livePick;
   final pick = [
     for (final key in savedPick ?? const <String>[])
       if (available.contains(key)) key,
   ];
   final hasPick = pick.isNotEmpty || savedPick?.isEmpty == true;
-  // Seed once when history arrives. Incoming messages must not retarget a draft.
+  // Follow new history only until a pick or a draft owns the selection.
   final seed = useMemoized(
     () => sync == null || hasPick
         ? const <String>[]
@@ -124,7 +141,7 @@ useMeChatAssistant(
             available: available,
             main: selected,
           ),
-    [messages.isEmpty, available.join(','), selected, key, hasPick],
+    [messages, available.join(','), selected, key, hasPick],
   );
   final profile = enabled && selected != null
       ? ref.watch(userCacheProvider)[selected] ??
@@ -250,7 +267,7 @@ useMeChatAssistant(
       );
       container.invalidate(_savedAssistantProvider(key));
       // The header's agent becomes who the composer addresses.
-      container.read(soloToolbarPickProvider(channelId).notifier).set([picked]);
+      pickToolbar([picked]);
     } catch (error) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showFeedbackSnackBar(
@@ -268,6 +285,7 @@ useMeChatAssistant(
   final audience = !enabled || sync == null
       ? null
       : ComposerAudience(
+          loading: !ready,
           agents: [
             for (final agent in agents)
               if (available.contains(agent.pubkey))
@@ -285,22 +303,7 @@ useMeChatAssistant(
                   for (final key in seed)
                     if (available.contains(key)) key,
                 ],
-          onToolbarChanged: (next) {
-            container
-                .read(soloToolbarPickProvider(channelId).notifier)
-                .set(next);
-            final drafts = container.read(composeDraftsProvider.notifier);
-            final draft = drafts.draftFor(draftKey);
-            if (draft == null || draft.outboxId != null) return;
-            drafts.save(
-              key: draftKey,
-              channelId: channelId,
-              text: draft.text,
-              mentions: draft.mentions,
-              mentionsInvalid: draft.mentionsInvalid,
-              soloToolbar: next,
-            );
-          },
+          onToolbarChanged: pickToolbar,
         );
   return (
     audience: audience,

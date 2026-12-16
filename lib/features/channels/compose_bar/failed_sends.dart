@@ -118,3 +118,19 @@ class _FailedRows {
   @override
   int get hashCode => Object.hashAll(rows);
 }
+
+void _membershipError(
+  BuildContext context,
+  _DraftAttachments attachments,
+  Future<void> Function() retry,
+) {
+  if (!attachments.current) return;
+  showBuzzToast(
+    context,
+    'Not sent. Couldn’t check members.',
+    kind: ToastKind.error,
+    onRetry: () {
+      if (context.mounted && attachments.current) unawaited(retry());
+    },
+  );
+}

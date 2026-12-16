@@ -20,6 +20,7 @@ class ComposerAudience {
     required this.agents,
     required this.toolbar,
     required this.onToolbarChanged,
+    this.loading = false,
   });
 
   /// The agents the picker offers, in display order.
@@ -27,6 +28,7 @@ class ComposerAudience {
 
   /// The toolbar's agents, in order.
   final List<String> toolbar;
+  final bool loading;
   final ValueChanged<List<String>> onToolbarChanged;
 }
 
@@ -59,9 +61,43 @@ class ComposerAudience {
 
 /// Every tag in the draft, people and other agents included: as on desktop,
 /// any tag that opens the draft decides who it goes to.
-List<({int start, String pubkey})> _typedTags(
+List<_ComposerMention> _audienceMentions(
   _MarkdownEditingController controller,
-) => [for (final m in controller.mentions) (start: m.start, pubkey: m.pubkey)];
+  _MemberMentions Function() members,
+) {
+  final chips = controller.mentions;
+  final text = controller.text;
+  if (!text.contains('@')) return chips;
+  try {
+    final result = _resolveComposerMentions(
+      text,
+      chips,
+      mentionsInvalid: controller.mentionsInvalid,
+      members: members(),
+      restoredCandidates: [for (final chip in chips) chip.candidate],
+      code: controller._styledCodeRanges(text),
+    );
+    return [
+      ...chips,
+      for (final tag in result.placed)
+        if (!chips.any((m) => m.start == tag.start))
+          _ComposerMention(
+            start: tag.start,
+            end: result.nameEnds[tag.start]!,
+            candidate: result.recipients.firstWhere(
+              (c) => c.pubkey.toLowerCase() == tag.pubkey,
+            ),
+          ),
+    ];
+  } on FormatException {
+    // Send reports ambiguous names and invalid saved bindings.
+    return chips;
+  }
+}
+
+List<({int start, String pubkey})> _typedTags(List<_ComposerMention> tags) => [
+  for (final m in tags) (start: m.start, pubkey: m.pubkey),
+];
 
 /// Toggles [pubkey] in what the draft addresses, the way the stack shows it.
 ///
@@ -72,9 +108,11 @@ void _toggleAudienceAgent({
   required _MarkdownEditingController controller,
   required ComposerAudience audience,
   required String pubkey,
+  required _MemberMentions Function() members,
 }) {
   final agentKeys = {for (final a in audience.agents) a.pubkey};
-  final typed = _typedTags(controller);
+  final tags = _audienceMentions(controller, members);
+  final typed = _typedTags(tags);
   final now = soloAudience(controller.text, typed, audience.toolbar);
   final shownAgents = now.recipients.where(agentKeys.contains).toList();
   final selected = shownAgents.contains(pubkey);
@@ -86,17 +124,24 @@ void _toggleAudienceAgent({
       // Joins the opening tags, so the tags keep deciding.
       _insertAudienceTag(controller, agent);
     } else {
-      audience.onToolbarChanged([...audience.toolbar, pubkey]);
+      audience.onToolbarChanged([
+        ...audience.toolbar.where(agentKeys.contains),
+        pubkey,
+      ]);
     }
     return;
   }
   final shown = shownAgents.where((key) => key != pubkey).toList();
   if (typed.any((tag) => tag.pubkey == pubkey)) {
-    _removeAudienceTags(controller, pubkey);
+    _removeAudienceTags(controller, pubkey, tags);
   }
   // Whatever the text says now, the draft goes to what the stack showed, less
   // this agent: once no tag opens the text, the toolbar holds the rest.
-  final after = soloAudience(controller.text, _typedTags(controller), const []);
+  final after = soloAudience(
+    controller.text,
+    _typedTags(_audienceMentions(controller, members)),
+    const [],
+  );
   if (!after.opensWithTag || audience.toolbar.contains(pubkey)) {
     final typedLeft = after.recipients.toSet();
     audience.onToolbarChanged(
@@ -148,7 +193,11 @@ void _insertAudienceTag(
   );
 }
 
-void _removeAudienceTags(_MarkdownEditingController controller, String pubkey) {
+void _removeAudienceTags(
+  _MarkdownEditingController controller,
+  String pubkey,
+  List<_ComposerMention> tags,
+) {
   var text = controller.text;
   var caret = controller.selection.isValid
       ? controller.selection.extentOffset
@@ -157,10 +206,14 @@ void _removeAudienceTags(_MarkdownEditingController controller, String pubkey) {
   var shift = 0;
   for (final m in [
     ...controller.bindings,
+    for (final tag in tags)
+      if (tag.pubkey == pubkey &&
+          !controller.bindings.any((m) => m.start == tag.start))
+        tag,
   ]..sort((a, b) => a.start.compareTo(b.start))) {
     final start = m.start - shift;
     final end = m.end - shift;
-    if (m.pubkey != pubkey || !controller.mentions.contains(m)) {
+    if (m.pubkey != pubkey || !tags.any((tag) => tag.start == m.start)) {
       kept.add(
         _ComposerMention(
           start: start,
@@ -196,11 +249,12 @@ void _removeAudienceTags(_MarkdownEditingController controller, String pubkey) {
 List<String> _audienceSelected(
   _MarkdownEditingController controller,
   ComposerAudience audience,
+  _MemberMentions Function() members,
 ) {
   final agents = {for (final a in audience.agents) a.pubkey};
   return soloAudience(
     controller.text,
-    _typedTags(controller),
+    _typedTags(_audienceMentions(controller, members)),
     audience.toolbar,
   ).recipients.where(agents.contains).toList();
 }
@@ -235,6 +289,7 @@ List<String> _audienceRecipients(
 /// query hands the slot back.
 (Widget?, ({Widget stack, double width})?) _useAudienceControls({
   required ValueNotifier<bool> open,
+  required _MemberMentions Function() members,
   required bool reducedMotion,
   required bool enabled,
   required (String?, String?) query,
@@ -276,7 +331,7 @@ List<String> _audienceRecipients(
     return null;
   }, [show, animate, queryActive, audience == null]);
   if (audience == null) return (null, null);
-  final selected = _audienceSelected(controller, audience);
+  final selected = _audienceSelected(controller, audience, members);
   void toggle(String pubkey) {
     final current = latest.value;
     if (current == null || !current.agents.any((a) => a.pubkey == pubkey)) {
@@ -285,6 +340,7 @@ List<String> _audienceRecipients(
     _toggleAudienceAgent(
       controller: controller,
       audience: current,
+      members: members,
       pubkey: pubkey,
     );
   }
@@ -304,15 +360,21 @@ List<String> _audienceRecipients(
     (
       stack: KeyedSubtree(
         key: source,
-        child: _AudienceStack(
-          reducedMotion: reducedMotion,
-          agents: audience.agents,
-          selected: selected,
-          enabled: enabled,
-          onTap: () {
-            coveredQuery.value = query;
-            open.value = !open.value;
+        child: PopScope(
+          canPop: !show || defaultTargetPlatform != TargetPlatform.android,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && show) open.value = false;
           },
+          child: _AudienceStack(
+            reducedMotion: reducedMotion,
+            agents: audience.agents,
+            selected: selected,
+            enabled: enabled,
+            onTap: () {
+              coveredQuery.value = query;
+              open.value = !open.value;
+            },
+          ),
         ),
       ),
       width: _AudienceStack.widthFor(selected.length),
@@ -352,9 +414,33 @@ _audienceRoute(
   };
 }
 
-String? _uploadDestination(String? destination, _OutgoingMentions outgoing) {
+ComposerAudience? _submittedAudience(
+  ComposerAudience? live,
+  ComposeDraft? retry,
+) {
+  final saved = retry?.soloToolbar;
+  if (live == null || saved == null) return live;
+  return ComposerAudience(
+    agents: live.agents,
+    toolbar: saved,
+    onToolbarChanged: live.onToolbarChanged,
+  );
+}
+
+String? _uploadDestination(
+  String? destination,
+  _OutgoingMentions outgoing,
+  ComposeDraft? retry,
+) {
   if (destination == null || outgoing.implicitAgents == null) {
     return destination;
+  }
+  // Older uploads stored only the original agent key. They still require
+  // that destination. New uploads additionally pin the resolved recipients.
+  final original = retry?.soloDestination;
+  if (original != null && !original.contains('|')) return destination;
+  if (original != null && retry?.soloToolbar != null) {
+    destination = original.split('|').first;
   }
   final recipients = outgoing.pubkeys.toList()..sort();
   final implicit = outgoing.implicitAgents!.toList()..sort();

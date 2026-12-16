@@ -266,27 +266,26 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       enabled: personalChat,
       channelId: channel.id,
     );
-    final restoredToolbar = useMemoized(
-      () => personalChat
-          ? ref
-                .read(composeDraftsProvider.notifier)
-                .draftFor(composeDraftKey(channel.id))
-                ?.soloToolbar
-          : null,
-      [
-        personalChat,
-        channel.id,
-        ref.watch(currentPubkeyProvider),
-        ref.watch(relayConfigProvider).baseUrl,
-      ],
-    );
+    // Listen to recipient changes (including Edit on a failed upload),
+    // without rebuilding the timeline for each keystroke.
+    final restoredToolbar = personalChat
+        ? ref.watch(
+            composeDraftsProvider.select(
+              (drafts) => drafts
+                  .where((draft) => draft.key == composeDraftKey(channel.id))
+                  .firstOrNull
+                  ?.soloToolbar
+                  ?.join(','),
+            ),
+          )
+        : null;
     final assistant = useMeChatAssistant(
       context,
       ref,
       enabled: personalChat,
       channelId: channel.id,
       initial: initialAssistant,
-      restored: restoredToolbar,
+      restored: restoredToolbar == '' ? const [] : restoredToolbar?.split(','),
       messages: relayMessagesState.value ?? const [],
     );
     final detailsAsync = ref.watch(channelDetailsProvider(channel.id));

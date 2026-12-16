@@ -171,6 +171,7 @@ extension on _ResolvedChannelDetailPage {
                     .toList());
       return ComposerAudience(
         agents: audience.agents,
+        loading: audience.loading,
         toolbar: keys,
         onToolbarChanged: (next) {
           if (!identical(store.editing, row)) return;

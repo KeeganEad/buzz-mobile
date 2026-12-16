@@ -124,13 +124,14 @@ class ComposeDraft {
     String destination, {
     List<DraftAttachment>? media,
     String? solo,
+    List<String>? toolbar,
   }) => ComposeDraft(
     key: destination,
     channelId: channelId,
     threadHeadId: threadHeadId,
     text: text,
     attachments: media ?? attachments,
-    soloToolbar: soloToolbar,
+    soloToolbar: toolbar == null ? soloToolbar : List.unmodifiable(toolbar),
     soloDestination: destination == editorKey ? null : solo ?? soloDestination,
     mentions: mentions,
     mentionsInvalid: mentionsInvalid,
@@ -584,6 +585,7 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   Future<bool> Function(bool sent)? beginUpload(
     String key, {
     String? soloDestination,
+    List<String>? soloToolbar,
   }) {
     final submitted = draftFor(key);
     if (submitted == null ||
@@ -598,7 +600,9 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
     _uploading.add(id);
     _persist([
       for (final d in state)
-        d == submitted ? d._at(id, solo: soloDestination) : d,
+        d == submitted
+            ? d._at(id, solo: soloDestination, toolbar: soloToolbar)
+            : d,
     ], mediaChanged: false);
     return (sent) async {
       if (!ref.mounted || !_uploading.remove(id)) return true;

@@ -73,7 +73,8 @@ class _Harness extends HookConsumerWidget {
 }
 
 class _AudienceHarness extends HookConsumerWidget {
-  const _AudienceHarness();
+  const _AudienceHarness(this.history);
+  final List<NostrEvent> history;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final assistant = useMeChatAssistant(
@@ -82,7 +83,7 @@ class _AudienceHarness extends HookConsumerWidget {
       enabled: true,
       channelId: 'chat',
       initial: null,
-      messages: const [],
+      messages: history,
     );
     return Text(
       assistant.audience?.toolbar.join(',') ?? '',
@@ -740,6 +741,19 @@ void main() {
       ),
       prefs: await SharedPreferences.getInstance(),
     );
+    NostrEvent message(int time, String key) => NostrEvent(
+      id: '$time',
+      pubkey: sync.pubkey,
+      kind: EventKind.streamMessage,
+      createdAt: time,
+      content: '',
+      tags: [
+        ['p', key],
+      ],
+      sig: '',
+    );
+    final history = ValueNotifier([message(1, 'a')]);
+    addTearDown(history.dispose);
     var members = ['a', 'b'];
     await tester.pumpWidget(
       ProviderScope(
@@ -763,7 +777,12 @@ void main() {
           ),
           userCacheProvider.overrideWith(_Profiles.new),
         ],
-        child: const MaterialApp(home: _AudienceHarness()),
+        child: MaterialApp(
+          home: ValueListenableBuilder(
+            valueListenable: history,
+            builder: (_, events, _) => _AudienceHarness(events),
+          ),
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -773,6 +792,9 @@ void main() {
       tester.element(find.byType(_AudienceHarness)),
     );
     expect(toolbar(), 'a');
+    history.value = [...history.value, message(2, 'b')];
+    await tester.pumpAndSettle();
+    expect(toolbar(), 'b');
     container.read(soloToolbarPickProvider('chat').notifier).set([]);
     await tester.pumpAndSettle();
     expect(toolbar(), '');

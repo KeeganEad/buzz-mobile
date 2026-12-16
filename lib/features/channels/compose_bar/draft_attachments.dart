@@ -311,13 +311,18 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   Future<bool> Function(bool)? beginUpload(
     VoidCallback clear,
     String? soloDestination,
+    List<String>? toolbar,
   ) {
     if (queuedEdit) return null;
     updating = true;
     try {
       clear();
       saved = const [];
-      return drafts.beginUpload(key, soloDestination: soloDestination);
+      return drafts.beginUpload(
+        key,
+        soloDestination: soloDestination,
+        soloToolbar: toolbar,
+      );
     } finally {
       updating = false;
     }

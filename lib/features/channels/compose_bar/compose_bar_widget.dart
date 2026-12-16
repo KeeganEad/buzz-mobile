@@ -527,6 +527,7 @@ class ComposeBar extends HookConsumerWidget {
         !isSending.value &&
         uploadingCount.value == 0;
 
+    final latestSend = useRef<Future<void> Function(ComposeDraft?)?>(null);
     Future<void> send([ComposeDraft? retry]) async {
       if (retry == null
           ? !canSend()
@@ -539,7 +540,8 @@ class ComposeBar extends HookConsumerWidget {
       final draft = input.text;
       final mentions = input.mentions;
       final code = input._styledCodeRanges(draft);
-      final route = _audienceRoute(input, audience);
+      final submitted = _submittedAudience(audience, retry);
+      final route = _audienceRoute(input, submitted);
       final submittedOrigin = ComposerSendOrigin.capture(sendSurfaceKey);
       final bindings = [for (final m in input.bindings) m.toDraft().toJson()];
       final fingerprint =
@@ -630,15 +632,8 @@ class ComposeBar extends HookConsumerWidget {
               retry == null && onQueueText != null && attachments.value.isEmpty,
         );
       } catch (_) {
-        // Nothing was sent and the draft is untouched, so Retry sends it again.
-        if (context.mounted) {
-          showBuzzToast(
-            context,
-            'Not sent. Couldn’t check members.',
-            kind: ToastKind.error,
-            onRetry: () => unawaited(send(retry)),
-          );
-        }
+        if (!context.mounted) return;
+        _membershipError(context, attachments, () => latestSend.value!(retry));
         return;
       }
 
@@ -666,7 +661,7 @@ class ComposeBar extends HookConsumerWidget {
         audienceOpen.value = true;
         return;
       }
-      final destination = _uploadDestination(soloDestination, outgoing);
+      final destination = _uploadDestination(soloDestination, outgoing, retry);
       if (!_canRetryDestination(context, retry, destination)) return;
       final queue = _queueWithAudience(onQueueText, outgoing);
       if (outgoing.pubkeys.isEmpty && onMissingRecipient != null) {
@@ -729,7 +724,11 @@ class ComposeBar extends HookConsumerWidget {
         }
 
         final finish = retry == null
-            ? attachments.beginUpload(clearComposer, destination)
+            ? attachments.beginUpload(
+                clearComposer,
+                destination,
+                submitted?.toolbar,
+              )
             : attachments.drafts.beginUpload(retry.key);
         if (retry != null && finish == null) return;
         final clearedDraftRevision = draftRevision.value;
@@ -824,6 +823,7 @@ class ComposeBar extends HookConsumerWidget {
       }
     }
 
+    latestSend.value = send;
     final queueAttachment = useCallback(
       _singleAttachmentQueue(
         rejectsAttachment,
@@ -996,6 +996,7 @@ class ComposeBar extends HookConsumerWidget {
           );
     final (audiencePicker, audienceSlot) = _useAudienceControls(
       open: audienceOpen,
+      members: memberMentions,
       reducedMotion: reducedMotion,
       enabled: !readOnly,
       query: pickerQuery,
