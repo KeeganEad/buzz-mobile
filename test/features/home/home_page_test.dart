@@ -4851,8 +4851,8 @@ void main() {
     reads.contexts.clear();
     tester.widget<InboxReadSwipe>(swipe).onAction();
     await tester.pumpAndSettle();
-    // The viewport already read this mention. Dismiss it without another write.
-    expect(reads.messages, isEmpty);
+    // A passive viewport mark still needs an explicit write for peers.
+    expect(reads.messages, {'mention-0': now});
     expect(reads.contexts, isNot(contains('channel')));
     expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
     expect(

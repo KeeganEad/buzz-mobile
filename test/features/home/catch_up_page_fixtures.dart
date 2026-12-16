@@ -379,8 +379,10 @@ class _Reads extends ReadStateNotifier {
       hiddenOverride ||
       super.coversUndisplayedMark(channelId, frontier, displayed);
 
+  final explicitMessages = <String, int>{};
   @override
   void markMessagesRead(Map<String, int> messages) {
+    explicitMessages.addAll(messages);
     final contexts = Map.of(state.contexts);
     final forced = Map.of(state.forcedUnreadContexts);
     for (final mark in messages.entries) {

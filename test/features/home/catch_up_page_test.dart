@@ -519,6 +519,9 @@ void main() {
   for (final (selection, count, late) in [
     ('restored', 0, 0),
     ('retained', 0, 0),
+    ('retained', 1, 0),
+    ('retained', 15, 0),
+    ('retained', 16, 0),
     ('restored', 900, 0),
     ('retained', 900, 0),
     ('unread', 900, 999),
@@ -586,8 +589,14 @@ void main() {
         tester.element(row),
         listen: false,
       );
+      final dwell = count < 900;
       if (alreadyRead) {
         reads.markContextRead('msg:r1001', 1001);
+        if (dwell) {
+          for (final event in shown) {
+            reads.markContextRead(msgContextKey(event.id), event.createdAt);
+          }
+        }
         scope.read(inboxLocalStateProvider.notifier).markUnread([
           'r1001',
         ], baseline: 1001);
@@ -639,18 +648,34 @@ void main() {
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
       if (alreadyRead) {
+        final rejected = count == 16;
         expect(
-          scope.read(inboxLocalStateProvider).unreadBaselines,
-          isNot(contains('r1001')),
+          scope
+              .read(inboxLocalStateProvider)
+              .unreadBaselines
+              .containsKey('r1001'),
+          rejected,
         );
-        expect(marks, {
-          'msg:r1001': 1001,
-          if (count > 0) threadContextKey(nestedParentId): 1000,
+        expect(reads.explicitMessages, {
+          if (!rejected) 'r1001': 1001,
+          if (dwell && !rejected)
+            for (final e in shown) e.id: e.createdAt,
         });
-        if (count == 0) {
-          inbox.value = buildInboxItems([reply(1000)]);
+        expect(marks[threadContextKey(nestedParentId)], dwell ? null : 1000);
+        if (rejected) {
+          expect(
+            find.textContaining('Try again after it refreshes'),
+            findsWidgets,
+          );
+        } else if (dwell) {
+          final older = reply(1000 - count);
+          inbox.value = buildInboxItems([older]);
           await tester.pumpAndSettle();
-          expect(find.byKey(const ValueKey('inbox-row-r1000')), findsOneWidget);
+          expect(find.byKey(ValueKey('inbox-row-${older.id}')), findsOneWidget);
+          expect(
+            isInboxEventRead(older, markerOf: (key) => marks[key]),
+            isFalse,
+          );
         }
         return;
       }

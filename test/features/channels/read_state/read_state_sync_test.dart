@@ -877,13 +877,31 @@ void main() {
     final phone = await device('phone');
     final message = msgContextKey('c' * 64);
     phone.markContextRead(message, clock - 20, explicit: true);
-    // Passive reading of another message stays on this device.
-    phone.markContextRead(msgContextKey('d' * 64), clock - 20);
     await phone.flush();
-
-    final published = readStateBlobs().single;
-    expect(published, {message: clock - 20});
+    expect(readStateBlobs().single, {message: clock - 20});
   });
+
+  test(
+    'an explicit swipe publishes a previously passive mention alone',
+    () async {
+      final phone = await device('phone');
+      final desktop = await device('desktop');
+      final message = msgContextKey('c' * 64);
+      phone.markContextRead(message, clock - 20, fromReadingDwell: true);
+      await phone.flush();
+      expect(readStateBlobs(), isEmpty);
+      phone.markMessagesRead({'c' * 64: clock - 20});
+      // Passive reading of another message stays on this device.
+      phone.markContextRead(msgContextKey('d' * 64), clock - 20);
+      await phone.flush();
+
+      final published = readStateBlobs().single;
+      expect(published, {message: clock - 20});
+      await sync(phone, desktop);
+      expect(desktop.getEffectiveTimestamp(message), clock - 20);
+      expect(desktop.getEffectiveTimestamp(msgContextKey('d' * 64)), isNull);
+    },
+  );
 
   test('channel mark unread fails visibly when the primary is full', () async {
     final phone = await device('phone');

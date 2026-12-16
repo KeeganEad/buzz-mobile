@@ -422,6 +422,7 @@ class ActivityPage extends HookConsumerWidget {
       InboxItem item,
       String id,
       Map<String, int> marks,
+      Map<String, int> displayed,
     ) {
       final latest = marks.values.reduce(max);
       final directory = ref.read(channelsProvider.notifier);
@@ -444,7 +445,7 @@ class ActivityPage extends HookConsumerWidget {
       if (current == null && !fullRow) return null;
       final observed = directory.observedUnreadEventsByChannel[id];
       bool missing(String key, int at) =>
-          at <= latest && !marks.containsKey(key);
+          at <= latest && !displayed.containsKey(key);
       final notifier = ref.read(readStateProvider.notifier);
       final solo = soloMarks.containsKey(item);
       if (solo) {
@@ -463,7 +464,7 @@ class ActivityPage extends HookConsumerWidget {
           }
         }
         final frontier = activityContextKey(id);
-        return notifier.coversUndisplayedMark(id, frontier, marks)
+        return notifier.coversUndisplayedMark(id, frontier, displayed)
             ? null
             : (frontier, latest);
       }
@@ -492,7 +493,7 @@ class ActivityPage extends HookConsumerWidget {
       }
       final reads = ref.read(readStateProvider);
       final frontier = threadOnly ? threadContextKey(root) : id;
-      if (notifier.coversUndisplayedMark(id, frontier, marks)) return null;
+      if (notifier.coversUndisplayedMark(id, frontier, displayed)) return null;
       for (final row in ref.read(inboxItemsProvider)) {
         for (final e in row.groupItems) {
           if (hidden(e) &&
@@ -526,17 +527,11 @@ class ActivityPage extends HookConsumerWidget {
         final displayed =
             soloMarks[item] ??
             {for (final event in item.groupItems) event.id: event.createdAt};
-        final marks = Map.of(displayed);
-        // The selected message may have been read separately while this
-        // swipe was in progress, whether or not history still contains it.
-        if (held &&
-            target != null &&
-            isInboxEventRead(
-              target,
-              markerOf: ref.read(readStateProvider).effectiveTimestamp,
-            )) {
-          marks.remove(target.id);
-        }
+        final (marks, individual) = inboxSwipeMarks(
+          displayed,
+          held ? item.groupItems : const [],
+          markerOf: ref.read(readStateProvider).effectiveTimestamp,
+        );
 
         // Check the whole action before releasing the selection or clearing
         // local overrides. Explicit reads must agree across devices.
@@ -558,13 +553,9 @@ class ActivityPage extends HookConsumerWidget {
           return true;
         }
 
-        if (marks.isEmpty) {
-          acceptRead(0);
-          return;
-        }
         final id = item.item.channelId;
-        if (id != null) {
-          if (readFrontier(item, id, marks) case (
+        if (id != null && marks.isNotEmpty) {
+          if (readFrontier(item, id, marks, displayed) case (
             final frontier,
             final through,
           )) {
@@ -585,9 +576,22 @@ class ActivityPage extends HookConsumerWidget {
                 exceptions[event.id] = event.createdAt;
               }
             }
+            final timestamp = latest == null
+                ? null
+                : thread
+                ? min(through, latest)
+                : through;
+            for (final event in item.groupItems) {
+              if (individual.containsKey(event.id) &&
+                  !isInboxEventRead(
+                    event,
+                    markerOf: (key) => key == frontier ? timestamp : null,
+                  )) {
+                exceptions[event.id] = event.createdAt;
+              }
+            }
             if (!acceptRead(exceptions.length)) return;
-            if (latest != null) {
-              final timestamp = thread ? min(through, latest) : through;
+            if (timestamp != null) {
               notifier.markContextRead(frontier, timestamp);
               if (frontier == id) {
                 ref
@@ -599,7 +603,10 @@ class ActivityPage extends HookConsumerWidget {
             return;
           }
         }
-        if (acceptRead(marks.length)) notifier.markMessagesRead(marks);
+        marks.addAll(individual);
+        if (acceptRead(marks.length) && marks.isNotEmpty) {
+          notifier.markMessagesRead(marks);
+        }
         return;
       }
       inbox.clearUnread(groupedInboxItemIds(item));

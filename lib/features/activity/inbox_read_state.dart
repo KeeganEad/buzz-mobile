@@ -38,6 +38,28 @@ bool isInboxEventRead(
   return readAt != null && event.createdAt <= readAt;
 }
 
+/// Split a swipe into candidates for a shared timestamp and individual
+/// reads. Dwell on a held reply says nothing about earlier replies. Its
+/// device-only mark still needs publishing unless a shared mark covers it.
+(Map<String, int>, Map<String, int>) inboxSwipeMarks(
+  Map<String, int> displayed,
+  Iterable<FeedItem> held, {
+  required int? Function(String) markerOf,
+}) {
+  final grouped = Map.of(displayed);
+  final individual = <String, int>{};
+  int? shared(String key) =>
+      key.startsWith(msgContextPrefix) ? null : markerOf(key);
+  for (final event in held) {
+    if (!isInboxEventRead(event, markerOf: markerOf)) continue;
+    final at = grouped.remove(event.id);
+    if (at != null && !isInboxEventRead(event, markerOf: shared)) {
+      individual[event.id] = at;
+    }
+  }
+  return (grouped, individual);
+}
+
 /// The newest marker covering any grouped event of [item], or 0.
 int inboxItemReadAt(
   InboxItem item, {
