@@ -134,6 +134,8 @@ enum NativeTabler {
     "link": 0xeade, // link
     "checkmark": 0xea5e, // check
     "checkmark.circle": 0xea67, // circle-check
+    "at": 0xea2b,
+    "bot": 0xf00b,
     "bell": 0xea35, // bell
     "bell.slash": 0xece9, // bell-off
     "number": 0xeabc, // hash — matches BuzzIcons.hash

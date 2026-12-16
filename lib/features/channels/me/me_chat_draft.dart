@@ -2,7 +2,13 @@ part of 'me_page.dart';
 
 /// A conversation draft: no channel is created until the first send.
 class _MeChatDraft extends HookConsumerWidget {
-  const _MeChatDraft({required this.composerKey, this.focusComposer = false});
+  const _MeChatDraft({
+    required this.composerKey,
+    this.focusComposer = false,
+    this.initialProject,
+  });
+
+  final String? initialProject;
 
   /// The composer's draft key: `new-solo`, or one per source message.
   final String composerKey;
@@ -24,7 +30,9 @@ class _MeChatDraft extends HookConsumerWidget {
     final pending = useState(MeChatCreation.pending(sync));
     final channelId = useMemoized(() => pending.value?.id ?? const Uuid().v4());
     final manualAgent = useState<String?>(null);
-    final project = useState<String?>(pending.value?.project);
+    final project = useState<String?>(
+      pending.value == null ? initialProject : pending.value!.project,
+    );
     final created = useState<Channel?>(null);
     final busy = useState(false);
     final composerBusy = useState(false);

@@ -44,6 +44,8 @@ class FakeRelay {
     });
   }
 
+  /// Other destinations reachable by this same session on a community switch.
+  final otherHosts = <String, FakeRelay>{};
   final nostr.Keys keys;
   final stored = <NostrEvent>[];
   final published = <NostrEvent>[];
@@ -56,6 +58,8 @@ class FakeRelay {
   final unanswerable = <String>[];
   final _rejections = <({bool Function(NostrEvent) match, String message})>[];
   final _refusals =
+      <({bool Function(Map<String, dynamic>) match, String message})>[];
+  final _standingRefusals =
       <({bool Function(Map<String, dynamic>) match, String message})>[];
   final _stalls = <({bool Function(Map<String, dynamic>) match, int after})>[];
   final _queryFailures =
@@ -72,7 +76,9 @@ class FakeRelay {
 
   late final session = RelaySessionNotifier(
     socketFactory: _openSocket,
-    httpClient: MockClient(_handleHttp),
+    httpClient: MockClient(
+      (request) => (otherHosts[request.url.host] ?? this)._handleHttp(request),
+    ),
     // The production decoder runs in an isolate, whose result `fakeAsync`
     // cannot deliver. Parse inline with the same function instead.
     queryDecoder: (response) async => parseRelayQueryEvents(
@@ -99,6 +105,18 @@ class FakeRelay {
     bool Function(Map<String, dynamic> filter) match,
     String message,
   ) => _refusals.add((match: match, message: message));
+
+  /// Answers every REQ with a filter [match] accepts with CLOSED [message]
+  /// until the returned callback is called, as the relay refuses a reader
+  /// who is not a member of the channel.
+  void Function() refuseReqs(
+    bool Function(Map<String, dynamic> filter) match,
+    String message,
+  ) {
+    final rule = (match: match, message: message);
+    _standingRefusals.add(rule);
+    return () => _standingRefusals.remove(rule);
+  }
 
   /// Sends only the first [after] stored events of the next REQ with a
   /// filter [match] accepts, and never its EOSE, as a relay stalled partway
@@ -200,13 +218,14 @@ class FakeRelay {
     required void Function() onConnected,
     required void Function(Object? error) onDisconnected,
   }) {
+    final target = otherHosts[Uri.parse(wsUrl).host] ?? this;
     final socket = FakeRelaySocket._(
-      this,
+      target,
       onMessage: onMessage,
       onConnected: onConnected,
       onDisconnected: onDisconnected,
     );
-    sockets.add(socket);
+    target.sockets.add(socket);
     return socket;
   }
 
@@ -229,8 +248,13 @@ class FakeRelay {
         final filters = message.skip(2).cast<Map<String, dynamic>>().toList();
         void admit() {
           final refusal = _refusals.indexWhere((r) => filters.any(r.match));
-          if (refusal >= 0) {
-            final reason = _refusals.removeAt(refusal).message;
+          final standing = _standingRefusals
+              .where((r) => filters.any(r.match))
+              .firstOrNull;
+          if (refusal >= 0 || standing != null) {
+            final reason = refusal >= 0
+                ? _refusals.removeAt(refusal).message
+                : standing!.message;
             scheduleMicrotask(() => socket._reply(['CLOSED', subId, reason]));
             return;
           }

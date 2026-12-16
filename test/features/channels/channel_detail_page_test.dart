@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
@@ -1696,7 +1697,7 @@ void main() {
   archiveNavigationTests();
   joinedTypingTests();
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
     _testPrefs = await SharedPreferences.getInstance();
   });
 
@@ -1930,7 +1931,7 @@ void main() {
         await tester.pumpAndSettle();
         void check(String label) {
           if (profile) {
-            expect(find.text(label), findsOneWidget);
+            expect(find.text(label), findsNothing);
             expect(find.bySemanticsLabel('Presence: $label'), findsOneWidget);
             expect(find.bySemanticsLabel(label), findsNothing);
           } else {
@@ -3636,6 +3637,65 @@ void main() {
 
       expect(find.byTooltip('Start Huddle'), findsNothing);
     });
+
+    testWidgets(
+      'an agent found by direct DM lookup counts as an agent for sends',
+      (tester) async {
+        final relaySession = _IdentityUpdateRelaySession()
+          ..directIdentityProfiles = const [
+            NostrEvent(
+              id: 'old-agent-profile',
+              pubkey: 'alice',
+              createdAt: 1,
+              kind: 10100,
+              tags: [],
+              content: '{"name":"Agent"}',
+              sig: 'sig',
+            ),
+          ];
+        final dmChannel = Channel(
+          id: _channelId,
+          name: 'Agent DM',
+          channelType: 'dm',
+          visibility: 'private',
+          description: 'Direct message',
+          createdBy: 'self',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          participants: const ['Self', 'Alice'],
+          participantPubkeys: const ['self', 'alice'],
+          isMember: true,
+        );
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            channel: dmChannel,
+            relaySessionNotifier: relaySession,
+            members: [
+              ChannelMember(
+                pubkey: 'self',
+                role: 'member',
+                joinedAt: DateTime(2025),
+              ),
+              ChannelMember(
+                pubkey: 'alice',
+                role: 'member',
+                joinedAt: DateTime(2025),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Only the direct history read found her; no live event arrived.
+        expect(relaySession.directIdentityFilter, isNotNull);
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(ChannelDetailPage)),
+        );
+        expect(container.read(resolvedAgentPubkeysProvider), {'alice'});
+      },
+    );
 
     testWidgets(
       'keeps Huddle hidden if the live identity subscription closes',
@@ -13104,6 +13164,57 @@ void main() {
       },
     );
 
+    testWidgets(
+      'names a participant whose first profile lookup timed out once they '
+      'speak, with the roster unchanged',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final speaker = 'b' * 64;
+        final relaySession = _FlakyProfileRelaySession(speaker);
+        final cache = UserCacheNotifier();
+        final transport = _HuddleTestTransport(
+          peers: {
+            1: const HuddlePeer(pubkey: 'self', peerIndex: 1, epoch: 0),
+            2: HuddlePeer(pubkey: speaker, peerIndex: 2, epoch: 0),
+          },
+        );
+
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _huddleMsg(
+                id: 'failed-participant-lookup',
+                kind: EventKind.huddleStarted,
+                pubkey: 'self',
+                createdAt: now,
+              ),
+            ],
+            relaySessionNotifier: relaySession,
+            relayConfigNotifier: _HuddleRelayConfigNotifier(),
+            userCacheNotifier: cache,
+            huddleCurrentPubkey: 'self',
+            huddleMediaFactory: _HuddleTestMedia.new,
+            huddleTransportFactory: (_) => transport,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Join'));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(relaySession.speakerLookups, greaterThan(0));
+        expect(cache.state[speaker], isNull);
+
+        relaySession.answers = true;
+        for (var i = 0; i < 10; i++) {
+          transport.emitRemoteAudio(peerIndex: 2, sequence: i + 1);
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await tester.pumpAndSettle();
+
+        expect(cache.state[speaker]?.displayName, 'Pollen');
+      },
+    );
+
     for (final window in [const Size(950, 670), const Size(466, 678)]) {
       testWidgets(
         'iOS Huddle keeps Tabler icons in native glass and respects reduced motion at $window',
@@ -13940,7 +14051,39 @@ void main() {
             closeTo(drawerControlCenter - 8, 0.01),
           );
         }
+        const profileBridge = MethodChannel('buzz/profile_sheet');
+        final restoration = Completer<bool>();
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          profileBridge,
+          (call) async {
+            if (call.method == 'dismiss') return restoration.future;
+            return true;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            profileBridge,
+            null,
+          ),
+        );
+        unawaited(
+          showNativeProfileSheet<void>(
+            context: tester.element(find.widgetWithText(FilledButton, 'Open')),
+            builder: (context) {
+              expect(NativeProfileSheet.maybeOf(context)!.bottomInset, 80);
+              return const Text('Profile above call controls');
+            },
+            fallback: () async {},
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Profile above call controls'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('huddle-drawer-expand')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+        restoration.complete(true);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(
           hapticCalls.where(
@@ -16621,21 +16764,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Copy public key'), findsOneWidget);
+      expect(find.text('Public key'), findsOneWidget);
       // The full hex key is never rendered in the sheet.
       expect(find.text(alicePubkey), findsNothing);
       expect(find.text(bobPubkey), findsNothing);
       expect(find.byType(UserProfileSheet), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Copy public key'));
+      await Scrollable.ensureVisible(
+        tester.element(find.text('Public key')),
+        alignment: 0.5,
+      );
       await tester.pumpAndSettle();
-      final copyAction = find
-          .ancestor(
-            of: find.text('Copy public key'),
-            matching: find.byType(GestureDetector),
-          )
-          .last;
-      tester.widget<GestureDetector>(copyAction).onTap!();
+      await tester.tap(find.text('Public key'));
       await tester.pump();
       await tester.pump();
       expect(find.text('Public key copied'), findsOneWidget);
@@ -16668,7 +16808,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Copy public key'), findsOneWidget);
+      expect(find.text('Public key'), findsOneWidget);
       // Malformed identity → neutral label, never truncated raw input.
       expect(
         find.descendant(
@@ -16678,26 +16818,12 @@ void main() {
         findsOneWidget,
       );
       expect(find.text(invalidPubkey), findsNothing);
-      // The copy tile is disabled and exposes no tap handler.
-      final disabledCopyAction = find
-          .ancestor(
-            of: find.text('Copy public key'),
-            matching: find.byType(GestureDetector),
-          )
-          .last;
-      expect(tester.widget<GestureDetector>(disabledCopyAction).onTap, isNull);
-      final copySemantics = find
-          .ancestor(
-            of: find.text('Copy public key'),
-            matching: find.byType(Semantics),
-          )
-          .first;
-      expect(
-        tester.widget<Semantics>(copySemantics).properties.enabled,
-        isFalse,
+      await Scrollable.ensureVisible(
+        tester.element(find.text('Public key')),
+        alignment: 0.5,
       );
-
-      await tester.tap(disabledCopyAction, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Public key'));
       await tester.pump();
       await tester.pump();
       expect(find.text('Public key copied'), findsNothing);
@@ -16926,7 +17052,7 @@ void main() {
       semantics.dispose();
       await tester.pumpAndSettle();
 
-      expect(find.text('Copy public key'), findsOneWidget);
+      expect(find.text('Public key'), findsOneWidget);
       expect(find.byType(UserProfileSheet), findsOneWidget);
       expect(
         find.descendant(
@@ -17060,7 +17186,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Copy public key'), findsOneWidget);
+      expect(find.text('Public key'), findsOneWidget);
       expect(find.byType(UserProfileSheet), findsOneWidget);
     });
 
@@ -20096,6 +20222,64 @@ void main() {
             find.byKey(const ValueKey('channel-details-members-card')),
             participants.length == 2 ? findsNothing : findsOneWidget,
           );
+          final viewProfile = find.text('View profile');
+          expect(
+            viewProfile,
+            participants.length == 2 ? findsOneWidget : findsNothing,
+          );
+          if (participants.length == 2) {
+            expect(
+              tester.getCenter(viewProfile).dy,
+              greaterThan(
+                tester
+                    .getCenter(
+                      find.byKey(const ValueKey('channel-details-actions')),
+                    )
+                    .dy,
+              ),
+            );
+            final pin = find.byKey(
+              const ValueKey('channel-details-pin-action'),
+            );
+            final pinLabel = find.descendant(
+              of: pin,
+              matching: find.text('Pin'),
+            );
+            expect(
+              tester.getTopLeft(viewProfile).dx,
+              tester.getTopLeft(pinLabel).dx,
+            );
+            expect(
+              tester.getCenter(viewProfile).dy,
+              lessThan(tester.getCenter(pinLabel).dy),
+            );
+            const profileBridge = MethodChannel('buzz/profile_sheet');
+            final messenger = tester.binding.defaultBinaryMessenger;
+            messenger.setMockMethodCallHandler(
+              profileBridge,
+              (call) async =>
+                  call.method == 'prepare' || call.method == 'present'
+                  ? true
+                  : null,
+            );
+            addTearDown(
+              () => messenger.setMockMethodCallHandler(profileBridge, null),
+            );
+            await tester.tap(viewProfile);
+            await tester.pumpAndSettle();
+            expect(
+              tester
+                  .widget<UserProfileSheet>(find.byType(UserProfileSheet))
+                  .pubkey,
+              'alice',
+            );
+            expect(
+              tester
+                  .widget<UserProfileSheet>(find.byType(UserProfileSheet))
+                  .initiallyExpanded,
+              isTrue,
+            );
+          }
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());
           debugDefaultTargetPlatformOverride = null;
@@ -21905,14 +22089,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('activity-type-menu')));
       await tester.pumpAndSettle();
       await tester.tap(
-        find.ancestor(
-          of: find.descendant(
-            of: find.byKey(const ValueKey('activity-type-popover')),
-            matching: find.text('Drafts'),
-          ),
-          matching: find.byWidgetPredicate(
-            (widget) => widget is CheckedPopupMenuItem,
-          ),
+        find.descendant(
+          of: find.byKey(const ValueKey('activity-type-popover')),
+          matching: find.text('Drafts'),
         ),
       );
       await tester.pumpAndSettle();
@@ -27221,6 +27400,39 @@ class _ProfileSubscriptionRelaySession extends RelaySessionNotifier {
   }
 }
 
+/// Times out every kind 0 lookup for [speaker] until [answers] is set.
+class _FlakyProfileRelaySession extends _ProfileSubscriptionRelaySession {
+  _FlakyProfileRelaySession(this.speaker);
+
+  final String speaker;
+  bool answers = false;
+  int speakerLookups = 0;
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (!filter.kinds.contains(0) ||
+        !(filter.authors?.contains(speaker) ?? false)) {
+      return const [];
+    }
+    speakerLookups++;
+    if (!answers) throw TimeoutException('profile lookup timed out');
+    return [
+      NostrEvent(
+        id: 'speaker-profile',
+        pubkey: speaker,
+        kind: 0,
+        createdAt: 30,
+        content: '{"name":"Pollen"}',
+        tags: const [],
+        sig: '',
+      ),
+    ];
+  }
+}
+
 class _HuddleReactionRelaySession extends RelaySessionNotifier {
   NostrFilter? reactionFilter;
   void Function(NostrEvent)? _reactionListener;
@@ -28089,6 +28301,7 @@ class _RecordingOrdinarySender implements SendMessage {
     String? rootEventId,
     List<String>? mentionPubkeys,
     Channel? channel,
+    List<String>? dmPartners,
     List<List<String>> mediaTags = const [],
     FutureOr<void> Function(NostrEvent)? beforePublish,
     void Function()? validateDelivery,

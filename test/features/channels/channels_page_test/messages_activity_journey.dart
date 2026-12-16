@@ -250,9 +250,7 @@ void _messagesActivityJourney(
     for (final id in unreadRows) {
       expect(find.byKey(ValueKey(id)), findsOneWidget);
     }
-    await chip('Favorites');
-    expect(find.text('Unread'), findsNothing);
-    expect(find.text('No favorites yet'), findsOneWidget);
+    expect(find.text('Favorites'), findsNothing);
     await chip('All');
     expect(find.text('Unread'), findsNothing);
 

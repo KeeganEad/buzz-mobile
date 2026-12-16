@@ -164,6 +164,7 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AppListCard.sheet(
+          profileGlass: true,
           horizontalPadding: 0,
           children: [
             if (!isDm && member.role != 'admin')

@@ -527,11 +527,8 @@ class RunnerTests: XCTestCase {
   func testNativeRemovalConfirmationUsesDestructiveAlertAndCancelsOnce() async throws {
     let messenger = NavigationTestMessenger()
     let parent = UIViewController()
-    let window = UIWindow(frame: UIScreen.main.bounds)
-    window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-    window.rootViewController = parent
     parent.view.backgroundColor = .systemBackground
-    window.makeKeyAndVisible()
+    let window = try await keyWindow(showing: parent)
     defer { window.isHidden = true }
     let coordinator = NativeConfirmationDialogCoordinator(messenger: messenger, parentViewController: parent)
     let arguments: [String: Any] = ["title": "Remove community?",
@@ -543,10 +540,8 @@ class RunnerTests: XCTestCase {
       if let value = $0 as? Bool { replies.append(value); completed.fulfill() }
     }
     let alert = try XCTUnwrap(parent.presentedViewController as? UIAlertController)
-    if let transition = alert.transitionCoordinator {
-      await withCheckedContinuation { continuation in
-        transition.animate(alongsideTransition: nil) { _ in continuation.resume() }
-      }
+    await waitUntil("the alert finished presenting") {
+      alert.viewIfLoaded?.window != nil && !alert.isBeingPresented && alert.transitionCoordinator == nil
     }
     XCTAssertEqual(alert.preferredStyle, .alert)
     XCTAssertEqual(alert.title, "Remove community?")
@@ -568,7 +563,11 @@ class RunnerTests: XCTestCase {
     add(attachment)
     coordinator.cancel()
     coordinator.cancel()
-    await fulfillment(of: [completed], timeout: 10)
+    let waited = await XCTWaiter().fulfillment(of: [completed], timeout: 10)
+    XCTAssertEqual(waited, .completed, """
+      No reply: alert dismissing \(alert.isBeingDismissed), still presented \(parent.presentedViewController != nil), \
+      window key \(window.isKeyWindow), scene state \(window.windowScene?.activationState.rawValue ?? -1)
+      """)
     XCTAssertNil(parent.presentedViewController)
     XCTAssertEqual(replies, [false])
   }

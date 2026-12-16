@@ -119,6 +119,9 @@ abstract final class BuzzIcons {
   /// Tabler `circle-x`.
   static const circleX = IconData(0xea6a, fontFamily: 'BuzzTabler');
 
+  /// Tabler `world`.
+  static const world = IconData(0xeb54, fontFamily: 'BuzzTabler');
+
   /// Tabler `clock`.
   static const clock = IconData(0xea70, fontFamily: 'BuzzTabler');
 
@@ -157,6 +160,9 @@ abstract final class BuzzIcons {
 
   /// Tabler `file-pencil`.
   static const filePen = IconData(0xf039, fontFamily: 'BuzzTabler');
+
+  /// Tabler `file-text-spark`.
+  static const fileTextSpark = IconData(0xffb8, fontFamily: 'BuzzTabler');
 
   /// Tabler `file-text`.
   static const fileText = IconData(0xeaa2, fontFamily: 'BuzzTabler');

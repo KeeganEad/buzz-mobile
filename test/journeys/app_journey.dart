@@ -39,8 +39,9 @@ class AppJourney {
     required Map<String, String> channels,
     Set<String> private = const {},
     void Function(AppJourney app)? beforeLaunch,
+    bool useSavedCommunities = false,
   }) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -70,18 +71,21 @@ class AppJourney {
       ]);
     }
     beforeLaunch?.call(journey);
-    await journey.launch();
+    await journey.launch(useSavedCommunities: useSavedCommunities);
     return journey;
   }
 
   /// Cold-starts the app.
-  Future<void> launch() async {
+  Future<void> launch({bool useSavedCommunities = false}) async {
     _semantics ??= tester.ensureSemantics();
     await tester.pumpWidget(
       ProviderScope(
         key: UniqueKey(),
         overrides: [
-          ...relay.overrides,
+          if (useSavedCommunities)
+            relaySessionProvider.overrideWith(() => relay.session)
+          else
+            ...relay.overrides,
           savedPrefsProvider.overrideWithValue(_prefs),
           ageSignalProvider.overrideWith(_AllowedAge.new),
         ],

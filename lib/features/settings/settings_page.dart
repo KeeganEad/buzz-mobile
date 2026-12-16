@@ -1,3 +1,4 @@
+import '../../shared/widgets/buzz_switch.dart';
 import '../../shared/extensions/extension_registry.dart';
 import '../../shared/extensions/extension_visibility.dart';
 import '../../shared/settings/follow_up_behavior.dart';

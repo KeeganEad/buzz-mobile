@@ -9,15 +9,15 @@ import '../../shared/auth/auth.dart';
 import '../../shared/channels/saved_message_store.dart';
 import '../../shared/custom_emoji/custom_emoji.dart';
 import '../../shared/custom_emoji/custom_emoji_provider.dart';
-import '../../shared/crypto/nip_oa.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/me/me_sync.dart';
 import '../../shared/me/me_groups.dart';
 import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/profile/user_cache_provider.dart';
+import '../../shared/profile/directory_user.dart';
+export '../../shared/profile/directory_user.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/utils/string_utils.dart';
-import '../../shared/verified_profiles/verified_profile.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../profile/profile_provider.dart';
 import 'channel.dart';
@@ -268,57 +268,6 @@ class ChannelCanvas {
   });
 }
 
-@immutable
-class DirectoryUser {
-  final String pubkey;
-  final String? displayName;
-  final String? avatarUrl;
-  final String? nip05Handle;
-  final bool isAgent;
-
-  const DirectoryUser({
-    required this.pubkey,
-    this.displayName,
-    this.avatarUrl,
-    this.nip05Handle,
-    this.isAgent = false,
-  });
-
-  String get label {
-    final display = displayName?.trim();
-    if (display != null && display.isNotEmpty) {
-      return display;
-    }
-    final nip05 = nip05Handle?.trim();
-    if (nip05 != null && nip05.isNotEmpty) {
-      return nip05;
-    }
-    return shortPubkey(pubkey);
-  }
-
-  String get secondaryLabel {
-    final nip05 = nip05Handle?.trim();
-    if (nip05 != null && nip05.isNotEmpty && nip05 != label) {
-      return nip05;
-    }
-    // The primary label is already the compact key when no name or NIP-05
-    // exists; a second key-shaped line would only duplicate it.
-    final display = displayName?.trim();
-    return display != null && display.isNotEmpty ? shortPubkey(pubkey) : '';
-  }
-
-  /// Avatar initial — name-derived when available, otherwise keyed to the
-  /// hex public key so unnamed identities keep distinct initials (a compact
-  /// npub would render `N` for everyone).
-  String get initial {
-    final display = displayName?.trim();
-    if (display != null && display.isNotEmpty) return display[0].toUpperCase();
-    final nip05 = nip05Handle?.trim();
-    if (nip05 != null && nip05.isNotEmpty) return nip05[0].toUpperCase();
-    return pubkey.isNotEmpty ? pubkey[0].toUpperCase() : '?';
-  }
-}
-
 final currentPubkeyProvider = Provider<String?>((ref) {
   // Prefer the explicitly-derived pubkey from nsec — this is the signing
   // identity used for events.
@@ -359,50 +308,6 @@ List<String> relayMemberPubkeysFromEvents(List<NostrEvent> events) {
     }
   }
   return pubkeys.toList();
-}
-
-/// Converts the people a profile search found into a directory.
-///
-/// The directory listing is alphabetized. Search results pass
-/// [alphabetize] false to keep the relay's order, which ranks the best name
-/// match first.
-@visibleForTesting
-List<DirectoryUser> directoryUsersFromSearch(
-  List<SearchedPerson> people, {
-  bool alphabetize = true,
-}) {
-  DirectoryUser fromProfile(String pubkey, NostrEvent event) {
-    final profile = ProfileData.fromEvent(event);
-    return DirectoryUser(
-      pubkey: pubkey,
-      displayName: profile.displayName,
-      avatarUrl: profile.avatarUrl,
-      nip05Handle: profile.nip05,
-      isAgent: verifiedOaOwnerPubkey(event.tags, event.pubkey) != null,
-    );
-  }
-
-  final users = [
-    for (final person in people)
-      if (person.profile case final event?)
-        fromProfile(person.pubkey, event)
-      else
-        DirectoryUser(
-          pubkey: person.pubkey,
-          displayName: person.verified?.displayName,
-        ),
-  ];
-  if (alphabetize) {
-    users.sort((a, b) {
-      final labelComparison = a.label.toLowerCase().compareTo(
-        b.label.toLowerCase(),
-      );
-      return labelComparison != 0
-          ? labelComparison
-          : a.pubkey.compareTo(b.pubkey);
-    });
-  }
-  return users;
 }
 
 /// Build [ChannelDetails] from a kind:39000 metadata event.

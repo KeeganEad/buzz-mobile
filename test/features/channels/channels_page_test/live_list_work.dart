@@ -214,7 +214,7 @@ void _liveListWorkTests(
     for (final step in out) {
       expect(step, contains('skeletonLoading=[false]'));
       expect(step, contains('banner=0'));
-      expect(step, contains('refreshIndicator=1'));
+      expect(step, contains('refreshIndicator=0'));
     }
   });
 
@@ -247,7 +247,7 @@ void _liveListWorkTests(
       contains('bannerMessage=[Server error (503). Try again later.]'),
     );
     expect(out[2], contains('banner=0'));
-    expect(out[2], contains('refreshIndicator=1'));
+    expect(out[2], contains('refreshIndicator=0'));
     expect(out[2], contains('rows=[general]'));
     expect(out[3], contains('banner=0'));
     expect(out[3], contains('rows=[general]'));
