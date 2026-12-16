@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/features/channels/message_mention_pubkeys.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/profile/profile_snapshot.dart';
@@ -25,6 +26,20 @@ const _agentSecret =
     '0000000000000000000000000000000000000000000000000000000000000003';
 const _ownerSecret =
     '0000000000000000000000000000000000000000000000000000000000000004';
+
+/// Waits for the cache to reach [done]: parsing runs on an isolate, so a
+/// revalidation finishes after `preload` returns for a restored key.
+Future<void> _settled(
+  ProviderContainer scope,
+  bool Function(Map<String, UserProfile> profiles) done,
+) async {
+  final settled = Completer<void>();
+  final sub = scope.listen(userCacheProvider, (_, next) {
+    if (done(next) && !settled.isCompleted) settled.complete();
+  }, fireImmediately: true);
+  await settled.future.timeout(const Duration(seconds: 10));
+  sub.close();
+}
 
 void main() {
   late SharedPreferences prefs;
@@ -277,6 +292,166 @@ void main() {
     expect(named.profile.displayName, 'Helper');
     expect(named.profile.ownerPubkey, owner);
     expect(named.profile.ownerEvidence, isNull);
+  });
+
+  test('a kind:0 that declares is_agent without an owner keeps the flag '
+      'through parsing and the snapshot', () async {
+    final storage = ProfileSnapshotStorage(prefs);
+    final me = pubkeyFromNsec(_nsec)!;
+    for (final field in ['is_agent', 'isAgent']) {
+      final declared = parseProfileEvent(
+        NostrEvent.fromJson(
+          signNostrEvent(
+            kind: 0,
+            content: jsonEncode({'name': 'Helper', field: true}),
+            secretKey: _agentSecret,
+            createdAt: 20,
+            tags: const [],
+          ).toMap(),
+        ),
+      );
+      expect(declared.profile.ownerPubkey, isNull);
+      expect(declared.profile.declaresAgent, isTrue);
+      expect(declared.profile.wakesInDm, isTrue);
+      // The agent badge and owner checks still follow NIP-OA only.
+      expect(declared.profile.isAgent, isFalse);
+
+      await storage.write(storage.capture(me, _relay), [declared]);
+      expect(storage.read(me, _relay).single.profile.declaresAgent, isTrue);
+    }
+
+    final person = parseProfileEvent(
+      NostrEvent.fromJson(
+        signNostrEvent(
+          kind: 0,
+          content: jsonEncode({'name': 'Person', 'is_agent': 'true'}),
+          secretKey: _agentSecret,
+          createdAt: 21,
+          tags: const [],
+        ).toMap(),
+      ),
+    );
+    expect(person.profile.declaresAgent, isFalse);
+    await storage.write(storage.capture(me, _relay), [person]);
+    expect(storage.read(me, _relay).single.profile.declaresAgent, isFalse);
+  });
+
+  test('a declared-only agent restored from a snapshot written by main stays '
+      'unknown through an unrelated snapshot write, is tagged in its 1:1 DM '
+      'meanwhile, and keeps its tag once revalidated', () async {
+    final me = pubkeyFromNsec(_nsec)!;
+    final agent = derivePublicKeyHex(_agentSecret);
+    final declared = NostrEvent.fromJson(
+      signNostrEvent(
+        kind: 0,
+        content: jsonEncode({'name': 'Helper', 'is_agent': true}),
+        secretKey: _agentSecret,
+        createdAt: 20,
+        tags: const [],
+      ).toMap(),
+    );
+    // Main writes slim entries without the agent key.
+    final storage = ProfileSnapshotStorage(prefs);
+    await storage.write(storage.capture(me, _relay), [
+      parseProfileEvent(declared),
+      parseProfileEvent(_profile('v1', 1, 'Alice')),
+    ]);
+    final key = ProfileSnapshotStorage.key(me, _relay);
+    final raw = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
+    for (final entry in raw['profiles'] as List<dynamic>) {
+      (entry as Map<String, dynamic>).remove('agent');
+    }
+    await prefs.setString(key, jsonEncode(raw));
+    UserProfile stored(String pubkey) => storage
+        .read(me, _relay)
+        .singleWhere((entry) => entry.profile.pubkey == pubkey)
+        .profile;
+    expect(stored(agent).declaresAgent, isNull);
+
+    // After upgrading, another contact changes before the agent's own
+    // profile is read again, and the snapshot is written for it.
+    final first = cacheScope(
+      _ProfileSession([
+        Future.value([_profile('v2', 2, 'Alice Renamed')]),
+      ]),
+    );
+    final cache1 = first.read(userCacheProvider.notifier);
+    await cache1.preload(const [_alice]);
+    await _settled(first, (p) => p[_alice]?.displayName == 'Alice Renamed');
+    expect(cache1.state[_alice]?.displayName, 'Alice Renamed');
+    first.dispose();
+    await pumpEventQueue();
+    expect(stored(_alice).displayName, 'Alice Renamed');
+    expect(stored(agent).declaresAgent, isNull);
+
+    // Relaunched: a DM sent before the agent is revalidated still tags it,
+    // and once the relay returns the same event it is tagged as an agent.
+    final second = cacheScope(
+      _ProfileSession([
+        Future.value([declared]),
+      ]),
+    );
+    final cache2 = second.read(userCacheProvider.notifier);
+    String? tagged() => dmImplicitPartner(
+      [agent],
+      knownAgentPubkeys: () => const {},
+      profiles: () => cache2.state,
+    );
+    expect(cache2.get(agent)?.declaresAgent, isNull);
+    expect(tagged(), agent);
+    await cache2.preload([agent]);
+    await _settled(second, (p) => p[agent]?.declaresAgent == true);
+    expect(cache2.state[agent]?.declaresAgent, isTrue);
+    expect(tagged(), agent);
+
+    // The next snapshot records the declaration for later launches.
+    second.dispose();
+    await pumpEventQueue();
+    expect(stored(agent).declaresAgent, isTrue);
+  });
+
+  test('a known person restored from a snapshot without the agent key is '
+      'untagged in a 1:1 DM once revalidated', () async {
+    final me = pubkeyFromNsec(_nsec)!;
+    final person = NostrEvent.fromJson(
+      signNostrEvent(
+        kind: 0,
+        content: jsonEncode({'name': 'Person'}),
+        secretKey: _ownerSecret,
+        createdAt: 20,
+        tags: const [],
+      ).toMap(),
+    );
+    final storage = ProfileSnapshotStorage(prefs);
+    await storage.write(storage.capture(me, _relay), [
+      parseProfileEvent(person),
+    ]);
+    final key = ProfileSnapshotStorage.key(me, _relay);
+    final raw = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
+    for (final entry in raw['profiles'] as List<dynamic>) {
+      (entry as Map<String, dynamic>).remove('agent');
+    }
+    await prefs.setString(key, jsonEncode(raw));
+
+    final launch = cacheScope(
+      _ProfileSession([
+        Future.value([person]),
+      ]),
+    );
+    final cache = launch.read(userCacheProvider.notifier);
+    String? tagged() => dmImplicitPartner(
+      [person.pubkey],
+      knownAgentPubkeys: () => const {},
+      profiles: () => cache.state,
+    );
+    expect(tagged(), person.pubkey, reason: 'unknown until revalidated');
+    await cache.preload([person.pubkey]);
+    await _settled(launch, (p) => p[person.pubkey]?.declaresAgent == false);
+    expect(cache.state[person.pubkey]?.declaresAgent, isFalse);
+    expect(tagged(), isNull);
+    launch.dispose();
+    await pumpEventQueue();
+    expect(storage.read(me, _relay).single.profile.declaresAgent, isFalse);
   });
 
   test('snapshot scopes are per identity and relay, and bounded', () async {

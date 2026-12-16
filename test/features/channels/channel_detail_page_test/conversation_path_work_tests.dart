@@ -650,14 +650,13 @@ void _conversationPathWorkTests() {
 }
 
 Future<void> _chooseTypeInActivity(WidgetTester tester, String label) async {
-  await tester.tap(find.byKey(const ValueKey('activity-type-menu')));
+  await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
   await tester.pumpAndSettle();
-  await tester.tap(
-    find.descendant(
-      of: find.byKey(const ValueKey('activity-type-popover')),
-      matching: find.text(label),
-    ),
-  );
+  final choice = find.byKey(ValueKey('activity-choice-$label'));
+  await tester.ensureVisible(choice);
+  await tester.tap(choice);
+  await tester.pumpAndSettle();
+  Navigator.of(tester.element(choice)).pop();
   await tester.pumpAndSettle();
 }
 

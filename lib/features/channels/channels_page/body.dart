@@ -19,6 +19,7 @@ class _ChannelsBody extends StatelessWidget {
   final ValueChanged<bool> onReadyChanged;
   final String? currentPubkey;
   final double topSectionHeight;
+  final Widget? scrollingFilters;
 
   /// Hides rows once they scroll under the header, for a header that keeps
   /// its big title and so has nothing to show over them.
@@ -48,6 +49,7 @@ class _ChannelsBody extends StatelessWidget {
     required this.onReadyChanged,
     required this.currentPubkey,
     required this.topSectionHeight,
+    required this.scrollingFilters,
     this.clipUnderHeader = false,
     required this.duoPins,
     required this.usesPinnedGradient,
@@ -114,8 +116,7 @@ class _ChannelsBody extends StatelessWidget {
           )
         : loadedChannels == null
         ? const SizedBox.shrink()
-        : BeeRefreshIndicator(
-            edgeOffset: barHeight,
+        : SilentRefresh(
             onRefresh: onRefresh,
             child: _ClipUnderHeader(
               height: clipUnderHeader ? barHeight : null,
@@ -132,6 +133,7 @@ class _ChannelsBody extends StatelessWidget {
                     quick: quick,
                     quickProject: quickProject,
                     headerHeight: barHeight,
+                    scrollingFilters: scrollingFilters,
                     inbox: onInbox == null ? null : inbox,
                     usesPinnedGradient: usesPinnedGradient,
                     channels: loadedChannels,
@@ -196,12 +198,14 @@ class _SliverChannelsList extends HookConsumerWidget {
   final bool duoPins;
   final bool usesPinnedGradient;
   final double headerHeight;
+  final Widget? scrollingFilters;
   final Widget? inbox;
 
   const _SliverChannelsList({
     required this.duoPins,
     required this.usesPinnedGradient,
     required this.headerHeight,
+    required this.scrollingFilters,
     this.inbox,
     required this.channels,
     required this.currentPubkey,
@@ -1021,7 +1025,13 @@ class _SliverChannelsList extends HookConsumerWidget {
         SliverToBoxAdapter(
           // The list starts at the header's bottom, never under it: the
           // see-through header takes taps.
-          child: SizedBox(height: headerHeight),
+          child: SizedBox(
+            height: headerHeight,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: scrollingFilters,
+            ),
+          ),
         ),
         inset(const SliverToBoxAdapter(child: _ReadStateSyncNotice())),
         if (inbox != null)

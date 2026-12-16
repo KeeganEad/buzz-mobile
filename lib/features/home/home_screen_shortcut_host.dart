@@ -17,6 +17,7 @@ import '../../shared/widgets/adaptive_conversation_pane.dart';
 class HomeScreenShortcutHost extends HookConsumerWidget {
   const HomeScreenShortcutHost({
     required this.newChat,
+    this.leaveSearch,
     required this.newDm,
     required this.onAgents,
     required this.openBestieConversation,
@@ -24,6 +25,7 @@ class HomeScreenShortcutHost extends HookConsumerWidget {
     super.key,
   });
 
+  final bool Function()? leaveSearch;
   final ValueListenable<VoidCallback?> newChat;
   final ValueListenable<VoidCallback?> newDm;
   final ValueChanged<BuildContext> onAgents;
@@ -145,7 +147,7 @@ class HomeScreenShortcutHost extends HookConsumerWidget {
           if (run == null) return;
           poppedFor.value = null;
           pendingHomeScreenShortcut.value = null;
-          run();
+          if (leaveSearch?.call() ?? true) run();
         });
         return null;
       },

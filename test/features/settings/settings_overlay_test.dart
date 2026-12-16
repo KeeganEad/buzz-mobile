@@ -1,6 +1,6 @@
 import 'package:buzz/features/agents/agents_page.dart';
 import 'dart:io';
-import 'package:buzz/shared/widgets/ios_message_create_button.dart';
+import '../../helpers/navigation_control_finders.dart';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
@@ -132,17 +132,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         if (platform == TargetPlatform.iOS) {
-          tester
-              .widget<IosMessageCreateButton>(
-                find.byWidgetPredicate(
-                  (w) =>
-                      w is IosMessageCreateButton &&
-                      w.accessibilityLabel == 'Community menu',
-                ),
-              )
-              .actions
-              .firstWhere((action) => action.label == 'Settings')
-              .onPressed!();
+          pressNativeNavigationControl(tester, 'Your profile');
         } else {
           await tester.tap(find.byTooltip('Community menu'));
           await tester.pumpAndSettle();

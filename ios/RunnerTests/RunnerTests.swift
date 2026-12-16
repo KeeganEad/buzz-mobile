@@ -533,6 +533,7 @@ class RunnerTests: XCTestCase {
     parent.view.backgroundColor = .systemBackground
     window.makeKeyAndVisible()
     defer { window.isHidden = true }
+    await waitUntilKey(window, showing: parent)
     let coordinator = NativeConfirmationDialogCoordinator(messenger: messenger, parentViewController: parent)
     let arguments: [String: Any] = ["title": "Remove community?",
       "message": "Are you sure you want to remove “Alpha”? You can pair with it again later.",
@@ -543,10 +544,8 @@ class RunnerTests: XCTestCase {
       if let value = $0 as? Bool { replies.append(value); completed.fulfill() }
     }
     let alert = try XCTUnwrap(parent.presentedViewController as? UIAlertController)
-    if let transition = alert.transitionCoordinator {
-      await withCheckedContinuation { continuation in
-        transition.animate(alongsideTransition: nil) { _ in continuation.resume() }
-      }
+    await waitUntil("the alert finished presenting") {
+      alert.viewIfLoaded?.window != nil && !alert.isBeingPresented && alert.transitionCoordinator == nil
     }
     XCTAssertEqual(alert.preferredStyle, .alert)
     XCTAssertEqual(alert.title, "Remove community?")
@@ -568,7 +567,11 @@ class RunnerTests: XCTestCase {
     add(attachment)
     coordinator.cancel()
     coordinator.cancel()
-    await fulfillment(of: [completed], timeout: 10)
+    let waited = await XCTWaiter().fulfillment(of: [completed], timeout: 10)
+    XCTAssertEqual(waited, .completed, """
+      No reply: alert dismissing \(alert.isBeingDismissed), still presented \(parent.presentedViewController != nil), \
+      window key \(window.isKeyWindow), scene state \(window.windowScene?.activationState.rawValue ?? -1)
+      """)
     XCTAssertNil(parent.presentedViewController)
     XCTAssertEqual(replies, [false])
   }

@@ -94,6 +94,7 @@ flutter:
     - shaders/onboarding_wordmark.frag
   assets:
     - ios/Runner/Assets.xcassets/tabler-message-circle-filled.imageset/icon.svg
+    - ios/Runner/Assets.xcassets/tabler-inbox-filled.imageset/icon.svg
     - ios/Runner/Assets.xcassets/tabler-home-filled.imageset/icon.svg
     - assets/images/inbox-meditation.webp
     - assets/images/inbox-meditation-still.webp
@@ -101,6 +102,8 @@ flutter:
     - assets/images/tabler-rewind-forward-10.svg
     - assets/images/tabler-player-play-filled.svg
     - assets/images/tabler-player-pause-filled.svg
+    - assets/images/tabler-message-circle-spark.svg
+    - ios/Runner/Assets.xcassets/thread-spool.imageset/icon.svg
     - assets/images/welcome-bee.svg
     - assets/images/buzz-icon.png
     - assets/images/shell-gradient.png

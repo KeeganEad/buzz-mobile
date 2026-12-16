@@ -3,6 +3,7 @@ import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/material.dart';
 
+import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
 
 /// How app popovers enter: a quick fade while scaling up from slightly small.
@@ -44,6 +45,7 @@ class AppMenuRow extends StatelessWidget {
     this.leading,
     this.trailing,
     this.selected = false,
+    this.useSelectionCheckmark = false,
     super.key,
   });
 
@@ -51,6 +53,9 @@ class AppMenuRow extends StatelessWidget {
   final Widget? leading;
   final Widget? trailing;
   final bool selected;
+
+  /// Mark the current choice at the trailing edge instead of filling the row.
+  final bool useSelectionCheckmark;
 
   final VoidCallback onTap;
 
@@ -63,7 +68,9 @@ class AppMenuRow extends StatelessWidget {
     // Ink paints the selected fill beneath the press and focus highlight.
     final row = Ink(
       decoration: BoxDecoration(
-        color: selected ? context.buzz.affordanceFloatingSelected : null,
+        color: selected && !useSelectionCheckmark
+            ? context.buzz.affordanceFloatingSelected
+            : null,
         borderRadius: _radius,
       ),
       // At least a touch target tall, growing with large text.
@@ -97,6 +104,10 @@ class AppMenuRow extends StatelessWidget {
                 if (trailing != null) ...[
                   const SizedBox(width: Grid.twelve),
                   trailing!,
+                ],
+                if (selected && useSelectionCheckmark) ...[
+                  const SizedBox(width: Grid.twelve),
+                  const Icon(BuzzIcons.check),
                 ],
               ],
             ),
