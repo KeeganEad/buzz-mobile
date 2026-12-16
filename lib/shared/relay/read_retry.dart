@@ -37,7 +37,11 @@ const readRetryWindow = Duration(seconds: 10);
 /// rate limit, whose pause the session's gate owns, or a refusal.
 ///
 /// A timeout is not retried, since the read has already waited out a
-/// deadline: its own, the native transport's or the socket's. Nor is 429,
+/// deadline: its own, the native transport's or the socket's. Nor is the
+/// relay's deadline for the query ([isRelayDeadlineError]), which it reports
+/// as a 503 whose body says `query timed out`, or over the socket as a
+/// `CLOSED` with that reason: the relay ran the query until it cut it off,
+/// and would run the same query to the same end. Nor is 429,
 /// whose pause the session's rate-limit gate owns, any other refusal (400,
 /// 401, 403, 413, 422), an insecure connection, or a retired session's
 /// [StateError]. A read its owner aborted is not wanted again, as on desktop.
@@ -62,6 +66,8 @@ bool isRetryableRead(Object error) {
   // A ClientException, like the connection errors below.
   if (error is http.RequestAbortedException) return false;
   if (error is RelayException) {
+    // A 503 like any other by its status; only its body tells them apart.
+    if (isRelayDeadlineError(error)) return false;
     return error.statusCode == 408 || error.statusCode >= 500;
   }
   if (error is RelayClosedException) {

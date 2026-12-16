@@ -16,6 +16,9 @@ import 'package:http/http.dart' as http;
 
 const _dropped = SocketException('Connection reset by peer');
 
+/// The body of the relay's 503 for a query its statement deadline cancelled.
+const _queryTimedOut = '{"error":"query timed out"}';
+
 /// A socket failure as `dart:io`'s HTTP client throws it: a
 /// [http.ClientException] that is also the [SocketException] it wraps, with
 /// the OS error [code] and its text.
@@ -211,6 +214,10 @@ void main() {
       (RelayException(500, ''), true),
       (RelayQueryException(503, 'unavailable'), true),
       (RelayException(599, ''), true),
+      // A 503 whose body names any other error is still an unavailable relay.
+      (RelayQueryException(503, '{"error":"database unavailable"}'), true),
+      // The deadline's words under another status are not the deadline.
+      (RelayException(500, _queryTimedOut), true),
       // A read over the socket ends with CLOSED and a reason: an error the
       // relay may not repeat, or no reason it names.
       (RelayClosedException(RelayCall.history, 'error: unavailable'), true),
@@ -280,6 +287,11 @@ void main() {
       // The read has already waited out its own deadline.
       (TimeoutException('Relay request timed out'), false),
       (RelayTimeoutException(RelayCall.query, 'Relay query timed out'), false),
+      // Or the relay's: it ran the query until its deadline cut it off, and
+      // answers 503 with this body. A search throws the second; the first is
+      // its base, which other relay reads throw.
+      (RelayException(503, _queryTimedOut), false),
+      (RelayQueryException(503, _queryTimedOut), false),
       // Its owner aborted it: the answer is no longer wanted.
       (http.RequestAbortedException(), false),
       // The session's rate-limit gate owns this pause.
