@@ -4,6 +4,8 @@ import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/shared/forward/forward_snapshot.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
+import 'package:buzz/shared/me/me_groups.dart';
+import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -122,6 +124,101 @@ Future<void> _expectNothingForwarded(
     expect(saved.read().value, isEmpty);
     saved.close();
   }
+}
+
+/// Starts the app with the Solo chat [_solo] holding the viewer and [agent].
+/// [creator] owns it (the viewer by default); [solo] false makes it an old
+/// mobile chat with no Solo marker.
+Future<AppJourney> _startSolo(
+  WidgetTester tester, {
+  required String agent,
+  String? creator,
+  bool solo = true,
+  List<Override> overrides = const [],
+}) => AppJourney.start(
+  tester,
+  channels: {_general: 'general'},
+  beforeLaunch: (app) => app.relay.seed([
+    app.relay.sign(
+      kind: 39002,
+      tags: [
+        ['d', _solo],
+        ['p', app.relay.pubkey],
+        ['p', agent],
+      ],
+    ),
+    app.relay.sign(
+      kind: 39000,
+      tags: [
+        ['d', _solo],
+        ['name', 'design chat'],
+        ['t', 'stream'],
+        if (solo) ['t', 'buzz.solo'],
+        ['private'],
+        ['P', creator ?? app.relay.pubkey],
+      ],
+    ),
+  ]),
+  overrides: [
+    ..._outbox(),
+    meAssistantsProvider.overrideWith(
+      (ref) => Future.value([
+        AgentDirectoryEntry(pubkey: agent, displayName: 'Helper'),
+      ]),
+    ),
+    meAssistantOwnershipProvider.overrideWith((ref, _) async => true),
+    ...overrides,
+  ],
+);
+
+/// Opens the forward note for a teammate's message into [_solo], and
+/// returns the note's text as the sheet starts it.
+Future<String> _openSoloNote(WidgetTester tester, AppJourney app) async {
+  app.teammatePosts(_general, 'can you summarize this?');
+  await app.openTab('Messages');
+  await app.tapText('general');
+  await tester.longPress(find.text('can you summarize this?'));
+  await app.settle();
+  await app.tapText('Forward');
+  await tester.tap(find.byKey(const Key('forward-row-$_solo')));
+  await app.settle();
+  return _noteText(tester, app);
+}
+
+/// The note's text, opening the composer first.
+Future<String> _noteText(WidgetTester tester, AppJourney app) async {
+  final collapsed = _inSheet(
+    find.byKey(const ValueKey('collapsed-composer-input')),
+  );
+  if (collapsed.evaluate().isNotEmpty) {
+    await tester.tap(collapsed);
+    await app.settle();
+  }
+  return tester
+      .widget<TextField>(_inSheet(find.byType(TextField)))
+      .controller!
+      .text;
+}
+
+Finder _inSheet(Finder finder) =>
+    find.descendant(of: find.byType(ForwardSheet), matching: finder);
+
+/// Sets the note to [text] and sends the forward into [_solo].
+Future<NostrEvent> _sendSoloNote(
+  WidgetTester tester,
+  AppJourney app,
+  String text,
+) async {
+  await tester.enterText(_inSheet(find.byType(TextField)), text);
+  await app.settle(const Duration(seconds: 1));
+  await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+  await _until(
+    app,
+    () => app
+        .sent(EventKind.streamMessage)
+        .any((e) => e.getTagValue('h') == _solo),
+  );
+  return _forwardTo(app, _solo);
 }
 
 void main() {
@@ -460,67 +557,87 @@ void main() {
     await app.quit();
   });
 
-  testWidgets('a forward into an existing Solo chat with no mention wakes '
-      'the chat\'s agent, as a message typed there does', (tester) async {
+  testWidgets('a forward into your Solo chat starts the note with a mention '
+      'of its agent, without waiting on a refused roster read', (tester) async {
     final agent = nostr.Keys.generate().public;
-    final app = await AppJourney.start(
+    final app = await _startSolo(tester, agent: agent);
+    // The chat's roster is already cached; a refused fresh read must not hold
+    // the sheet.
+    for (var i = 0; i < 20; i++) {
+      app.relay.refuseReq(
+        (filter) => (filter['kinds'] as List?)?.contains(39002) ?? false,
+        'restricted: try later',
+      );
+    }
+    final prefill = await _openSoloNote(tester, app);
+    expect(prefill, startsWith('@'));
+    expect(prefill, endsWith(' '));
+
+    final event = await _sendSoloNote(tester, app, '${prefill}thoughts?');
+    expect(event.content, startsWith('${prefill}thoughts?\n\nForwarded '));
+    expect(event.tags.where((t) => t.first == 'p').map((t) => t[1]), [agent]);
+    expect(find.byType(ForwardSheet), findsNothing);
+    await app.quit();
+  });
+
+  testWidgets('an old mobile Solo chat starts the note with its agent', (
+    tester,
+  ) async {
+    final agent = nostr.Keys.generate().public;
+    final app = await _startSolo(
       tester,
-      channels: {_general: 'general'},
-      beforeLaunch: (app) => app.relay.seed([
-        app.relay.sign(
-          kind: 39002,
-          tags: [
-            ['d', _solo],
-            ['p', app.relay.pubkey],
-            ['p', agent],
-          ],
-        ),
-        app.relay.sign(
-          kind: 39000,
-          tags: [
-            ['d', _solo],
-            ['name', 'design chat'],
-            ['t', 'stream'],
-            ['t', 'buzz.solo'],
-            ['private'],
-            ['P', app.relay.pubkey],
-          ],
-        ),
-      ]),
+      agent: agent,
+      solo: false,
       overrides: [
-        ..._outbox(),
-        meAssistantsProvider.overrideWith(
-          (ref) async => [
-            AgentDirectoryEntry(pubkey: agent, displayName: 'Helper'),
-          ],
+        meGroupsProvider.overrideWith(
+          (ref) => Stream.value(const MeGroups(channels: [_solo])),
         ),
-        meAssistantOwnershipProvider.overrideWith((ref, _) async => true),
       ],
     );
-    app.teammatePosts(_general, 'can you summarize this?');
-    await app.openTab('Messages');
-    await app.tapText('general');
-    await tester.longPress(find.text('can you summarize this?'));
+    final prefill = await _openSoloNote(tester, app);
+    expect(prefill, startsWith('@'));
+
+    final event = await _sendSoloNote(tester, app, '${prefill}thoughts?');
+    expect(event.tags.where((t) => t.first == 'p').map((t) => t[1]), [agent]);
+    await app.quit();
+  });
+
+  testWidgets('a deleted prefilled mention wakes no one, and an untouched one '
+      'leaves with the Solo chat', (tester) async {
+    final agent = nostr.Keys.generate().public;
+    final app = await _startSolo(tester, agent: agent);
+    expect(await _openSoloNote(tester, app), startsWith('@'));
+
+    await tester.tap(find.byKey(const Key('forward-change-destination')));
     await app.settle();
-    await app.tapText('Forward');
+    await tester.tap(find.byKey(const Key('forward-row-$_general')));
+    await app.settle();
+    expect(await _noteText(tester, app), isEmpty);
+
+    await tester.tap(find.byKey(const Key('forward-change-destination')));
+    await app.settle();
     await tester.tap(find.byKey(const Key('forward-row-$_solo')));
     await app.settle();
+    expect(await _noteText(tester, app), startsWith('@'));
 
-    await app.tapText('Add a note (optional)');
-    await tester.enterText(find.byType(TextField), 'thoughts?');
-    await app.settle(const Duration(seconds: 1));
-    await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-    await _until(
-      app,
-      () => app
-          .sent(EventKind.streamMessage)
-          .any((e) => e.getTagValue('h') == _solo),
-    );
-
-    final event = _forwardTo(app, _solo);
+    final event = await _sendSoloNote(tester, app, 'thoughts?');
     expect(event.content, startsWith('thoughts?\n\nForwarded message from '));
-    expect(event.tags.where((t) => t.first == 'p').map((t) => t[1]), [agent]);
-    expect(app.relay.stored.where((e) => e.id == event.id), hasLength(1));
+    expect(event.tags.where((t) => t.first == 'p'), isEmpty);
+    await app.quit();
+  });
+
+  testWidgets('someone else\'s Solo chat starts an empty note and wakes no '
+      'agent', (tester) async {
+    final agent = nostr.Keys.generate().public;
+    final app = await _startSolo(
+      tester,
+      agent: agent,
+      creator: nostr.Keys.generate().public,
+    );
+    expect(await _openSoloNote(tester, app), isEmpty);
+
+    final event = await _sendSoloNote(tester, app, 'thoughts?');
+    expect(event.tags.where((t) => t.first == 'p'), isEmpty);
     await app.quit();
   });
 
