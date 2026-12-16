@@ -3075,6 +3075,7 @@ void main() {
       }
 
       final selectedStroke = BorderSide(
+        width: 2,
         color: Theme.of(
           tester.element(card),
         ).colorScheme.onSurface.withValues(alpha: .12),

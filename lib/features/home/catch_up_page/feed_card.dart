@@ -409,7 +409,10 @@ class _FeedCard extends HookConsumerWidget {
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(40),
       side: splitDuo && isSelected
-          ? BorderSide(color: context.colors.onSurface.withValues(alpha: .12))
+          ? BorderSide(
+              color: context.colors.onSurface.withValues(alpha: .12),
+              width: 2,
+            )
           : BorderSide.none,
     );
 
