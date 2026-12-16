@@ -2258,7 +2258,7 @@ void main() {
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  testWidgets('Duo shares a draggable divider and follows the book fold', (
+  testWidgets('Duo remembers the shared divider and follows the book fold', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -2266,7 +2266,16 @@ void main() {
     tester.view.viewPadding = const FakeViewPadding(right: 76);
     tester.view.padding = tester.view.viewPadding;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(IosNavigationMetricsHost(child: await buildHome()));
+    final home = IosNavigationMetricsHost(child: await buildHome());
+    final prefs = await SharedPreferences.getInstance();
+    Future<void> restart() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await prefs.reload();
+      await tester.pumpWidget(home);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(home);
     await tester.pumpAndSettle();
     final divider = find.byKey(const ValueKey('duo-divider'));
     final updates = find.byType(CatchUpPage);
@@ -2316,9 +2325,19 @@ void main() {
     await selectNativeTab('search');
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(SearchPage)).width, 425);
+    await restart();
+    expect(tester.getCenter(divider).dx, 425);
+    await selectNativeTab('search');
+    await tester.pumpAndSettle();
     await tester.drag(divider, const Offset(-160, 0));
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(SearchPage)).width, 375);
+    final control = tester.getSemantics(find.bySemanticsLabel('List width'));
+    control.owner!.performAction(control.id, ui.SemanticsAction.increase);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(divider).dx, 399);
+    await restart();
+    expect(tester.getCenter(divider).dx, 399);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Duo centers Inbox, Messages and Search filters on one line', (

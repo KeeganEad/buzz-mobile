@@ -2,7 +2,7 @@ part of '../adaptive_conversation_pane.dart';
 
 /// Resolve the hinge once in window coordinates, before any list narrows
 /// MediaQuery. The shared divider stays put while the Inbox lists slide.
-class DuoWorkspaceSplit extends HookWidget {
+class DuoWorkspaceSplit extends HookConsumerWidget {
   const DuoWorkspaceSplit({
     required this.strip,
     required this.child,
@@ -17,7 +17,7 @@ class DuoWorkspaceSplit extends HookWidget {
       ?.geometry;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final rail = strip;
     final size = MediaQuery.sizeOf(context);
     final book = rail == null ? null : bookDivisionOf(context);
@@ -27,23 +27,35 @@ class DuoWorkspaceSplit extends HookWidget {
       (size.width - (rail?.width ?? 0) - 1) / 2,
     );
     final max = math.max(min, size.width / 2 - left);
-    final preferred = useState(duoMessagesListWidth);
-    final width = preferred.value.clamp(min, max);
-    final dragging = useState(false);
+    const widthKey = 'duo.listWidth.v1';
+    final prefs = ref.watch(savedPrefsProvider);
+    final preferred = useState(
+      prefs.getDouble(widthKey) ?? duoMessagesListWidth,
+    );
+    final dragWidth = useState<double?>(null);
+    final width = (dragWidth.value ?? preferred.value).clamp(min, max);
     final origin = useRef(0.0);
     final resizable = rail != null && book == null && max > min;
     useEffect(() {
-      if (!resizable) dragging.value = false;
+      if (!resizable) dragWidth.value = null;
       return null;
     }, [resizable]);
-    void resize(double value) => preferred.value = value.clamp(min, max);
+    // Only user adjustments change the preference. The hinge and window
+    // bounds can temporarily override the saved width.
+    void resize(double value) {
+      final next = value.clamp(min, max);
+      if (next == preferred.value) return;
+      preferred.value = next;
+      unawaited(prefs.setDouble(widthKey, next));
+    }
+
     String describe(double value) => '${value.clamp(min, max).round()} points';
 
     return TweenAnimationBuilder<double>(
       tween: Tween(end: book?.center.dx ?? left + width),
       duration:
           rail != null &&
-              !dragging.value &&
+              dragWidth.value == null &&
               !MediaQuery.disableAnimationsOf(context)
           ? const Duration(milliseconds: 240)
           : Duration.zero,
@@ -76,16 +88,21 @@ class DuoWorkspaceSplit extends HookWidget {
                   dragStartBehavior: DragStartBehavior.down,
                   onHorizontalDragStart: (details) {
                     origin.value = details.globalPosition.dx - width;
-                    dragging.value = true;
+                    dragWidth.value = width;
                   },
-                  onHorizontalDragUpdate: (details) =>
-                      resize(details.globalPosition.dx - origin.value),
-                  onHorizontalDragEnd: (_) => dragging.value = false,
-                  onHorizontalDragCancel: () => dragging.value = false,
+                  onHorizontalDragUpdate: (details) {
+                    dragWidth.value = (details.globalPosition.dx - origin.value)
+                        .clamp(min, max);
+                  },
+                  onHorizontalDragEnd: (_) {
+                    if (dragWidth.value case final value?) resize(value);
+                    dragWidth.value = null;
+                  },
+                  onHorizontalDragCancel: () => dragWidth.value = null,
                   child: IgnorePointer(
                     child: Center(
                       child: AnimatedOpacity(
-                        opacity: dragging.value ? 1 : 0,
+                        opacity: dragWidth.value == null ? 0 : 1,
                         duration: const Duration(milliseconds: 120),
                         child: Container(
                           width: 5,
