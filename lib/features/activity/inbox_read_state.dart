@@ -48,6 +48,7 @@ bool isInboxEventRead(
   Iterable<FeedItem> held, {
   required int? Function(String) markerOf,
   required int? Function(String) publishableMarkerOf,
+  bool compactPendingReads = false,
 }) {
   final grouped = Map.of(displayed);
   final individual = <String, int>{};
@@ -63,6 +64,13 @@ bool isInboxEventRead(
     if (at != null && !isInboxEventRead(event, markerOf: shared)) {
       individual[event.id] = at;
     }
+  }
+  // Before the first replay, a legacy journal cannot distinguish peer
+  // reads from dwell. Let the ordinary row plan compact large batches,
+  // retaining its per-message exceptions and manual-unread checks.
+  if (compactPendingReads && individual.length > inboxSwipeExceptionLimit) {
+    grouped.addAll(individual);
+    individual.clear();
   }
   return (grouped, individual);
 }

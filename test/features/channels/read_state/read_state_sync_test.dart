@@ -921,6 +921,27 @@ void main() {
     },
   );
 
+  test('900 passive receipts store each message key once', () async {
+    final phone = await device('phone');
+    for (var i = 0; i < 900; i++) {
+      phone.markContextRead(
+        msgContextKey(i.toRadixString(16).padLeft(64, '0')),
+        clock - 1,
+        fromReadingDwell: true,
+      );
+    }
+    await phone.flush(foldViewportReads: true);
+    final raw = prefs.getString(journalKeyOf(prefs))!;
+    expect('msg:'.allMatches(raw).length, 900);
+    expect(raw.length, lessThan(85000));
+    final restored = localDevice(prefs);
+    for (var i = 0; i < 900; i++) {
+      final key = msgContextKey(i.toRadixString(16).padLeft(64, '0'));
+      expect(restored.getEffectiveTimestamp(key), clock - 1);
+      expect(restored.publishableTimestamp(key), isNull);
+    }
+  });
+
   test('upgrade publishes a seeded mention with a passive receipt', () async {
     final old = await device('phone');
     final mention = FeedItem(
@@ -964,6 +985,82 @@ void main() {
     expect(
       desktop.getEffectiveTimestamp(msgContextKey(mention.id)),
       mention.createdAt,
+    );
+  });
+
+  test('offline upgrade swipe avoids republishing 899 peer receipts', () async {
+    final old = await device('phone');
+    final desktop = await device('desktop');
+    final events = [
+      for (var i = 0; i < 900; i++)
+        FeedItem(
+          id: i.toRadixString(16).padLeft(64, '0'),
+          kind: 9,
+          pubkey: 'alice',
+          content: 'reply',
+          createdAt: clock - 900 + i,
+          channelId: channel,
+          channelName: '',
+          tags: [
+            ['e', 'a' * 64, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+    ];
+    desktop.markMessagesRead({
+      for (final e in events.take(899)) e.id: e.createdAt,
+    });
+    await sync(desktop, old);
+    old.markContextRead(
+      msgContextKey(events.last.id),
+      events.last.createdAt,
+      fromReadingDwell: true,
+    );
+    await old.flush(foldViewportReads: true);
+    final key = prefs.getKeys().singleWhere(
+      (k) =>
+          k.startsWith('buzz.nip-rs.journal.v1:') &&
+          k.contains('phone.example'),
+    );
+    final legacy = jsonDecode(prefs.getString(key)!) as Map;
+    legacy.remove('deviceOnly');
+    await prefs.setString(key, jsonEncode(legacy));
+    old.dispose(flushPending: false);
+    relay.offline = true;
+    final phone = await device('phone');
+    expect(phone.loadPending, isTrue);
+    final (marks, individual) = inboxSwipeMarks(
+      {for (final e in events) e.id: e.createdAt},
+      events,
+      markerOf: phone.getEffectiveTimestamp,
+      publishableMarkerOf: phone.publishableTimestamp,
+      compactPendingReads: phone.loadPending,
+    );
+    final plan = inboxReadPlan(
+      buildInboxItems(events).single,
+      threadContextKey(root),
+      events.last.createdAt,
+      marks,
+      individual,
+      fullRow: true,
+    );
+    expect(plan.exceptions, isEmpty);
+    phone.markContextRead(threadContextKey(root), plan.timestamp!);
+    phone.markMessagesRead(plan.exceptions);
+    relay.offline = false;
+    await sync(phone, desktop);
+    expect((jsonDecode(prefs.getString(key)!) as Map)['local'], {
+      threadContextKey(root): events.last.createdAt,
+    });
+    expect(
+      desktop.getEffectiveTimestamp(threadContextKey(root)),
+      events.last.createdAt,
+    );
+    phone.markContextRead('another-channel', clock);
+    await sync(phone, desktop);
+    expect(
+      readStateBlobs().singleWhere((m) => m.containsKey('another-channel')),
+      {threadContextKey(root): events.last.createdAt, 'another-channel': clock},
     );
   });
 

@@ -82,7 +82,16 @@ extension ReadStateJournal on ReadStateManager {
       _clientId = journal['clientId'] as String;
       _effectiveState.addAll(contexts(journal['observed']));
       _localContexts.addAll(contexts(journal['local']));
-      if (journal['deviceOnly'] case final Map deviceOnly) {
+      if (journal['deviceOnly'] case final List indexes) {
+        final keys = _effectiveState.keys.toList(growable: false);
+        for (final entry in indexes) {
+          if (entry is int) {
+            _deviceOnly[keys[entry]] = 0;
+          } else if (entry case [final int index, final int shared]) {
+            _deviceOnly[keys[index]] = shared;
+          }
+        }
+      } else if (journal['deviceOnly'] case final Map deviceOnly) {
         _deviceOnly.addAll(contexts(deviceOnly));
       } else {
         // Before deviceOnly, an observation could be a local seed or a
@@ -300,8 +309,14 @@ extension ReadStateJournal on ReadStateManager {
         'clientId': _clientId,
         'observed': observed,
         'local': _localContexts,
-        // An empty map distinguishes fully shared reads from old journals.
-        'deviceOnly': _deviceOnly,
+        // JSON preserves the observed map’s insertion order. Store the
+        // observed index, plus a lower shared timestamp if one exists.
+        'deviceOnly': [
+          if (_deviceOnly.isNotEmpty)
+            for (final (index, key) in observed.keys.indexed)
+              if (_deviceOnly[key] case final shared?)
+                shared == 0 ? index : [index, shared],
+        ],
         'overrides': canonicalOverrideEntries(
           _overrides,
           _frontierOf,

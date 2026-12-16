@@ -595,6 +595,9 @@ void main() {
     ('threads', 900, 999),
     ('startup', 16, 0),
     ('startup', 17, 0),
+    ('startup all', 16, 0),
+    ('startup all', 17, 0),
+    ('startup all', 899, 0),
     ('people', 900, 999),
     ('refresh', 1, 0),
     ('people', 900, 984),
@@ -629,7 +632,7 @@ void main() {
         category: at == 999 && selection == 'refresh' ? 'mention' : 'activity',
       );
       final shown = [for (var i = 0; i < count; i++) reply(1000 - i)];
-      final startup = selection == 'startup';
+      final startup = selection.startsWith('startup');
       final cached = reply(1000 - count);
       final loading = Completer<HomeFeedResponse>();
       final inbox = ValueNotifier(
@@ -645,7 +648,9 @@ void main() {
       );
       addTearDown(sender.dispose);
       final filter = ValueNotifier(
-        startup || selection == 'threads' || selection == 'attention'
+        selection == 'startup' ||
+                selection == 'threads' ||
+                selection == 'attention'
             ? InboxFilter.thread
             : InboxFilter.all,
       );
@@ -850,7 +855,7 @@ void main() {
           selection == 'mixed dwell' ||
           selection == 'broadcasts') {
         expect(
-          find.textContaining('Try again after it refreshes'),
+          find.textContaining('Open the conversation to mark it read'),
           findsNothing,
         );
         expect(peer, {
@@ -862,6 +867,10 @@ void main() {
             for (final e in shown.take(17)) msgContextKey(e.id): e.createdAt,
         });
         expect(reads.explicitMessages.length, selection == 'threads' ? 0 : 17);
+        return;
+      }
+      if (selection == 'startup all' && count > 16) {
+        expect(peer, {threadContextKey(nestedParentId): 1000});
         return;
       }
       if (startup) {
@@ -886,7 +895,7 @@ void main() {
         expect(peer, isEmpty);
         expect(row, findsOneWidget);
         expect(
-          find.textContaining('Try again after it refreshes'),
+          find.textContaining('Open the conversation to mark it read'),
           findsWidgets,
         );
         return;
@@ -894,7 +903,7 @@ void main() {
       if (late < 985 && selection != 'people') {
         expect(peer, {threadContextKey(nestedParentId): 1000});
         expect(
-          find.textContaining('Try again after it refreshes'),
+          find.textContaining('Open the conversation to mark it read'),
           findsNothing,
         );
         return;
@@ -3465,6 +3474,7 @@ void main() {
     'expanded distant close',
     'expanded cached close',
     'expanded top nested close',
+    'expanded deep nested close',
     'expanded top nested reduced',
     'expanded farther nested close',
     'expanded distant nested close',
@@ -3475,6 +3485,7 @@ void main() {
   ]) {
     testWidgets('Duo holds the visible card during $mode', (tester) async {
       final expanded = mode.startsWith('expanded');
+      final deep = mode == 'expanded deep nested close';
       final tall = mode == 'expanded tall close';
       final distant = mode.startsWith('expanded distant');
       final farther = distant || mode.startsWith('expanded farther');
@@ -3534,7 +3545,7 @@ void main() {
               source: 'mobile',
               title: 'Mention',
               channelMessages: const <NostrEvent>[],
-              message: i == 0 && expanded
+              message: (i == 0 && expanded) || (deep && i == 1)
                   ? 'Long line\n' * (tall ? 68 : 34)
                   : 'Mention $i',
               tags: const <List<String>>[],
@@ -3587,7 +3598,7 @@ void main() {
       await tester.pumpAndSettle();
       var gap = 0.0;
       if (expanded) {
-        await tester.tap(find.text('See more'));
+        await tester.tap(find.text('See more').first);
         await tester.pumpAndSettle();
         expect(tester.getSize(card(0)).height, greaterThan(700));
         if (tall) {
@@ -3596,6 +3607,16 @@ void main() {
         } else {
           scroll.jumpTo(scroll.pixels + tester.getBottomLeft(card(0)).dy - 280);
           await tester.pumpAndSettle();
+          if (deep) {
+            place(1, 100);
+            await tester.pumpAndSettle();
+            await tester.tap(
+              find.descendant(of: card(1), matching: find.text('See more')),
+            );
+            await tester.pumpAndSettle();
+            expect(tester.getSize(card(1)).height, greaterThan(700));
+            place(1, -300);
+          }
           if (atTop) place(1, -15);
           if (farther) {
             place(2, -15);
@@ -3620,6 +3641,7 @@ void main() {
           : cached
           ? tester.getBottomLeft(card(0)).dy + gap
           : y(target);
+      if (deep) expect(before, closeTo(-300, 1));
       if (farther) expect(before, closeTo(-15, 1));
       if (cached) {
         expect(before, closeTo(tester.view.physicalSize.height + 80, 1));
@@ -3639,7 +3661,9 @@ void main() {
       void checkImmediateRemoval() {
         if (!expanded || mode == 'expanded') return;
         expect(card(0), findsNothing);
-        if (farther) {
+        if (deep) {
+          expect(y(1), closeTo(-300, 1));
+        } else if (farther) {
           expect(y(target), closeTo(-15, 1));
         } else if (cached) {
           expect(

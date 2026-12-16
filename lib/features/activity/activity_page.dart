@@ -455,9 +455,6 @@ class ActivityPage extends HookConsumerWidget {
               (isThreadReply(e.tags) &&
                   threadReferenceOf(e.tags).rootId == root));
       var through = latest;
-      // A separate unread row at gesture start is never a late arrival,
-      // even if its cached group disappears while history loads.
-      final separateRow = groups?.any((g) => g.events.any(hidden)) ?? false;
       for (final group in [
         ...?groups,
         if (!identical(groups, current)) ...?current,
@@ -495,7 +492,7 @@ class ActivityPage extends HookConsumerWidget {
         }
       }
       if (through < latest && !history) return null;
-      return (frontier, through, fullRow && !separateRow);
+      return (frontier, through, fullRow);
     }
 
     void markItemRead(InboxItem item) {
@@ -514,6 +511,11 @@ class ActivityPage extends HookConsumerWidget {
           held ? item.groupItems : const [],
           markerOf: ref.read(readStateProvider).effectiveTimestamp,
           publishableMarkerOf: notifier.publishableTimestamp,
+          compactPendingReads:
+              held &&
+              !rowsArePartial &&
+              !attentionRows.contains(item) &&
+              ref.read(readStateProvider).loadPending,
         );
 
         // Bound only the extra writes needed to protect a gap. Ordinary
@@ -523,9 +525,7 @@ class ActivityPage extends HookConsumerWidget {
           if (held && gapCount > inboxSwipeExceptionLimit) {
             ScaffoldMessenger.of(context).showFeedbackSnackBar(
               const SnackBar(
-                content: Text(
-                  'Couldn’t mark this conversation read. Try again after it refreshes.',
-                ),
+                content: Text('Open the conversation to mark it read.'),
               ),
               kind: ToastKind.error,
             );
