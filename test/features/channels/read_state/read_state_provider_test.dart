@@ -404,25 +404,6 @@ void main() {
     expect(state().locallyForcedChannelIds, isEmpty);
   });
 
-  test('a marked thread-only reply keeps the thread it shows in', () async {
-    final notifier = await pumpNotifier();
-    notifier.markContextUnread(msgKey, channelId: channelId);
-    notifier.markContextUnread(
-      otherMsgKey,
-      channelId: channelId,
-      threadRootId: 'root',
-    );
-    notifier.markContextUnread(
-      'msg:broadcast',
-      channelId: channelId,
-      threadRootId: 'root',
-      broadcast: true,
-    );
-    expect(notifier.forcedUnreadThreadOnlyRoot(msgKey), isNull);
-    expect(notifier.forcedUnreadThreadOnlyRoot(otherMsgKey), 'root');
-    expect(notifier.forcedUnreadThreadOnlyRoot('msg:broadcast'), isNull);
-  });
-
   test('a legacy channel catch-up ends only a force it covers', () async {
     final notifier = await pumpNotifier();
     notifier.markContextRead(activityContextKey(channelId), now - 10);

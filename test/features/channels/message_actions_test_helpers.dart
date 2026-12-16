@@ -62,7 +62,6 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
   final ReadStateState _initialState;
   final Map<String, int> markedRead = {};
   final List<String> markedUnread = [];
-  final List<String> markedBroadcast = [];
 
   _FakeReadStateNotifier(this._initialState);
 
@@ -97,10 +96,8 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
     required String channelId,
     String? threadRootId,
     bool channelCatchUp = false,
-    bool broadcast = false,
   }) {
     markedUnread.add(contextId);
-    if (broadcast) markedBroadcast.add(contextId);
     state = _withForced({...state.forcedUnreadContexts, contextId: channelId});
     return true;
   }

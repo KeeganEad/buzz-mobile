@@ -136,14 +136,12 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   // Device-local `msg:` forces: their channel, their thread root, and the
   // merged frontier covering the message when it was set.
   // [channelCatchUp]: whether `activity:<channel>` covers the message too.
-  // [broadcast]: whether a reply was also sent to the channel.
   final Map<
     String,
     ({
       String channelId,
       String? threadRootId,
       bool channelCatchUp,
-      bool broadcast,
       int baseline,
     })
   >
@@ -322,15 +320,13 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
   /// state, published to the user's other devices. A `msg:` key stays on
   /// this device, until it is read here or the synced frontier covering the
   /// message moves past where it was, on any device. Returns false when the
-  /// action failed and nothing changed. [broadcast] says a reply was also
-  /// sent to the channel. [channelCatchUp] says whether
+  /// action failed and nothing changed. [channelCatchUp] says whether
   /// channel catch-up reads the message (see `readByChannelCatchUp`).
   bool markContextUnread(
     String contextId, {
     required String channelId,
     String? threadRootId,
     bool channelCatchUp = false,
-    bool broadcast = false,
   }) {
     final manager = _currentManager;
     if (manager == null) return false;
@@ -339,7 +335,6 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       channelId: channelId,
       threadRootId: threadRootId,
       channelCatchUp: channelCatchUp,
-      broadcast: broadcast,
       baseline: _coveringFrontier(
         manager,
         contextId: contextId,
@@ -374,13 +369,6 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
       }
     }
     return false;
-  }
-
-  /// The thread a device-local `msg:` mark's reply shows only in: null for
-  /// a top-level message or a reply also sent to the channel.
-  String? forcedUnreadThreadOnlyRoot(String contextId) {
-    final force = _forcedUnreadContexts[contextId];
-    return force == null || force.broadcast ? null : force.threadRootId;
   }
 
   /// End a manual unread without moving any read marker. Reading to the

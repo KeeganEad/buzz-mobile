@@ -334,17 +334,11 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
             entry.key.substring('msg:'.length),
       };
       // The opener's thread is pushed over this page, which stays mounted, so
-      // a held reply there would outlive a deletion. Only the thread shows a
-      // thread-only reply, so the page need not hold one.
-      final readStateNotifier = ref.read(readStateProvider.notifier);
+      // a message it held would outlive a deletion. Nothing on this landing
+      // goes to a marked message, so it holds none.
       initialHeldForcedUnreadMessageIdsRef.value = threadOpenerId == null
           ? initialForcedUnreadMessageIdsRef.value
-          : {
-              for (final id in initialForcedUnreadMessageIdsRef.value)
-                if (readStateNotifier.forcedUnreadThreadOnlyRoot('msg:$id') !=
-                    threadOpenerId)
-                  id,
-            };
+          : const {};
       didCaptureInitialReadAt.value = true;
     }
     final initialOrdinaryUnreadMessageIds =

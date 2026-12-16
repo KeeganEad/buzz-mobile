@@ -857,33 +857,6 @@ void main() {
       expect(notifier.state.locallyForcedChannelIds, {_channelId});
     });
 
-    for (final broadcast in [false, true]) {
-      testWidgets('Mark unread records whether a reply was also sent to the '
-          'channel: broadcast=$broadcast', (tester) async {
-        final notifier = _FakeReadStateNotifier(
-          _readState(const {_channelId: 2000}),
-        );
-        await _pumpSheet(
-          tester,
-          message: _message(
-            createdAt: 900,
-            rootId: 'root-1',
-            tags: [
-              if (broadcast) ['broadcast', '1'],
-            ],
-          ),
-          prefs: await _mockPrefs(),
-          readStateOverride: () => notifier,
-        );
-
-        await tester.tap(find.text('Mark unread'));
-        await tester.pumpAndSettle();
-
-        expect(notifier.markedUnread, ['msg:msg-1']);
-        expect(notifier.markedBroadcast, [if (broadcast) 'msg:msg-1']);
-      });
-    }
-
     testWidgets('Mark read after a forced unread clears the force flag so '
         'the toggle round-trips', (tester) async {
       final prefs = await _mockPrefs();

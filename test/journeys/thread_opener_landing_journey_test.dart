@@ -58,4 +58,74 @@ void main() {
     expect(app.sees('can you take this one?'), isFalse);
     await app.quit();
   });
+
+  for (final openFirst in [true, false]) {
+    final when = openFirst ? 'before' : 'after';
+    testWidgets('a marked broadcast reply deleted offline is gone from its '
+        'thread opened $when the reconnect, after the Messages row lands on '
+        'the opener', (tester) async {
+      final app = await AppJourney.start(
+        tester,
+        channels: {_general: 'general'},
+      );
+      final avery = nostr.Keys.generate();
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+      final question = app.teammatePosts(_general, 'who owns the launch plan?');
+      final broadcast = app.relay.sign(
+        kind: EventKind.streamMessage,
+        content: 'I can, sharing with everyone',
+        createdAt: now + 100,
+        author: avery,
+        tags: [
+          ['h', _general],
+          ['e', question.id, '', 'root'],
+          ['e', question.id, '', 'reply'],
+          ['broadcast', '1'],
+        ],
+      );
+      app.relay.deliver(broadcast);
+      await app.settle();
+
+      // Read the broadcast reply in the channel, then mark it unread again.
+      await app.openTab('Messages');
+      await app.tapText('general');
+      await tester.longPress(find.text('I can, sharing with everyone').first);
+      await app.settle();
+      await app.tapText('Mark unread');
+      await app.back();
+
+      // A thread-only mention under the same opener lands the row there.
+      app.teammatePosts(
+        _general,
+        'can you take this one?',
+        replyTo: question,
+        mentionsMe: true,
+      );
+      await app.settle();
+      await app.tapText('general');
+      app.expectSees(['who owns the launch plan?']);
+      final link = find.textContaining(
+        RegExp(r'^(\d+ repl(y|ies)|View thread)$'),
+      );
+      Future<void> openThread() async {
+        await tester.tap(link.first);
+        await app.settle();
+        app.expectSees(['can you take this one?']);
+      }
+
+      if (openFirst) await openThread();
+
+      // Its author deletes the broadcast reply while the phone is out of
+      // signal, and the relay no longer has it.
+      app.relay.drop();
+      app.relay.stored.remove(broadcast);
+      await app.settle(const Duration(seconds: 10));
+      expect(app.relay.sockets.length, greaterThan(1), reason: 'reconnected');
+
+      if (!openFirst) await openThread();
+      expect(app.sees('I can, sharing with everyone'), isFalse);
+      await app.quit();
+    });
+  }
 }
