@@ -735,8 +735,8 @@ class ChannelActions {
   /// Any other key's profile is read in one request
   /// ([UserCacheNotifier.resolve]), and kept. The row's name lookup then
   /// finds it there and reads nothing, and so does the same key typed
-  /// again. That read throws here when it fails, so its caller can tell a
-  /// failed read from a key nobody holds a profile for.
+  /// again. That read throws here when it fails, so its caller can send it
+  /// again.
   Future<List<DirectoryUser>> _keyOwner(String key) async {
     if (key == _currentPubkey) return const [];
     final cache = _ref.read(userCacheProvider.notifier);

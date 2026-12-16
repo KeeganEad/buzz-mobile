@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
@@ -21,6 +22,7 @@ import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/bottom_up_page_route.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -41,14 +43,19 @@ import '../../helpers/widget_helpers.dart';
 // pasted public key reads that one person, through the profile cache, so
 // the row's name lookup does not read them a second time, and lists a person
 // the cache already holds, or the community has verified, without waiting
-// for a read. A read the relay or the connection drops is sent once, and
-// the people already listed stay. A read still in flight when its answer
-// stops being wanted is aborted. A tap on a person opens their DM, and says
+// for a read, and one the community verifies while their key's read is
+// retried. A key's read waits out a rate limit, as the session holds it,
+// but is not sent again during one. A read the relay
+// or the connection drops is sent again quietly, up to three times, while
+// People is on screen: listed by the filter, with Search open, uncovered and
+// the app in use. A read still in flight when its answer stops being wanted
+// is aborted, and not sent again. A tap on a person opens their DM, and says
 // so when it cannot. Search opens over a home page as its own route, in the
 // pane a conversation opens in, as it does in the app. The page, the pane,
 // the search notifier, the channel actions, the channel list and the profile
-// cache are real; only the relay session and stored state are faked, and
-// profiles are parsed in place.
+// cache are real; only the relay session, the jitter of the retry waits and
+// stored state are faked, profiles are parsed in place, and the 10 seconds of
+// the retries are counted in the test's fake time.
 
 // The viewer's channels: a DM with Sam Rivera, a channel they share with
 // one of the relay's Sams, and one named as Desmond's name starts.
@@ -83,10 +90,20 @@ final _zed = 'c2' * 32;
 // No name the viewer types finds Pat: only their public key does.
 final _pat = 'c3' * 32;
 final _desmond = 'c4' * 32;
+// Found only by their public key too, and only on the read's second try.
+final _kit = 'c6' * 32;
 // Known to nobody: the relay refuses to read Remy's profile.
 final _remy = 'c7' * 32;
 // Named, by their own profile, as Remy's public key.
 final _namedAsRemy = 'c5' * 32;
+// Known to nobody when their keys are typed. The community's verified names
+// for them, Edda Holm and Finn Aske, arrive while the searches are retried.
+final _edda = 'ca' * 32;
+final _finn = 'cb' * 32;
+// Found only by their public keys, and searched for while the relay is rate
+// limiting this client.
+final _lou = 'c8' * 32;
+final _mio = 'c9' * 32;
 
 String _npub(String pubkey) =>
     nostr.Nip19.encode(prefix: nostr.Nip19Prefix.npub, data: pubkey);
@@ -109,6 +126,21 @@ NostrEvent _profile(String pubkey, Map<String, String> content) => NostrEvent(
   sig: 'sig',
 );
 
+/// The jitter of the retry waits: always draws [unit], which is in [0, 1), so
+/// each wait is its ceiling times 0.5 + [unit] / 2, to the millisecond.
+class _Jitter implements Random {
+  double unit = 0;
+
+  @override
+  double nextDouble() => unit;
+
+  @override
+  bool nextBool() => throw UnimplementedError();
+
+  @override
+  int nextInt(int max) => throw UnimplementedError();
+}
+
 Finder _row(String pubkey) => find.byKey(ValueKey('search-person-row-$pubkey'));
 
 Finder _inRow(String pubkey, String text) =>
@@ -124,6 +156,7 @@ void main() {
     addTearDown(tester.view.reset);
     final viewer = nostr.Keys.generate();
     final session = _PeopleSession(viewer.public);
+    final jitter = _Jitter();
     debugPeopleBandsBuilt = 0;
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -166,6 +199,12 @@ void main() {
           ),
           savedPrefsProvider.overrideWithValue(prefs),
           meGroupsProvider.overrideWith((ref) => const Stream.empty()),
+          peopleRetryJitterProvider.overrideWithValue(jitter),
+          // The 10 seconds of the retries are counted in the test's fake
+          // time, which the app's own stopwatch does not follow.
+          peopleRetryStopwatchProvider.overrideWithValue(
+            () => clock.stopwatch(),
+          ),
           // Profile parsing is real, but off the isolate fake time can't run.
           profileEventBatchParserProvider.overrideWithValue(
             (events) async => events.map(parseProfileEvent).toList(),
@@ -350,7 +389,8 @@ void main() {
     expectListed(kept, gone: dropped);
     expect(spinner, findsOneWidget);
     // The relay refuses that read. The rows stay where they were, Sam Reyes
-    // too, whom only the relay's last page knows, and the spinner settles.
+    // too, whom only the relay's last page knows, and the spinner settles: a
+    // refusal is not asked again.
     session.failures['sam r'] = 403;
     held.complete();
     await tester.pumpAndSettle();
@@ -391,15 +431,37 @@ void main() {
     expectListed(const [], gone: _sams);
     expect(find.text("No results for 'sam pe'"), findsOneWidget);
 
-    // The relay is down for a read. It is sent once, the cached match still
-    // shows, and the spinner settles: no error, and no endless spinner.
+    // The relay is down for a read and for each quiet retry of it. The
+    // cached match shows from the first failure, and the spinner stays until
+    // the last retry ends: no error, and no endless spinner. With the jitter
+    // at its lowest the waits are half their ceilings, so the retries go
+    // 0.5, 1.5 and 3.5 seconds after the read first failed.
     session.failures['river'] = 503;
-    await search('river');
+    await type('river');
+    await tester.pump(const Duration(milliseconds: 300));
     expect(_row(_sam), findsOneWidget);
+    expect(spinner, findsOneWidget);
+    for (final (reads, wait) in const [(1, 500), (2, 1000), (3, 2000)]) {
+      await tester.pump(Duration(milliseconds: wait - 1));
+      expect(
+        session.searches.where((text) => text == 'river'),
+        hasLength(reads),
+      );
+      expect(spinner, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(
+        session.searches.where((text) => text == 'river'),
+        hasLength(reads + 1),
+      );
+    }
+    // The fourth read is the last: the spinner settles as it fails.
+    await tester.pump();
+    expect(spinner, findsNothing);
     await tester.pump(const Duration(seconds: 10));
     expect(_row(_sam), findsOneWidget);
     expect(find.text("No results for 'river'"), findsNothing);
-    // One relay read per settled query. The refused read was sent once.
+    // One relay read per settled query, and three retries of the one read
+    // the relay was down for. The refused read was sent once.
     expect(session.searches, [
       'rivera',
       'sriv',
@@ -410,9 +472,8 @@ void main() {
       'sam r',
       'sam p',
       'sam pe',
-      'river',
+      ...List.filled(4, 'river'),
     ]);
-    session.failures.remove('river');
 
     // Rows are a snapshot per query. Profiles that arrive afterwards publish
     // nothing from search and send nothing.
@@ -449,15 +510,224 @@ void main() {
     expectListed([_noor], gone: [_sam]);
     expect(find.text("No results for 'vale'"), findsNothing);
 
+    // The relay drops a read twice, then answers. With the jitter at its
+    // middle the retries wait 750 ms, then 1.5 s. Pat is found on the third
+    // read, and until then the spinner stays in place of "No results".
+    final noResults = find.byKey(const Key('search-no-results-state'));
+    jitter.unit = 0.5;
+    session.searches.clear();
+    session.failures
+      ..remove('river')
+      ..['quill'] = 503;
+    session.answers['quill'] = [
+      _profile(_pat, {'display_name': 'Pat Quill'}),
+    ];
+    await type('quill');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches, ['quill']);
+    await tester.pump(const Duration(milliseconds: 749));
+    expect(session.searches, ['quill']);
+    expect(spinner, findsOneWidget);
+    expect(noResults, findsNothing);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(session.searches, ['quill', 'quill']);
+    session.failures.remove('quill');
+    // The second wait starts when the first retry fails.
+    await tester.pump(const Duration(milliseconds: 1499));
+    expect(session.searches, ['quill', 'quill']);
+    expect(spinner, findsOneWidget);
+    expect(noResults, findsNothing);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    expect(session.searches, ['quill', 'quill', 'quill']);
+    expect(_inRow(_pat, 'Pat Quill'), findsOneWidget);
+    expect(spinner, findsNothing);
+
+    // A keystroke during the wait drops the retry: the old text is not asked
+    // for again, and the new text waits out its own 750 ms. The old text's
+    // wait would have ended 450 ms into it.
+    session.searches.clear();
+    session.failures
+      ..['quip'] = 503
+      ..['qui'] = 503;
+    await type('quip');
+    await tester.pump(const Duration(milliseconds: 300));
+    await type('qui');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 749));
+    expect(session.searches, ['quip', 'qui']);
+    session.failures.remove('qui');
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['quip', 'qui', 'qui']);
+
+    // A wait can end late: its timer does not fire while the UI isolate is
+    // busy. No retry is sent later than 10 seconds after the first read, so
+    // a 750 ms wait held until exactly then is followed by the read, and one
+    // held a millisecond longer by nothing. The spinner settles either way:
+    // the read sent again fails with no time left for another wait.
+    //
+    // Those 10 seconds are counted here in fake time. In the app they are
+    // counted by a stopwatch the clock does not move: one made as the app
+    // makes it is started and read under a clock that throws when read. What
+    // it has counted is not asserted, since that is real time, which a
+    // stalled test would stretch.
+    expect(
+      () => withClock(Clock(() => throw StateError('the clock was read')), () {
+        final plain = ProviderContainer();
+        addTearDown(plain.dispose);
+        final app = plain.read(peopleRetryStopwatchProvider)()..start();
+        return app.elapsed;
+      }),
+      returnsNormally,
+    );
+    for (final (text, held, reads) in const [
+      ('quit', 10000, 2),
+      ('quits', 10001, 1),
+    ]) {
+      session.searches.clear();
+      session.failures[text] = 503;
+      await type(text);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(session.searches, [text], reason: text);
+      expect(spinner, findsOneWidget, reason: text);
+      (tester.binding as AutomatedTestWidgetsFlutterBinding).elapseBlocking(
+        Duration(milliseconds: held),
+      );
+      await tester.pump(Duration.zero);
+      expect(session.searches, List.filled(reads, text), reason: text);
+      expect(spinner, findsNothing, reason: text);
+      await tester.pump(const Duration(seconds: 10));
+      expect(session.searches, List.filled(reads, text), reason: text);
+    }
+
+    // Messages lists no people, so a read the relay drops there is not sent
+    // again, and the spinner settles after the one read.
     Future<void> filter(String label) async {
       await tester.tap(find.text(label));
       await tester.pump();
     }
 
-    // This device now knows enough people that they are matched off the UI
-    // isolate, and that pass is held here. A people read that has already
-    // failed waits for it: nothing is published and the spinner stays until
-    // the cached matches are in, so People is placed once.
+    session.searches.clear();
+    session.failures
+      ..['quiz'] = 503
+      ..['quizzes'] = 503;
+    await filter('Messages');
+    await search('quiz');
+    expect(noResults, findsOneWidget);
+    // Choosing Messages during a wait drops the retry and the spinner.
+    await filter('All');
+    await type('quizzes');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(spinner, findsOneWidget);
+    await filter('Messages');
+    await tester.pump();
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['quiz', 'quizzes']);
+    await filter('All');
+
+    // A retry is for people on screen. Each of these takes People off it
+    // during the first wait: a route pushed over Search, Search closing, and
+    // Search removed. The retry is dropped there and then, the spinner
+    // settles, and nothing more is read, not even once People is back: the
+    // next keystroke reads again.
+    final navigator = Navigator.of(tester.element(find.byType(SearchPage)));
+    final offScreen =
+        <String, (Future<void> Function(), Future<void> Function())>{
+          'quad': (
+            () {
+              unawaited(
+                navigator.push(
+                  MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+                ),
+              );
+              return tester.pump();
+            },
+            () async => navigator.pop(),
+          ),
+          'queue': (
+            () async {
+              await tester.tap(find.byKey(const Key('search-close')));
+              await tester.pump();
+            },
+            () => tester.tap(find.text('Open search')),
+          ),
+          // Search goes with no transition, as when what it is over is
+          // replaced.
+          'quest': (
+            () {
+              navigator.removeRoute(
+                ModalRoute.of(tester.element(find.byType(SearchPage)))!,
+              );
+              return tester.pump();
+            },
+            () => tester.tap(find.text('Open search')),
+          ),
+        };
+    for (final MapEntry(key: text, value: (leave, comeBack))
+        in offScreen.entries) {
+      session.searches.clear();
+      session.failures[text] = 503;
+      await type(text);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(session.searches, [text], reason: text);
+      expect(container.read(searchProvider).isLoading, isTrue, reason: text);
+      await leave();
+      expect(container.read(searchProvider).isLoading, isFalse, reason: text);
+      await tester.pump(const Duration(seconds: 10));
+      await comeBack();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 10));
+      expect(session.searches, [text], reason: text);
+      expect(find.byType(SearchPage), findsOneWidget, reason: text);
+    }
+
+    // The app leaving the foreground takes People off screen too, but only
+    // once the app is hidden. An inactive app has lost input focus and is
+    // still visible, beside the focused app of a split screen or under the
+    // notification shade, so its retry is sent: here the first, 750 ms in.
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    bool loading() => container.read(searchProvider).isLoading;
+    session.searches.clear();
+    session.failures['quay'] = 503;
+    await type('quay');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches, ['quay']);
+    lifecycle(AppLifecycleState.inactive);
+    await tester.idle();
+    expect(loading(), isTrue);
+    await tester.pump(const Duration(milliseconds: 749));
+    expect(session.searches, ['quay']);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(session.searches, ['quay', 'quay']);
+    expect(loading(), isTrue);
+    // The app is hidden during the second wait, which that drops. No frame
+    // is drawn here: a hidden app draws none, so the page cannot wait for a
+    // rebuild to say that People is off screen.
+    lifecycle(AppLifecycleState.hidden);
+    await tester.idle();
+    expect(loading(), isFalse);
+    lifecycle(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 10));
+    // Back in the foreground, by way of inactive, nothing more is read.
+    for (final state in const [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      lifecycle(state);
+      await tester.idle();
+      expect(loading(), isFalse, reason: '$state');
+    }
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['quay', 'quay']);
+
+    // Choosing Messages while a failed read still waits for the cached
+    // matches drops the retry too. This device knows enough people that they
+    // are matched off the UI isolate, and that pass is held here.
     for (var i = 0; i < cachedPeopleInlineNames; i++) {
       cache.put(
         UserProfile(
@@ -466,7 +736,6 @@ void main() {
         ),
       );
     }
-    final wynn = 'f0${512.toRadixString(16).padLeft(62, '0')}';
     final matched = Completer<void>();
     final inPlace = debugRunCachedPeopleMatch;
     addTearDown(() => debugRunCachedPeopleMatch = inPlace);
@@ -477,18 +746,20 @@ void main() {
       return match();
     };
     session.searches.clear();
-    session.failures['wynn 512'] = 503;
-    await type('wynn 512');
+    session.failures['quota'] = 503;
+    await type('quota');
     await tester.pump(const Duration(milliseconds: 300));
-    expect(session.searches, ['wynn 512']);
+    expect(session.searches, ['quota']);
     expect(passes, 1);
+    await filter('Messages');
     expect(spinner, findsOneWidget);
-    expect(_row(wynn), findsNothing);
     matched.complete();
     await tester.pump();
     expect(spinner, findsNothing);
-    expect(_inRow(wynn, 'Wynn 512'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['quota']);
     debugRunCachedPeopleMatch = inPlace;
+    await filter('All');
 
     // A single letter is searched like any other text, and every people
     // search asks the relay for 30, all of which reach the page's list.
@@ -669,6 +940,25 @@ void main() {
     expect(session.profileReads, read);
     expect(session.searches, asked);
 
+    // A key's read the relay drops is sent again, as a dropped name search
+    // is. It goes over the socket, where the relay ends a read with CLOSED
+    // and a reason. Kit is found on the second read, 750 ms after the first,
+    // and until then the spinner stays in place of "No results".
+    session.profiles[_kit] = _profile(_kit, {'display_name': 'Kit Moss'});
+    session.closes[_kit] = 'error: database unavailable';
+    await type(_kit);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 749));
+    expect(reads(_kit), 1);
+    expect(spinner, findsOneWidget);
+    expect(noResults, findsNothing);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    expect(_inRow(_kit, 'Kit Moss'), findsOneWidget);
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(seconds: 10));
+    expect(reads(_kit), 2);
+
     // Someone has named their profile as Remy's key. The start of the key
     // finds them, as the start of any name does. The keystroke that completes
     // the key lists only the person the key names: the other row goes at
@@ -724,6 +1014,91 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(reads(_tove), 2);
 
+    // The verified directory can name a person while a search of their key
+    // is under way: the key's first read asks it about them. Nobody knows
+    // Edda Holm, and the relay drops the first read of their profile. Their
+    // verified name arrives during the wait before the second. That one
+    // reads nothing, since a verified person is listed from the directory,
+    // and lists them when the wait ends.
+    final names =
+        container.read(verifiedProfilesProvider.notifier) as _VerifiedNames;
+    session.closes[_edda] = 'error: database unavailable';
+    await type(_edda);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(reads(_edda), 1);
+    expect(spinner, findsOneWidget);
+    names.learn(_edda, 'Edda Holm');
+    await tester.pump(const Duration(milliseconds: 750));
+    await tester.pump();
+    expect(_inRow(_edda, 'Edda Holm'), findsOneWidget);
+    expect(spinner, findsNothing);
+    expect(noResults, findsNothing);
+    // The search read their profile once. The row's name lookup asks for it
+    // once more, as for any row of a person the cache holds no profile for.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_edda), 2);
+    // Finn Aske's name arrives later, while the second read of their
+    // profile is on its way. The relay holds no profile for them, and they
+    // are listed when that read ends.
+    session.closes[_finn] = 'error: database unavailable';
+    await type(_finn);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    final finnRead = session.profileHolds[_finn] = Completer<void>();
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(reads(_finn), 2);
+    expect(_row(_finn), findsNothing);
+    names.learn(_finn, 'Finn Aske');
+    finnRead.complete();
+    await tester.pumpAndSettle();
+    expect(_inRow(_finn, 'Finn Aske'), findsOneWidget);
+    expect(noResults, findsNothing);
+
+    // A key's read is not sent again while the relay is rate limiting this
+    // client. The session holds a socket read until the limit ends, however
+    // long that is, and nothing typed meanwhile takes the read back. The
+    // relay drops the first read of Lou's profile, and starts a limit of
+    // 20 s during the wait before the second. That one is not sent: the
+    // spinner settles when the wait ends, and nothing is read when the limit
+    // does.
+    session.profiles[_lou] = _profile(_lou, {'display_name': 'Lou Hart'});
+    session.closes[_lou] = 'error: database unavailable';
+    await type(_lou);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(reads(_lou), 1);
+    expect(spinner, findsOneWidget);
+    session.rateLimitFor(20);
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(spinner, findsNothing);
+    // A name search goes over HTTP, which the limit does not hold: one the
+    // relay drops during the limit is still sent again.
+    session.searches.clear();
+    session.failures['lou'] = 503;
+    await type('lou');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(session.searches, ['lou', 'lou']);
+    await tester.pump(const Duration(seconds: 30));
+    expect(reads(_lou), 1);
+    // A key's first read does wait a limit out, as the message search of
+    // the same text does. Typed during another limit, Mio's key reads
+    // nothing until the limit ends, and then lists them, with one read.
+    session.profiles[_mio] = _profile(_mio, {'display_name': 'Mio Sand'});
+    session.rateLimitFor(20);
+    await type(_mio);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(seconds: 19));
+    expect(reads(_mio), 0);
+    expect(_row(_mio), findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(_inRow(_mio, 'Mio Sand'), findsOneWidget);
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_mio), 1);
+
     // This device now knows more people than one turn of the event loop
     // reads: the profile cache is read 2,000 entries at a time, with a turn
     // between two slices, held here after the first. The relay has been
@@ -757,6 +1132,14 @@ void main() {
     await settle();
     expect(sliceWaits, 3);
     expectListed([ines(3999)]);
+    // A name search the relay drops keeps the cached matches it found: its
+    // three retries read the cache no further.
+    session.searches.clear();
+    session.failures['ines 3997'] = 503;
+    await search('ines 3997');
+    expect(session.searches, hasLength(4));
+    expect(sliceWaits, 5);
+    expectListed([ines(3997)]);
     // The wait itself is a zero-length timer, which fake time delivers when
     // the debounce is pumped: no step needs a pump of its own for it.
     debugYieldCachedPeopleSlice = nextTurn;
@@ -870,6 +1253,23 @@ void main() {
       _dmId,
     );
 
+    // This screen is wide, so the conversation opened beside Search and
+    // People is still on screen: a read the relay drops is sent again.
+    jitter.unit = 0;
+    session.searches.clear();
+    session.failures['rivers'] = 503;
+    await type('rivers');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(session.searches, ['rivers']);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(session.searches, ['rivers', 'rivers']);
+    // Folded to a phone's width during the next wait, the conversation
+    // covers Search, and the retry is dropped.
+    tester.view.physicalSize = const Size(400, 3000);
+    await tester.pump();
+    expect(container.read(searchProvider).isLoading, isFalse);
+    await tester.pump(const Duration(seconds: 10));
+    expect(session.searches, ['rivers', 'rivers']);
     // Let the channel list's background refresh finish before teardown.
     await tester.pump(Duration.zero);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -915,7 +1315,16 @@ class _Community extends RelayConfigNotifier {
 /// The relay: a people directory that finds nobody unless the test says so,
 /// and the viewer's two channels.
 class _PeopleSession extends RecipientDirectorySession {
-  _PeopleSession(this.viewer) : super(const {});
+  _PeopleSession(this.viewer)
+    : super(
+        const {},
+        // Counted in the test's fake time, as its timer is.
+        rateLimit: RelayRateLimitGate(now: () => clock.now()),
+      );
+
+  /// The relay rate limits this client for [seconds], as it does when it
+  /// ends a read with `rate-limited:` and a time to retry in.
+  void rateLimitFor(int seconds) => rateLimit!.activate(seconds);
 
   final String viewer;
   final published = <NostrEvent>[];
@@ -1083,6 +1492,9 @@ class _PeopleSession extends RecipientDirectorySession {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
+    // The session sends no socket read while the relay rate limits it: each
+    // one waits for the limit to end.
+    if (rateLimit!.isActive) await rateLimit!.wait();
     requests++;
     if (filter.search case final text?) messageSearches.add(text);
     // The profile cache's batch read: kind:0 by author.
@@ -1118,6 +1530,19 @@ class _VerifiedNames extends VerifiedProfilesNotifier {
 
   @override
   Map<String, VerifiedProfile> build() => names;
+
+  /// A read of the relay that ends now names one more person.
+  void learn(String pubkey, String displayName) => state = {
+    ...state,
+    pubkey: VerifiedProfile(
+      displayName: displayName,
+      username: displayName.toLowerCase().replaceAll(' ', '.'),
+      issuerLabel: 'Example Org',
+      verifiedAt: 1,
+      checked: true,
+      multipleIssuers: false,
+    ),
+  };
 
   @override
   void track(Iterable<String> pubkeys) {}

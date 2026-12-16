@@ -283,6 +283,25 @@ bool isOfflineTransportError(Object error) => switch (error) {
   _ => false,
 };
 
+/// Whether [error] says the server's name was not resolved to an address, on
+/// any transport: `URLSession`'s cannot find host or DNS lookup failed,
+/// Cronet's host not resolved, or a `dart:io` failed host lookup.
+///
+/// The native transports report a device with no connection apart from this
+/// ([isOfflineTransportError]). `dart:io` does not: there, this is how a
+/// request from such a device usually fails, since the lookup comes first.
+bool isHostLookupFailure(Object error) => switch (error) {
+  NSErrorClientException(:final error) =>
+    error.domain.toDartString() == 'NSURLErrorDomain' &&
+        (error.code == -1003 || error.code == -1006),
+  NetworkException(:final errorCode) => errorCode == 1,
+  // Dart's own message, whatever the resolver's error code and text.
+  SocketException(:final message) => message.toLowerCase().contains(
+    'failed host lookup',
+  ),
+  _ => false,
+};
+
 /// Whether a native transport [error] says an open connection was lost:
 /// `URLSession`'s network connection lost, or Cronet's connection closed or
 /// reset.

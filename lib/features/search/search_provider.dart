@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/profile/user_cache_provider.dart';
+import '../../shared/relay/read_retry.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/utils/string_utils.dart';
 import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
@@ -328,8 +331,17 @@ class SearchNotifier extends Notifier<SearchState> {
   // still matches stay listed.
   List<DirectoryUser> _peoplePage = const [];
 
-  // Completed when the people search now running is no longer wanted, so a
-  // read of it still in flight stops downloading.
+  // Whether People is on screen. It is unless the page says otherwise
+  // ([setPeopleShown]).
+  bool _peopleShown = true;
+
+  // The wait before a failed people search is sent again, while one is
+  // pending. It completes with whether to send it.
+  Timer? _retryTimer;
+  Completer<bool>? _retryWait;
+
+  // Completed when the people search now running, with its retries, is no
+  // longer wanted, so a read of it still in flight stops downloading.
   Completer<void>? _peopleRead;
 
   // Bumped by every new query, clear, rebuild and dispose. A lookup writes
@@ -344,6 +356,7 @@ class SearchNotifier extends Notifier<SearchState> {
     // switch: myPubkeyProvider derives from its nsec.
     ref.watch(relayConfigProvider);
     _generation++;
+    _endRetryWait(retry: false);
     _messagesPending = false;
     _usersPending = false;
     _directoryLoad = null;
@@ -393,6 +406,7 @@ class SearchNotifier extends Notifier<SearchState> {
       // the last community's people into the next one's state.
       _generation++;
       _debounce?.cancel();
+      _endRetryWait(retry: false);
       _abortPeopleRead();
     });
     return const SearchState.initial();
@@ -400,7 +414,9 @@ class SearchNotifier extends Notifier<SearchState> {
 
   void search(String query) {
     _debounce?.cancel();
-    // The answer to a people read still in flight is no longer wanted.
+    // The text a retry was waiting to ask for again is no longer wanted, nor
+    // is the answer to a read of it still in flight.
+    _endRetryWait(retry: false);
     _abortPeopleRead();
 
     final trimmed = query.trim();
@@ -609,10 +625,22 @@ class SearchNotifier extends Notifier<SearchState> {
   /// profile cache ([ChannelActions.searchUsers]): at most one request, and
   /// none when the cache holds the profile or the person is verified. A
   /// verified person with no cached profile is not in that answer: the
-  /// cached lookup lists them, with no read to wait for.
+  /// cached lookup lists them, with no read to wait for. Each retry of a
+  /// key's read makes that lookup again, so a person verified since the
+  /// first read is listed too.
+  ///
+  /// A read the connection or the relay dropped is sent again quietly, as
+  /// desktop search does ([ReadRetries]): at most three more requests, and
+  /// only while People is on screen ([setPeopleShown]). None is sent later
+  /// than [readRetryWindow] after the first read, however late its wait
+  /// ends, and a public key's read is not sent again while the relay is
+  /// rate limiting the session ([_retryWouldWait]). The spinner stays until
+  /// the last of them ends, so "No results" never shows before rows that are
+  /// on the way.
   ///
   /// A keystroke, clearing the field, a community or identity switch and
-  /// dispose abort a read still in flight ([_abortPeopleRead]).
+  /// dispose abort a read still in flight ([_abortPeopleRead]), and an
+  /// aborted read is not sent again.
   ///
   /// The profile caches are read here, once per settled query, and never
   /// watched: people rows are a snapshot per query, as channel rows are, so a
@@ -624,45 +652,96 @@ class SearchNotifier extends Notifier<SearchState> {
     // place: a second publish would move rows under a finger. The wait is
     // short, since the pass is linear in the cached names whatever the text's
     // length.
-    final cachedLookup = _cachedPeople(query, generation);
+    var cachedLookup = _cachedPeople(query, generation);
+    var retrying = false;
+    final retries = ReadRetries(
+      random: ref.read(peopleRetryJitterProvider),
+      stopwatch: ref.read(peopleRetryStopwatchProvider)(),
+    );
     final superseded = _peopleRead = Completer<void>();
-    List<DirectoryUser>? relay;
-    try {
-      relay = await ref
-          .read(channelActionsProvider)
-          .searchUsers(
+    while (true) {
+      List<DirectoryUser>? relay;
+      Object? failure;
+      try {
+        relay = await ref
+            .read(channelActionsProvider)
+            .searchUsers(
+              query,
+              limit: _peopleSearchLimit,
+              abort: superseded.future,
+            );
+      } catch (error) {
+        // User search failure is non-critical: the people listed while it ran
+        // stay, and the cached matches still show.
+        failure = error;
+      }
+      // A retry of a public key's read looks its owner up again, once the
+      // read has ended. The verified directory is asked about a key when it
+      // is first read, and may have named its owner since: the retry then
+      // answers with no row and reads nothing, for this lookup to list them.
+      // Two map reads. A name search keeps the matches its first lookup
+      // found.
+      if (retrying && typedPublicKey(query) != null) {
+        cachedLookup = _cachedPeople(query, generation);
+      }
+      final cached = await cachedLookup;
+      if (!ref.mounted || generation != _generation) return;
+      // Decided after the cached matches, not when the read failed: People
+      // may have left the screen while they were found, and [setPeopleShown]
+      // had no wait to end then.
+      final wait = failure != null && _peopleShown
+          ? retries.waitAfter(failure)
+          : null;
+      _usersPending = wait != null;
+      // An answer replaces the earlier rows, whoever is on it. A failed read
+      // keeps them, and the page they came from.
+      final earlier = relay == null ? _earlierPeople : const <DirectoryUser>[];
+      if (relay != null) _peoplePage = relay;
+      _publishPeople(
+        _unchangedPeople(
+          rankSearchPeople(
             query,
             limit: _peopleSearchLimit,
-            abort: superseded.future,
-          );
-    } catch (_) {
-      // User search failure is non-critical: the people listed while it ran
-      // stay, and the cached matches still show.
-    }
-    final cached = await cachedLookup;
-    if (!ref.mounted || generation != _generation) return;
-    _usersPending = false;
-    // An answer replaces the earlier rows, whoever is on it. A failed read
-    // keeps them, and the page they came from.
-    final earlier = relay == null ? _earlierPeople : const <DirectoryUser>[];
-    if (relay != null) _peoplePage = relay;
-    _publishPeople(
-      _unchangedPeople(
-        rankSearchPeople(
-          query,
-          limit: _peopleSearchLimit,
-          relay: relay ?? const [],
-          stale: earlier,
-          cached: cached,
-          // The search has just named any verified people it found.
-          verified: ref.read(verifiedProfilesProvider),
-          // A row's title is the cached name, where the cache has one.
-          profiles: ref.read(userCacheProvider),
-          bands: _peopleBands(),
+            relay: relay ?? const [],
+            stale: earlier,
+            cached: cached,
+            // The search has just named any verified people it found.
+            verified: ref.read(verifiedProfilesProvider),
+            // A row's title is the cached name, where the cache has one.
+            profiles: ref.read(userCacheProvider),
+            bands: _peopleBands(),
+          ),
         ),
-      ),
-    );
+      );
+      if (wait == null) return;
+      final retry = await _waitToRetry(wait);
+      if (!ref.mounted || generation != _generation) return;
+      // The window is checked again here, not only when the wait was chosen:
+      // a timer held back, by a busy isolate or a suspended app, fires late.
+      if (!retry || retries.isPastWindow || _retryWouldWait(query)) {
+        // People left the screen during the wait, the wait ended too late
+        // for the read to be sent again, or the session would hold the read.
+        _usersPending = false;
+        _publishPeople(state.userResults);
+        return;
+      }
+      retrying = true;
+    }
   }
+
+  /// Whether the session would hold a retry of the people read for [query]
+  /// until the relay's rate limit ends
+  /// ([RelaySessionRateLimit.isRateLimited]). It holds a public key's read,
+  /// which goes over the socket, for as long as the limit lasts, and then
+  /// sends it whatever has been typed since: that read takes no abort. A
+  /// name search goes over HTTP, which the limit does not hold.
+  ///
+  /// Asked in the turn the retry would be sent in, so no limit can start
+  /// between this answer and the session's own check. A key's first read is
+  /// not asked about: it waits the limit out, as the message search does.
+  bool _retryWouldWait(String query) =>
+      typedPublicKey(query) != null &&
+      ref.read(relaySessionProvider.notifier).isRateLimited;
 
   /// Publishes [people] and the spinner, unless both are as published.
   void _publishPeople(List<DirectoryUser> people) {
@@ -673,11 +752,41 @@ class SearchNotifier extends Notifier<SearchState> {
     state = state.copyWith(userResults: people, isLoading: isLoading);
   }
 
+  /// The page reports whether People is on screen: its active filter lists
+  /// People, no route or conversation covers the page, the page is not
+  /// closing or gone, and the app is visible, which an inactive app still
+  /// is. A failed people search is retried only while it is. Otherwise its
+  /// rows would not be seen, so no retry is sent, one that is waiting is
+  /// dropped, and the spinner settles without it. People coming back on
+  /// screen does not send the read again: the next keystroke does.
+  void setPeopleShown(bool shown) {
+    _peopleShown = shown;
+    if (!shown) _endRetryWait(retry: false);
+  }
+
   /// Stops the people read in flight, if any: its answer is no longer wanted.
   /// The search that sent it ends at its next generation check.
   void _abortPeopleRead() {
     _peopleRead?.complete();
     _peopleRead = null;
+  }
+
+  /// Waits [wait] before a retry. Completes with true when the read is to be
+  /// sent again, or false as soon as [_endRetryWait] abandons it.
+  Future<bool> _waitToRetry(Duration wait) {
+    final pending = _retryWait = Completer<bool>();
+    _retryTimer = Timer(wait, () => _endRetryWait(retry: true));
+    return pending.future;
+  }
+
+  /// Ends the wait before a retry, if one is pending. The waiting search
+  /// resumes in a later microtask, never inside this call.
+  void _endRetryWait({required bool retry}) {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    final pending = _retryWait;
+    _retryWait = null;
+    pending?.complete(retry);
   }
 
   /// How closely the viewer relates to people, for ranking: built when a
@@ -841,6 +950,7 @@ class SearchNotifier extends Notifier<SearchState> {
 
   void clear() {
     _debounce?.cancel();
+    _endRetryWait(retry: false);
     _abortPeopleRead();
     _generation++;
     _messagesPending = false;
@@ -850,6 +960,18 @@ class SearchNotifier extends Notifier<SearchState> {
     state = const SearchState.initial();
   }
 }
+
+/// Draws the jitter of the waits before a failed people search is sent again
+/// ([ReadRetries]). Tests supply it, so a wait's length is known.
+final peopleRetryJitterProvider = Provider<Random>((ref) => Random());
+
+/// Makes the stopwatch that measures [readRetryWindow] for a people search
+/// ([ReadRetries]): a monotonic one, which a change of the system clock does
+/// not move. Tests supply one that follows their fake time, which a real
+/// stopwatch does not.
+final peopleRetryStopwatchProvider = Provider<Stopwatch Function()>(
+  (ref) => Stopwatch.new,
+);
 
 final searchProvider = NotifierProvider<SearchNotifier, SearchState>(
   SearchNotifier.new,
