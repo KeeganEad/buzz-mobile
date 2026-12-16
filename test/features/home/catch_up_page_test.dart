@@ -2469,6 +2469,145 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('scrolling back after a change above follows the finger', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n${n == 9 ? '\nLine' * 19 : ''}',
+      createdAt: 100 + n,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    final feed = find.byType(CustomScrollView).first;
+    await tester.drag(feed, const Offset(0, -1450));
+    await tester.pumpAndSettle();
+    // A short card replaces the tall first card, so the list's estimate of
+    // the cards above the screen is off until they lay out again.
+    live.value = buildInboxItems([
+      mention(10),
+      ...live.value.map((row) => row.item),
+    ]);
+    await tester.pumpAndSettle();
+
+    final screen = tester.getRect(feed);
+    Map<int, double> onScreen() => {
+      for (var n = 0; n <= 10; n++)
+        if (find.byKey(ValueKey(('card', 'mention-$n'))).evaluate().isNotEmpty)
+          n: tester.getTopLeft(find.byKey(ValueKey(('card', 'mention-$n')))).dy,
+    }..removeWhere((_, y) => y < screen.top || y > screen.bottom);
+
+    final gesture = await tester.startGesture(screen.center);
+    addTearDown(gesture.removePointer);
+    // Get past the touch slop before measuring.
+    await gesture.moveBy(const Offset(0, 40));
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var step = 0; step < 12; step++) {
+      final before = onScreen();
+      await gesture.moveBy(const Offset(0, 40));
+      await tester.pump(const Duration(milliseconds: 16));
+      final after = onScreen();
+      for (final MapEntry(key: n, value: y) in before.entries) {
+        if (after[n] case final moved?) {
+          expect(
+            moved - y,
+            moreOrLessEquals(40, epsilon: 0.5),
+            reason: 'mention $n at step $step moves with the finger',
+          );
+        }
+      }
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a reply that re-sorts the top card does not scroll the feed', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    String rootId(int n) => n.toRadixString(16).padLeft(64, 'c');
+    FeedItem reply(int n, {int? at, bool later = false}) => FeedItem(
+      id: (n + (later ? 100 : 200)).toRadixString(16).padLeft(64, 'd'),
+      kind: 9,
+      pubkey: author,
+      content: 'Thread number $n ${later ? 'continued' : 'original'}',
+      createdAt: at ?? 1000 + n * 10,
+      channelId: 'DM',
+      channelName: 'DM',
+      tags: [
+        ['e', rootId(n), '', 'reply'],
+      ],
+      category: 'activity',
+    );
+    final initial = [for (var n = 0; n < 12; n++) reply(n)];
+    final live = ValueNotifier(buildInboxItems(initial));
+    addTearDown(live.dispose);
+    await _openHome(
+      tester,
+      includeDm: true,
+      liveInbox: live,
+      viewer: root,
+      relay: _ReactionRelay(),
+      relayParents: true,
+      page: HomePage(
+        settingsPageBuilder: (_) => const SizedBox(),
+        onAgents: (_) {},
+        openBestieConversation: (_, _, _) async {},
+      ),
+    );
+    final feed = find
+        .descendant(
+          of: find.byType(CatchUpPage),
+          matching: find.byType(CustomScrollView),
+        )
+        .first;
+    final scroll = tester.widget<CustomScrollView>(feed).controller!;
+    scroll.jumpTo(1300);
+    await tester.pumpAndSettle();
+    final screenTop = tester.getTopLeft(feed).dy;
+    Finder card(int n) =>
+        find.byKey(ValueKey(('card', 'dm-thread:DM:${rootId(n)}')));
+    Map<int, double> positions() => {
+      for (var n = 0; n < 12; n++)
+        if (card(n).evaluate().isNotEmpty) n: tester.getTopLeft(card(n)).dy,
+    };
+    // The card across the top edge is the last one that starts above it.
+    final top =
+        (positions().entries.where((e) => e.value <= screenTop).toList()
+              ..sort((a, b) => a.value.compareTo(b.value)))
+            .last
+            .key;
+
+    // The reply moves that card up past the next newer one. The cards around
+    // it stay where they are in the feed, so the feed must not scroll after it.
+    live.value = buildInboxItems([
+      ...initial,
+      reply(top, at: 1000 + (top + 1) * 10 + 5, later: true),
+    ]);
+    await tester.pump();
+    expect(scroll.offset, 1300, reason: 'the frame the reply arrives');
+    final nextFrame = positions();
+    await tester.pumpAndSettle();
+    expect(scroll.offset, 1300, reason: 'at rest');
+    expect(positions(), nextFrame);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('source view groups mentions, Solo and thread replies', (
     tester,
   ) async {

@@ -25,25 +25,32 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
 
   String? Function(int index) idAt;
 
-  // The first card showing at the last layout, and where it sat in the feed.
+  // The first card showing at the last layout, the card after it, and where
+  // it sat in the feed.
   String? _held;
+  String? _heldNext;
   double _heldOffset = 0;
 
   @override
   void performLayout() {
     super.performLayout();
     final list = child;
-    if (list is! RenderSliverMultiBoxAdaptor ||
-        geometry?.scrollOffsetCorrection != null) {
+    if (list is! RenderSliverMultiBoxAdaptor) return;
+    final correction = geometry?.scrollOffsetCorrection;
+    if (correction != null) {
+      // The list moved its cards by this much and the viewport follows.
+      _heldOffset += correction;
       return;
     }
     final top = constraints.scrollOffset;
     if (top <= 0) {
       // The list starts on screen, so new cards arrive in view.
       _held = null;
+      _heldNext = null;
       return;
     }
     String? first;
+    String? firstNext;
     var firstOffset = 0.0;
     double? moved;
     for (
@@ -58,10 +65,16 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       final id = idAt(index);
       if (id == null) continue;
       final inFeed = constraints.precedingScrollExtent + offset;
-      if (id == _held) moved = inFeed - _heldOffset;
+      // Follow the held card only while the same card comes after it. When
+      // it moved within the feed, as when a reply re-sorts it, the cards
+      // around it did not, so stay put and hold the new top card instead.
+      if (id == _held && idAt(index + 1) == _heldNext) {
+        moved = inFeed - _heldOffset;
+      }
       // The card across the top edge is the last one that starts above it.
       if (first == null || offset <= top) {
         first = id;
+        firstNext = idAt(index + 1);
         firstOffset = inFeed;
       }
     }
@@ -72,6 +85,7 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       return;
     }
     _held = first;
+    _heldNext = firstNext;
     _heldOffset = firstOffset;
   }
 }
