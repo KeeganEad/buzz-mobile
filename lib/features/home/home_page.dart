@@ -817,17 +817,27 @@ class HomePage extends HookConsumerWidget {
     // Messages gives the hidden Inbox only its list width. Keep the Duo
     // Activity workspace split so its detail never slides in from x=0.
     final activityWidth = hasRail && wide ? window.width : null;
+    final pagingEnabled =
+        showSummary.value &&
+        supportsInboxSlides &&
+        showWorkspaceNavigation &&
+        (homeSelected || activitySelected) &&
+        !chatShown &&
+        !activityChatShown;
+    // Folding can dispose the drag recognizer without an end or cancel.
+    // Restore the selected segment before its compact detail is painted.
+    useEffect(() {
+      if (!pagingEnabled && (homeSelected || activitySelected)) {
+        final target = activitySelected ? 1.0 : 0.0;
+        if (page.value != target || page.isAnimating) page.value = target;
+      }
+      return null;
+    }, [pagingEnabled, homeSelected, activitySelected]);
     Widget slide(int index, Widget child) => _InboxSlide(
       index: index,
       progress: page,
       activity: activitySelected,
-      enabled:
-          showSummary.value &&
-          supportsInboxSlides &&
-          showWorkspaceNavigation &&
-          (homeSelected || activitySelected) &&
-          !chatShown &&
-          !activityChatShown,
+      enabled: pagingEnabled,
       prepare: () => prepared.value = true,
       select: (activity) {
         final next = activity ? MobileTab.activity : MobileTab.home;

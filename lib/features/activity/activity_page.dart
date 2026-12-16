@@ -458,15 +458,19 @@ class ActivityPage extends HookConsumerWidget {
             ? null
             : frontier;
       }
+      // A broadcast or root mention sits in the thread row but needs
+      // its own mark. Never advance a channel timestamp for that row.
       final root = item.threadRootId;
+      final dm = isDm(id);
       final threadOnly =
           root != null &&
-          item.groupItems.every(
-            (e) =>
-                isThreadReply(e.tags) &&
-                threadReferenceOf(e.tags).rootId == root,
-          );
-      if (!threadOnly && !isDm(id)) return null;
+          (!dm ||
+              item.groupItems.every(
+                (e) =>
+                    isThreadReply(e.tags) &&
+                    threadReferenceOf(e.tags).rootId == root,
+              ));
+      if (!threadOnly && !dm) return null;
       bool hidden(FeedItem e) =>
           e.channelId == id &&
           missing(e.id, e.createdAt) &&
@@ -514,6 +518,25 @@ class ActivityPage extends HookConsumerWidget {
           final frontier = readFrontier(item, id, marks);
           if (frontier != null) {
             notifier.clearCovered(displayed: marks.keys);
+            final root = item.threadRootId;
+            if (root != null && frontier == threadContextKey(root)) {
+              final exceptions = <String, int>{};
+              int? latestReply;
+              for (final event in item.groupItems) {
+                if (!isThreadReply(event.tags) ||
+                    threadReferenceOf(event.tags).rootId != root) {
+                  exceptions[event.id] = event.createdAt;
+                } else if (latestReply == null ||
+                    event.createdAt > latestReply) {
+                  latestReply = event.createdAt;
+                }
+              }
+              if (latestReply != null) {
+                notifier.markContextRead(frontier, latestReply);
+              }
+              if (exceptions.isNotEmpty) notifier.markMessagesRead(exceptions);
+              return;
+            }
             notifier.markContextRead(frontier, item.latestActivityAt);
             if (frontier == id) {
               ref

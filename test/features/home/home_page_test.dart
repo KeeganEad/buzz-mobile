@@ -4993,6 +4993,19 @@ void main() {
       expect(tester.getRect(inboxTabs), tabs);
       expect(find.byType(CatchUpPage), findsNothing);
       if (wide) {
+        final interrupted = await tester.startGesture(
+          tester.getCenter(find.text('Updates')),
+        );
+        await interrupted.moveBy(const Offset(400, 0));
+        await tester.pump();
+        tester.view.physicalSize = const Size(466, 678);
+        await tester.pumpAndSettle();
+        expect(detail, findsOneWidget);
+        expect(find.byType(CatchUpPage), findsNothing);
+        await interrupted.cancel();
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(tester.getRect(detail), chat);
         final hidden = find.byType(CatchUpPage, skipOffstage: false);
         expect(tester.widget<CatchUpPage>(hidden).visible, isFalse);
         await tester.tap(find.text('Updates'));

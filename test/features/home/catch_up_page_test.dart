@@ -526,23 +526,30 @@ void main() {
         // The fixture's default root has additional hidden unread replies.
         const groupRoot =
             'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+        // Exercise a broadcast on refresh and a root mention in partial history.
+        final exceptionId = refreshing ? 'reply-0' : groupRoot;
         final messages = [
           for (final thread in [false, true])
             for (var i = 0; i < 900; i++)
               FeedItem(
-                id: '${thread ? 'reply' : 'dm'}-$i',
+                id: thread && i == 0
+                    ? exceptionId
+                    : '${thread ? 'reply' : 'dm'}-$i',
                 kind: 9,
                 pubkey: author,
                 content: 'Message $i',
                 createdAt: 2000 - i,
                 channelId: thread ? 'mobile' : manualDm.id,
                 channelName: '',
-                tags: thread
-                    ? const [
-                        ['e', groupRoot, '', 'reply'],
+                tags: thread && (i != 0 || refreshing)
+                    ? [
+                        const ['e', groupRoot, '', 'reply'],
+                        if (i == 0) const ['broadcast', '1'],
                       ]
                     : const [],
-                category: 'activity',
+                category: thread && i == 0 && !refreshing
+                    ? 'mention'
+                    : 'activity',
               ),
         ];
         HomeFeedResponse feed(bool complete) => HomeFeedResponse(
@@ -598,7 +605,7 @@ void main() {
         expect(scope.read(activityProvider).isRefreshing, refreshing);
         expect(scope.read(activityProvider).requireValue.complete, refreshing);
         expect(scope.read(catchUpCountReadyProvider), isFalse);
-        for (final id in ['dm-0', 'reply-0']) {
+        for (final id in ['dm-0', exceptionId]) {
           await tester.tap(find.byKey(ValueKey('inbox-row-$id')));
           await tester.pumpAndSettle();
           expect(pane.selectedId, isNotNull);
@@ -609,8 +616,11 @@ void main() {
           await tester.pumpAndSettle();
         }
         final markers = scope.read(readStateProvider).contexts;
-        expect(markers.length, 2);
-        expect(markers, {manualDm.id: 2000, threadContextKey(groupRoot): 2000});
+        expect(markers, {
+          manualDm.id: 2000,
+          threadContextKey(groupRoot): 1999,
+          msgContextKey(exceptionId): 2000,
+        });
         if (refreshing) pending.complete(feed(true));
         await tester.pumpAndSettle();
       },
