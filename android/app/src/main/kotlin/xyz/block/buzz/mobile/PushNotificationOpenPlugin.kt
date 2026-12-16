@@ -78,7 +78,7 @@ internal class PushNotificationOpenPlugin(
                             // A wake still running is told first: this can
                             // remove the notification it posted, and its
                             // result has yet to say what it could not read.
-                            PushWake.seenInForeground(communityId)
+                            PushWake.seenInForeground()
                             wakeNotifier.seenInForeground(communityId)
                             result.success(true)
                         }

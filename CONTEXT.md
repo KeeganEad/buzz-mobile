@@ -36,7 +36,7 @@ _Avoid_: Fallback notification
 
 ### Notification repair
 
-Putting a [generic notification](#generic-notification) right after the fact. Opening the app and connecting to the relay it was waiting on removes it, since the app then shows what is unread. On Android, a later [wake signal](#wake-signal) that reads the relay it was waiting on also removes it, and posts the messages found there. See [ADR 0010](docs/adr/0010-generic-notifications-are-repaired.md).
+Putting a [generic notification](#generic-notification) right after the fact. Opening the app and connecting to the relays it was waiting on removes it; the app takes over before catch-up finishes. On Android, a report removes its community from a finished record and clears the notification when none remain. Any report clears an unnamed record or a lost-message notification with no record. During a running wake, any report stops that wake's generic notification, even for another community's failure or a lost message. The wake remembers only a boolean; it clears its own notification without checking visibility. If it never posted one, its result still applies the normal failure rules to any earlier record. A later [wake signal](#wake-signal) that reads the relays also repairs a finished notification and posts the messages found there. Repair saves no report or alert times on Android and adds no backfill notifications before the last foreground visit. See [ADR 0010](docs/adr/0010-generic-notifications-are-repaired.md).
 
 _Avoid_: Notification sync, retry
 

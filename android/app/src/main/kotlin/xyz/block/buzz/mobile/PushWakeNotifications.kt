@@ -387,48 +387,33 @@ internal class WakeNotifier(
     }
 
     /**
-     * Leaves the generic notification standing in for a wake that could not
-     * read [failedCommunityIds], or null when the wake can't say which
-     * communities it missed. A wake that has not posted it
-     * ([postedThisWake]) posts it, alerting unless [silent]. One that has
-     * names what it waits on.
-     *
-     * [seenCommunityIds] are the communities the app reported it was on
-     * screen and connected to while the wake ran, which the app took over
-     * (see [seenInForeground]). The notification does not wait on those.
-     * When the app's report removed the one this wake posted, it is posted
-     * again, silently, to wait on the rest. When the app took over every
-     * community the wake could not read, the wake is treated as having
-     * read them all (see [PendingGeneric.standInAfter]).
-     *
-     * Returns whether the wake has the notification posted, and whether
-     * this call posted it with an alert.
+     * Post or name the wake's generic, unless the app reported during it.
+     * The report wins without asking whether Android has applied a cancel.
      */
     fun standIn(
         failedCommunityIds: Set<String>?,
-        seenCommunityIds: Set<String>,
+        seenInForeground: Boolean,
         postedThisWake: Boolean,
         silent: Boolean = false,
-    ): GenericPost {
-        val decision = PendingGeneric.standInAfter(
-            failedCommunityIds,
-            seenCommunityIds,
-            postedThisWake,
-            showing = activeGeneric() != null,
-        )
-        val alerted = when (decision.step) {
-            WakeStandIn.Step.POST -> postGeneric(silent = silent, failedCommunityIds = decision.unread)
-            // Posted before the result said what the wake missed.
-            WakeStandIn.Step.NAME -> {
-                decision.unread?.let { genericWaitsOn(it) }
-                false
-            }
-            // Silent: the wake's first post was its alert. This one is a
-            // new notification, and is not recorded as having alerted.
-            WakeStandIn.Step.POST_AGAIN -> postGeneric(silent = true, failedCommunityIds = decision.unread)
-            WakeStandIn.Step.SETTLE -> return GenericPost(posted = cancelGeneric(), alerted = false)
+    ): GenericPost = when (PendingGeneric.standInAfter(seenInForeground, postedThisWake)) {
+        WakeStandIn.POST -> GenericPost(true, postGeneric(silent = silent, failedCommunityIds = failedCommunityIds))
+        WakeStandIn.NAME -> {
+            failedCommunityIds?.let { genericWaitsOn(it) }
+            GenericPost(posted = true, alerted = false)
         }
-        return GenericPost(posted = true, alerted = alerted)
+        WakeStandIn.REMOVE -> {
+            finishForegroundWake(postedThisWake, failedCommunityIds)
+            GenericPost(posted = false, alerted = false)
+        }
+    }
+
+    /**
+     * Always remove this wake's card. With no own post, keep an earlier
+     * record's still-failing communities under the usual wake rule.
+     */
+    fun finishForegroundWake(postedThisWake: Boolean, failedCommunityIds: Set<String>?) {
+        if (pending.recordForegroundWake(postedThisWake, failedCommunityIds) != null) return
+        if (postedThisWake || !isLost(activeGeneric())) manager.cancel(GENERIC_TAG, GENERIC_ID)
     }
 
     /**
@@ -468,41 +453,21 @@ internal class WakeNotifier(
     }
 
     /**
-     * Posts the generic notification marked lost, so later wakes leave it,
-     * for a wake whose result reports a message it lost track of. Returns
-     * whether it is showing, and whether this call posted it with an
-     * alert. [failedCommunityIds] is as for [postGeneric].
-     *
-     * A card this wake already showed ([shownThisWake]) and that is gone is
-     * posted again only when the app removed it: the app reported a
-     * community while the wake ran ([seenCommunityIds]), which takes over a
-     * card that names no community yet.
-     * The app took it over before the wake knew of the lost message, which
-     * no later wake will show. It is posted silently, since the wake's
-     * first post was its alert, and waits on [failedCommunityIds] less the
-     * communities the app reported. A card the user cleared stays cleared
-     * (see [PendingGeneric.lostStandInAfter]).
+     * Keep a lost-message card unless the user cleared it. A foreground
+     * report during this wake suppresses it, without reading visibility.
      */
     fun keepGeneric(
         shownThisWake: Boolean,
         silent: Boolean,
         failedCommunityIds: Set<String>? = null,
-        seenCommunityIds: Set<String> = emptySet(),
+        seenInForeground: Boolean = false,
     ): GenericPost {
-        val decision = PendingGeneric.lostStandInAfter(
-            failedCommunityIds,
-            seenCommunityIds,
-            postedThisWake = shownThisWake,
-            showing = activeGeneric() != null,
-        )
-        val alerted = when (decision.step) {
-            LostStandIn.Step.POST -> postGeneric(silent, lost = true, failedCommunityIds = decision.waiting)
-            // A new notification, which is not recorded as having alerted.
-            LostStandIn.Step.POST_AGAIN ->
-                postGeneric(silent = true, lost = true, failedCommunityIds = decision.waiting)
-            LostStandIn.Step.LEAVE -> return GenericPost(posted = false, alerted = false)
+        if (seenInForeground) {
+            finishForegroundWake(shownThisWake, failedCommunityIds)
+            return GenericPost(posted = false, alerted = false)
         }
-        return GenericPost(posted = true, alerted = alerted)
+        if (shownThisWake && activeGeneric() == null) return GenericPost(posted = false, alerted = false)
+        return GenericPost(true, postGeneric(silent, lost = true, failedCommunityIds = failedCommunityIds))
     }
 
     private fun isLost(generic: StatusBarNotification?): Boolean =

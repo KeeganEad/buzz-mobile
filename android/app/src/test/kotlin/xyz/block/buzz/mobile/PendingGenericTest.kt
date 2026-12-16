@@ -6,13 +6,14 @@ import kotlin.test.assertEquals
 /**
  * What the generic notification waits on after each kind of wake and once
  * the app has been open and connected to a community, and what a wake does
- * with it once the app has taken it over while the wake ran, including when
- * the wake lost track of a message.
+ * with it once the app has taken it over while the wake ran. Named records
+ * keep waiting on other communities; unnamed records save no distinction
+ * between an unknown failure and a lost message.
  */
 class PendingGenericTest {
     private val waiting = PendingGeneric(firstPostedAtMillis = 1_000, failedCommunityIds = setOf("a", "b"))
 
-    // One that could not say which communities it waited on.
+    // The same unnamed record represents an unknown failure or a lost message.
     private val namesNone = waiting.copy(failedCommunityIds = emptySet())
 
     private class Failure(
@@ -115,123 +116,77 @@ class PendingGenericTest {
             Seen("one of the two it waits on", waiting, "a", waiting.copy(failedCommunityIds = setOf("b"))),
             Seen("the only one it waits on", waiting.copy(failedCommunityIds = setOf("b")), "b", null),
             Seen("one it was not waiting on", waiting, "c", waiting),
-            Seen("it can't say what it waits on, so any community takes it over", namesNone, "a", null),
+            Seen("unnamed unknown failure: any community report removes it", namesNone, "a", null),
+            Seen("unnamed lost message: any community report removes it too", namesNone, "c", null),
         )
         for (row in rows) {
             assertEquals(row.expected, row.current.afterSeenInForeground(row.communityId), row.why)
         }
     }
 
-    private class HandOff(
+    private class StandIn(
         val why: String,
-        val failed: Set<String>?,
-        val seen: Set<String>,
+        val seenInForeground: Boolean,
         val postedThisWake: Boolean,
-        val showing: Boolean,
-        val step: WakeStandIn.Step,
-        val unread: Set<String>?,
+        val expected: WakeStandIn,
     )
 
     @Test
-    fun aWakeWaitsAgainOnWhatItCouldNotReadOnceTheAppHasTakenItsNotificationOver() {
-        val a = setOf("a")
-        val b = setOf("b")
-        val both = setOf("a", "b")
-        val none = emptySet<String>()
-        val post = WakeStandIn.Step.POST
-        val name = WakeStandIn.Step.NAME
-        val postAgain = WakeStandIn.Step.POST_AGAIN
-        val settle = WakeStandIn.Step.SETTLE
+    fun anyForegroundReportPreventsTheWakeFromPostingOrNamingItsCard() {
         val rows = listOf(
-            // The app reported nothing while the wake ran: a wake posts
-            // the notification, or names what the one it posted waits on.
-            HandOff("a wake that has not posted it posts it", b, none, false, false, post, b),
-            HandOff("so does one that can't say what it missed", null, none, false, false, post, null),
-            HandOff("a wake that posted it names what it waits on", b, none, true, true, name, b),
-            HandOff("one that can't say what it missed names nothing", null, none, true, true, name, null),
-            HandOff("one the user cleared stays cleared", b, none, true, false, name, b),
-            HandOff("a wake that read everything names none", none, none, false, false, post, none),
-
-            // The app reported the first community while the wake ran.
-            HandOff(
-                "its report removed the wake's notification, and the wake could not read another community",
-                b,
-                a,
-                true,
-                false,
-                postAgain,
-                b,
-            ),
-            HandOff("the same when the wake could not read the app's either", both, a, true, false, postAgain, b),
-            HandOff("a notification the report left showing waits on the rest", both, a, true, true, name, b),
-            HandOff("a wake that has not posted it posts it for the rest", both, a, false, false, post, b),
-            HandOff("the wake could not read only what the app took over", a, a, true, false, settle, none),
-            HandOff("the same with a notification still showing", a, a, true, true, settle, none),
-            HandOff("and for a wake that has not posted it", a, a, false, false, settle, none),
-            HandOff("a wake that can't say what it missed posts nothing again", null, a, true, false, name, null),
-            HandOff("and posts as usual when it has not posted", null, a, false, false, post, null),
-            HandOff("a wake that read everything posts nothing again", none, a, true, false, name, none),
+            StandIn("no report and no own post: post", false, false, WakeStandIn.POST),
+            StandIn("no report and an own post: name", false, true, WakeStandIn.NAME),
+            StandIn("a report before any own post: remove", true, false, WakeStandIn.REMOVE),
+            StandIn("a report after an own post: remove", true, true, WakeStandIn.REMOVE),
         )
         for (row in rows) {
             assertEquals(
-                WakeStandIn(row.step, row.unread),
-                PendingGeneric.standInAfter(row.failed, row.seen, row.postedThisWake, row.showing),
+                row.expected,
+                PendingGeneric.standInAfter(row.seenInForeground, row.postedThisWake),
                 row.why,
             )
         }
-
-        // The record through that first case. The wake's own notification
-        // names no community, so the app's report in the first community
-        // ends it. The one posted again waits on the second, from its own
-        // time, until the app has been open there too.
-        val own = PendingGeneric.afterNewPost(null, null, 1_000)
-        assertEquals(null, own.afterSeenInForeground("a"))
-        val again = PendingGeneric.afterNewPost(null, b, NOW)
-        assertEquals(PendingGeneric(NOW, b), again)
-        assertEquals(again, again.afterSeenInForeground("a"))
-        assertEquals(null, again.afterSeenInForeground("b"))
     }
 
-    private class Lost(
+    private class ForegroundWake(
         val why: String,
-        val failed: Set<String>?,
-        val seen: Set<String>,
+        val current: PendingGeneric?,
         val postedThisWake: Boolean,
-        val showing: Boolean,
-        val step: LostStandIn.Step,
-        val waiting: Set<String>?,
+        val failed: Set<String>?,
+        val expected: PendingGeneric?,
     )
 
     @Test
-    fun aLostMessagesNotificationIsPostedAgainWhenTheAppAndNotTheUserRemovedIt() {
-        val a = setOf("a")
+    fun aForegroundWakeRemovesItsOwnCardButSettlesAnEarlierRecordNormally() {
+        // A's report has already removed A from the earlier record. B
+        // still needs its cue unless this wake posted the card itself.
+        val earlier = waiting.afterSeenInForeground("a")
+        assertEquals(PendingGeneric(1_000, setOf("b")), earlier)
         val b = setOf("b")
-        val both = setOf("a", "b")
+        val c = setOf("c")
         val none = emptySet<String>()
-        val post = LostStandIn.Step.POST
-        val postAgain = LostStandIn.Step.POST_AGAIN
-        val leave = LostStandIn.Step.LEAVE
         val rows = listOf(
-            // The wake has not posted the notification, or the one it
-            // posted is still showing: it is posted with the mark, waiting
-            // on what the wake could not read.
-            Lost("a wake that has not posted it posts it", b, none, false, false, post, b),
-            Lost("so does one that can't say what it missed", null, none, false, false, post, null),
-            Lost("and one the app reported to", both, a, false, false, post, both),
-            Lost("one still showing is posted with the mark", b, none, true, true, post, b),
-            Lost("so is one a report left showing", both, a, true, true, post, both),
-
-            // The one the wake posted is gone.
-            Lost("no report: the user cleared it", b, none, true, false, leave, b),
-            Lost("a report: the app removed it, and it waits on the rest", both, a, true, false, postAgain, b),
-            Lost("a report, and the wake read every other community", a, a, true, false, postAgain, none),
-            Lost("a report, and the wake read everything", none, a, true, false, postAgain, none),
-            Lost("a report, and the wake can't say what it missed", null, a, true, false, postAgain, null),
+            ForegroundWake("earlier B still fails after A's report", earlier, false, b, earlier),
+            ForegroundWake("earlier B answered; only C fails", earlier, false, c, null),
+            ForegroundWake("unknown failures keep earlier B", earlier, false, null, earlier),
+            ForegroundWake("every community answered: earlier B ends", earlier, false, none, null),
+            ForegroundWake("own post ends even when B fails", earlier, true, b, null),
+            ForegroundWake("own post ends even when C fails", earlier, true, c, null),
+            ForegroundWake("own post ends even with unknown failures", earlier, true, null, null),
+            ForegroundWake("own post ends when all answered", earlier, true, none, null),
+            ForegroundWake("no record and own post: B fails", null, true, b, null),
+            ForegroundWake("no record and own post: C fails", null, true, c, null),
+            ForegroundWake("no record and own post: unknown failures", null, true, null, null),
+            ForegroundWake("no record and own post: all answered", null, true, none, null),
+            ForegroundWake("no record and no own post: B fails", null, false, b, null),
+            ForegroundWake("no record and no own post: C fails", null, false, c, null),
+            ForegroundWake("no record and no own post: unknown failures", null, false, null, null),
+            ForegroundWake("no record and no own post: all answered", null, false, none, null),
         )
         for (row in rows) {
             assertEquals(
-                LostStandIn(row.step, row.waiting),
-                PendingGeneric.lostStandInAfter(row.failed, row.seen, row.postedThisWake, row.showing),
+                row.expected,
+                PendingGeneric.afterForegroundWake(row.current, row.postedThisWake, row.failed),
                 row.why,
             )
         }

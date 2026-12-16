@@ -8,8 +8,9 @@ import kotlin.test.assertNull
 /**
  * The saved record of the generic notification, through the store: every
  * field is read back by a second store, as a new process has, the app's
- * report saves nothing beside the record, and no change waits for the file
- * to be written.
+ * report and a foreground wake save nothing beside the record, and no
+ * change waits for the file to be written. An unnamed record saves no
+ * distinction between an unknown failure and a lost message.
  */
 class PendingGenericStoreTest {
     private val saved = InMemoryPreferences()
@@ -46,6 +47,94 @@ class PendingGenericStoreTest {
         // the main thread for the app's report and a wake's callbacks.
         assertEquals(0, saved.writesWaitedFor)
     }
+
+    private class Seen(
+        val why: String,
+        val failed: Set<String>?,
+        val communityId: String,
+        val expected: PendingGeneric?,
+    )
+
+    @Test
+    fun foregroundReportsSaveOnlyWhatTheNotificationStillWaitsOn() {
+        val b = PendingGeneric(1_000, setOf("b"))
+        val both = PendingGeneric(1_000, setOf("a", "b"))
+        val rows = listOf(
+            Seen("named record: A's report leaves B", both.failedCommunityIds, "a", b),
+            Seen("named record: its only community reports", b.failedCommunityIds, "b", null),
+            Seen("named record: an unrelated report leaves it", both.failedCommunityIds, "c", both),
+            Seen("unnamed unknown failure: any report removes it", null, "a", null),
+            Seen("unnamed lost message: any report removes it too", emptySet(), "c", null),
+        )
+        for (row in rows) {
+            store.clear()
+            val initial = PendingGeneric(1_000, row.failed.orEmpty())
+            assertEquals(initial, store.recordFailure(row.failed, newNotification = true), row.why)
+            assertEquals(initial, savedRecord(), row.why)
+            assertEquals(recordKeys, savedKeys(), row.why)
+            assertEquals(row.expected, store.recordSeenInForeground(row.communityId), row.why)
+            assertEquals(row.expected, savedRecord(), row.why)
+            assertEquals(if (row.expected == null) emptySet() else recordKeys, savedKeys(), row.why)
+        }
+        assertEquals(0, saved.writesWaitedFor)
+    }
+
+    private class ForegroundWake(
+        val why: String,
+        val earlierRecord: Boolean,
+        val postedThisWake: Boolean,
+        val failed: Set<String>?,
+        val expected: PendingGeneric?,
+    )
+
+    @Test
+    fun foregroundWakesReadBackOnlyTheEarlierRecordThatStillNeedsItsCue() {
+        val earlier = PendingGeneric(1_000, setOf("b"))
+        val b = setOf("b")
+        val c = setOf("c")
+        val none = emptySet<String>()
+        val rows = listOf(
+            ForegroundWake("earlier B still fails after A's report", true, false, b, earlier),
+            ForegroundWake("earlier B answered; only C fails", true, false, c, null),
+            ForegroundWake("unknown failures keep earlier B", true, false, null, earlier),
+            ForegroundWake("every community answered: earlier B ends", true, false, none, null),
+            ForegroundWake("own post ends even when B fails", true, true, b, null),
+            ForegroundWake("own post ends even when C fails", true, true, c, null),
+            ForegroundWake("own post ends even with unknown failures", true, true, null, null),
+            ForegroundWake("own post ends when all answered", true, true, none, null),
+            ForegroundWake("no record and own post: B fails", false, true, b, null),
+            ForegroundWake("no record and own post: C fails", false, true, c, null),
+            ForegroundWake("no record and own post: unknown failures", false, true, null, null),
+            ForegroundWake("no record and own post: all answered", false, true, none, null),
+            ForegroundWake("no record and no own post: B fails", false, false, b, null),
+            ForegroundWake("no record and no own post: C fails", false, false, c, null),
+            ForegroundWake("no record and no own post: unknown failures", false, false, null, null),
+            ForegroundWake("no record and no own post: all answered", false, false, none, null),
+        )
+        for (row in rows) {
+            store.clear()
+            if (row.earlierRecord) {
+                store.recordFailure(setOf("a", "b"), newNotification = true)
+                // The report itself leaves B waiting, at the original time.
+                assertEquals(earlier, store.recordSeenInForeground("a"), row.why)
+                assertEquals(earlier, savedRecord(), row.why)
+                assertEquals(recordKeys, savedKeys(), row.why)
+            } else {
+                assertNull(store.recordSeenInForeground("a"), row.why)
+                assertNull(savedRecord(), row.why)
+                assertEquals(emptySet(), savedKeys(), row.why)
+            }
+            assertEquals(row.expected, store.recordForegroundWake(row.postedThisWake, row.failed), row.why)
+            assertEquals(row.expected, savedRecord(), row.why)
+            assertEquals(if (row.expected == null) emptySet() else recordKeys, savedKeys(), row.why)
+        }
+        assertEquals(0, saved.writesWaitedFor)
+    }
+
+    private val recordKeys = setOf(
+        "pending_generic.first_posted_at",
+        "pending_generic.failed_community_ids",
+    )
 
     /** Every key the store has saved: the record's, since it saves nothing else. */
     private fun savedKeys(): Set<String> = saved.all.keys.toSet()
