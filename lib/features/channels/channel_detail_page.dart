@@ -304,6 +304,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final initialOldestOrdinaryUnreadMessageIdRef = useRef<String?>(null);
     final initialForcedUnreadMessageIdsRef = useRef<Set<String>>(const {});
     final initialHeldForcedUnreadMessageIdsRef = useRef<Set<String>>(const {});
+    final initialHeldOldestOrdinaryUnreadMessageIdRef = useRef<String?>(null);
     final didCaptureInitialReadAt = useRef(false);
     if (readStateReady && !didCaptureInitialReadAt.value) {
       final readState = ref.read(readStateProvider);
@@ -335,10 +336,14 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       };
       // The opener's thread is pushed over this page, which stays mounted, so
       // a message it held would outlive a deletion. Nothing on this landing
-      // goes to a marked message, so it holds none.
-      initialHeldForcedUnreadMessageIdsRef.value = threadOpenerId == null
-          ? initialForcedUnreadMessageIdsRef.value
-          : const {};
+      // goes to an unread message, so it holds only its own targets.
+      final opensAtThreadOpener = threadOpenerId != null;
+      initialHeldForcedUnreadMessageIdsRef.value = opensAtThreadOpener
+          ? const {}
+          : initialForcedUnreadMessageIdsRef.value;
+      initialHeldOldestOrdinaryUnreadMessageIdRef.value = opensAtThreadOpener
+          ? null
+          : initialOldestOrdinaryUnreadMessageIdRef.value;
       didCaptureInitialReadAt.value = true;
     }
     final initialOrdinaryUnreadMessageIds =
@@ -632,7 +637,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       initialMessageId: initialMessageId,
       initialThreadRootId: initialThreadRootId,
       initialOldestOrdinaryUnreadMessageId:
-          initialOldestOrdinaryUnreadMessageId,
+          initialHeldOldestOrdinaryUnreadMessageIdRef.value,
       initialForcedUnreadMessageIds: initialHeldForcedUnreadMessageIdsRef.value,
     );
 

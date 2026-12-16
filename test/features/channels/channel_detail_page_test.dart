@@ -22066,10 +22066,26 @@ void main() {
       }
 
       for (final highlight in [true, false]) {
-        testWidgets('holds marked messages only off the opener landing: '
+        testWidgets('holds unread messages only off the opener landing: '
             'highlight=$highlight', (tester) async {
           // The thread opens over the page, which stays mounted: a message it
           // held would outlive a deletion seen when the thread reloads.
+          // u1, a reply also sent to the channel, is its oldest unread.
+          final channelsNotifier = _FakeChannelsNotifier(
+            [_testChannel],
+            observedUnread: {
+              _channelId: [
+                makeObservedUnreadEvent(
+                  id: 'u1',
+                  createdAt: 1102,
+                  rootId: null,
+                  highPriority: false,
+                  channelType: 'stream',
+                  isThreadedReply: false,
+                ),
+              ],
+            },
+          );
           final readState = _SynchronousReadStateNotifier(
             const ReadStateState(
               isReady: true,
@@ -22098,7 +22114,18 @@ void main() {
                     ['broadcast', '1'],
                   ],
                 ),
+                _textMsg(
+                  id: 'u1',
+                  pubkey: 'bob',
+                  content: 'Also new in the channel',
+                  createdAt: 1102,
+                  extraTags: [
+                    ['e', threadIdRoot, '', 'reply'],
+                    ['broadcast', '1'],
+                  ],
+                ),
               ],
+              channelsNotifier: channelsNotifier,
               readStateNotifier: readState,
               initialMessageId: threadIdRoot,
               highlightThreadOpener: highlight,
@@ -22111,7 +22138,7 @@ void main() {
                   ).read(channelMessagesProvider(_channelId).notifier)
                   as _FakeMessagesNotifier;
           expect(notifier.loadedEventIds, contains(threadIdRoot));
-          for (final id in ['r1', 'r2', 'b1', 'm7']) {
+          for (final id in ['r1', 'r2', 'b1', 'm7', 'u1']) {
             expect(
               notifier.loadedEventIds.contains(id),
               !highlight,
