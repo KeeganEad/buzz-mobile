@@ -109,47 +109,6 @@ class WakeNotifierGenericTest {
         assertFalse(notifier.cancelGeneric(setOf(FIRST)))
         awaitGeneric(Generic.NONE)
 
-        // A wake's own generic alert, when allowed, silences its result. A card
-        // that did not alert does not, and an earlier wake's card never does.
-        // Alert expectations follow the device's current channel, permission
-        // and DND settings; creating a channel does not reset user choices.
-        // Timestamps do not affect that decision, including late delivery
-        // and a sender whose clock is behind.
-        data class Result(val why: String, val genericSilent: Boolean, val sameWake: Boolean)
-        val rows = listOf(
-            Result("this wake tries to alert", genericSilent = false, sameWake = true),
-            Result("this wake posted silently", genericSilent = true, sameWake = true),
-            Result("a later wake after an attempted alert", genericSilent = false, sameWake = false),
-            Result("a later wake after a silent card", genericSilent = true, sameWake = false),
-        )
-        for ((index, row) in rows.withIndex()) {
-            clock = System.currentTimeMillis()
-            val postingWake = WakeGenericState()
-            val genericCanAlert = notifier.channelCanAlert(WakeNotifier.OTHER_CHANNEL)
-            val conversationCanAlert = notifier.channelCanAlert(WakeCategory.DIRECT_MESSAGE.channelId)
-            val genericAlerted = notifier.postGeneric(silent = row.genericSilent, failedCommunityIds = setOf(FIRST))
-            postingWake.posted(genericAlerted)
-            awaitGeneric(Generic.SHOWING)
-            assertEquals(!row.genericSilent && genericCanAlert, genericAlerted, row.why)
-            val conversation = "result-$index"
-            val resultWake = if (row.sameWake) postingWake else WakeGenericState()
-            val silent = resultWake.alerted
-            val alerted = notifier.postConversations(
-                listOf(
-                    message("$index-a", conversation, clock - 60_000),
-                    message("$index-b", conversation, clock),
-                    message("$index-c", conversation, clock + 1),
-                ),
-                emptyMap(),
-                silent = silent,
-                checkAlerts = true,
-            )
-            assertEquals(!silent && conversationCanAlert, alerted, row.why)
-            assertEquals(silent, postedSilently(conversation, messages = 3), row.why)
-            notifier.cancelGeneric()
-            awaitGeneric(Generic.NONE)
-        }
-
         // The 2-second card is still up when the result reports a lost
         // message: it is kept, and later clean wakes leave it.
         notifier.postGeneric()
@@ -192,6 +151,61 @@ class WakeNotifierGenericTest {
             notifier.keepGeneric(shownThisWake = false, silent = true, failedCommunityIds = setOf(FIRST)).posted,
         )
         assertEquals(setOf(FIRST), pending.read()?.failedCommunityIds)
+
+        // Keep these fresh posts after the last generic update: their burst
+        // raises the package enqueue rate and can make Android drop updates.
+        clearGeneric()
+        awaitGeneric(Generic.NONE)
+        pending.clear()
+        assertNull(pending.read())
+
+        // A wake's own generic alert, when allowed, silences its result. A card
+        // that did not alert does not, and an earlier wake's card never does.
+        // Alert expectations follow the device's current channel, permission
+        // and DND settings; creating a channel does not reset user choices.
+        // Timestamps do not affect that decision, including late delivery
+        // and a sender whose clock is behind.
+        data class Result(val why: String, val genericSilent: Boolean, val sameWake: Boolean)
+        val rows = listOf(
+            Result("this wake tries to alert", genericSilent = false, sameWake = true),
+            Result("this wake posted silently", genericSilent = true, sameWake = true),
+            Result("a later wake after an attempted alert", genericSilent = false, sameWake = false),
+            Result("a later wake after a silent card", genericSilent = true, sameWake = false),
+        )
+        for ((index, row) in rows.withIndex()) {
+            clock = System.currentTimeMillis()
+            val postingWake = WakeGenericState()
+            val genericCanAlert = notifier.channelCanAlert(WakeNotifier.OTHER_CHANNEL)
+            val conversationCanAlert = notifier.channelCanAlert(WakeCategory.DIRECT_MESSAGE.channelId)
+            val genericAlerted = notifier.postGeneric(silent = row.genericSilent, failedCommunityIds = setOf(FIRST))
+            postingWake.posted(genericAlerted)
+            awaitGeneric(Generic.SHOWING)
+            assertEquals(!row.genericSilent && genericCanAlert, genericAlerted, row.why)
+            val conversation = "result-$index"
+            val resultWake = if (row.sameWake) postingWake else WakeGenericState()
+            val silent = resultWake.alerted
+            val alerted = notifier.postConversations(
+                listOf(
+                    message("$index-a", conversation, clock - 60_000),
+                    message("$index-b", conversation, clock),
+                    message("$index-c", conversation, clock + 1),
+                ),
+                emptyMap(),
+                silent = silent,
+                checkAlerts = true,
+            )
+            assertEquals(!silent && conversationCanAlert, alerted, row.why)
+            // A blocked DM channel has no card to inspect. Silent but visible
+            // DMs still exercise group behavior, including under DND.
+            val conversationCanShow = manager.areNotificationsEnabled() &&
+                (manager.getNotificationChannelCompat(WakeCategory.DIRECT_MESSAGE.channelId)?.importance
+                    ?: NotificationManagerCompat.IMPORTANCE_NONE) > NotificationManagerCompat.IMPORTANCE_NONE
+            if (conversationCanShow) {
+                assertEquals(silent, postedSilently(conversation, messages = 3), row.why)
+            }
+            notifier.cancelGeneric()
+            awaitGeneric(Generic.NONE)
+        }
     }
 
     private enum class Generic { NONE, SHOWING, LOST }
