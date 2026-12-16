@@ -369,6 +369,11 @@ class _Reads extends ReadStateNotifier {
 
   void apply(ReadStateState next) => state = next;
 
+  final localOnly = <String, int>{};
+  @override
+  void markMessagesReadLocally(Map<String, int> messages) =>
+      localOnly.addAll(messages);
+
   @override
   void markMessagesRead(Map<String, int> messages) {
     final contexts = Map.of(state.contexts);

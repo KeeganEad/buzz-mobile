@@ -2,7 +2,7 @@ import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import '../../shared/widgets/ios_message_create_button.dart';
 import '../../shared/widgets/inbox_read_swipe.dart';
@@ -418,7 +418,12 @@ class ActivityPage extends HookConsumerWidget {
 
     // A swipe captures the displayed IDs. Check the current window again
     // on release so a late, older event cannot be read by accident.
-    String? readFrontier(InboxItem item, String id, Map<String, int> marks) {
+    (String, int)? readFrontier(
+      InboxItem item,
+      String id,
+      Map<String, int> marks,
+    ) {
+      final latest = marks.values.reduce(max);
       final directory = ref.read(channelsProvider.notifier);
       final feed = ref.read(activityProvider);
       // A held, unfiltered history row represents its entire thread or DM
@@ -439,7 +444,7 @@ class ActivityPage extends HookConsumerWidget {
       if (current == null && !fullRow) return null;
       final observed = directory.observedUnreadEventsByChannel[id];
       bool missing(String key, int at) =>
-          at <= item.latestActivityAt && !marks.containsKey(key);
+          at <= latest && !marks.containsKey(key);
       final notifier = ref.read(readStateProvider.notifier);
       final solo = soloMarks.containsKey(item);
       if (solo) {
@@ -460,7 +465,7 @@ class ActivityPage extends HookConsumerWidget {
         final frontier = activityContextKey(id);
         return notifier.coversUndisplayedMark(id, frontier, marks)
             ? null
-            : frontier;
+            : (frontier, latest);
       }
       // A broadcast or root mention sits in the thread row but needs
       // its own mark. Never advance a channel timestamp for that row.
@@ -479,7 +484,12 @@ class ActivityPage extends HookConsumerWidget {
           e.channelId == id &&
           missing(e.id, e.createdAt) &&
           (!threadOnly || threadReferenceOf(e.tags).rootId == root);
-      if (current?.any((g) => g.events.any(hidden)) == true) return null;
+      var through = latest;
+      for (final group in current ?? const <AttentionGroup>[]) {
+        for (final e in group.events) {
+          if (hidden(e)) through = min(through, e.createdAt - 1);
+        }
+      }
       final reads = ref.read(readStateProvider);
       final frontier = threadOnly ? threadContextKey(root) : id;
       if (notifier.coversUndisplayedMark(id, frontier, marks)) return null;
@@ -487,7 +497,7 @@ class ActivityPage extends HookConsumerWidget {
         for (final e in row.groupItems) {
           if (hidden(e) &&
               !isInboxEventRead(e, markerOf: reads.effectiveTimestamp)) {
-            return null;
+            through = min(through, e.createdAt - 1);
           }
         }
       }
@@ -498,11 +508,12 @@ class ActivityPage extends HookConsumerWidget {
               e.createdAt >
                   (observedUnreadEventReadAt(e, id, reads.effectiveTimestamp) ??
                       0)) {
-            return null;
+            through = min(through, e.createdAt - 1);
           }
         }
       }
-      return frontier;
+      if (through < latest && !fullRow) return null;
+      return (frontier, through);
     }
 
     void markItemRead(InboxItem item) {
@@ -516,37 +527,53 @@ class ActivityPage extends HookConsumerWidget {
         final marks =
             soloMarks[item] ??
             {for (final event in item.groupItems) event.id: event.createdAt};
+        // A selection restored after history dropped it is already read.
+        // It keeps the row visible but contributes no read evidence.
+        if (held && keepTarget) marks.remove(target.id);
+        if (marks.isEmpty) return;
         inbox.clearUnread(marks.keys);
         final id = item.item.channelId;
         if (id != null) {
-          final frontier = readFrontier(item, id, marks);
-          if (frontier != null) {
+          if (readFrontier(item, id, marks) case (
+            final frontier,
+            final through,
+          )) {
             notifier.clearCovered(displayed: marks.keys);
             final root = item.threadRootId;
-            if (root != null && frontier == threadContextKey(root)) {
-              final exceptions = <String, int>{};
-              int? latestReply;
-              for (final event in item.groupItems) {
-                if (!isThreadReply(event.tags) ||
-                    threadReferenceOf(event.tags).rootId != root) {
-                  exceptions[event.id] = event.createdAt;
-                } else if (latestReply == null ||
-                    event.createdAt > latestReply) {
-                  latestReply = event.createdAt;
-                }
+            final thread = root != null && frontier == threadContextKey(root);
+            final exceptions = <String, int>{};
+            final afterGap = <String, int>{};
+            int? latest;
+            for (final event in item.groupItems) {
+              if (!marks.containsKey(event.id)) continue;
+              if (thread &&
+                  (!isThreadReply(event.tags) ||
+                      threadReferenceOf(event.tags).rootId != root)) {
+                exceptions[event.id] = event.createdAt;
+                continue;
               }
-              if (latestReply != null) {
-                notifier.markContextRead(frontier, latestReply);
+              latest = max(latest ?? event.createdAt, event.createdAt);
+              if (event.createdAt > through) {
+                afterGap[event.id] = event.createdAt;
               }
-              if (exceptions.isNotEmpty) notifier.markMessagesRead(exceptions);
-              return;
             }
-            notifier.markContextRead(frontier, item.latestActivityAt);
-            if (frontier == id) {
-              ref
-                  .read(channelsProvider.notifier)
-                  .clearObservedUnreadCoveredByRead(id, item.latestActivityAt);
+            if (latest != null) {
+              final timestamp = thread ? min(through, latest) : through;
+              notifier.markContextRead(frontier, timestamp);
+              if (frontier == id) {
+                ref
+                    .read(channelsProvider.notifier)
+                    .clearObservedUnreadCoveredByRead(id, timestamp);
+              }
             }
+            // A late event can precede hundreds of displayed replies. Keep
+            // the synced frontier safe and bound the extra wire records.
+            if (afterGap.length > 16) {
+              notifier.markMessagesReadLocally(afterGap);
+            } else {
+              exceptions.addAll(afterGap);
+            }
+            if (exceptions.isNotEmpty) notifier.markMessagesRead(exceptions);
             return;
           }
         }

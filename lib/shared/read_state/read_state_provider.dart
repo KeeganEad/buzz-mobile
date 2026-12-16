@@ -440,6 +440,15 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     _currentManager?.seedContextRead(contextId, unixTimestamp);
   }
 
+  /// Keep displayed replies beyond a gap read here without publishing a
+  /// separate marker for each one or advancing past an unseen reply.
+  void markMessagesReadLocally(Map<String, int> messages) {
+    _currentManager?.seedContextsRead({
+      for (final entry in messages.entries)
+        msgContextKey(entry.key): entry.value,
+    });
+  }
+
   /// Seed the first channel-list landing once, durably across restarts.
   void seedContextsRead(Map<String, int> contexts) {
     _currentManager?.seedInitialContextsRead(contexts);

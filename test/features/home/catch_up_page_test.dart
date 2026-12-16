@@ -44,6 +44,7 @@ import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
+import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/flapping_bee.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -511,6 +512,125 @@ void main() {
       });
     },
   );
+
+  for (final (bridged, count, late) in [
+    (true, 0, 0),
+    (true, 900, 0),
+    (false, 900, 999),
+    (false, 900, 200),
+  ]) {
+    testWidgets('held thread swipe bridge $bridged count $count late $late', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(951, 669);
+      tester.view.viewPadding = const FakeViewPadding(right: 76);
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
+      final pane = ConversationPaneController();
+      addTearDown(pane.dispose);
+      final reads = _Reads();
+      FeedItem reply(int at) => FeedItem(
+        id: 'r$at',
+        kind: 9,
+        pubkey: author,
+        content: 'Reply $at',
+        createdAt: at,
+        channelId: 'mobile',
+        channelName: 'mobile',
+        tags: const [
+          ['e', nestedParentId, '', 'reply'],
+        ],
+        category: 'activity',
+      );
+      final shown = [for (var i = 0; i < count; i++) reply(1000 - i)];
+      final inbox = ValueNotifier(
+        buildInboxItems(bridged ? [reply(1001)] : shown),
+      );
+      addTearDown(inbox.dispose);
+      await _openHome(
+        tester,
+        liveInbox: inbox,
+        completeWindow: false,
+        relay: _ReactionRelay(),
+        reads: () => reads,
+        activityLoad: () async => HomeFeedResponse(
+          mentions: [],
+          needsAction: [],
+          activity: [],
+          agentActivity: [],
+          complete: false,
+        ),
+        page: AdaptiveConversationDestination(
+          controller: pane,
+          preferredListWidth: 375,
+          listToolbarSlots: 1,
+          child: const ActivityPage(),
+        ),
+      );
+      final row = find.byKey(
+        ValueKey(bridged ? 'inbox-row-r1001' : 'inbox-row-r1000'),
+      );
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(row),
+        listen: false,
+      );
+      if (bridged) {
+        reads.markContextRead('msg:r1001', 1001);
+        inbox.value = buildInboxItems(shown);
+        await tester.pumpAndSettle();
+      }
+      final swipe = tester.widget<InboxReadSwipe>(
+        find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
+      );
+      if (!bridged) {
+        (scope.read(channelsProvider.notifier) as _Channels).deliver(
+          ObservedUnreadEvent(
+            id: 'late',
+            createdAt: late,
+            rootId: nestedParentId,
+            highPriority: true,
+            countsTowardBadge: true,
+            recapEvent: NostrEvent(
+              id: 'late',
+              createdAt: late,
+              pubkey: author,
+              kind: 9,
+              tags: const [
+                ['h', 'mobile'],
+                ['e', nestedParentId, '', 'reply'],
+              ],
+              content: 'Late',
+              sig: '',
+            ),
+          ),
+        );
+      }
+      swipe.onAction();
+      await tester.pumpAndSettle();
+      final marks = scope.read(readStateProvider).contexts;
+      expect(marks.length, lessThanOrEqualTo(17));
+      expect(
+        marks[threadContextKey(nestedParentId)],
+        bridged ? (count == 0 ? null : 1000) : late - 1,
+      );
+      if (bridged) expect(marks.length, count == 0 ? 1 : 2);
+      if (late == 999) {
+        expect(marks, {
+          threadContextKey(nestedParentId): 998,
+          'msg:r999': 999,
+          'msg:r1000': 1000,
+        });
+      }
+      expect(reads.localOnly, {
+        if (late == 200)
+          for (var i = 200; i <= 1000; i++) 'r$i': i,
+      });
+      expect(marks.containsKey('msg:late'), isFalse);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
 
   for (final (refreshing, incomplete, cold) in [
     (true, false, false),
