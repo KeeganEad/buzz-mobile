@@ -8,6 +8,9 @@ class _MessageBubble extends HookConsumerWidget {
   final bool startsDay;
   final bool endsDay;
   final bool hasReplies;
+
+  /// The landing tint, when this is the thread opener a Messages row landed on.
+  final Animation<double>? highlight;
   final Widget? replyFooter;
   final Map<String, String> channelNames;
   final String currentChannelId;
@@ -26,6 +29,7 @@ class _MessageBubble extends HookConsumerWidget {
     this.startsDay = false,
     this.endsDay = false,
     required this.hasReplies,
+    this.highlight,
     this.replyFooter,
     required this.channelNames,
     required this.currentChannelId,
@@ -146,13 +150,9 @@ class _MessageBubble extends HookConsumerWidget {
       },
       child: Padding(
         padding: EdgeInsets.only(top: showAuthor && !startsDay ? Grid.xs : 0),
-        child: Material(
-          color: Colors.transparent,
+        child: _MessageRowMaterial(
+          tint: highlight,
           borderRadius: BorderRadius.circular(Radii.md),
-          // The media carousel intentionally continues through the list's trailing
-          // gutter. InkWell still clips its ink to [borderRadius], while leaving
-          // overflowing message content visible.
-          clipBehavior: Clip.none,
           child: MessageLongPressInkWell(
             key: ValueKey('message-row-${message.id}'),
             onLongPressDetails: openMessageActions,

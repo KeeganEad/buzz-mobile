@@ -11,6 +11,9 @@ class _MessageList extends HookConsumerWidget {
   final List<TimelineMessage> allMessages;
   final String? initialMessageId;
   final String? initialThreadRootId;
+
+  /// The thread opener a Messages row landed on, while no later link has.
+  final String? threadOpenerId;
   final ChannelMessageTarget? messageTarget;
   final ChannelMessageTarget? pendingTarget;
   final bool focusComposer;
@@ -54,6 +57,7 @@ class _MessageList extends HookConsumerWidget {
     required this.initialMessageId,
     this.focusComposer = false,
     required this.initialThreadRootId,
+    this.threadOpenerId,
     this.messageTarget,
     this.pendingTarget,
     required this.initialThreadRouteBehavior,
@@ -760,6 +764,11 @@ class _MessageList extends HookConsumerWidget {
     // Pages and live posts move the target's index; re-place it until released.
     final target = (messageTarget, initialMessageId, initialThreadRootId);
     final initialTargetIndex = reversedIndexOf(initialMessageId);
+    final openerTint = _useOpenerHighlight(
+      context,
+      threadOpenerId,
+      ready: initialTargetIndex != null,
+    );
     useEffect(() {
       final placed = initialMessageAnchor.value;
       if (initialThreadRootId != null ||
@@ -1027,6 +1036,7 @@ class _MessageList extends HookConsumerWidget {
                     handoff.messageIds,
                     message.id,
                   );
+                  final isThreadOpener = message.id == threadOpenerId;
                   final inputs = _rowInputs(entryGroup, [
                     chronIdx == 0,
                     index == 0,
@@ -1036,6 +1046,7 @@ class _MessageList extends HookConsumerWidget {
                     endsDay,
                     animate,
                     isHandoff,
+                    isThreadOpener,
                     threadWorking[message.id.toLowerCase()],
                     if (index == 0) ...[displayedTyping, workingAgents],
                   ]);
@@ -1099,9 +1110,13 @@ class _MessageList extends HookConsumerWidget {
                               showAuthor: showAuthor,
                               typingHandoff: isHandoff,
                               showAvatar: showAvatar && !joinsTyping,
-                              hasReplies: entry.summary != null,
+                              // An opener read by ID has no reply count yet.
+                              hasReplies:
+                                  entry.summary != null || isThreadOpener,
+                              highlight: isThreadOpener ? openerTint : null,
                               replyFooter:
                                   entry.summary == null &&
+                                      !isThreadOpener &&
                                       !threadWorking.containsKey(
                                         message.id.toLowerCase(),
                                       )

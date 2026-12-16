@@ -290,14 +290,16 @@ void _messagesRowUnreadTests(
     ConversationPaneController pane,
     Channel channel,
     String? messageId,
-    String? threadRootId,
-  ) {
+    String? threadRootId, {
+    bool opener = false,
+  }) {
     expect(pane.selectedId, channel.id);
     final detail =
         pane.detailBuilder!(tester.element(find.byType(ChannelsPage)))
             as ChannelDetailPage;
     expect(detail.initialMessageId, messageId);
     expect(detail.initialThreadRootId, threadRootId);
+    expect(detail.highlightThreadOpener, opener);
   }
 
   testWidgets('All has no Unread section; rows stay in their own sections', (
@@ -424,10 +426,50 @@ void _messagesRowUnreadTests(
     expect(looksUnread(tester, quiet), isFalse);
   });
 
-  testWidgets('tapping a mention or reply row opens that message', (
+  testWidgets('a mention row opens its message, a reply row its opener', (
     tester,
   ) async {
-    final pane = await pumpMessages(tester);
+    final threadMention = stream('row-thread-mention', 'mentioned in thread');
+    final dmReply = Channel(
+      id: 'row-dm-reply',
+      name: 'Reply DM',
+      channelType: 'dm',
+      visibility: 'open',
+      description: '',
+      createdBy: 'alice',
+      createdAt: DateTime(2025),
+      memberCount: 2,
+      participants: const ['Alice', 'Test'],
+      participantPubkeys: const ['alice', 'aabb'],
+      isMember: true,
+    );
+    const inThread = [
+      ['e', threadIdRoot, '', 'root'],
+      ['e', threadIdParent, '', 'reply'],
+    ];
+    final soloReply = event(
+      'solo-reply-only',
+      soloPlain,
+      15,
+      tags: const [
+        ['e', threadIdRoot, '', 'reply'],
+      ],
+    );
+    final pane = await pumpMessages(
+      tester,
+      more: [threadMention, dmReply, soloPlain],
+      activity: [
+        event(
+          'thread-mention-event',
+          threadMention,
+          28,
+          category: 'mention',
+          tags: inThread,
+        ),
+        event('dm-reply-only', dmReply, 6, tags: inThread),
+        soloReply,
+      ],
+    );
     final team = headingY(tester, 'Team');
     expect(rowY(tester, mention), greaterThan(team));
     expect(rowY(tester, reply), greaterThan(team));
@@ -440,7 +482,37 @@ void _messagesRowUnreadTests(
     await tester.pumpAndSettle();
     await tester.tap(rowOf(reply));
     await tester.pumpAndSettle();
-    expectDestination(tester, pane, reply, replyEvent.id, threadIdParent);
+    // A reply lands on its thread's opener in the channel, not in the thread.
+    expectDestination(tester, pane, reply, threadIdRoot, null, opener: true);
+
+    // So does a reply that mentions the reader, and one in a DM.
+    for (final channel in [threadMention, dmReply]) {
+      pane.clear();
+      await tester.pumpAndSettle();
+      await tester.tap(rowOf(channel));
+      await tester.pumpAndSettle();
+      expectDestination(
+        tester,
+        pane,
+        channel,
+        threadIdRoot,
+        null,
+        opener: true,
+      );
+    }
+
+    // Solo shows replies inline, so it opens at the reply itself.
+    pane.clear();
+    await tester.pumpAndSettle();
+    await tester.tap(rowOf(soloPlain));
+    await tester.pumpAndSettle();
+    expectDestination(
+      tester,
+      pane,
+      soloPlain,
+      soloReply.id,
+      soloReply.threadHeadId,
+    );
 
     // A Solo chat opens its mention the same way.
     pane.clear();

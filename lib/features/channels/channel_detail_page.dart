@@ -4,6 +4,7 @@ import 'text_outbox_rows.dart';
 import 'solo_follow_ups.dart';
 import 'solo_queue_store.dart';
 import '../../shared/widgets/app_list.dart';
+import '../../shared/widgets/reduce_motion.dart';
 
 import 'package:duo_kit/duo_kit.dart';
 
@@ -177,6 +178,7 @@ part 'channel_detail_page/dm_identity.dart';
 part 'channel_detail_page/deep_link_targets.dart';
 part 'channel_detail_page/unread_coverage.dart';
 part 'channel_detail_page/timeline_days.dart';
+part 'channel_detail_page/opener_highlight.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.
@@ -201,6 +203,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final String? initialAssistant;
   final String? initialMessageId;
   final String? initialThreadRootId;
+  final bool highlightThreadOpener;
   final ChannelMessageTarget? messageTarget;
   final ChannelMessageTarget? pendingTarget;
 
@@ -220,6 +223,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     required this.placementKnown,
     this.initialAssistant,
     this.initialMessageId,
+    this.highlightThreadOpener = false,
     this.focusComposer = false,
     this.initialThreadRootId,
     this.messageTarget,
@@ -236,6 +240,15 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final initialThreadRootId = messageTarget == null
         ? this.initialThreadRootId
         : messageTarget.threadRootId;
+    // A later link to this page lands elsewhere, so it ends the opener's
+    // highlight and its placeholder thread link.
+    final threadOpenerId =
+        highlightThreadOpener &&
+            messageTarget == null &&
+            initialThreadRootId == null &&
+            !personalChat
+        ? initialMessageId
+        : null;
     final messagesProvider = personalChat
         ? meMessagesProvider(channel.id)
         : channelMessagesProvider(channel.id);
@@ -926,6 +939,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                                   personalChat || !placementKnown
                                   ? null
                                   : initialThreadRootId,
+                              threadOpenerId: threadOpenerId,
                               initialThreadRouteBehavior: messageTarget == null
                                   ? initialThreadRouteBehavior
                                   : InitialThreadRouteBehavior.push,

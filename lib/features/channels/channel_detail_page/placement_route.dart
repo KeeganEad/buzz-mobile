@@ -13,6 +13,10 @@ class ChannelDetailPage extends HookConsumerWidget {
   final String? initialAssistant;
   final String? initialMessageId;
   final String? initialThreadRootId;
+
+  /// Whether [initialMessageId] opens a thread with news, highlighted in place
+  /// of opening it. See [ConversationTarget.highlightThreadOpener].
+  final bool highlightThreadOpener;
   final bool focusComposer;
 
   /// Reads targets only once the newest window is current, which usually
@@ -27,6 +31,7 @@ class ChannelDetailPage extends HookConsumerWidget {
     this.placement = ChannelRoutePlacement.lookup,
     this.initialAssistant,
     this.initialMessageId,
+    this.highlightThreadOpener = false,
     this.focusComposer = false,
     this.initialThreadRootId,
     this.targetsAwaitWindow = false,
@@ -108,6 +113,7 @@ class ChannelDetailPage extends HookConsumerWidget {
             placement != ChannelRoutePlacement.unresolved,
         initialAssistant: initialAssistant,
         initialMessageId: initialMessageId,
+        highlightThreadOpener: highlightThreadOpener,
         initialThreadRootId: initialThreadRootId,
         messageTarget: messageTarget,
         pendingTarget: pendingTarget,

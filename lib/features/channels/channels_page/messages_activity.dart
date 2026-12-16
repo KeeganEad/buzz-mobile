@@ -12,10 +12,13 @@ import '../../activity/inbox_local_state_provider.dart';
 import '../../activity/inbox_read_state.dart';
 
 /// The message and (when applicable) thread head that a promoted row opens.
+/// [openerId] is the thread's top-level message when the row's news is a reply
+/// there: a channel or DM lands on it instead of opening the thread.
 typedef MessagesActivityTarget = ({
   int unreadCount,
   String messageId,
   String? threadHeadId,
+  String? openerId,
   int at,
 });
 
@@ -46,16 +49,20 @@ class _MessagesActivityTargets
     );
     return {
       for (final channel in groups.entries)
-        channel.key: (
-          unreadCount: channel.value.length,
-          messageId: channel.value.first.first.id,
-          threadHeadId: isThreadReply(channel.value.first.first.tags)
-              ? channel.value.first.first.threadHeadId
-              : null,
-          at: channel.value.first.first.createdAt,
-        ),
+        channel.key: _targetOf(channel.value.first.first, channel.value.length),
     };
   }
+}
+
+MessagesActivityTarget _targetOf(FeedItem event, int unreadCount) {
+  final inThread = isThreadReply(event.tags);
+  return (
+    unreadCount: unreadCount,
+    messageId: event.id,
+    threadHeadId: inThread ? event.threadHeadId : null,
+    openerId: inThread ? threadReferenceOf(event.tags).rootId : null,
+    at: event.createdAt,
+  );
 }
 
 enum MessagesUnreadView { row, cards }

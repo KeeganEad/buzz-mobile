@@ -12,6 +12,7 @@ class ConversationTarget {
     required this.channel,
     this.threadRootId,
     this.messageId,
+    this.highlightThreadOpener = false,
     this.focusComposer = false,
     this.placement = ChannelRoutePlacement.lookup,
     this.personalChat = false,
@@ -25,6 +26,11 @@ class ConversationTarget {
 
   /// The message to land on, in the thread or the channel.
   final String? messageId;
+
+  /// Whether [messageId] is the opener of a thread with news, landed on from
+  /// a Messages row instead of opening the thread: the channel highlights it
+  /// and keeps its thread link even before it has a reply count.
+  final bool highlightThreadOpener;
   final bool focusComposer;
   final ChannelRoutePlacement placement;
   final bool personalChat;
@@ -41,6 +47,7 @@ class ConversationTarget {
     placement: placement,
     personalChat: personalChat,
     initialMessageId: messageId,
+    highlightThreadOpener: highlightThreadOpener,
     initialThreadRootId: threadRootId,
     focusComposer: focusComposer,
     targetsAwaitWindow: awaitsWindow,

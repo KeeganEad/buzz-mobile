@@ -22,7 +22,8 @@ class ReplySummaryLink extends ConsumerWidget {
     this.workingNames = const [],
   });
 
-  /// Null while agents work on a message that has no replies yet.
+  /// Null while agents work on a message that has no replies yet, or for a
+  /// thread whose reply count hasn't loaded.
   final ThreadSummary? summary;
   final VoidCallback onTap;
   final bool hasReactions;
@@ -56,7 +57,7 @@ class ReplySummaryLink extends ConsumerWidget {
         : '${summary.replyCount}${summary.isLowerBound ? '+' : ''} ${summary.replyCount == 1 ? 'reply' : 'replies'}';
     // Desktop's spoken strings, in MessageRow's thread summary.
     final spoken = switch (workingNames) {
-      [] => summary == null ? '' : label,
+      [] => summary == null ? null : label,
       _ when summary != null => '$label. ${workingNames.join(', ')} working',
       [final only] => '$only is working',
       _ => '${workingNames.length} agents are working',
@@ -92,7 +93,7 @@ class ReplySummaryLink extends ConsumerWidget {
             ),
             child: Semantics(
               button: true,
-              label: 'View thread: $spoken',
+              label: spoken == null ? label : 'View thread: $spoken',
               onTap: onTap,
               excludeSemantics: true,
               child: InkWell(
@@ -171,7 +172,9 @@ class ReplySummaryLink extends ConsumerWidget {
                                 if (summary != null)
                                   const SizedBox(width: Grid.half),
                               ],
-                              if (summary != null)
+                              // With nothing else to show, the link says what
+                              // it opens.
+                              if (summary != null || shownWorking.isEmpty)
                                 Flexible(
                                   child: Text(
                                     label,

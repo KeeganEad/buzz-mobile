@@ -718,17 +718,25 @@ class _SliverChannelsList extends HookConsumerWidget {
         }
         return;
       }
+      final personalChat = channel.isPersonalChat(currentPubkey, legacySoloIds);
+      // A row never opens a thread: a channel or DM lands on, and highlights,
+      // the thread's opener. Solo shows replies inline, so it opens at the
+      // reply, and a forum lists its posts, with no timeline to highlight in.
+      final opener = (channel.isStream || channel.isDm) && !personalChat
+          ? target.openerId
+          : null;
       // The list highlights the open row by channel, not by message.
       openConversation(
         context,
         ConversationTarget(
           channel: channel,
-          messageId: target.messageId,
-          threadRootId: target.threadHeadId,
+          messageId: opener ?? target.messageId,
+          threadRootId: opener == null ? target.threadHeadId : null,
+          highlightThreadOpener: opener != null,
           placement: isSoloRow(channel)
               ? ChannelRoutePlacement.lookup
               : ChannelRoutePlacement.ordinary,
-          personalChat: channel.isPersonalChat(currentPubkey, legacySoloIds),
+          personalChat: personalChat,
         ),
         selectionId: channel.id,
       );

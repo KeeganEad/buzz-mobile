@@ -73,8 +73,14 @@ void main() {
 
     await app.openTab('Messages');
     expect(app.badges, {'general': 'Needs your attention'});
+    // The row lands on the channel at the thread, never inside it, so the
+    // mention waits until its thread is opened.
     await app.tapText('general');
-    app.expectSees(['who owns the launch plan?']);
+    app.expectSees(['who owns the launch plan?', '1 reply']);
+    expect(app.sees('can you take this one?'), isFalse);
+    await app.tapText('1 reply');
+    app.expectSees(['can you take this one?']);
+    await app.back();
     await app.back();
     expect(app.badges, isEmpty);
     await app.quit();

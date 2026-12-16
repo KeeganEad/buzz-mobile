@@ -466,8 +466,9 @@ void _messagesActivityJourney(
     read.markContextRead(msgContextKey(latestMention.id), now);
     read.markContextRead(msgContextKey(olderMention.id), now);
     await tester.pumpAndSettle();
+    // A reply in a thread lands on the thread's opener in the channel.
     await tester.tap(find.text('general'));
-    expectDestination(general, generalReply.id, threadIdParent);
+    expectDestination(general, threadIdRoot, null);
 
     await tester.longPress(find.text('general'));
     await tester.pumpAndSettle();

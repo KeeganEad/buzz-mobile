@@ -18,44 +18,10 @@ void _conversationPathWorkTests() {
     final staged = find.byTooltip('Remove attachment');
     final recording = find.byKey(const ValueKey('voice-note-recorder-stop'));
 
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    // One unread reply in the thread: Messages shows a row that opens it.
-    final unreadReply = FeedItem(
-      id: threadIdA,
-      kind: 9,
-      pubkey: 'alice',
-      content: 'Unread reply',
-      createdAt: now - 10,
-      channelId: _channelId,
-      channelName: _testChannel.name,
-      tags: const [
-        ['e', threadIdRoot, '', 'reply'],
-      ],
-      category: 'activity',
-    );
-
-    List<Override> overrides({
-      List<Reminder> reminders = const [],
-      bool unreadThread = false,
-    }) => [
+    List<Override> overrides({List<Reminder> reminders = const []}) => [
       mediaUploadServiceProvider.overrideWithValue(_StagingUploadService()),
       voiceNoteRecorderFactoryProvider.overrideWithValue(_HeldRecorder.new),
-      activityProvider.overrideWith(
-        () => _FeedActivity([if (unreadThread) unreadReply]),
-      ),
-      if (unreadThread) ...[
-        mobileSectionOrderKeyProvider.overrideWithValue('test'),
-        readStateProvider.overrideWith(
-          () => _SynchronousReadStateNotifier(
-            ReadStateState(
-              isReady: true,
-              pubkey: 'self',
-              contexts: {_channelId: now - 60},
-              version: 1,
-            ),
-          ),
-        ),
-      ],
+      activityProvider.overrideWith(() => _FeedActivity(const [])),
       inboxHasUnreadProvider.overrideWithValue(false),
       remindersProvider.overrideWith(() => _FixedReminders(reminders)),
     ];
@@ -71,15 +37,8 @@ void _conversationPathWorkTests() {
       WidgetTester tester, {
       List<Reminder> reminders = const [],
       bool pinned = false,
-      bool unreadThread = false,
       MobileTab tab = MobileTab.messages,
     }) async {
-      if (unreadThread) {
-        await _testPrefs.setString(
-          'messages-display.v1:test',
-          '{"mode":"all"}',
-        );
-      }
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1024, 768);
       addTearDown(tester.view.reset);
@@ -88,10 +47,7 @@ void _conversationPathWorkTests() {
           messages: [root],
           threadReplies: const {threadIdRoot: []},
           users: users,
-          extraOverrides: overrides(
-            reminders: reminders,
-            unreadThread: unreadThread,
-          ),
+          extraOverrides: overrides(reminders: reminders),
           pinsNotifier: pinned ? _PinnedChannel.new : null,
           home: home(),
         ),
@@ -615,14 +571,8 @@ void _conversationPathWorkTests() {
       testWidgets('a ${pin ? 'pin' : 'row'} over a thread shown in place '
           'keeps the thread\'s staged work', (tester) async {
         final semantics = tester.ensureSemantics();
-        await pumpHome(tester, pinned: pin, unreadThread: pin);
-        if (pin) {
-          // The channel's unread row, whose one unread reply is in a thread.
-          await tester.tap(find.byKey(ValueKey(_channelId)).last);
-          await tester.pumpAndSettle();
-        } else {
-          await openThreadRow(tester);
-        }
+        await pumpHome(tester, pinned: pin);
+        await openThreadRow(tester);
         expect(find.byType(ThreadDetailPage), findsOneWidget);
         await _stagePhoto(tester);
         final trigger = pin
