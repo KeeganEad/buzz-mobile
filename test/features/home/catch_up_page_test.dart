@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui show Tristate;
 
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/main.dart' show buildRootProviderScope;
@@ -2770,6 +2771,333 @@ void main() {
     expect(position().maxScrollExtent, greaterThanOrEqualTo(150));
     expect(position().pixels, 150);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final (text, id) in [
+    ('Update in Walkthrough prep', 'Walkthrough prep'),
+    ('Keep the wide shot.', 'reply'),
+  ]) {
+    testWidgets('Duo Summary opens $id beside its cards', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(951, 669);
+      tester.view.viewPadding = const FakeViewPadding(right: 76);
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
+      final pane = ConversationPaneController();
+      addTearDown(pane.dispose);
+      await _openHome(
+        tester,
+        page: AdaptiveConversationDestination(
+          controller: pane,
+          preferredListWidth: 375,
+          listToolbarSlots: 1,
+          child: const CatchUpPage(segmentControl: SizedBox(height: 48)),
+        ),
+        timeline: const [],
+      );
+      final card = find.ancestor(
+        of: find.text(text),
+        matching: find.byType(Card),
+      );
+      final reply = find.descendant(of: card, matching: find.text('Reply'));
+      await tester.scrollUntilVisible(
+        reply,
+        260,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await Scrollable.ensureVisible(tester.element(reply), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(reply);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(pane.selectedId, id);
+      final list = tester.getRect(find.byType(CatchUpPage));
+      expect(list.width, 375);
+      expect(
+        tester.getRect(find.byType(ChannelDetailPage)).left,
+        greaterThanOrEqualTo(list.right),
+      );
+      expect(
+        find.byKey(const ValueKey('conversation-backdrop-fade')),
+        findsNothing,
+      );
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  Future<ConversationPaneController> openDuoSummary(
+    WidgetTester tester, {
+    _ReactionRelay? relay,
+    _Reads? reads,
+    ValueNotifier<List<InboxItem>>? inbox,
+  }) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    final pane = ConversationPaneController();
+    addTearDown(pane.dispose);
+    await _openHome(
+      tester,
+      relay: relay,
+      reads: reads == null ? null : () => reads,
+      liveInbox: inbox,
+      page: AdaptiveConversationDestination(
+        controller: pane,
+        preferredListWidth: 375,
+        listToolbarSlots: 1,
+        child: const CatchUpPage(segmentControl: SizedBox(height: 48)),
+      ),
+      timeline: const [],
+    );
+    return pane;
+  }
+
+  for (final readFirst in [false, true]) {
+    testWidgets(
+      'Duo removes deleted selected mention (read first: $readFirst)',
+      (tester) async {
+        final relay = _ReactionRelay();
+        final inbox = ValueNotifier(inboxRows('Which frame?'));
+        addTearDown(inbox.dispose);
+        final reads = _Reads();
+        final pane = await openDuoSummary(
+          tester,
+          relay: relay,
+          reads: reads,
+          inbox: inbox,
+        );
+        await tester.tap(find.text('Which frame?'));
+        await tester.pumpAndSettle();
+        expect(pane.selectedId, 'mention');
+        final selected = pane.selectionKey;
+        if (readFirst) {
+          reads.markContextRead('msg:mention', 99);
+          await tester.pumpAndSettle();
+          expect(find.text('Which frame?'), findsOneWidget);
+        }
+        relay.deliver(
+          'mobile',
+          const NostrEvent(
+            id: 'delete-mention',
+            pubkey: author,
+            createdAt: 101,
+            kind: EventKind.deletion,
+            content: '',
+            sig: '',
+            tags: [
+              ['h', 'mobile'],
+              ['e', 'mention'],
+            ],
+          ),
+        );
+        inbox.value = inbox.value.where((row) => row.id != 'mention').toList();
+        await tester.pumpAndSettle();
+        if (!readFirst) {
+          reads.markContextRead('msg:mention', 99);
+          await tester.pumpAndSettle();
+        }
+        expect(find.byKey(const ValueKey('mention')), findsNothing);
+        expect(find.text('Which frame?'), findsNothing);
+        expect(pane.selectionKey, selected);
+        expect(pane.selectedId, 'mention');
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
+  testWidgets(
+    'Duo respects manual unread on selection and clears it on a swipe',
+    (tester) async {
+      final reads = _Reads();
+      final pane = await openDuoSummary(tester, reads: reads);
+      await tester.tap(find.text('Which frame?'));
+      await tester.pumpAndSettle();
+      reads.markContextRead('msg:mention', 99);
+      await tester.pumpAndSettle();
+      reads.apply(
+        const ReadStateState(
+          isReady: true,
+          pubkey: 'reader',
+          contexts: {'msg:mention': 99},
+          version: 2,
+          forcedUnreadContexts: {'msg:mention': 'mobile'},
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = find.byKey(const ValueKey('mention'));
+      final scope = ProviderScope.containerOf(
+        tester.element(card),
+        listen: false,
+      );
+      await _scrollToCard(tester, 'Solo');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Update in Walkthrough prep'));
+      await tester.pumpAndSettle();
+      expect(pane.selectedId, 'Walkthrough prep');
+      expect(
+        scope.read(readStateProvider).isForcedUnread('msg:mention'),
+        isTrue,
+      );
+      await _scrollToCard(tester, 'Mentions');
+      await tester.pumpAndSettle();
+      await tester.drag(card, const Offset(-320, 0));
+      await tester.pumpAndSettle();
+      expect(
+        scope.read(readStateProvider).isForcedUnread('msg:mention'),
+        isFalse,
+      );
+      expect(card, findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets('Duo batches a grouped preview into one read update', (
+    tester,
+  ) async {
+    final inbox = ValueNotifier(
+      buildInboxItems([
+        for (var i = 0; i < 100; i++)
+          FeedItem(
+            id: 'event-$i',
+            kind: 9,
+            pubkey: author,
+            content: 'Reply $i',
+            createdAt: 100 + i,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: const [
+              ['e', root, '', 'reply'],
+            ],
+            category: 'activity',
+          ),
+      ]),
+    );
+    addTearDown(inbox.dispose);
+    final pane = await openDuoSummary(tester, inbox: inbox);
+    await _scrollToCard(tester, 'Thread replies');
+    await tester.pumpAndSettle();
+    final thread = find.byKey(const ValueKey('thread:$root'));
+    await tester.ensureVisible(find.text('Reply 99'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply 99'));
+    await tester.pumpAndSettle();
+    expect(pane.selectedId, 'event-99');
+    final container = ProviderScope.containerOf(
+      tester.element(thread),
+      listen: false,
+    );
+    Scrollable.of(tester.element(thread)).position.jumpTo(0);
+    await tester.pumpAndSettle();
+    var updates = 0;
+    final sub = container.listen(readStateProvider, (_, next) => updates++);
+    await tester.tap(find.text('Update in Walkthrough prep'));
+    sub.close();
+    expect(updates, 1);
+    expect(
+      container
+          .read(readStateProvider)
+          .contexts
+          .keys
+          .where((key) => key.startsWith('msg:event-')),
+      hasLength(100),
+    );
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final (action, swipe, readEarly) in [
+    ('swiping it away', true, true),
+    ('selecting another card after a read update', false, true),
+    ('selecting another card before a read update', false, false),
+  ]) {
+    testWidgets('Duo keeps the Summary preview until $action', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(951, 669);
+      tester.view.viewPadding = const FakeViewPadding(right: 76);
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
+      await _openHome(tester);
+      final entries = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+        listen: false,
+      ).read(catchUpFeedProvider);
+      final solo = entries.singleWhere((e) => e.section == 'Solo');
+      final thread = entries.singleWhere((e) => e.section == 'Thread replies');
+      final feed = ValueNotifier([solo, thread]);
+      final count = ValueNotifier(feed.value.length);
+      feed.addListener(() => count.value = feed.value.length);
+      addTearDown(count.dispose);
+      addTearDown(feed.dispose);
+      await tester.pumpWidget(const SizedBox());
+      final pane = ConversationPaneController();
+      addTearDown(pane.dispose);
+      await _openHome(
+        tester,
+        liveFeed: feed,
+        liveCount: count,
+        page: AdaptiveConversationDestination(
+          controller: pane,
+          preferredListWidth: 375,
+          listToolbarSlots: 1,
+          child: const CatchUpPage(segmentControl: SizedBox(height: 48)),
+        ),
+        timeline: const [],
+      );
+      final card = find.byKey(ValueKey(solo.id));
+      final before = tester.getRect(card);
+      await tester.tap(find.text('Update in Walkthrough prep'));
+      await tester.pumpAndSettle();
+      expect(pane.selectedId, solo.messageId);
+      final container = ProviderScope.containerOf(
+        tester.element(card),
+        listen: false,
+      );
+      // Simulate the open conversation advancing its read cursor.
+      if (readEarly) feed.value = [thread];
+      await tester.pumpAndSettle();
+      expect(tester.getRect(card), before);
+      final threadCard = find.byKey(ValueKey(thread.id));
+      expect(threadCard, findsOneWidget);
+      ui.Tristate selected(String id) => tester
+          .getSemantics(find.byKey(ValueKey(('card-body', id))))
+          .flagsCollection
+          .isSelected;
+      expect(selected(solo.id), ui.Tristate.isTrue);
+      if (swipe) {
+        await tester.dragFrom(
+          before.topLeft + const Offset(310, 80),
+          const Offset(-290, 0),
+        );
+      } else {
+        final other = find.descendant(
+          of: threadCard,
+          matching: find.text('Reply'),
+        );
+        await tester.scrollUntilVisible(
+          other,
+          220,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(other);
+      }
+      await tester.pumpAndSettle();
+      expect(pane.selectedId, swipe ? solo.messageId : 'reply');
+      if (!swipe) expect(selected(thread.id), ui.Tristate.isTrue);
+      if (!readEarly) {
+        expect(
+          container.read(readStateProvider).contexts[activityContextKey(
+            solo.channel.id,
+          )],
+          solo.at,
+        );
+        // The controlled feed delivers the resulting update.
+        feed.value = [thread];
+        await tester.pumpAndSettle();
+      }
+      expect(card, findsNothing);
+      expect(threadCard, findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
 
   testWidgets('Home opens a chat in the same centered Duo column', (
     tester,

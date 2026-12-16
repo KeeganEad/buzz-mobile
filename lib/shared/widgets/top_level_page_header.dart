@@ -1,10 +1,14 @@
 import 'dart:math' as math;
 
+import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
+import 'buzz_navigation_metrics.dart';
+import 'buzz_search_field.dart';
 import 'duo_toolbar.dart';
+import 'filter_chip_bar.dart';
 import 'frosted_app_bar.dart';
 import 'frosted_scaffold.dart';
 
@@ -23,19 +27,53 @@ TextStyle? topLevelPageTitleStyle(BuildContext context) =>
       color: navigationPrimaryForeground(context),
     );
 
-double phoneFilterToolbarHeight(BuildContext context) => frostedAppBarHeight(
-  context,
-  titleStyle: topLevelPageTitleStyle(context),
-  useNativeNavigation: false,
-  alignWithStatusRegion: true,
-);
+// Inbox builds its tabs above the pane scope. Read the window there.
+bool _usesDuoFilters(BuildContext context) =>
+    defaultTargetPlatform == TargetPlatform.iOS &&
+    (DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip) !=
+        null;
+
+double duoSearchFieldTop(BuildContext context, double fieldHeight) {
+  final center = duoCoverCameraCenterY(context);
+  if (center == null) {
+    return isCompactDuoWindow(context) ? Grid.xs : duoHeaderTopClearance;
+  }
+  return math.max(
+    0.0,
+    center - fieldHeight / 2 - MediaQuery.paddingOf(context).top,
+  );
+}
+
+/// On Duo, anchor all three filter rows to the field rather than UIKit's
+/// measured bar height, which can change after the first frame.
+double phoneFilterToolbarHeight(BuildContext context) {
+  if (_usesDuoFilters(context)) {
+    final fieldHeight = buzzSearchPageFieldHeight(
+      context,
+      minimum: buzzNavigationActionSize,
+    );
+    return MediaQuery.paddingOf(context).top +
+        duoSearchFieldTop(context, fieldHeight) +
+        fieldHeight;
+  }
+  return frostedAppBarHeight(
+    context,
+    titleStyle: topLevelPageTitleStyle(context),
+    useNativeNavigation: false,
+    alignWithStatusRegion: true,
+  );
+}
 
 const phoneFilterTopGap = Grid.xxs + Grid.quarter;
 
 /// Height of the filter chip row a top-level header carries under its title.
-double topLevelFilterRowHeight(BuildContext context) =>
-    math.max(48.0, MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16) +
-    Grid.xxs;
+double topLevelFilterRowHeight(BuildContext context) {
+  if (_usesDuoFilters(context)) {
+    return FilterChipBar.slidingFilterHeight(context) + Grid.half * 2;
+  }
+  return math.max(48.0, MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16) +
+      Grid.xxs;
+}
 
 /// The room a top-level header reserves under its title row: its chips, when
 /// it has [filters], and the gap before the content.

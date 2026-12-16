@@ -169,15 +169,17 @@ private final class RailTabBarHost: UIView {
 private final class NativeRailTabs: NSObject, FlutterPlatformView, UITabBarDelegate {
   private let host: RailTabBarHost
   private let channel: FlutterMethodChannel
-  private let names = ["activity", "messages", "agents"]
+  private let names: [String]
   private var tabImages: [(item: UITabBarItem, outline: UIImage, filled: UIImage)] = []
 
   init(frame: CGRect, id: Int64, arguments: Any?, messenger: FlutterBinaryMessenger) {
+    let search = (arguments as? [String: Any])?["search"] as? Bool == true
+    names = ["activity", "messages", search ? "search" : "agents"]
     host = RailTabBarHost(frame: frame)
     channel = FlutterMethodChannel(name: "buzz/home_tabs/\(id)", binaryMessenger: messenger)
     super.init()
     host.bar.items = names.enumerated().map { index, name in
-      let outline = NativeTabler.image(["tray", "message.circle", "agent"][index], size: 24)
+      let outline = NativeTabler.image(["tray", "message.circle", search ? "magnifyingglass" : "agent"][index], size: 24)
       let filled = homeTabFilledImage(name) ?? outline
       let item = UITabBarItem(title: nil, image: upright(outline), selectedImage: upright(filled))
       item.tag = index

@@ -5,6 +5,8 @@ class _FeedCard extends HookConsumerWidget {
     required super.key,
     required this.item,
     this.openOnStack = false,
+    this.preview,
+    this.isSelected = false,
     required this.strokeColor,
     required this.cardColor,
   });
@@ -14,9 +16,13 @@ class _FeedCard extends HookConsumerWidget {
   final CatchUpEntry? item;
   final Color strokeColor, cardColor;
   final bool openOnStack;
+  final bool isSelected;
+  final ValueNotifier<_SummaryPreview?>? preview;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final splitDuo = _splitDuo(context);
     final duoRoute =
+        !splitDuo &&
         defaultTargetPlatform == TargetPlatform.iOS &&
         (FoldGeometry.of(context).strip != null ||
             context
@@ -29,7 +35,7 @@ class _FeedCard extends HookConsumerWidget {
     final cached = _HomeVisibility.cachedOf(context);
     final community = ref.watch(relayConfigProvider);
     final viewer = ref.watch(myPubkeyProvider);
-    const previewLimit = 3;
+    const previewLimit = _previewLimit;
     final allMessages = item.channelMessages;
     final hasMore = allMessages.length > previewLimit;
     final messages = hasMore
@@ -98,73 +104,8 @@ class _FeedCard extends HookConsumerWidget {
           ref.read(relayConfigProvider).baseUrl != community.baseUrl) {
         return;
       }
-      final hiddenMentions = item.mentionIds.difference({
-        for (final message in messages) message.id,
-        if (allMessages.isEmpty || item.messageId == item.replyRootId)
-          item.messageId,
-      });
-      final marks = hiddenMentions.isEmpty
-          ? item.marks
-          : (Map.of(item.marks)
-              ..removeWhere((id, _) => hiddenMentions.contains(id)));
-      ref.read(inboxLocalStateProvider.notifier).clearUnread([
-        if (hiddenMentions.isEmpty) item.id,
-        ...marks.keys,
-      ]);
-      final source = item.id == 'source:${item.channel.id}';
-      final ordinaryRecap = source && !item.channel.isDm;
-      String? frontier;
-      if (ordinaryRecap) {
-        final observed = ref
-            .read(channelsProvider.notifier)
-            .observedUnreadEventsByChannel[item.channel.id];
-        // This marker covers ordinary posts only. Broadcast replies require
-        // individual message marks even when shown in a channel recap.
-        if (item.marks.keys.every(
-          (id) => observed?[id]?.channelCatchUp == true,
-        )) {
-          frontier = activityContextKey(item.channel.id);
-        }
-      } else if (source) {
-        frontier = item.channel.id;
-      }
-      final current = ref.read(homeVisibleFeedProvider);
-      final overlapping = current
-          .where(
-            (entry) =>
-                entry.channel.id == item.channel.id &&
-                (ordinaryRecap
-                    ? entry.id == item.id
-                    : source ||
-                          entry.replyRootId == item.replyRootId ||
-                          entry.id == 'source:${entry.channel.id}'),
-          )
-          .expand((entry) => entry.marks.entries)
-          .any(
-            (mark) =>
-                mark.value <= item.at && !item.marks.containsKey(mark.key),
-          );
-      if (hiddenMentions.isEmpty &&
-          frontier != null &&
-          !overlapping &&
-          ref
-              .read(channelsProvider.notifier)
-              .hasCompleteUnreadWindow(item.channel.id) &&
-          ref.read(catchUpCountReadyProvider)) {
-        ref
-            .read(readStateProvider.notifier)
-            .markContextRead(frontier, item.at, explicit: true);
-        return;
-      }
-      for (final entry in marks.entries) {
-        ref
-            .read(readStateProvider.notifier)
-            .markContextRead(
-              msgContextKey(entry.key),
-              entry.value,
-              explicit: true,
-            );
-      }
+      if (preview?.value?.entry.id == item.id) preview!.value = null;
+      _markSummaryRead(ref, item);
     }
 
     // Home's column may be narrower than the window on tablets.
@@ -187,11 +128,18 @@ class _FeedCard extends HookConsumerWidget {
       final messageId = reply?.id ?? selectedId ?? item.messageId;
       final compactThread =
           thread != null &&
+          !splitDuo &&
           !usesConversationPanes(
             context,
             windowSize: MediaQuery.sizeOf(context),
           );
       final forumReply = item.channel.isForum && focusComposer;
+      final pane = splitDuo
+          ? context
+                .getInheritedWidgetOfExactType<ConversationPaneScope>()
+                ?.notifier
+          : null;
+      final previousKey = pane?.selectionKey;
       final phoneThread = phone && thread != null && !item.channel.isForum;
       final inCenteredRoute = duoRoute && !openOnStack;
       openConversation(
@@ -203,13 +151,35 @@ class _FeedCard extends HookConsumerWidget {
           threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
         ),
         selectionId: messageId,
-        onOpened: forumReply ? () => markRead(item) : null,
-        // Phone and Duo navigation stack above Home, not in its pane.
+        onOpened: forumReply && !splitDuo ? () => markRead(item) : null,
+        // A split Duo opens cards in the detail pane. Compact threads push.
         usePane: !(inCenteredRoute || openOnStack || compactThread),
         routeBuilder: inCenteredRoute
             ? (builder) => CenteredConversationRoute(builder: builder)
             : null,
       );
+      // A composer with unsent work can veto the open. Only move the
+      // preview once the pane actually accepted this message.
+      if (pane != null &&
+          pane.selectionKey != previousKey &&
+          pane.selectedId == messageId &&
+          preview != null) {
+        final previous = preview!.value;
+        final index = ref
+            .read(homeVisibleFeedProvider)
+            .indexWhere((e) => e.id == item.id);
+        if (previous != null &&
+            previous.key == previousKey &&
+            previous.entry.id != item.id &&
+            ref.read(_feedIndexProvider).containsKey(previous.entry.id)) {
+          _markSummaryRead(ref, previous.entry, automatic: true);
+        }
+        preview!.value = (
+          entry: item,
+          index: index < 0 ? previous?.index ?? 0 : index,
+          key: pane.selectionKey,
+        );
+      }
     }
 
     final standaloneMention =
@@ -552,6 +522,7 @@ class _FeedCard extends HookConsumerWidget {
     return Semantics(
       container: true,
       explicitChildNodes: true,
+      selected: splitDuo ? isSelected : null,
       onTap: openCard,
       onTapHint: replyOnTap ? 'Reply' : null,
       child: Padding(
@@ -571,6 +542,114 @@ class _FeedCard extends HookConsumerWidget {
       ),
     );
   }
+}
+
+bool _splitDuo(BuildContext context) =>
+    defaultTargetPlatform == TargetPlatform.iOS &&
+    DuoToolbarScope.maybeStripOf(context) != null &&
+    DuoToolbarScope.besideConversationOf(context);
+
+typedef _SummaryPreview = ({CatchUpEntry entry, int index, LocalKey key});
+const _previewLimit = 3;
+
+// Only the selected card can outlive its unread row. Observe deletion
+// evidence for its target and at most the three displayed replies.
+bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
+  final ids = {
+    entry.messageId,
+    ...entry.channelMessages.reversed.take(_previewLimit).map((e) => e.id),
+  };
+  return ids.any(
+    (id) => ref.watch(
+      catchUpParentDeletedProvider((
+        channelId: entry.channel.id,
+        messageId: id,
+      )),
+    ),
+  );
+}
+
+void _markSummaryRead(
+  WidgetRef ref,
+  CatchUpEntry item, {
+  bool automatic = false,
+}) {
+  final allMessages = item.channelMessages;
+  final messages = allMessages.skip(
+    math.max(0, allMessages.length - _previewLimit),
+  );
+  final excluded = item.mentionIds.difference({
+    for (final message in messages) message.id,
+    if (allMessages.isEmpty || item.messageId == item.replyRootId)
+      item.messageId,
+  });
+  // A selection change must not undo an explicit Mark unread. A swipe
+  // is an explicit read and can clear those overrides.
+  if (automatic) {
+    final reads = ref.read(readStateProvider);
+    final manual = ref.read(inboxLocalStateProvider).unreadBaselines;
+    if (reads.isForcedUnread(item.channel.id) || manual.containsKey(item.id)) {
+      return;
+    }
+    for (final id in item.marks.keys) {
+      if (reads.isForcedUnread(msgContextKey(id)) || manual.containsKey(id)) {
+        excluded.add(id);
+      }
+    }
+  }
+  final marks = excluded.isEmpty
+      ? item.marks
+      : (Map.of(item.marks)..removeWhere((id, _) => excluded.contains(id)));
+  if (!automatic) {
+    ref.read(inboxLocalStateProvider.notifier).clearUnread([
+      if (excluded.isEmpty) item.id,
+      ...marks.keys,
+    ]);
+  }
+  if (marks.isEmpty) return;
+  final source = item.id == 'source:${item.channel.id}';
+  final ordinaryRecap = source && !item.channel.isDm;
+  String? frontier;
+  if (ordinaryRecap) {
+    final observed = ref
+        .read(channelsProvider.notifier)
+        .observedUnreadEventsByChannel[item.channel.id];
+    // This marker covers ordinary posts only. Broadcast replies require
+    // individual message marks even when shown in a channel recap.
+    if (item.marks.keys.every((id) => observed?[id]?.channelCatchUp == true)) {
+      frontier = activityContextKey(item.channel.id);
+    }
+  } else if (source) {
+    frontier = item.channel.id;
+  }
+  final current = ref.read(homeVisibleFeedProvider);
+  final overlapping = current
+      .where(
+        (entry) =>
+            entry.channel.id == item.channel.id &&
+            (ordinaryRecap
+                ? entry.id == item.id
+                : source ||
+                      entry.replyRootId == item.replyRootId ||
+                      entry.id == 'source:${entry.channel.id}'),
+      )
+      .expand((entry) => entry.marks.entries)
+      .any(
+        (mark) => mark.value <= item.at && !item.marks.containsKey(mark.key),
+      );
+  if (excluded.isEmpty &&
+      frontier != null &&
+      !overlapping &&
+      ref
+          .read(channelsProvider.notifier)
+          .hasCompleteUnreadWindow(item.channel.id) &&
+      ref.read(catchUpCountReadyProvider)) {
+    ref
+        .read(readStateProvider.notifier)
+        .markContextRead(frontier, item.at, explicit: true);
+    return;
+  }
+  ref.read(readStateProvider.notifier).markMessagesRead(marks);
 }
 
 typedef _FeedRow = ({String id, String section});

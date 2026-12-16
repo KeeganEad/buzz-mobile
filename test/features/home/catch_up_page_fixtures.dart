@@ -371,9 +371,20 @@ class _Reads extends ReadStateNotifier {
 
   @override
   void markMessagesRead(Map<String, int> messages) {
+    final contexts = Map.of(state.contexts);
+    final forced = Map.of(state.forcedUnreadContexts);
     for (final mark in messages.entries) {
-      markContextRead('msg:${mark.key}', mark.value, explicit: true);
+      final key = msgContextKey(mark.key);
+      forced.remove(key);
+      if (mark.value > (contexts[key] ?? 0)) contexts[key] = mark.value;
     }
+    state = ReadStateState(
+      isReady: state.isReady,
+      pubkey: state.pubkey,
+      contexts: contexts,
+      forcedUnreadContexts: forced,
+      version: state.version + 1,
+    );
   }
 
   @override

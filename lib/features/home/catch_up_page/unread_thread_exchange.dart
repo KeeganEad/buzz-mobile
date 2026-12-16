@@ -142,6 +142,15 @@ class _UnreadThreadExchange extends HookConsumerWidget {
     >(
       key: ValueKey(target),
       initial: (parent: null, loading: false, deleted: false),
+      // Keep a resolved opener painted while this same thread resubscribes.
+      // A deletion or a completed empty response still replaces it.
+      equals: (before, next) =>
+          before == next ||
+          (!cached &&
+              next.loading &&
+              !next.deleted &&
+              next.parent == null &&
+              before.parent != null),
       requireCurrentRoute: true,
       read: (ref) {
         if (cached) return (parent: null, loading: true, deleted: false);

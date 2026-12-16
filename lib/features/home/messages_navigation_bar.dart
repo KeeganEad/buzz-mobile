@@ -41,7 +41,8 @@ class MessagesNavigationBar extends HookWidget {
   /// full touch target.
   static const minStretchedWidth = kMinInteractiveDimension * 3 + Grid.half * 2;
 
-  /// The height of the vertical tabs on the iOS Duo rail.
+  /// The vertical tab group and Compose share a width on the iOS Duo rail.
+  static const railWidth = 50.0;
   static const railHeight = 170.0;
 
   const MessagesNavigationBar({
@@ -163,7 +164,7 @@ class MessagesNavigationBar extends HookWidget {
 
     if (vertical && defaultTargetPlatform == TargetPlatform.iOS) {
       return SizedBox(
-        width: 50,
+        width: railWidth,
         height: railHeight,
         child: _IosHomeTabs(
           selected: visibleTab,

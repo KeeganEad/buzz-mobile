@@ -164,7 +164,7 @@ class CatchUpPage extends HookConsumerWidget {
     final viewer = ref.watch(myPubkeyProvider);
     // While hidden, hold what Home last showed instead of rebuilding for
     // each post that arrives, and catch up when it shows again.
-    final (digest, total, ready, incomplete, cached) = _useWhileVisible(
+    final (rows, count, ready, incomplete, cached) = _useWhileVisible(
       ref,
       visible,
       (get) {
@@ -184,6 +184,38 @@ class CatchUpPage extends HookConsumerWidget {
     // Hold the feed for the first load only. After that, a reconnect or
     // refresh keeps showing what Home already has.
     final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
+    // A conversation can advance its read markers as soon as it opens.
+    // Keep only the selected card in the local layout until the user moves
+    // on. The unread feed and its persisted snapshot remain authoritative.
+    final split = _splitDuo(context);
+    final pane = split
+        ? context
+              .getInheritedWidgetOfExactType<ConversationPaneScope>()
+              ?.notifier
+        : null;
+    final preview = useValueNotifier<_SummaryPreview?>(null, [scope, pane]);
+    final selection = useValueListenable(preview);
+    useListenable(selection == null ? null : pane);
+    final held =
+        visible &&
+            selection != null &&
+            selection.key == pane?.selectionKey &&
+            DuoToolbarScope.showsAdjacentConversationOf(context) &&
+            !_previewDeleted(ref, selection.entry)
+        ? selection
+        : null;
+    useEffect(() {
+      if (held == null) preview.value = null;
+      return null;
+    }, [held, preview]);
+    final insert = held != null && !rows.any((row) => row.id == held.entry.id);
+    final digest = insert
+        ? (List.of(rows)..insert(held.index.clamp(0, rows.length), (
+            id: held.entry.id,
+            section: held.entry.section,
+          )))
+        : rows;
+    final total = insert && count != null ? count + 1 : count;
     final settledScope = useRef<(String?, String)?>(null);
     if (ready || incomplete) settledScope.value = scope;
     final feedPending =
@@ -297,24 +329,34 @@ class CatchUpPage extends HookConsumerWidget {
     );
     final cards = useMemoized(() => <String, Widget>{}, [
       viewer,
+      preview,
       theme,
       ref.watch(relayConfigProvider).baseUrl,
     ]);
     cards.removeWhere((id, _) => !ids.contains(id));
+    final lastHeld = useRef<_SummaryPreview?>(null);
+    if (lastHeld.value != held) {
+      cards.remove(lastHeld.value?.entry.id);
+      if (held != null) cards.remove(held.entry.id);
+      lastHeld.value = held;
+    }
     Widget buildCard(_FeedRow row) => cards.putIfAbsent(row.id, () {
+      final fallback = held?.entry.id == row.id ? held?.entry : null;
       return _VisibleHomeValue<CatchUpEntry?>(
         key: ValueKey(('card', row.id)),
-        initial: null,
+        initial: fallback,
         read: (ref) => ref
             .watch(
               _feedIndexProvider.select(
-                (index) => _SelectedEntry(index[row.id]),
+                (index) => _SelectedEntry(index[row.id] ?? fallback),
               ),
             )
             .entry,
         equals: (a, b) => _SelectedEntry(a) == _SelectedEntry(b),
         builder: (item) => _FeedCard(
           key: ValueKey(('card-body', row.id)),
+          preview: split ? preview : null,
+          isSelected: fallback != null,
           item: item,
           strokeColor: theme.brightness == Brightness.dark
               ? colors.card
@@ -416,8 +458,10 @@ class CatchUpPage extends HookConsumerWidget {
             ),
           );
     final railOwnsHeader =
-        (defaultTargetPlatform == TargetPlatform.iOS && strip != null) ||
-        fullWidth;
+        fullWidth ||
+        (segmentControl == null &&
+            defaultTargetPlatform == TargetPlatform.iOS &&
+            strip != null);
     final scrollHeader = segmentControl != null && !railOwnsHeader;
     final pinnedInbox = scrollHeader && usesPinnedInboxToolbar(context);
     final toolbar = FrostedAppBar(
@@ -752,8 +796,7 @@ class CatchUpPage extends HookConsumerWidget {
           ),
       ],
     );
-    // The Duo rail carries the header's controls in every pose. One wrapper
-    // for all of them keeps the feed and its scroll across folds.
+    // Standalone feeds without the shared Inbox header keep the centered route.
     if (railOwnsHeader) {
       final themedFeed = dark
           ? feed

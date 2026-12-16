@@ -124,7 +124,19 @@ class _InboxRow extends HookConsumerWidget {
         ? context.colors.tertiary
         : mutedColor;
 
-    return InboxReadSwipe(
+    final splitDuo =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        DuoToolbarScope.maybeStripOf(context) != null &&
+        DuoToolbarScope.besideConversationOf(context);
+    final selection = splitDuo
+        ? ConversationPaneScope.maybeOf(context)?.selectedId
+        : null;
+    // A grouped row can open its oldest unread event, not just the latest.
+    final selected =
+        selection != null &&
+        item.groupItems.any((event) => event.id == selection);
+    final radius = BorderRadius.circular(Radii.container);
+    final row = InboxReadSwipe(
       id: 'inbox-swipe-read-${item.id}',
       isRead: isDone,
       onAction: isDone ? onMarkUnread : onMarkRead,
@@ -133,131 +145,155 @@ class _InboxRow extends HookConsumerWidget {
         color: context.colors.surface,
         child: InkWell(
           key: ValueKey('inbox-row-${item.id}'),
+          borderRadius: splitDuo ? radius : null,
           onTap: onTap,
           onLongPress: () => _showRowActions(context, ref),
-          child: Padding(
-            padding: _inboxRowPadding,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                _ActivityAvatarBadge(
-                  item: item,
-                  isDm: isDm,
-                  isAgent: isAgent,
-                  child: _RowAvatar(
-                    pubkey: item.item.pubkey,
-                    profile: profile,
-                    isAgent: isAgent,
+          child: Stack(
+            children: [
+              if (selected)
+                Positioned.fill(
+                  left: Grid.half,
+                  right: Grid.half,
+                  child: Ink(
+                    key: ValueKey('activity-selection-${item.id}'),
+                    decoration: BoxDecoration(
+                      color: context.colors.primaryContainer,
+                      borderRadius: radius,
+                    ),
                   ),
                 ),
-                const SizedBox(width: Grid.xs),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Keep the destination clear of the timestamp.
-                      Row(
+              Padding(
+                padding: _inboxRowPadding,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    _ActivityAvatarBadge(
+                      item: item,
+                      isDm: isDm,
+                      isAgent: isAgent,
+                      child: _RowAvatar(
+                        pubkey: item.item.pubkey,
+                        profile: profile,
+                        isAgent: isAgent,
+                      ),
+                    ),
+                    const SizedBox(width: Grid.xs),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
-                            child: LayoutBuilder(
-                              builder: (context, bounds) => Row(
-                                children: [
-                                  ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      maxWidth: bounds.maxWidth * .6,
-                                    ),
-                                    child: Text(
-                                      senderLabel,
-                                      key: ValueKey(
-                                        'activity-author-${item.id}',
-                                      ),
-                                      style: activityUsernameTextStyle.copyWith(
-                                        color: context.colors.onSurface,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  const SizedBox(width: Grid.xxs),
-                                  Flexible(
-                                    child: Container(
-                                      key: ValueKey(
-                                        'activity-destination-${item.id}',
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: Grid.half + Grid.quarter,
-                                        vertical: Grid.quarter / 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: context
-                                            .colors
-                                            .surfaceContainerHighest,
-                                        borderRadius: BorderRadius.circular(
-                                          Grid.half,
+                          // Keep the destination clear of the timestamp.
+                          Row(
+                            children: [
+                              Expanded(
+                                child: LayoutBuilder(
+                                  builder: (context, bounds) => Row(
+                                    children: [
+                                      ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: bounds.maxWidth * .6,
+                                        ),
+                                        child: Text(
+                                          senderLabel,
+                                          key: ValueKey(
+                                            'activity-author-${item.id}',
+                                          ),
+                                          style: activityUsernameTextStyle
+                                              .copyWith(
+                                                color: context.colors.onSurface,
+                                              ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                       ),
-                                      child: Text(
-                                        isDm
-                                            ? 'DM'
-                                            : label.channelLabel ?? label.text,
-                                        semanticsLabel: [
-                                          label.text,
-                                          ?label.channelLabel,
-                                        ].join(' '),
-                                        style: activityContextTextStyle
-                                            .copyWith(color: labelColor),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
+                                      const SizedBox(width: Grid.xxs),
+                                      Flexible(
+                                        child: Container(
+                                          key: ValueKey(
+                                            'activity-destination-${item.id}',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal:
+                                                Grid.half + Grid.quarter,
+                                            vertical: Grid.quarter / 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: context
+                                                .colors
+                                                .surfaceContainerHighest,
+                                            borderRadius: BorderRadius.circular(
+                                              Grid.half,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            isDm
+                                                ? 'DM'
+                                                : label.channelLabel ??
+                                                      label.text,
+                                            semanticsLabel: [
+                                              label.text,
+                                              ?label.channelLabel,
+                                            ].join(' '),
+                                            style: activityContextTextStyle
+                                                .copyWith(color: labelColor),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
                                       ),
-                                    ),
+                                    ],
                                   ),
-                                ],
+                                ),
                               ),
-                            ),
+                              const SizedBox(width: Grid.twelve),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth:
+                                      MediaQuery.sizeOf(context).width * .32,
+                                ),
+                                child: Text(
+                                  _inboxTimestamp(
+                                    item.latestActivityAt,
+                                    timeOnly ? date : today,
+                                  ),
+                                  key: ValueKey(
+                                    'activity-timestamp-${item.id}',
+                                  ),
+                                  style: activityTimestampTextStyle.copyWith(
+                                    color: mutedColor,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: Grid.twelve),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: MediaQuery.sizeOf(context).width * .32,
-                            ),
-                            child: Text(
-                              _inboxTimestamp(
-                                item.latestActivityAt,
-                                timeOnly ? date : today,
-                              ),
-                              key: ValueKey('activity-timestamp-${item.id}'),
-                              style: activityTimestampTextStyle.copyWith(
-                                color: mutedColor,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                          const SizedBox(height: Grid.quarter),
+                          // Message preview.
+                          MessagePreview(
+                            plainReferences: true,
+                            content: item.item.displayContent,
+                            mentionNames: mentionNames,
+                            mentionLabels: contextualLabels,
+                            agentMentionPubkeys: agentMentionPubkeys,
+                            tags: item.item.tags,
+                            maxLines: 2,
+                            baseStyle: chatBodyTextStyle.copyWith(
+                              color: mutedColor,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: Grid.quarter),
-                      // Message preview.
-                      MessagePreview(
-                        plainReferences: true,
-                        content: item.item.displayContent,
-                        mentionNames: mentionNames,
-                        mentionLabels: contextualLabels,
-                        agentMentionPubkeys: agentMentionPubkeys,
-                        tags: item.item.tags,
-                        maxLines: 2,
-                        baseStyle: chatBodyTextStyle.copyWith(
-                          color: mutedColor,
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
     );
+    return splitDuo ? Semantics(selected: selected, child: row) : row;
   }
 
   /// Messages, not other inbox activity, can start a Solo chat.

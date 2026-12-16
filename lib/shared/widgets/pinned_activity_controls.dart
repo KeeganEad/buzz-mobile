@@ -4,6 +4,7 @@ import 'package:flutter/semantics.dart' show OrdinalSortKey;
 
 import 'package:flutter_hooks/flutter_hooks.dart';
 import '../theme/theme.dart';
+import 'duo_toolbar.dart';
 import 'ios_navigation_bar.dart';
 import 'ios_scroll_to_top.dart';
 import 'navigation_backdrop.dart';
@@ -62,7 +63,10 @@ class ActivityScrollScaffold extends HookWidget {
                         container: true,
                         explicitChildNodes: true,
                         sortKey: const OrdinalSortKey(1),
-                        child: body,
+                        child: Padding(
+                          padding: duoContentInsetsOf(context),
+                          child: body,
+                        ),
                       ),
                       Semantics(
                         container: true,
@@ -135,12 +139,17 @@ class InboxPageOffset extends InheritedWidget {
     required super.child,
     required this.progress,
     required this.index,
+    required this.distance,
   });
   final Animation<double> progress;
   final int index;
+  // The page includes the Duo rail inset, even when the labels exclude it.
+  final double distance;
   @override
   bool updateShouldNotify(InboxPageOffset oldWidget) =>
-      oldWidget.progress != progress || oldWidget.index != index;
+      oldWidget.progress != progress ||
+      oldWidget.index != index ||
+      oldWidget.distance != distance;
 }
 
 class _FixedDuringSwipe extends StatelessWidget {
@@ -153,14 +162,15 @@ class _FixedDuringSwipe extends StatelessWidget {
     return AnimatedBuilder(
       animation: page.progress,
       child: child,
-      builder: (context, child) => FractionalTranslation(
-        translation: Offset(
-          (page.progress.value - page.index) *
-              (Directionality.of(context) == TextDirection.ltr ? 1 : -1),
-          0,
-        ),
-        child: child,
-      ),
+      builder: (context, child) {
+        final dx =
+            (page.progress.value - page.index) *
+            (Directionality.of(context) == TextDirection.ltr ? 1 : -1);
+        return Transform.translate(
+          offset: Offset(dx * page.distance, 0),
+          child: child,
+        );
+      },
     );
   }
 }

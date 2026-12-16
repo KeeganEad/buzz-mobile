@@ -12,6 +12,7 @@ extension _HomeControls on HomePage {
   })
   _headerControls({
     required BuildContext context,
+    required bool hasRail,
     required VoidCallback openSettings,
     required ValueChanged<WidgetBuilder> openPage,
     required ValueChanged<VoidCallback> cover,
@@ -179,7 +180,7 @@ extension _HomeControls on HomePage {
     );
     Widget segmentControl() => Padding(
       padding: EdgeInsets.only(
-        top: usesPinnedInboxToolbar(context)
+        top: hasRail || usesPinnedInboxToolbar(context)
             ? phoneFilterTopGap +
                   math.max(
                     0.0,
@@ -231,19 +232,14 @@ Widget _homeRail(
   required FoldStrip? strip,
   required bool showWorkspaceNavigation,
   required double progress,
-  required bool homeSelected,
-  required GlobalKey homeCommunityAvatar,
-  required Widget Function() communityMenuButton,
+  required Widget Function() profileButton,
   required List<({String label, String symbol, VoidCallback? onPressed})>
   creationActions,
   required List<HostedExtensionDestination> railDestinations,
   required bool Function() mayCover,
-  required MobileTab selectedTab,
-  required Widget Function() searchButton,
   required Widget Function(Axis) navigationBar,
 }) {
   final window = MediaQuery.sizeOf(context);
-  final wide = usesConversationPanes(context, strip: strip);
   return _NativeControlsGate(
     builder: (railContext, visible) {
       if (strip == null ||
@@ -275,27 +271,9 @@ Widget _homeRail(
                 hasScrollBody: false,
                 child: Column(
                   children: [
-                    // Activity is its own tab here, so the rail has no
-                    // bell. The slot stays, so New holds its place as the
-                    // tabs change.
-                    if (homeSelected)
-                      SizedBox(
-                        key: homeCommunityAvatar,
-                        child: communityMenuButton(),
-                      )
-                    else
-                      const SizedBox.square(
-                        dimension: buzzNavigationActionSize,
-                      ),
-                    const SizedBox(height: Grid.xs),
-                    IosMessageCreateButton(
-                      key: const ValueKey('home-rail-new'),
-                      actions: creationActions,
-                      dividerBefore: const {3},
-                      accessibilityLabel: 'New',
-                      width: buzzNavigationActionSize,
-                      height: buzzNavigationActionSize,
-                      plain: false,
+                    KeyedSubtree(
+                      key: const ValueKey('home-rail-profile'),
+                      child: profileButton(),
                     ),
                     ExtensionDestinationStrip(
                       destinations: railDestinations,
@@ -303,17 +281,19 @@ Widget _homeRail(
                       size: buzzNavigationActionSize,
                       canOpen: mayCover,
                     ),
-                    // Home here has no header, so the rail carries its
-                    // Search as it does its community menu. Folded, the
-                    // rail carries Messages' Search too: its header keeps
-                    // the room beside the rising title.
-                    if (homeSelected ||
-                        (!wide && selectedTab == MobileTab.messages)) ...[
-                      const SizedBox(height: Grid.xs),
-                      searchButton(),
-                    ],
                     const Spacer(),
                     navigationBar(Axis.vertical),
+                    const SizedBox(height: Grid.xs),
+                    IosMessageCreateButton(
+                      key: const ValueKey('home-rail-new'),
+                      icon: 'compose',
+                      actions: creationActions,
+                      dividerBefore: const {3},
+                      accessibilityLabel: 'New',
+                      width: MessagesNavigationBar.railWidth,
+                      height: MessagesNavigationBar.railWidth,
+                      plain: false,
+                    ),
                   ],
                 ),
               ),

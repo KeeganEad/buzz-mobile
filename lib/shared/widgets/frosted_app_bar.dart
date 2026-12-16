@@ -109,6 +109,16 @@ bool hasIosPortraitHeader(BuildContext context) {
       null;
 }
 
+double _rowTop(
+  BuildContext context,
+  double height,
+  bool alignWithStatusRegion,
+) {
+  final camera = alignWithStatusRegion ? duoCoverCameraCenterY(context) : null;
+  final safeTop = MediaQuery.paddingOf(context).top;
+  return camera == null ? safeTop : max(safeTop, camera - height / 2);
+}
+
 /// Returns the total height of the [FrostedAppBar] including safe area padding.
 ///
 /// Use this to add top spacing to body content so it starts below the bar.
@@ -149,8 +159,9 @@ double frostedAppBarHeight(
             : 0) +
         bottomHeight;
   }
-  return MediaQuery.paddingOf(context).top +
-      _barContentHeight(context, titleStyle, titleContentHeight) +
+  final height = _barContentHeight(context, titleStyle, titleContentHeight);
+  return _rowTop(context, height, alignWithStatusRegion) +
+      height +
       bottomHeight;
 }
 
@@ -494,23 +505,9 @@ class FrostedAppBar extends StatelessWidget {
       var actionsTop =
           MediaQuery.paddingOf(context).top +
           (_barContentHeight(context, titleStyle, titleContentHeight) - 44) / 2;
-      final window = View.of(context);
-      if (nativeLargeTitleWithActions &&
-          strip != null &&
-          isCompactDuoWindow(context) &&
-          window.physicalSize.height > window.physicalSize.width) {
-        // duo_kit's portrait cover camera is 37pt wide, inset 29.3pt.
-        // Some OS versions report only the status strip, without its camera.
-        final camera = FoldGeometry.of(context).occlusions
-            .where(
-              (rect) =>
-                  strip.rect.overlaps(rect) &&
-                  rect.width > 0 &&
-                  (rect.width - rect.height).abs() < 1 &&
-                  rect.center.dy < 100,
-            )
-            .firstOrNull;
-        actionsTop = (camera?.center.dy ?? 47.8) - 22;
+      if (nativeLargeTitleWithActions && strip != null) {
+        final camera = duoCoverCameraCenterY(context);
+        if (camera != null) actionsTop = camera - buzzNavigationActionSize / 2;
       }
       if (splitMessages) {
         // Match the gap from the portrait controls to the large-title area.
@@ -804,7 +801,6 @@ class FrostedAppBar extends StatelessWidget {
             View.of(context).physicalSize / View.of(context).devicePixelRatio,
           )
         : null;
-    final topPadding = portraitHeader?.top ?? MediaQuery.paddingOf(context).top;
     final scrollUnder = FrostedScrollUnderScope.maybeOf(context);
     final isScrolledUnder =
         alwaysFrosted || (scrollUnder?.isScrolledUnder ?? false);
@@ -816,6 +812,13 @@ class FrostedAppBar extends StatelessWidget {
       titleStyle,
       titleContentHeight,
     );
+    final topPadding =
+        portraitHeader?.top ??
+        _rowTop(
+          context,
+          barContentHeight,
+          alignWithStatusRegion && !useNativeNavigation,
+        );
     // Standing in for the native bar, [bottom] stays where the native bar
     // put it, so it doesn't jump while a route covers the page.
     final double bottomTop;

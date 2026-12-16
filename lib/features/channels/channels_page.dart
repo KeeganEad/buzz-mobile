@@ -87,7 +87,6 @@ import '../../shared/widgets/buzz_setting_menu.dart';
 import '../../shared/widgets/buzz_titled_sheet_layout.dart';
 import '../../shared/widgets/ios_glass_navigation_action.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
-import '../../shared/widgets/buzz_navigation_metrics.dart';
 import '../../shared/widgets/frosted_app_bar.dart';
 import '../../shared/widgets/frosted_scaffold.dart';
 import '../../shared/widgets/top_level_page_header.dart';
@@ -265,13 +264,11 @@ class ChannelsPage extends HookConsumerWidget {
     final iosMessages = messages && defaultTargetPlatform == TargetPlatform.iOS;
     final strip =
         DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip;
-    final phoneMessages =
+    final scrollingMessagesFilters =
         iosMessages &&
-        strip == null &&
-        MediaQuery.sizeOf(context).shortestSide < 600;
-    final largeMessagesTitle = iosMessages && !phoneMessages;
-    final coverOptions =
-        largeMessagesTitle && strip != null && isCompactDuoWindow(context);
+        (strip != null || MediaQuery.sizeOf(context).shortestSide < 600);
+    final largeMessagesTitle = iosMessages && !scrollingMessagesFilters;
+    final duoPins = iosMessages && strip != null && soloSliver != null;
     final androidTitle =
         messages && defaultTargetPlatform == TargetPlatform.android;
     // Beside a conversation, the list pane is too narrow for the title to
@@ -290,20 +287,22 @@ class ChannelsPage extends HookConsumerWidget {
                   (expandedTitleStyle?.height ?? 1.25) +
               Grid.xs
         : 0.0;
-    // On iPhone the chip row belongs to the scrolling inventory.
+    // On iPhone and Duo the chip row belongs to the scrolling inventory.
     final chipsHeight = messages ? topLevelFilterRowHeight(context) : 0.0;
     final headerBottomPadding =
         (messages ? 0.0 : _kTopSectionBottomPadding) +
         (largeMessagesTitle ? 2 * Grid.quarter : 0);
-    final topSectionHeight = frostedAppBarHeight(
-      context,
-      titleStyle: headerTitleStyle,
-
-      bottomHeight: headerBottomPadding + expandedTitleHeight + chipsHeight,
-      useNativeNavigation: !messages || largeMessagesTitle,
-      nativeLargeTitle: largeMessagesTitle,
-      alignWithStatusRegion: messages,
-    );
+    final topSectionHeight = scrollingMessagesFilters
+        ? phoneFilterToolbarHeight(context) + chipsHeight
+        : frostedAppBarHeight(
+            context,
+            titleStyle: headerTitleStyle,
+            bottomHeight:
+                headerBottomPadding + expandedTitleHeight + chipsHeight,
+            useNativeNavigation: !messages || largeMessagesTitle,
+            nativeLargeTitle: largeMessagesTitle,
+            alignWithStatusRegion: messages,
+          );
     // Center the phone chips between the toolbar and first heading.
     // The chip row includes 8pt on each side and the heading adds 4pt.
     const firstSectionPadding = Grid.xs;
@@ -716,7 +715,7 @@ class ChannelsPage extends HookConsumerWidget {
             cachedChannels.value = data;
           }
           return _ChannelsBody(
-            duoPins: largeMessagesTitle && strip != null && soloSliver != null,
+            duoPins: duoPins,
             optionsKey: messages ? optionsKey : null,
             quick: quick,
             quickProject: quickProject,
@@ -729,10 +728,12 @@ class ChannelsPage extends HookConsumerWidget {
             sessionStatus: sessionState.status,
             currentPubkey: currentPubkey,
             clipUnderHeader: fixedTitle,
-            scrollingFilters: phoneMessages
+            scrollingFilters: scrollingMessagesFilters
                 ? Padding(
                     padding: EdgeInsets.only(
                       top: topSectionHeight - chipsHeight + phoneFilterTopGap,
+                      left: duoPins ? duoContentInsetsOf(context).left : 0,
+                      right: duoPins ? duoContentInsetsOf(context).right : 0,
                     ),
                     child: SizedBox(
                       width: double.infinity,
@@ -747,9 +748,7 @@ class ChannelsPage extends HookConsumerWidget {
                 : null,
             topSectionHeight:
                 topSectionHeight +
-                (phoneMessages ? firstSectionPadding : 0) -
-                // Rise with the header's own lift on the cover.
-                (coverOptions ? buzzNavigationActionSize - Grid.xxs : 0),
+                (scrollingMessagesFilters ? firstSectionPadding : 0),
             usesPinnedGradient: usesPinnedGradient,
             scrollController: channelsScrollController,
             onRefresh: () async {
@@ -778,9 +777,7 @@ class ChannelsPage extends HookConsumerWidget {
         final textScaler = MediaQuery.textScalerOf(context);
         return FrostedScaffold(
           extendBodyUnderRail:
-              largeMessagesTitle &&
-              strip != null &&
-              soloSliver != null &&
+              duoPins &&
               channels != null &&
               !(showError.value && channelsAsync.hasError),
           navigationScrollOffset: largeMessagesTitle ? listDepth : null,
@@ -791,14 +788,15 @@ class ChannelsPage extends HookConsumerWidget {
           appBar: FrostedAppBar(
             key: headerKey,
             onNativeReadyChanged: (ready) => nativeHeaderReady.value = ready,
-            nativeTitle: messages && !phoneMessages ? 'Messages' : '',
-            prefersSoftTopEdge: phoneMessages,
+            nativeTitle: messages && !scrollingMessagesFilters
+                ? 'Messages'
+                : '',
+            prefersSoftTopEdge: scrollingMessagesFilters,
             nativeLargeTitleWithActions: largeMessagesTitle,
             useNativeNavigation: !messages || largeMessagesTitle,
             nativeLargeTitle: largeMessagesTitle,
             alignWithStatusRegion: messages,
             nativeViewSuppressed: headerNativeSuppressed,
-            alignLargeTitleWithActions: coverOptions,
             nativeLeading: messages
                 ? null
                 : IosNavigationAction(
@@ -866,10 +864,8 @@ class ChannelsPage extends HookConsumerWidget {
             frosted:
                 !fixedTitle &&
                 (messages || !usesPinnedGradient || frostProgress > 0),
-            alwaysFrosted: messages && !fixedTitle && !phoneMessages,
-            leading: largeMessagesTitle && strip != null
-                ? null
-                : messages
+            alwaysFrosted: messages && !fixedTitle && !scrollingMessagesFilters,
+            leading: messages
                 ? messagesLeadingBuilder?.call(
                     openCommunityGrid,
                     communityAvatarKey,
@@ -885,7 +881,7 @@ class ChannelsPage extends HookConsumerWidget {
             automaticallyImplyLeading: !messages,
             title:
                 messages &&
-                    !phoneMessages &&
+                    !scrollingMessagesFilters &&
                     (!androidTitle || titleProgress == 1)
                 ? Text('Messages', style: headerTitleStyle)
                 : null,
@@ -931,7 +927,9 @@ class ChannelsPage extends HookConsumerWidget {
                         ) ??
                         const <Widget>[]) {
                       final rest when rest.isNotEmpty => [
-                        SizedBox(width: phoneMessages ? Grid.xxs : Grid.xs),
+                        SizedBox(
+                          width: scrollingMessagesFilters ? Grid.xxs : Grid.xs,
+                        ),
                         ...rest,
                       ],
                       _ => const <Widget>[],
@@ -955,8 +953,8 @@ class ChannelsPage extends HookConsumerWidget {
             bottomHeight:
                 headerBottomPadding +
                 expandedTitleHeight * (1 - titleProgress) +
-                (phoneMessages ? 0 : chipsHeight),
-            bottom: phoneMessages
+                (scrollingMessagesFilters ? 0 : chipsHeight),
+            bottom: scrollingMessagesFilters
                 ? null
                 : messages
                 ? Padding(

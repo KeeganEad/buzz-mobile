@@ -1020,7 +1020,6 @@ void main() {
     testWidgets(
       'Messages spacing from filter chips to the first section on ${platform.name}',
       (tester) async {
-        debugDefaultTargetPlatformOverride = platform;
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(402, 874);
         addTearDown(tester.view.reset);
@@ -1089,6 +1088,27 @@ void main() {
         if (platform == TargetPlatform.iOS) {
           final paintedBottom = chip.bottom;
           expect(heading.top - paintedBottom, Grid.inventorySectionTopInset);
+          // On either Duo display the first channel and heading share the chip gutter.
+          tester.view.viewPadding = const FakeViewPadding(right: 76);
+          for (final size in [const Size(951, 669), const Size(466, 678)]) {
+            tester.view.physicalSize = size;
+            await tester.pumpAndSettle();
+            final filter = tester.getRect(
+              find.byKey(const ValueKey('filter-selection')),
+            );
+            final section = tester.getRect(find.text('Team'));
+            expect(
+              section.top - filter.bottom,
+              closeTo(Grid.inventorySectionTopInset, .01),
+            );
+            expect(section.left, filter.left);
+            expect(
+              tester
+                  .getRect(find.byKey(const ValueKey('channel-icon-gap-team')))
+                  .left,
+              filter.left,
+            );
+          }
         } else {
           final title = tester.getRect(find.text('Messages').first);
           expect(
@@ -1104,8 +1124,8 @@ void main() {
             tester.getRect(find.byType(FrostedAppBar)).bottom,
           ),
         );
-        debugDefaultTargetPlatformOverride = null;
       },
+      variant: TargetPlatformVariant.only(platform),
     );
   }
 
@@ -6846,6 +6866,17 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
   void seedContextRead(String contextId, int unixTimestamp) {
     seededContexts[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
+  }
+
+  @override
+  void markMessagesRead(Map<String, int> messages) {
+    var next = state;
+    for (final entry in messages.entries) {
+      final key = msgContextKey(entry.key);
+      markedContexts[key] = entry.value;
+      next = next.copyWithContext(key, entry.value);
+    }
+    state = next;
   }
 
   @override

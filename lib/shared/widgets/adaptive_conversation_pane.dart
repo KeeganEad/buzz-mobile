@@ -441,6 +441,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     this.persistentSelection = false,
     this.requireFoldForSplit = false,
     this.expandList = false,
+    this.showPlaceholder = false,
     this.listToolbarSlots = 0,
     this.pauseCoveredList = true,
     this.detailBottomClearance = 0,
@@ -450,6 +451,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
   final bool persistentSelection;
   final bool requireFoldForSplit;
   final bool expandList;
+
+  /// Keep the selected route mounted but inactive when the other list
+  /// sharing this split view has no selection of its own.
+  final bool showPlaceholder;
 
   /// Rail slots reserved for workspace controls that stay active in wide mode.
   final int listToolbarSlots;
@@ -543,7 +548,8 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                 usesConversationPanes(context, strip: strip);
             final book = wide ? bookDivisionOf(context) : null;
             final selected = controller.selectedId;
-            final detailActive = active && !expandList;
+            final placeholder = wide && showPlaceholder && selected != null;
+            final detailActive = active && !expandList && !placeholder;
             final detailShown =
                 detailActive && (ModalRoute.isCurrentOf(context) ?? true);
             final popsWithList = detailActive && wide && persistentSelection;
@@ -564,6 +570,21 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                 : constraints.maxWidth;
             final detailLeft =
                 book?.center.dx ?? (wide ? listWidth + leftInset + 1 : 0.0);
+            Widget emptyDetail() => Material(
+              color: context.colors.surface,
+              child: Center(
+                child:
+                    emptyContent ??
+                    Text(
+                      emptyLabel,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        decoration: TextDecoration.none,
+                      ),
+                    ),
+              ),
+            );
             return TweenAnimationBuilder<Offset>(
               tween: Tween(end: Offset(listWidth, detailLeft)),
               duration: wide && !MediaQuery.disableAnimationsOf(context)
@@ -641,6 +662,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                         builder: (context, mounted, detail) {
                           final shown =
                               !expandList &&
+                              !placeholder &&
                               (wide || selected != null || mounted > 0);
                           return Offstage(
                             offstage: !shown,
@@ -682,9 +704,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                   },
                                   child: ExcludeFocus(
                                     excluding:
-                                        expandList ||
-                                        selected == null ||
-                                        !active,
+                                        !detailActive || selected == null,
                                     child: _BottomControlsClearance(
                                       clearance: detailBottomClearance,
                                       child: NavigatorPopHandler<Object?>(
@@ -700,7 +720,9 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                         },
                                         child: Navigator(
                                           requestFocus:
-                                              !expandList && selected != null,
+                                              !expandList &&
+                                              !placeholder &&
+                                              selected != null,
                                           key: navigator,
                                           observers: [
                                             routeObserver,
@@ -720,32 +742,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                                 // detail pushes or pops.
                                                 child: !wide
                                                     ? const SizedBox.shrink()
-                                                    : Material(
-                                                        color: context
-                                                            .colors
-                                                            .surface,
-                                                        child: Center(
-                                                          child:
-                                                              emptyContent ??
-                                                              Text(
-                                                                emptyLabel,
-                                                                textAlign:
-                                                                    TextAlign
-                                                                        .center,
-                                                                style: Theme.of(context)
-                                                                    .textTheme
-                                                                    .bodyLarge
-                                                                    ?.copyWith(
-                                                                      color: Theme.of(
-                                                                        context,
-                                                                      ).colorScheme.onSurfaceVariant,
-                                                                      decoration:
-                                                                          TextDecoration
-                                                                              .none,
-                                                                    ),
-                                                              ),
-                                                        ),
-                                                      ),
+                                                    : emptyDetail(),
                                               ),
                                             if (selected != null)
                                               _ConversationDetailPage(
@@ -778,6 +775,14 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                         ),
                       ),
                     ),
+                    if (placeholder && !expandList)
+                      Positioned(
+                        left: detailLeft,
+                        top: 0,
+                        bottom: 0,
+                        width: detailWidth,
+                        child: emptyDetail(),
+                      ),
                     if (wide && !expandList)
                       Positioned(
                         left: listWidth + leftInset,

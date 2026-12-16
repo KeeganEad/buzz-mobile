@@ -177,20 +177,99 @@ class _ActivitySegments extends HookConsumerWidget {
   }
 }
 
+/// Keep the detail behind the two sliding lists. It remains stationary even
+/// when a drag is reversed or the selected tab changes during the animation.
 class _InboxPager extends StatelessWidget {
   const _InboxPager({
+    required this.progress,
+    required this.split,
+    required this.children,
+  });
+
+  final Animation<double> progress;
+  final bool split;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final pane = DuoToolbarScope.maybeOf(context);
+    final strip = pane?.strip;
+    final book = split ? bookDivisionOf(context) : null;
+    final left = strip?.side == FoldStripSide.left ? strip!.width : 0.0;
+    final right = (book?.width ?? 0) / 2;
+    final window =
+        View.of(context).physicalSize / View.of(context).devicePixelRatio;
+    final width = split && strip != null
+        ? book?.center.dx ??
+              left +
+                  splitListContentWidth(
+                    context,
+                    window.width - strip.width,
+                    preferred: duoMessagesListWidth,
+                  )
+        : null;
+    Widget page(int index, Widget child) => AnimatedBuilder(
+      animation: progress,
+      child: child,
+      builder: (context, child) =>
+          Offstage(offstage: (index - progress.value).abs() >= 1, child: child),
+    );
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          page(1, children[1]),
+          Positioned(
+            left: 0,
+            width: width,
+            right: width == null ? 0 : null,
+            top: 0,
+            bottom: 0,
+            child: page(
+              0,
+              MediaQueryOverride(
+                transform: (media) => width == null
+                    ? media
+                    : media.copyWith(size: Size(width, media.size.height)),
+                child: pane == null
+                    ? children[0]
+                    : DuoToolbarScope(
+                        strip: strip,
+                        active: pane.active,
+                        leadingSlots: pane.leadingSlots,
+                        besideConversation: split || pane.besideConversation,
+                        showsAdjacentConversation:
+                            pane.showsAdjacentConversation,
+                        contentInsets: split
+                            ? EdgeInsets.only(left: left, right: right)
+                            : pane.contentInsets,
+                        child: children[0],
+                      ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InboxSlide extends StatelessWidget {
+  const _InboxSlide({
+    required this.index,
     required this.progress,
     required this.activity,
     required this.enabled,
     required this.prepare,
     required this.select,
-    required this.children,
+    required this.child,
   });
+  final int index;
   final AnimationController progress;
   final bool activity, enabled;
   final VoidCallback prepare;
   final ValueChanged<bool> select;
-  final List<Widget> children;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -239,30 +318,18 @@ class _InboxPager extends StatelessWidget {
           child: MediaQueryOverride(
             transform: (media) => media.copyWith(gestureSettings: gestures),
             child: ClipRect(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  for (int i = 0; i < 2; i++)
-                    AnimatedBuilder(
-                      animation: progress,
-                      child: InboxPageOffset(
-                        progress: progress,
-                        index: i,
-                        child: children[i],
-                      ),
-                      builder: (context, child) {
-                        final dx = i - progress.value;
-                        return Offstage(
-                          offstage: dx.abs() >= 1,
-                          // Keep the visible tab labels tappable during a slide.
-                          child: FractionalTranslation(
-                            translation: Offset(sign * dx, 0),
-                            child: ClipRect(child: child),
-                          ),
-                        );
-                      },
-                    ),
-                ],
+              child: AnimatedBuilder(
+                animation: progress,
+                child: InboxPageOffset(
+                  progress: progress,
+                  index: index,
+                  distance: bounds.maxWidth,
+                  child: child,
+                ),
+                builder: (context, child) => FractionalTranslation(
+                  translation: Offset(sign * (index - progress.value), 0),
+                  child: ClipRect(child: child),
+                ),
               ),
             ),
           ),
