@@ -625,7 +625,9 @@ class SearchNotifier extends Notifier<SearchState> {
   /// profile cache ([ChannelActions.searchUsers]): at most one request, and
   /// none when the cache holds the profile or the person is verified. A
   /// verified person with no cached profile is not in that answer: the
-  /// cached lookup lists them, with no read to wait for.
+  /// cached lookup lists them, with no read to wait for. Each retry of a
+  /// key's read makes that lookup again, so a person verified since the
+  /// first read is listed too.
   ///
   /// A read the connection or the relay dropped is sent again quietly, as
   /// desktop search does ([ReadRetries]): at most three more requests, and
@@ -650,7 +652,8 @@ class SearchNotifier extends Notifier<SearchState> {
     // place: a second publish would move rows under a finger. The wait is
     // short, since the pass is linear in the cached names whatever the text's
     // length.
-    final cachedLookup = _cachedPeople(query, generation);
+    var cachedLookup = _cachedPeople(query, generation);
+    var retrying = false;
     final retries = ReadRetries(
       random: ref.read(peopleRetryJitterProvider),
       stopwatch: ref.read(peopleRetryStopwatchProvider)(),
@@ -671,6 +674,15 @@ class SearchNotifier extends Notifier<SearchState> {
         // User search failure is non-critical: the people listed while it ran
         // stay, and the cached matches still show.
         failure = error;
+      }
+      // A retry of a public key's read looks its owner up again, once the
+      // read has ended. The verified directory is asked about a key when it
+      // is first read, and may have named its owner since: the retry then
+      // answers with no row and reads nothing, for this lookup to list them.
+      // Two map reads. A name search keeps the matches its first lookup
+      // found.
+      if (retrying && typedPublicKey(query) != null) {
+        cachedLookup = _cachedPeople(query, generation);
       }
       final cached = await cachedLookup;
       if (!ref.mounted || generation != _generation) return;
@@ -713,6 +725,7 @@ class SearchNotifier extends Notifier<SearchState> {
         _publishPeople(state.userResults);
         return;
       }
+      retrying = true;
     }
   }
 

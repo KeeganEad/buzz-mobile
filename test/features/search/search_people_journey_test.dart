@@ -43,7 +43,8 @@ import '../../helpers/widget_helpers.dart';
 // pasted public key reads that one person, through the profile cache, so
 // the row's name lookup does not read them a second time, and lists a person
 // the cache already holds, or the community has verified, without waiting
-// for a read. A key's read waits out a rate limit, as the session holds it,
+// for a read, and one the community verifies while their key's read is
+// retried. A key's read waits out a rate limit, as the session holds it,
 // but is not sent again during one. A read the relay
 // or the connection drops is sent again quietly, up to three times, while
 // People is on screen: listed by the filter, with Search open, uncovered and
@@ -95,6 +96,10 @@ final _kit = 'c6' * 32;
 final _remy = 'c7' * 32;
 // Named, by their own profile, as Remy's public key.
 final _namedAsRemy = 'c5' * 32;
+// Known to nobody when their keys are typed. The community's verified names
+// for them, Edda Holm and Finn Aske, arrive while the searches are retried.
+final _edda = 'ca' * 32;
+final _finn = 'cb' * 32;
 // Found only by their public keys, and searched for while the relay is rate
 // limiting this client.
 final _lou = 'c8' * 32;
@@ -1003,6 +1008,47 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(reads(_tove), 2);
 
+    // The verified directory can name a person while a search of their key
+    // is under way: the key's first read asks it about them. Nobody knows
+    // Edda Holm, and the relay drops the first read of their profile. Their
+    // verified name arrives during the wait before the second. That one
+    // reads nothing, since a verified person is listed from the directory,
+    // and lists them when the wait ends.
+    final names =
+        container.read(verifiedProfilesProvider.notifier) as _VerifiedNames;
+    session.closes[_edda] = 'error: database unavailable';
+    await type(_edda);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(reads(_edda), 1);
+    expect(spinner, findsOneWidget);
+    names.learn(_edda, 'Edda Holm');
+    await tester.pump(const Duration(milliseconds: 750));
+    await tester.pump();
+    expect(_inRow(_edda, 'Edda Holm'), findsOneWidget);
+    expect(spinner, findsNothing);
+    expect(noResults, findsNothing);
+    // The search read their profile once. The row's name lookup asks for it
+    // once more, as for any row of a person the cache holds no profile for.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_edda), 2);
+    // Finn Aske's name arrives later, while the second read of their
+    // profile is on its way. The relay holds no profile for them, and they
+    // are listed when that read ends.
+    session.closes[_finn] = 'error: database unavailable';
+    await type(_finn);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    final finnRead = session.profileHolds[_finn] = Completer<void>();
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(reads(_finn), 2);
+    expect(_row(_finn), findsNothing);
+    names.learn(_finn, 'Finn Aske');
+    finnRead.complete();
+    await tester.pumpAndSettle();
+    expect(_inRow(_finn, 'Finn Aske'), findsOneWidget);
+    expect(noResults, findsNothing);
+
     // A key's read is not sent again while the relay is rate limiting this
     // client. The session holds a socket read until the limit ends, however
     // long that is, and nothing typed meanwhile takes the read back. The
@@ -1080,6 +1126,14 @@ void main() {
     await settle();
     expect(sliceWaits, 3);
     expectListed([ines(3999)]);
+    // A name search the relay drops keeps the cached matches it found: its
+    // three retries read the cache no further.
+    session.searches.clear();
+    session.failures['ines 3997'] = 503;
+    await search('ines 3997');
+    expect(session.searches, hasLength(4));
+    expect(sliceWaits, 5);
+    expectListed([ines(3997)]);
     // The wait itself is a zero-length timer, which fake time delivers when
     // the debounce is pumped: no step needs a pump of its own for it.
     debugYieldCachedPeopleSlice = nextTurn;
@@ -1470,6 +1524,19 @@ class _VerifiedNames extends VerifiedProfilesNotifier {
 
   @override
   Map<String, VerifiedProfile> build() => names;
+
+  /// A read of the relay that ends now names one more person.
+  void learn(String pubkey, String displayName) => state = {
+    ...state,
+    pubkey: VerifiedProfile(
+      displayName: displayName,
+      username: displayName.toLowerCase().replaceAll(' ', '.'),
+      issuerLabel: 'Example Org',
+      verifiedAt: 1,
+      checked: true,
+      multipleIssuers: false,
+    ),
+  };
 
   @override
   void track(Iterable<String> pubkeys) {}
