@@ -1,6 +1,6 @@
 # Buzz domain language
 
-Shared terminology for Buzz product behavior. This glossary currently covers the [notification body](#notification-body), the [notification reply](#notification-reply), [mobile builds](#mobile-builds), [build-time extensions](#build-time-extension), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send) and the [open-channel directory](#open-channel-directory); it is not a complete model of Buzz. [Push suppression](#push-suppression) terms are defined in block/buzz.
+Shared terminology for Buzz product behavior. This glossary currently covers the [notification body](#notification-body), the [notification reply](#notification-reply), [mobile builds](#mobile-builds), [build-time extensions](#build-time-extension), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send), the [open-channel directory](#open-channel-directory) and [embedded pictures](#embedded-picture); it is not a complete model of Buzz. [Push suppression](#push-suppression) terms are defined in block/buzz.
 
 ## Notifications
 
@@ -99,3 +99,17 @@ _Avoid_: Siri message, dictation, background send
 The open, listed channels of a community that a person can find and preview without being a member. Private channels, DMs and unlisted channels are never in it. A client's saved copy is the set it last saw, so a channel that has since turned private, unlisted or deleted can linger in it until the next full read.
 
 _Avoid_: Channel list, public channels, discovery
+
+## Profiles
+
+### Embedded picture
+
+A profile picture carried inline in the profile itself, as a `data:` URL, rather than as a link to an image.
+
+_Avoid_: Inline avatar, data URL avatar, embedded image
+
+### Legacy emoji avatar
+
+The [embedded picture](#embedded-picture) that older Buzz clients saved for an emoji avatar: a fixed SVG template of one emoji on a coloured disc. Current clients save an emoji avatar as an uploaded image instead.
+
+_Avoid_: SVG avatar, emoji SVG
