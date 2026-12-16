@@ -881,6 +881,52 @@ void main() {
     expect(readStateBlobs().single, {message: clock - 20});
   });
 
+  test('held swipe omits 899 replies covered by a peer channel read', () async {
+    final phone = await device('phone');
+    final desktop = await device('desktop');
+    final events = [
+      for (var i = 0; i < 900; i++)
+        FeedItem(
+          id: i.toRadixString(16).padLeft(64, '0'),
+          kind: 9,
+          pubkey: 'alice',
+          content: 'reply',
+          createdAt: clock - 900 + i,
+          channelId: channel,
+          channelName: '',
+          tags: [
+            ['e', 'a' * 64, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+    ];
+    desktop.markContextRead(channel, clock - 2, explicit: true);
+    await sync(desktop, phone);
+    expect(phone.getEffectiveTimestamp(channel), clock - 2);
+    final last = events.last;
+    phone.markContextRead(
+      msgContextKey(last.id),
+      last.createdAt,
+      fromReadingDwell: true,
+    );
+    final (grouped, individual) = inboxSwipeMarks(
+      {for (final e in events) e.id: e.createdAt},
+      events,
+      markerOf: phone.getEffectiveTimestamp,
+      publishableMarkerOf: phone.publishableTimestamp,
+    );
+    expect(grouped, isEmpty);
+    phone.markMessagesRead(individual);
+    await sync(phone, desktop);
+    expect(readStateBlobs().where((m) => !m.containsKey(channel)).toList(), [
+      {msgContextKey(last.id): last.createdAt},
+    ]);
+    expect(
+      desktop.getEffectiveTimestamp(msgContextKey(last.id)),
+      last.createdAt,
+    );
+  });
+
   for (final delayed in [false, true]) {
     test(
       'explicit mention sync with different first channel times, delayed seed $delayed',

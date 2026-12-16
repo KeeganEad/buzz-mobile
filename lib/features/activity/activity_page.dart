@@ -587,9 +587,18 @@ class ActivityPage extends HookConsumerWidget {
             return;
           }
         }
-        // Without a safe thread/DM frontier (e.g. a hidden manual
-        // unread), every remaining grouped message would need a mark.
-        final gapCount = id != null && (item.threadRootId != null || isDm(id))
+        // An incomplete attention window needs precise message marks,
+        // just as it did before the row was selected. Only a known hidden
+        // override turns these into extra writes to protect an unread.
+        final root = item.threadRootId;
+        final gapCount =
+            id != null &&
+                (root != null || isDm(id)) &&
+                notifier.coversUndisplayedMark(
+                  id,
+                  root == null ? id : threadContextKey(root),
+                  displayed,
+                )
             ? marks.length
             : 0;
         marks.addAll(individual);

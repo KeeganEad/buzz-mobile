@@ -5,9 +5,30 @@ const _viewportReadByteLimit = 32 * 1024;
 
 /// The local journal: this installation's durable read-state copy.
 extension ReadStateJournal on ReadStateManager {
-  /// This installation's syncable frontier, excluding first-list seeds and
-  /// passive message reads that exist only in the effective state.
-  int? publishableTimestamp(String key) => _localContexts[key];
+  /// A local write or a confirmed relay read covers an explicit swipe.
+  /// Device-only seeds and dwell receipts alone do not.
+  int? publishableTimestamp(String key) =>
+      maxReadAt([_localContexts[key], _confirmedContexts[key]]);
+
+  _ApplyRemoteContextResult _applyRemoteContextTimestamp({
+    required String contextId,
+    required int timestamp,
+  }) {
+    _confirmedContexts[contextId] = max(
+      _confirmedContexts[contextId] ?? 0,
+      timestamp,
+    );
+    final current = _effectiveState[contextId] ?? 0;
+    final next = max(current, timestamp);
+    final result = next == current
+        ? _ApplyRemoteContextResult.unchanged
+        : _ApplyRemoteContextResult.advanced;
+
+    if (result == _ApplyRemoteContextResult.advanced) {
+      _effectiveState[contextId] = next;
+    }
+    return result;
+  }
 
   /// Baseline the first channel-list landing once per identity/community.
   /// The journal persists even an empty scope: later channels remain unread
@@ -51,6 +72,9 @@ extension ReadStateJournal on ReadStateManager {
       _clientId = journal['clientId'] as String;
       _effectiveState.addAll(contexts(journal['observed']));
       _localContexts.addAll(contexts(journal['local']));
+      if (journal['confirmed'] case final Map confirmed) {
+        _confirmedContexts.addAll(contexts(confirmed));
+      }
       _expiryWatermark = _savedExpiryWatermark =
           (journal['expiryWatermark'] as int?) ?? 0;
       // Overrides from before the unread record are not v2 intent (no
@@ -254,6 +278,10 @@ extension ReadStateJournal on ReadStateManager {
         'clientId': _clientId,
         'observed': observed,
         'local': _localContexts,
+        'confirmed': pruneStaleContexts(
+          _confirmedContexts,
+          nowUnixSeconds: _now(),
+        ),
         'overrides': canonicalOverrideEntries(
           _overrides,
           _frontierOf,

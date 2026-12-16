@@ -268,6 +268,7 @@ class ReadStateManager {
 
   final Map<String, int> _effectiveState = {};
   final Map<String, int> _localContexts = {};
+  final Map<String, int> _confirmedContexts = {};
   final List<String> _slots = [];
   List<Map<String, int>> _placement = [];
   final Map<String, Map<String, int>> _published = {};
@@ -843,22 +844,6 @@ class ReadStateManager {
     _onChanged();
     // A merged peer group can change this device's canonical primary.
     if (_hasFullState && _hasUnpublishedState()) _schedulePublish();
-  }
-
-  _ApplyRemoteContextResult _applyRemoteContextTimestamp({
-    required String contextId,
-    required int timestamp,
-  }) {
-    final current = _effectiveState[contextId] ?? 0;
-    final next = max(current, timestamp);
-    final result = next == current
-        ? _ApplyRemoteContextResult.unchanged
-        : _ApplyRemoteContextResult.advanced;
-
-    if (result == _ApplyRemoteContextResult.advanced) {
-      _effectiveState[contextId] = next;
-    }
-    return result;
   }
 
   void _schedulePublish() {

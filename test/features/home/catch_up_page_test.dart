@@ -585,6 +585,7 @@ void main() {
     ('unread', 900, 200),
     ('hidden override', 900, 0),
     ('threads', 900, 0),
+    ('attention', 17, 0),
     ('broadcasts', 17, 0),
     ('mixed dwell', 900, 0),
   ]) {
@@ -620,7 +621,9 @@ void main() {
       );
       addTearDown(inbox.dispose);
       final filter = ValueNotifier(
-        selection == 'threads' ? InboxFilter.thread : InboxFilter.all,
+        selection == 'threads' || selection == 'attention'
+            ? InboxFilter.thread
+            : InboxFilter.all,
       );
       addTearDown(filter.dispose);
       await _openHome(
@@ -632,15 +635,20 @@ void main() {
         activityLoad: () async => HomeFeedResponse(
           mentions: [],
           needsAction: [],
-          activity: [],
+          activity: selection == 'attention' ? shown : [],
           agentActivity: [],
-          complete: false,
+          complete: selection == 'attention',
         ),
         page: AdaptiveConversationDestination(
           controller: pane,
           preferredListWidth: 375,
           listToolbarSlots: 1,
-          child: ActivityPage(typeFilter: filter),
+          child: ActivityPage(
+            typeFilter: filter,
+            attentionGroups: selection == 'attention'
+                ? attentionGroupsProvider
+                : null,
+          ),
         ),
       );
       final row = find.byKey(
@@ -770,6 +778,10 @@ void main() {
             for (final e in shown.take(17)) msgContextKey(e.id): e.createdAt,
         });
         expect(reads.explicitMessages.length, selection == 'threads' ? 0 : 17);
+        return;
+      }
+      if (selection == 'attention') {
+        expect(peer, {for (final e in shown) msgContextKey(e.id): e.createdAt});
         return;
       }
       if (late < 985) {
