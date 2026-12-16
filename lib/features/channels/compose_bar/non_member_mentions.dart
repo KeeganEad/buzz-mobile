@@ -159,21 +159,22 @@ class _GroupSupportUnknown implements Exception {
 
 /// Retry for a send that waits on the relay's document: the document is read
 /// again at once (or the read already out is joined), then the send is, if the
-/// draft is still the one Retry was tapped on: a send reads the editor afresh,
-/// so an edit made meanwhile would go out unsubmitted.
+/// draft is still the one that failed ([applies], checked at the tap and again
+/// when the read is back): a send reads the editor afresh, so a draft written
+/// since would go out unsubmitted.
 Future<void> _readRelayDocumentThen(
   BuildContext context,
   WidgetRef ref,
   VoidCallback send,
-  int Function() draftRevision,
+  bool Function() applies,
 ) async {
-  final tappedOn = draftRevision();
+  if (!applies()) return;
   try {
     await ref.read(verifiedProfilesProvider.notifier).refreshRelayDocument();
   } catch (error) {
     debugPrint('[CommunityGroups] relay document read failed: $error');
   }
-  if (context.mounted && draftRevision() == tappedOn) send();
+  if (context.mounted && applies()) send();
 }
 
 /// A mentioned group whose members can't be read offline.
@@ -611,7 +612,16 @@ _scanAndChooseMentions(
   required bool queuesOffline,
   required VoidCallback retrySend,
   required int Function() draftRevision,
+  required int submittedRevision,
 }) async {
+  // Whether the draft is still the one this send was made of. A check that
+  // outlived its draft says nothing of it: no prompt, no toast, and a Retry it
+  // offered sends nothing for another draft.
+  bool applies() => draftRevision() == submittedRevision;
+  void retryIfApplies(VoidCallback retry) {
+    if (applies()) retry();
+  }
+
   final _NonMemberMentionScan scan;
   try {
     scan = await _scanNonMemberMentions(
@@ -623,7 +633,7 @@ _scanAndChooseMentions(
       queuesOffline: queuesOffline,
     );
   } catch (error) {
-    if (context.mounted) {
+    if (context.mounted && applies()) {
       showBuzzToast(
         context,
         _scanFailureMessage(error),
@@ -633,13 +643,14 @@ _scanAndChooseMentions(
             ? null
             : error is _GroupSupportUnknown
             ? () => unawaited(
-                _readRelayDocumentThen(context, ref, retrySend, draftRevision),
+                _readRelayDocumentThen(context, ref, retrySend, applies),
               )
-            : retrySend,
+            : () => retryIfApplies(retrySend),
       );
     }
     return null;
   }
+  if (!context.mounted || !applies()) return null;
   final outgoing = _OutgoingMentions(scan.mentions);
   if (scan.anyOutside && scan.isDm) {
     outgoing.resolveOutsideChoice(
@@ -647,7 +658,6 @@ _scanAndChooseMentions(
       scan,
     );
   } else if (scan.anyOutside) {
-    if (!context.mounted) return null;
     final choice = await _promptNonMemberMention(
       context,
       names: scan.promptNames,
@@ -659,7 +669,7 @@ _scanAndChooseMentions(
   try {
     scan.checkReach(outgoing);
   } on MentionTagException catch (error) {
-    if (context.mounted) {
+    if (context.mounted && applies()) {
       showBuzzToast(context, _scanFailureMessage(error), kind: ToastKind.error);
     }
     return null;
