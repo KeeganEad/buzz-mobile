@@ -41,23 +41,35 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
   _FeedRow? _heldNext;
   double _heldOffset = 0;
   int _heldIndex = 0;
-  double? _nextOffset;
+  double _heldHeight = 0;
+  ({String id, double height})? _above;
 
   @override
   void performLayout() {
-    // An immediate removal can put the next visible card outside the
-    // layout cache. Follow it before the list discards its old geometry.
+    // Correct before layout can evict a short card following a tall
+    // preview. The top card itself or its predecessor may have gone.
+    final above = _above;
+    double? removedHeight;
     if (_held != null &&
-        _nextOffset != null &&
+        _heldNext != null &&
         rowAt(_heldIndex) == _heldNext &&
         !containsId(_held!.id)) {
+      removedHeight = _heldHeight;
+    } else if (_held != null &&
+        above != null &&
+        _heldIndex > 0 &&
+        rowAt(_heldIndex - 1) == _held &&
+        !containsId(above.id)) {
+      removedHeight = above.height;
+    }
+    if (removedHeight != null) {
       final delta = math.max(
         -constraints.scrollOffset - constraints.precedingScrollExtent,
-        _heldOffset - _nextOffset!,
+        -removedHeight,
       );
       _held = null;
       _heldNext = null;
-      _nextOffset = null;
+      _above = null;
       if (delta.abs() > precisionErrorTolerance) {
         geometry = SliverGeometry(scrollOffsetCorrection: delta);
         return;
@@ -70,7 +82,6 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
     if (correction != null) {
       // The list moved its cards by this much and the viewport follows.
       _heldOffset += correction;
-      if (_nextOffset != null) _nextOffset = _nextOffset! + correction;
       return;
     }
     final top = constraints.scrollOffset;
@@ -84,7 +95,8 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
     _FeedRow? firstNext;
     var firstOffset = 0.0;
     var firstIndex = 0;
-    double? nextOffset;
+    var firstHeight = 0.0;
+    ({String id, double height})? predecessor;
     double? moved;
     for (
       var card = list.firstChild;
@@ -106,24 +118,29 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       }
       // The card across the top edge is the last one that starts above it.
       if (first == null || offset <= top) {
+        if (first != null) {
+          predecessor = (id: first.id, height: inFeed - firstOffset);
+        }
+        // If the next row is beyond the layout cache, bring its start
+        // into view instead of scrolling past unseen cards.
+        firstHeight = top - offset;
         first = row;
         firstNext = rowAt(index + 1);
         firstOffset = inFeed;
         firstIndex = index;
-      } else if (index == firstIndex + 1 &&
-          offset < top + constraints.remainingPaintExtent) {
-        nextOffset = inFeed;
+      } else if (index == firstIndex + 1) {
+        firstHeight = inFeed - firstOffset;
       }
     }
     if (moved != null && moved.abs() > precisionErrorTolerance) {
       // Scroll by as much as the held card moved; the viewport lays out again.
       _heldOffset += moved;
-      if (_nextOffset != null) _nextOffset = _nextOffset! + moved;
       geometry = SliverGeometry(scrollOffsetCorrection: moved);
       return;
     }
     _heldIndex = firstIndex;
-    _nextOffset = nextOffset;
+    _heldHeight = firstHeight;
+    _above = predecessor;
     _held = first;
     _heldNext = firstNext;
     _heldOffset = firstOffset;

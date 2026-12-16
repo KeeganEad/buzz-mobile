@@ -3458,6 +3458,9 @@ void main() {
     'reduced',
     'expanded reduced',
     'expanded close',
+    'expanded top reduced',
+    'expanded top close',
+    'expanded tall close',
     'sections arrival',
     'sections exit',
     'ties arrival',
@@ -3465,6 +3468,8 @@ void main() {
   ]) {
     testWidgets('Duo holds the visible card during $mode', (tester) async {
       final expanded = mode.startsWith('expanded');
+      final tall = mode == 'expanded tall close';
+      final atTop = mode.startsWith('expanded top');
       final sections = mode.startsWith('sections');
       if (mode.endsWith('reduced')) {
         tester.platformDispatcher.accessibilityFeaturesTestValue =
@@ -3514,7 +3519,9 @@ void main() {
               source: 'mobile',
               title: 'Mention',
               channelMessages: const <NostrEvent>[],
-              message: i == 0 && expanded ? 'Long line\n' * 34 : 'Mention $i',
+              message: i == 0 && expanded
+                  ? 'Long line\n' * (tall ? 68 : 34)
+                  : 'Mention $i',
               tags: const <List<String>>[],
               author: author,
               kind: 'mention',
@@ -3560,12 +3567,20 @@ void main() {
         await tester.tap(find.text('See more'));
         await tester.pumpAndSettle();
         expect(tester.getSize(card(0)).height, greaterThan(700));
-        scroll.jumpTo(scroll.pixels + tester.getBottomLeft(card(0)).dy - 280);
+        if (tall) {
+          expect(tester.getSize(card(0)).height, greaterThan(1400));
+          place(0, -500);
+        } else {
+          scroll.jumpTo(scroll.pixels + tester.getBottomLeft(card(0)).dy - 280);
+          await tester.pumpAndSettle();
+          if (atTop) place(1, -15);
+        }
       } else {
         place(1, -15);
       }
       await tester.pumpAndSettle();
-      final before = y(1);
+      final before = tall ? tester.view.physicalSize.height : y(1);
+      if (atTop) expect(before, closeTo(-15, 1));
       if (mode.endsWith('close')) {
         pane.clear();
         await tester.pump();
@@ -3577,10 +3592,17 @@ void main() {
           expect(y(1), closeTo(before, 1), reason: 'first selection frame');
         }
       }
-      if (mode == 'expanded reduced' || mode == 'expanded close') {
-        expect(y(1), inInclusiveRange(0.0, before + 1));
+      void checkImmediateRemoval() {
+        if (!expanded || mode == 'expanded') return;
         expect(card(0), findsNothing);
+        if (atTop) {
+          expect(y(1), closeTo(-15, 1));
+        } else {
+          expect(y(1), inInclusiveRange(0.0, tall ? before - 1 : before + 1));
+        }
       }
+
+      checkImmediateRemoval();
       if (selected == 2) {
         live.value = entries(sections ? 0 : -1, read: true);
         await tester.pump();
@@ -3588,9 +3610,7 @@ void main() {
       }
       await tester.pumpAndSettle();
       if (!expanded) expect(y(1), closeTo(before, 1));
-      if (mode == 'expanded reduced' || mode == 'expanded close') {
-        expect(y(1), inInclusiveRange(0.0, before + 1));
-      }
+      checkImmediateRemoval();
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
   Future<void> tapDuoUpdate(WidgetTester tester, String text) async {
