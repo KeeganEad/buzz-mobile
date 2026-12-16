@@ -577,7 +577,7 @@ class HomePage extends HookConsumerWidget {
             dividerBefore: OrganizationEnvironment.enabled
                 ? const {}
                 : const {1},
-            avatarUrl: communityIcon,
+            avatarBytes: communityIcon,
             avatarInitial: communityName.isEmpty
                 ? '?'
                 : communityName.characters.first.toUpperCase(),

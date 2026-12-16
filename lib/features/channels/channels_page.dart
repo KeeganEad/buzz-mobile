@@ -816,7 +816,7 @@ class ChannelsPage extends HookConsumerWidget {
                     avatarHidden: communityFlightActive.value,
                     avatarIdentity: activeCommunity?.id,
                     symbol: 'building.2.crop.circle',
-                    imageUrl: communityAvatar,
+                    imageBytes: communityAvatar,
                     avatarInitial: communityName.isEmpty
                         ? '?'
                         : communityName.substring(0, 1).toUpperCase(),

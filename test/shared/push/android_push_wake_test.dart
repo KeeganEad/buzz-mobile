@@ -27,8 +27,7 @@ void main() {
     test('keeps two senders with one name apart', () async {
       final relay = fixture.addCommunity();
       final room = relay.channel();
-      final picture =
-          'data:image/png;base64,${base64.encode(utf8.encode('png'))}';
+      const picture = 'https://cdn.example.org/friend.png';
       final pictured = relay.person('Alex', picture: picture);
       final other = relay.person('Alex');
       final avatar = Uint8List.fromList(utf8.encode('thumb:png'));
@@ -58,8 +57,7 @@ void main() {
       final room = relay.channel();
       // The sender's saved picture goes to the handler once for all of the
       // sender's notifications.
-      final picture =
-          'data:image/png;base64,${base64.encode(utf8.encode('png'))}';
+      const picture = 'https://cdn.example.org/friend.png';
       final friend = relay.person('Friend', picture: picture);
       final avatar = Uint8List.fromList(utf8.encode('thumb:png'));
       await PushAvatarCache(

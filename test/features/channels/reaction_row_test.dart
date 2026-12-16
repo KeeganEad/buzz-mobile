@@ -5,7 +5,6 @@ import 'package:buzz/shared/custom_emoji/custom_emoji_render.dart';
 import 'package:buzz/shared/emoji/native_emoji_glyph.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'dart:async';
 import 'dart:ui' show SemanticsAction;
 import 'package:buzz/shared/theme/buzz_icons.dart';
@@ -868,13 +867,7 @@ void main() {
       final cache = <String, UserProfile>{};
       for (var start = 0; start < pubkeys.length; start += 1000) {
         for (final key in pubkeys.skip(start).take(1000)) {
-          cache[key] = UserProfile(
-            pubkey: key,
-            displayName: 'Person $key',
-            avatarUrl: key == pubkeys.first
-                ? emojiAvatarDataUrl('😊', 0xFFFF6B9A)
-                : null,
-          );
+          cache[key] = UserProfile(pubkey: key, displayName: 'Person $key');
         }
         (container.read(userCacheProvider.notifier) as _FakeUserCacheNotifier)
             .replace(Map.of(cache));
@@ -886,10 +879,6 @@ void main() {
       ); // 4 + 4 + 2 chunks, rather than full-set payloads.
       expect(updates.every((p) => p.length <= 256), isTrue);
       expect(updates.fold<int>(0, (sum, p) => sum + p.length), 2500);
-      final avatar = updates.first[pubkeys.first] as Map;
-      expect(avatar['avatarEmoji'], '😊');
-      expect(avatar['avatarColor'], 0xFFFF6B9A);
-      expect(avatar.containsKey('url'), isFalse);
       cache['f' * 64] = UserProfile(pubkey: 'f' * 64, displayName: 'Unrelated');
       (container.read(userCacheProvider.notifier) as _FakeUserCacheNotifier)
           .replace(Map.of(cache));

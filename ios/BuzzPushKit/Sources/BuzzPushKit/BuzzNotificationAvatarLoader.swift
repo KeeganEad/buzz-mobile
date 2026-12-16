@@ -43,12 +43,6 @@ public final class BuzzNotificationAvatarLoader {
       completion(.failure(BuzzNotificationCacheError.revoked))
       return
     }
-    if source.hasPrefix("data:") {
-      do { completion(.success(try Self.decode(Self.inlineData(source)))) } catch {
-        completion(.failure(error))
-      }
-      return
-    }
     guard let original = Self.posterURL(source)
     else {
       completion(.failure(BuzzNotificationCacheError.invalidRecord))
@@ -215,17 +209,6 @@ public final class BuzzNotificationAvatarLoader {
       && url.host?.lowercased() == origin.host?.lowercased()
       && effectivePort(url) == effectivePort(origin)
       && url.path.hasPrefix("/media/")
-  }
-
-  private static func inlineData(_ source: String) throws -> Data {
-    guard BuzzPushPresentationCacheStore.normalizedAvatarURL(source) != nil,
-      let comma = source.firstIndex(of: ","),
-      let bytes = Data(base64Encoded: String(source[source.index(after: comma)...])),
-      bytes.count <= maximumDownloadBytes
-    else {
-      throw BuzzNotificationCacheError.invalidRecord
-    }
-    return bytes
   }
 
   static func decode(_ data: Data) throws -> Data {

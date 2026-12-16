@@ -106,7 +106,6 @@ import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
 import 'package:buzz/shared/widgets/swipe_read_action.dart';
-import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:buzz/shared/widgets/frosted_scroll_under_scope.dart';
@@ -170,9 +169,9 @@ void main() {
     double keyboardInset = 0,
     bool disableAnimations = false,
     double bottomPadding = 0,
-    Map<String, String?> communityIcons = const {},
+    Map<String, Uint8List?> communityIcons = const {},
     ValueChanged<String>? onCommunityIconLoad,
-    Future<String?> Function(String)? loadCommunityIcon,
+    Future<Uint8List?> Function(String)? loadCommunityIcon,
     TextScaler textScaler = TextScaler.noScaling,
     Gradient? topSectionGradient,
     ValueChanged<double>? onSettingsTransitionProgress,
@@ -4058,10 +4057,10 @@ void main() {
 
     await tester.pumpWidget(
       buildTestable(
-        communityIcons: const {
-          'wss://alpha.example.com':
-              'data:image/png;base64,'
-              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        communityIcons: {
+          'wss://alpha.example.com': base64Decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+          ),
         },
         overrides: [
           channelsProvider.overrideWith(() => _FakeNotifier(testChannels)),
@@ -4120,7 +4119,7 @@ void main() {
         matching: find.byType(AvatarImageContent),
       ),
     );
-    expect(alphaAvatar.imageUrl, startsWith('data:image/png;base64,'));
+    expect(alphaAvatar.imageBytes, isNotNull);
     final activeSelection = find.byKey(
       const Key('community-switcher-selection-alpha'),
     );
@@ -4563,9 +4562,8 @@ void main() {
             buildTestable(
               communityIcons: nativeHeader
                   ? {
-                      'wss://bravo.example.com': emojiAvatarDataUrl(
-                        '🥳',
-                        0xFFFF8652,
+                      'wss://bravo.example.com': base64Decode(
+                        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
                       ),
                     }
                   : const {},
@@ -4574,7 +4572,7 @@ void main() {
               loadCommunityIcon: nativeHeader
                   ? null
                   : (relayUrl) => relayUrl.contains('bravo')
-                        ? Completer<String?>().future
+                        ? Completer<Uint8List?>().future
                         : Future.value(null),
               onSettingsTransitionProgress: progress.add,
               overrides: [
@@ -4761,13 +4759,19 @@ void main() {
             (turns.value - before + 1) % 1,
             closeTo(reduceMotion ? 0 : 0.25, 0.001),
           );
-          final initial = tester.widget<RichText>(
-            find.descendant(of: flyingAvatar, matching: find.byType(RichText)),
-          );
-          expect(
-            initial.text.style?.decoration,
-            anyOf(isNull, TextDecoration.none),
-          );
+          if (!nativeHeader) {
+            // The flying initial is drawn outside a Material.
+            final initial = tester.widget<RichText>(
+              find.descendant(
+                of: flyingAvatar,
+                matching: find.byType(RichText),
+              ),
+            );
+            expect(
+              initial.text.style?.decoration,
+              anyOf(isNull, TextDecoration.none),
+            );
+          }
           expect(
             tester.getCenter(flyingAvatar),
             tester.view.physicalSize.center(Offset.zero),
@@ -4963,6 +4967,9 @@ void main() {
           expect(progress.last, 0);
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());
+          // The native bar's icon never decodes on the fake clock; let its
+          // display wait run out.
+          await tester.pump(const Duration(seconds: 10));
           debugDefaultTargetPlatformOverride = null;
         },
       );

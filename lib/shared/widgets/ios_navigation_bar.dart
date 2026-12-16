@@ -27,6 +27,7 @@ class IosNavigationAction {
     this.symbol,
     this.icon,
     this.imageUrl,
+    this.imageBytes,
     this.avatarInitial,
     this.avatarIdentity,
     this.avatarIsAgent = false,
@@ -52,6 +53,9 @@ class IosNavigationAction {
   /// Custom font artwork rendered as a native template image.
   final IconData? icon;
   final String? imageUrl;
+
+  /// See [AvatarImageContent.imageBytes].
+  final Uint8List? imageBytes;
   final String? avatarInitial;
   final String? avatarIdentity;
   final bool avatarIsAgent;
@@ -259,6 +263,7 @@ class IosNavigationBar extends HookConsumerWidget {
     String imageKey(IosNavigationAction action) => jsonEncode([
       action.avatarIdentity,
       action.imageUrl,
+      action.imageBytes == null ? null : identityHashCode(action.imageBytes),
       action.avatarInitial,
       action.avatarIsAgent,
     ]);
@@ -274,6 +279,7 @@ class IosNavigationBar extends HookConsumerWidget {
           unawaited(
             nativeAvatarImage(
               url: entry.value.imageUrl,
+              bytes: entry.value.imageBytes,
               initial: entry.value.avatarInitial!,
               isAgent: entry.value.avatarIsAgent,
               circular: !entry.key.startsWith('titlePortrait'),

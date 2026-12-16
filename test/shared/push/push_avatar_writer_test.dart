@@ -149,17 +149,6 @@ void main() {
       picture: 'https://cdn.example.org/me.png',
       image: image,
     );
-    final oversized =
-        'data:image/png;base64,${'A' * PushAvatarWriter.maxInlinePicture}';
-    await writer.save(sender: 'friend', picture: oversized, image: image);
-    // Padding in front doesn't get one past the limit.
-    await writer.save(
-      sender: 'friend',
-      picture:
-          '   ${oversized.substring(0, PushAvatarWriter.maxInlinePicture - 2)}',
-      image: image,
-    );
-    expect(pushAvatarCacheKey('  $oversized'), isNull);
     expect(saved(avatars), isEmpty);
   });
 

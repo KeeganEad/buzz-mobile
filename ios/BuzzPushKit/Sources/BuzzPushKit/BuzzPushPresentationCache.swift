@@ -599,18 +599,6 @@ public final class BuzzPushPresentationCacheStore: @unchecked Sendable {
     guard let value else { return nil }
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
-    if trimmed.hasPrefix("data:image/") {
-      guard trimmed.utf8.count <= maximumProfileMetadataBytes,
-        let separator = trimmed.firstIndex(of: ","),
-        separator < trimmed.index(before: trimmed.endIndex)
-      else { return nil }
-      let metadata = trimmed[..<separator].lowercased()
-      guard metadata.hasSuffix(";base64"),
-        ["data:image/png;base64", "data:image/jpeg;base64", "data:image/webp;base64"]
-          .contains(String(metadata))
-      else { return nil }
-      return trimmed
-    }
     guard trimmed.utf8.count <= 2_048,
       let components = URLComponents(string: trimmed),
       components.user == nil, components.password == nil,

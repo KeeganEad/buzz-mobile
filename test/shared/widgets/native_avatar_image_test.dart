@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/relay/media_auth.dart';
 import 'package:buzz/shared/relay/media_image.dart';
 import 'package:buzz/shared/widgets/avatar_image.dart';
@@ -201,7 +200,7 @@ void main() {
   }
 
   for (final size in [const Size(1440, 720), const Size(720, 1440)]) {
-    testWidgets('bounds inline raster decode at $size before native painting', (
+    testWidgets('bounds held artwork decode at $size before native painting', (
       tester,
     ) async {
       await tester.runAsync(() async {
@@ -227,7 +226,8 @@ void main() {
         };
         try {
           final png = await nativeAvatarImage(
-            url: 'data:image/png;base64,${base64Encode(bytes)}',
+            url: null,
+            bytes: bytes,
             initial: 'A',
             background: Colors.white,
             foreground: Colors.black,
@@ -253,7 +253,12 @@ void main() {
     ) async {
       await tester.runAsync(() async {
         final png = await nativeAvatarImage(
-          url: emojiAvatarDataUrl(emoji, 0xFF000000),
+          url: Uri.dataFromString(
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="512" '
+            'height="512" fill="#FFFFFF"/><text>$emoji</text></svg>',
+            mimeType: 'image/svg+xml',
+            encoding: utf8,
+          ).toString(),
           initial: 'K',
           background: Colors.black,
           foreground: Colors.white,
@@ -270,10 +275,11 @@ void main() {
         for (var y = 0; y < 72; y++) {
           for (var x = 0; x < 72; x++) {
             final index = (y * 72 + x) * 4;
+            // The background is white; the emoji is whatever isn't.
             if (pixels.getUint8(index) +
                     pixels.getUint8(index + 1) +
-                    pixels.getUint8(index + 2) <
-                48) {
+                    pixels.getUint8(index + 2) >
+                765 - 48) {
               continue;
             }
             if (x < minX) minX = x;

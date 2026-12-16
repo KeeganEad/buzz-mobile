@@ -105,6 +105,7 @@ class _ChannelMemberPreviewRow extends StatelessWidget {
     this.padding = Grid.xxs,
     required this.contextualLabel,
     required this.avatarUrl,
+    this.avatarBytes,
     this.isArchived = false,
   });
 
@@ -119,6 +120,10 @@ class _ChannelMemberPreviewRow extends StatelessWidget {
   /// The channel's contextual label for this member, when resolved.
   final String? contextualLabel;
   final String? avatarUrl;
+
+  /// The avatar already downloaded and drawn, when [avatarUrl] can't be
+  /// loaded here.
+  final Uint8List? avatarBytes;
 
   /// Known-archived: the row says so, in text a screen reader reads too.
   final bool isArchived;
@@ -150,6 +155,7 @@ class _ChannelMemberPreviewRow extends StatelessWidget {
     return AppListRowRaw(
       leading: AvatarImage(
         imageUrl: avatarUrl,
+        imageBytes: avatarBytes,
         radius: size / 2,
         backgroundColor: context.controlSurface,
         fallback: Text(initial),

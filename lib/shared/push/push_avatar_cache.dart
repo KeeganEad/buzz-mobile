@@ -16,30 +16,13 @@ const pushAvatarMaxThumbnailBytes = 256 * 1024;
 /// Longest a picture URL may be.
 const _maxSourceLength = 2048;
 
-/// Longest a `data:` picture whose avatar is kept may be, so neither the app
-/// nor a wake hashes a larger key.
-const pushAvatarMaxDataPicture = 64 * 1024;
-
 /// The key a profile `picture` is cached under, or null when it is not one
 /// whose avatar is kept: an http(s) URL with no credentials, without its
 /// fragment (an animated avatar's fragment names its still frame, which is the
-/// URL itself), or a PNG, JPEG or WebP `data:` image, whole. The app saving a
-/// thumbnail and a wake reading one both use it, so they find the same file.
+/// URL itself). The app saving a thumbnail and a wake reading one both use it,
+/// so they find the same file.
 String? pushAvatarCacheKey(String picture) {
   final trimmed = picture.trim();
-  if (trimmed.startsWith('data:')) {
-    if (trimmed.length > pushAvatarMaxDataPicture) return null;
-    final comma = trimmed.indexOf(',');
-    if (comma < 0) return null;
-    const allowed = {
-      'data:image/png;base64',
-      'data:image/jpeg;base64',
-      'data:image/webp;base64',
-    };
-    return allowed.contains(trimmed.substring(0, comma).toLowerCase())
-        ? trimmed
-        : null;
-  }
   if (trimmed.isEmpty || trimmed.length > _maxSourceLength) return null;
   final uri = Uri.tryParse(trimmed);
   if (uri == null ||

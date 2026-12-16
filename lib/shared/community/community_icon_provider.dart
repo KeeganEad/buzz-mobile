@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -20,9 +21,10 @@ final communityIconHttpClientProvider =
       return client;
     });
 
-/// Immediately presents saved artwork while a public metadata refresh runs.
+/// Immediately presents saved artwork, as PNG bytes, while a public metadata
+/// refresh runs.
 final communityIconPresentationProvider = Provider.autoDispose
-    .family<String?, String>((ref, relayUrl) {
+    .family<Uint8List?, String>((ref, relayUrl) {
       final key = _relayInfoUri(relayUrl)?.toString();
       final saved = ref.watch(communityIconCacheProvider)[key];
       final refreshed = ref.watch(communityIconProvider(relayUrl));
@@ -33,7 +35,7 @@ final communityIconPresentationProvider = Provider.autoDispose
 /// Downloaded bytes (including remote images) are persisted, so reopening the
 /// picker and offline launches do not depend on the active relay's image cache.
 final communityIconProvider = FutureProvider.autoDispose
-    .family<String?, String>((ref, relayUrl) async {
+    .family<Uint8List?, String>((ref, relayUrl) async {
       final uri = _relayInfoUri(relayUrl);
       if (uri == null) return null;
       final key = uri.toString();

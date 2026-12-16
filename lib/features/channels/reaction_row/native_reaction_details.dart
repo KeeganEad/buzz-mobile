@@ -18,6 +18,9 @@ Future<bool> _showNativeReactionDetails(
     List<String> pubkeys() =>
         reactions.value.expand((r) => r.userPubkeys).toSet().toList();
     final sent = <String, ({String name, String? avatarUrl})>{};
+    final legacyPngs = <String, Uint8List>{};
+    var disposed = false;
+    void Function() onLegacyPng = () {};
     Map<String, Object?> profiles({bool onlyChanges = false}) {
       if (reactions.value.isEmpty) return {};
       final cache = container.read(userCacheProvider);
@@ -31,19 +34,24 @@ Future<bool> _showNativeReactionDetails(
         if (onlyChanges && sent[pubkey] == value) continue;
         sent[pubkey] = value;
         final url = value.avatarUrl;
-        // Buzz's emoji-avatar SVG is a small value object, not arbitrary native SVG.
-        final avatar = url != null && url.length <= 8192
-            ? parseEmojiAvatarDataUrl(url)
-            : null;
-        final validAvatar =
-            avatar != null &&
-            avatar.emoji.length <= 64 &&
-            avatar.emoji.characters.length == 1;
+        final legacyPng = url == null ? null : legacyPngs[url];
+        final legacy = legacyPng == null ? legacyEmojiAvatarPng(url) : null;
+        if (url != null && legacy != null) {
+          // Sent again with its shared PNG once that is drawn.
+          unawaited(
+            legacy.then((png) {
+              if (png == null || disposed) return;
+              legacyPngs[url] = png;
+              sent.remove(pubkey);
+              onLegacyPng();
+            }, onError: (_) {}),
+          );
+        }
         result[pubkey] = {
           'name': value.name,
-          if (validAvatar) ...{
-            'avatarEmoji': avatar.emoji,
-            'avatarColor': avatar.colorValue,
+          if (legacyPng != null) ...{
+            'url': url,
+            'bytes': legacyPng,
           } else if (url != null && !url.startsWith('data:')) ...{
             'url': url,
             'headers': nativeMediaHeaders(url),
@@ -54,7 +62,6 @@ Future<bool> _showNativeReactionDetails(
     }
 
     Timer? timer;
-    var disposed = false;
     var flushing = false;
     var dirty = false;
     void scheduleProfiles() {
@@ -85,6 +92,7 @@ Future<bool> _showNativeReactionDetails(
       });
     }
 
+    onLegacyPng = scheduleProfiles;
     final subscription = container.listen(
       userCacheProvider,
       (_, _) => scheduleProfiles(),

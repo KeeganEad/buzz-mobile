@@ -83,55 +83,6 @@ struct BuzzPushPresentationCacheTests {
     )
   }
 
-  @Test("Verified inline raster profile retains its name and accepts a local thumbnail")
-  func verifiedInlineRasterProfileAndAvatar() throws {
-    let directory = try temporaryDirectory()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let store = BuzzPushPresentationCacheStore(containerURL: directory)
-    let picture = "data:image/png;base64," + String(repeating: "A", count: 170_000)
-    let content = try #require(
-      String(
-        data: JSONSerialization.data(withJSONObject: [
-          "display_name": "Fizz",
-          "picture": picture,
-        ]),
-        encoding: .utf8
-      )
-    )
-    let event = try signedEvent(privateKey: profileKey, kind: 0, content: content)
-
-    let needsAvatar = try store.updateProfiles(
-      communityID: "community-a",
-      relayOrigin: "https://relay.example",
-      updates: [BuzzPushProfileCacheUpdate(event: event)]
-    )
-    #expect(needsAvatar == Set([event.id]))
-    #expect(
-      try loadSnapshot(directory).profile(
-        communityID: "community-a",
-        relayOrigin: "https://relay.example",
-        pubkey: event.pubkey
-      )?.displayName == "Fizz"
-    )
-
-    let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-    #expect(
-      try store.updateAvatar(
-        communityID: "community-a",
-        relayOrigin: "https://relay.example",
-        sourceURL: picture,
-        avatarPNG: png
-      )
-    )
-    #expect(
-      try loadSnapshot(directory).profile(
-        communityID: "community-a",
-        relayOrigin: "https://relay.example",
-        pubkey: event.pubkey
-      )?.avatarPNG == png
-    )
-  }
-
   @Test("Verified profile falls back from blank display_name to name")
   func verifiedProfileNameFallback() throws {
     let directory = try temporaryDirectory()

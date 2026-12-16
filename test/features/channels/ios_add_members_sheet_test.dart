@@ -6,6 +6,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz/shared/emoji/emoji_avatar.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart';
@@ -20,7 +21,7 @@ final _alice = 'a' * 64;
 final _bob = 'b' * 64;
 final _existing = 'e' * 64;
 final _avatar =
-    'data:image/svg+xml,${Uri.encodeComponent('<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"><rect width="72" height="72" fill="#0000ff"/></svg>')}';
+    'data:image/svg+xml,${Uri.encodeComponent('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="256" fill="#0000FF"/><text x="50%" y="56%" dominant-baseline="middle" text-anchor="middle" font-size="258">🦝</text></svg>')}';
 const _bridge = MethodChannel('buzz/add_members_sheet');
 const _dialog = MethodChannel('buzz/confirmation_dialog');
 
@@ -143,6 +144,10 @@ Future<void> _event(
 }
 
 void main() {
+  // Drawing needs real async, which widget tests lack, and every later use
+  // shares the first drawing.
+  setUpAll(() => legacyEmojiAvatarPng(_avatar));
+
   for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
     testWidgets(
       'same-name agents remain distinct in ${platform.name} member choices',
@@ -335,9 +340,10 @@ void main() {
           final codec = await ui.instantiateImageCodec(bytes);
           final frame = await codec.getNextFrame();
           final pixels = (await frame.image.toByteData())!;
-          final center = (36 * frame.image.width + 36) * 4;
+          // Left of the emoji, on its background.
+          final background = (36 * frame.image.width + 8) * 4;
           expect(
-            [for (var i = 0; i < 4; i++) pixels.getUint8(center + i)],
+            [for (var i = 0; i < 4; i++) pixels.getUint8(background + i)],
             [0, 0, 255, 255],
           );
           frame.image.dispose();

@@ -24,7 +24,7 @@ class CommunityAvatar extends ConsumerWidget {
         ? trimmedName.characters.first.toUpperCase()
         : '?';
     final relay = relayUrl;
-    final iconUrl = relay == null
+    final icon = relay == null
         ? null
         : ref.watch(communityIconPresentationProvider(relay));
 
@@ -35,7 +35,8 @@ class CommunityAvatar extends ConsumerWidget {
         child: SizedBox.square(
           dimension: size,
           child: AvatarImageContent(
-            imageUrl: iconUrl,
+            imageUrl: null,
+            imageBytes: icon,
             fallback: Text(
               initial,
               textScaler: TextScaler.noScaling,

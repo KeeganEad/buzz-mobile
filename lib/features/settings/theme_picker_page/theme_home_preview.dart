@@ -174,7 +174,8 @@ class _FigmaHomeScreen extends ConsumerWidget {
                 children: [
                   AvatarImage(
                     key: const ValueKey('theme-preview-community-icon'),
-                    imageUrl: communityIcon,
+                    imageUrl: null,
+                    imageBytes: communityIcon,
                     radius: 20,
                     backgroundColor: scheme.primaryContainer,
                     fallback: Text(

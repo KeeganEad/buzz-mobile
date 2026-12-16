@@ -17,8 +17,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   const relay = 'wss://relay.example.com';
   const key = 'https://relay.example.com/';
-  final artwork = emojiAvatarDataUrl('🐝', 0xFFFFCC00);
+  final artwork = _legacyEmoji('🐝', 'FFCC00');
+  // What the cache keeps and shows for [artwork]: its shared PNG.
+  late Uint8List png;
   late SharedPreferences prefs;
+
+  setUpAll(() async => png = (await legacyEmojiAvatarPng(artwork))!);
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
@@ -47,9 +51,12 @@ void main() {
       expect(request.headers.containsKey('authorization'), isFalse);
       return http.Response(jsonEncode({'icon': artwork}), 200);
     });
-    expect(await container.read(communityIconProvider(relay).future), artwork);
-    expect(container.read(communityIconCacheProvider)[key], artwork);
-    expect(prefs.getString('buzz.community-icons.v3'), contains('image/svg'));
+    expect(await container.read(communityIconProvider(relay).future), png);
+    expect(container.read(communityIconCacheProvider)[key], png);
+    expect(
+      prefs.getString('buzz.community-icons.v4'),
+      contains(base64Encode(png)),
+    );
   });
 
   test(
@@ -64,13 +71,13 @@ void main() {
       listener.close();
       await first.pump();
       first.invalidate(communityIconProvider);
-      expect(first.read(presentation), artwork);
+      expect(first.read(presentation), png);
 
       final response = Completer<http.Response>();
       final restarted = containerFor((_) => response.future);
       final subscription = restarted.listen(presentation, (_, _) {});
       addTearDown(subscription.close);
-      expect(restarted.read(presentation), artwork);
+      expect(restarted.read(presentation), png);
       expect(
         restarted.read(
           communityIconPresentationProvider('wss://other.example.com'),
@@ -79,7 +86,7 @@ void main() {
       );
       response.complete(http.Response('offline', 503));
       await restarted.read(communityIconProvider(relay).future);
-      expect(restarted.read(presentation), artwork);
+      expect(restarted.read(presentation), png);
     },
   );
 
@@ -110,9 +117,7 @@ void main() {
       addTearDown(subscription.close);
       final saved = await container.read(provider.future);
       expect(saved, isNotNull);
-      final dimensions = await _dimensions(
-        UriData.parse(saved!).contentAsBytes(),
-      );
+      final dimensions = await _dimensions(saved!);
       expect(dimensions, (1, 1));
       offline = true;
       container.invalidate(provider);
@@ -134,12 +139,15 @@ void main() {
       final subscription = container.listen(presentation, (_, _) {});
       addTearDown(subscription.close);
       await container.read(provider.future);
-      final newArtwork = emojiAvatarDataUrl('🥳', 0xFFFF8652);
+      final newArtwork = _legacyEmoji('🥳', 'FF8652');
       document = jsonEncode({'icon': newArtwork});
       container.invalidate(provider);
-      expect(container.read(presentation), artwork);
+      expect(container.read(presentation), png);
       await container.read(provider.future);
-      expect(container.read(presentation), newArtwork);
+      expect(
+        container.read(presentation),
+        await legacyEmojiAvatarPng(newArtwork),
+      );
       document = '{"icon":""}';
       container.invalidate(provider);
       await container.read(provider.future);
@@ -164,16 +172,16 @@ void main() {
     await container.read(provider.future);
     slow.complete(http.Response('{"icon":""}', 200));
     await oldLookup;
-    expect(container.read(communityIconCacheProvider)[key], artwork);
+    expect(container.read(communityIconCacheProvider)[key], png);
   });
 
   test('ignores corrupt persistence and bounds cache entries', () async {
-    await prefs.setString('buzz.community-icons.v3', '{bad json');
+    await prefs.setString('buzz.community-icons.v4', '{bad json');
     final container = containerFor((_) async => http.Response('{}', 200));
     expect(container.read(communityIconCacheProvider), isEmpty);
     final cache = container.read(communityIconCacheProvider.notifier);
     for (var i = 0; i < 35; i++) {
-      await cache.remember('https://relay$i.example.com/', artwork);
+      await cache.remember('https://relay$i.example.com/', png);
     }
     expect(container.read(communityIconCacheProvider).length, 32);
     expect(
@@ -207,12 +215,12 @@ void main() {
         if (saved) {
           await container
               .read(communityIconCacheProvider.notifier)
-              .remember(key, artwork);
+              .remember(key, png);
         }
         final presentation = communityIconPresentationProvider(relay);
         final subscription = container.listen(presentation, (_, _) {});
         addTearDown(subscription.close);
-        final expected = saved ? artwork : null;
+        final expected = saved ? png : null;
         expect(
           await container.read(communityIconProvider(relay).future),
           expected,
@@ -293,7 +301,7 @@ void main() {
       });
       expect(await container.read(communityIconProvider(relay).future), isNull);
       expect(container.read(communityIconCacheProvider), isEmpty);
-      expect(prefs.getString('buzz.community-icons.v3'), isNull);
+      expect(prefs.getString('buzz.community-icons.v4'), isNull);
       final restarted = containerFor(
         (_) async => http.Response('offline', 503),
       );
@@ -352,7 +360,7 @@ void main() {
       });
       expect(await container.read(communityIconProvider(relay).future), isNull);
       expect(container.read(communityIconCacheProvider), isEmpty);
-      expect(prefs.getString('buzz.community-icons.v3'), isNull);
+      expect(prefs.getString('buzz.community-icons.v4'), isNull);
 
       // Even an entry persisted by the previous version must not render.
       await prefs.setString(
@@ -368,59 +376,20 @@ void main() {
   }
 
   for (final radius in ['', ' rx="112"', ' rx="256"']) {
-    test('retains desktop emoji artwork with radius $radius', () async {
-      final svg = UriData.parse(
-        artwork,
-      ).contentAsString(encoding: utf8).replaceFirst(' rx="256"', radius);
-      final container = containerFor(
-        (_) async => http.Response(
-          jsonEncode({
-            'icon': Uri.dataFromString(
-              svg,
-              mimeType: 'image/svg+xml',
-              encoding: utf8,
-            ).toString(),
-          }),
-          200,
-        ),
-      );
-      expect(
-        await container.read(communityIconProvider(relay).future),
-        artwork,
-      );
-    });
-  }
-
-  for (final extra in [
-    '<image href="https://relay.example.com/huge.png"/>',
-    '<image href="data:image/png;base64,AAAA"/>',
-    '<style>text { fill: url(https://relay.example.com/resource); }</style>',
-  ]) {
-    test('rejects resource added to otherwise valid emoji: $extra', () async {
-      final svg = UriData.parse(
-        artwork,
-      ).contentAsString(encoding: utf8).replaceFirst('</svg>', '$extra</svg>');
-      final container = containerFor(
-        (_) async => http.Response(
-          jsonEncode({
-            'icon': Uri.dataFromString(
-              svg,
-              mimeType: 'image/svg+xml',
-              encoding: utf8,
-            ).toString(),
-          }),
-          200,
-        ),
-      );
-      await container
-          .read(communityIconCacheProvider.notifier)
-          .remember(key, artwork);
-      expect(
-        await container.read(communityIconProvider(relay).future),
-        artwork,
-      );
-      expect(container.read(communityIconCacheProvider)[key], artwork);
-    });
+    test(
+      'keeps desktop emoji artwork with radius $radius as its PNG',
+      () async {
+        final icon = _legacyEmoji('🐝', 'FFCC00', radius: radius);
+        final container = containerFor(
+          (_) async => http.Response(jsonEncode({'icon': icon}), 200),
+        );
+        // Drawing a new emoji outlasts an unwatched autoDispose read.
+        container.listen(communityIconProvider(relay), (_, _) {});
+        final saved = await container.read(communityIconProvider(relay).future);
+        expect(saved, await legacyEmojiAvatarPng(icon));
+        expect(await _dimensions(saved!), (512, 512));
+      },
+    );
   }
 
   test(
@@ -445,19 +414,13 @@ void main() {
       addTearDown(subscription.close);
       final saved = await container.read(communityIconProvider(relay).future);
       expect(saved, isNotNull);
-      expect(await _dimensions(UriData.parse(saved!).contentAsBytes()), (
-        512,
-        256,
-      ));
+      expect(await _dimensions(saved!), (512, 256));
       final restarted = containerFor(
         (_) async => http.Response('offline', 503),
       );
       final restored = restarted.read(communityIconPresentationProvider(relay));
       expect(restored, saved);
-      expect(await _dimensions(UriData.parse(restored!).contentAsBytes()), (
-        512,
-        256,
-      ));
+      expect(await _dimensions(restored!), (512, 256));
     },
   );
 
@@ -522,10 +485,24 @@ void main() {
     );
     await container
         .read(communityIconCacheProvider.notifier)
-        .remember(key, artwork);
-    expect(await container.read(communityIconProvider(relay).future), artwork);
+        .remember(key, png);
+    expect(await container.read(communityIconProvider(relay).future), png);
   });
 }
+
+/// A legacy emoji avatar, as older desktop builds published a community icon.
+String _legacyEmoji(
+  String emoji,
+  String color, {
+  String radius = ' rx="256"',
+}) => Uri.dataFromString(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" '
+  'viewBox="0 0 512 512"><rect width="512" height="512"$radius '
+  'fill="#$color"/><text x="50%" y="56%" dominant-baseline="middle" '
+  'text-anchor="middle" font-size="258">$emoji</text></svg>',
+  mimeType: 'image/svg+xml',
+  encoding: utf8,
+).toString();
 
 Future<(int, int)> _dimensions(Uint8List bytes) async {
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);

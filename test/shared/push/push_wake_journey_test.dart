@@ -514,7 +514,7 @@ void main() {
       () async {
         final relay = fixture.addCommunity();
         final dm = relay.dmChannel();
-        final picture = 'data:image/png;base64,${base64.encode(bytes('png'))}';
+        const picture = 'https://cdn.example.org/friend.png';
         final friend = relay.person('Friend', picture: picture);
         await PushAvatarCache(
           fixture.avatarDirectory(relay.community),
@@ -583,7 +583,7 @@ void main() {
     test('from the generic notification on, a wake reads no avatars', () async {
       final relay = fixture.addCommunity();
       final dm = relay.dmChannel();
-      final picture = 'data:image/png;base64,${base64.encode(bytes('png'))}';
+      const picture = 'https://cdn.example.org/friend.png';
       final friend = relay.person('Friend', picture: picture);
       await PushAvatarCache(
         fixture.avatarDirectory(relay.community),

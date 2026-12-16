@@ -135,10 +135,6 @@ class PushAvatarWriter {
   /// next session.
   static const maxQueued = 16;
 
-  /// Longest picture saved, checked before anything else, so a large inline
-  /// (`data:`) one costs a mount only a length check. A URL is far shorter.
-  static const maxInlinePicture = pushAvatarMaxDataPicture;
-
   /// Writes between eviction passes.
   static const evictEvery = 8;
 
@@ -147,8 +143,8 @@ class PushAvatarWriter {
   final Duration idleEviction;
   static const defaultIdleEviction = Duration(seconds: 1);
 
-  /// The cache keys queued this session. They are at most a short URL or a
-  /// small inline picture, so they are kept as they are, not hashed.
+  /// The cache keys queued this session. They are at most a short URL, so
+  /// they are kept as they are, not hashed.
   final _tried = <String>{};
   final _queue = <_Save>[];
   Future<void>? _draining;
@@ -169,7 +165,6 @@ class PushAvatarWriter {
     required Uint8List image,
   }) {
     if (_disposed ||
-        picture.length > maxInlinePicture ||
         sender.toLowerCase() == self ||
         image.isEmpty ||
         image.length > pushAvatarMaxSourceBytes ||

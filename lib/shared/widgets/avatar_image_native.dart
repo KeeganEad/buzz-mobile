@@ -1,8 +1,11 @@
 part of 'avatar_image.dart';
 
 /// Renders the same avatar sources used by Flutter as a PNG for native bars.
+/// [bytes] is artwork the app already holds (see
+/// [AvatarImageContent.imageBytes]), shown instead of [url].
 Future<Uint8List?> nativeAvatarImage({
   required String? url,
+  Uint8List? bytes,
   ValueListenable<bool>? cancelled,
   required String initial,
   bool isAgent = false,
@@ -14,7 +17,7 @@ Future<Uint8List?> nativeAvatarImage({
 }) async {
   final animatedAvatar = parseAnimatedAvatarUrl(url);
   final poster = animatedAvatar?.posterUrl ?? url;
-  final source = _AvatarSource.parse(poster);
+  final source = _AvatarSource.parse(poster, bytes);
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   final bounds = Rect.fromLTWH(0, 0, dimension, dimension);
@@ -26,48 +29,33 @@ Future<Uint8List?> nativeAvatarImage({
   var rendered = false;
   try {
     switch (source) {
-      case _EmojiAvatarSource(:final emoji, :final color):
-        canvas.drawColor(color, BlendMode.src);
-        await _paintNativeAvatarEmoji(
-          canvas,
-          emoji,
-          dimension * 258 / 512,
-          foreground,
+      case _LegacyEmojiAvatarSource(:final image):
+        final loaded = await _loadNativeAvatar(
+          image,
+          dimension.toInt(),
+          cancelled,
         );
+        paintImage(
+          canvas: canvas,
+          rect: bounds,
+          image: loaded.image,
+          fit: BoxFit.cover,
+        );
+        loaded.dispose();
         rendered = true;
-      case _SvgAvatarSource(:final svg):
-        final picture = await vg.loadPicture(SvgStringLoader(svg), null);
-        final scale = dimension / picture.size.shortestSide;
-        canvas.save();
-        canvas.translate(
-          (dimension - picture.size.width * scale) / 2,
-          (dimension - picture.size.height * scale) / 2,
+      case _BytesAvatarSource(:final bytes):
+        final loaded = await _loadNativeAvatar(
+          MemoryImage(bytes),
+          dimension.toInt(),
+          cancelled,
         );
-        canvas.scale(scale);
-        canvas.drawPicture(picture.picture);
-        canvas.restore();
-        picture.picture.dispose();
-        rendered = true;
-      case _RasterDataAvatarSource(:final bytes):
-        final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-        final codec = await ui.instantiateImageCodecWithSize(
-          buffer,
-          getTargetSize: (width, height) => width >= height
-              ? ui.TargetImageSize(width: width.clamp(1, dimension.toInt()))
-              : ui.TargetImageSize(height: height.clamp(1, dimension.toInt())),
+        paintImage(
+          canvas: canvas,
+          rect: imageBounds,
+          image: loaded.image,
+          fit: BoxFit.cover,
         );
-        try {
-          final frame = await codec.getNextFrame();
-          paintImage(
-            canvas: canvas,
-            rect: imageBounds,
-            image: frame.image,
-            fit: BoxFit.cover,
-          );
-          frame.image.dispose();
-        } finally {
-          codec.dispose();
-        }
+        loaded.dispose();
         rendered = true;
       case _NetworkAvatarSource(:final url):
         final providers = networkImages(url);
@@ -193,67 +181,4 @@ void _paintNativeAvatarText(
     Offset((72 - painter.width) / 2, (72 - painter.height) / 2),
   );
   painter.dispose();
-}
-
-// Text advances and baselines are not the visible bounds of a color emoji.
-// Rasterize on a padded transparent surface, then center the painted pixels.
-Future<void> _paintNativeAvatarEmoji(
-  Canvas canvas,
-  String emoji,
-  double size,
-  Color color,
-) async {
-  final painter = TextPainter(
-    text: TextSpan(
-      text: emoji,
-      style: TextStyle(fontSize: size, color: color),
-    ),
-    textDirection: TextDirection.ltr,
-  )..layout();
-  final width = (painter.width + size * 2).ceil();
-  final height = (painter.height + size * 2).ceil();
-  final recorder = ui.PictureRecorder();
-  painter.paint(Canvas(recorder), Offset(size, size));
-  painter.dispose();
-  final picture = recorder.endRecording();
-  final image = await picture.toImage(width, height);
-  picture.dispose();
-  try {
-    final pixels = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-    if (pixels == null) return;
-    var left = width;
-    var top = height;
-    var right = -1;
-    var bottom = -1;
-    for (var y = 0; y < height; y++) {
-      for (var x = 0; x < width; x++) {
-        if (pixels.getUint8((y * width + x) * 4 + 3) < 8) continue;
-        if (x < left) left = x;
-        if (x > right) right = x;
-        if (y < top) top = y;
-        if (y > bottom) bottom = y;
-      }
-    }
-    if (right < left || bottom < top) return;
-    final ink = Rect.fromLTRB(
-      left.toDouble(),
-      top.toDouble(),
-      right + 1.0,
-      bottom + 1.0,
-    );
-    final longest = ink.width > ink.height ? ink.width : ink.height;
-    final scale = (size / longest).clamp(0.0, 1.0);
-    canvas.drawImageRect(
-      image,
-      ink,
-      Rect.fromCenter(
-        center: const Offset(36, 36),
-        width: ink.width * scale,
-        height: ink.height * scale,
-      ),
-      Paint()..filterQuality = FilterQuality.high,
-    );
-  } finally {
-    image.dispose();
-  }
 }

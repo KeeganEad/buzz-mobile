@@ -44,6 +44,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
     this.labelFontSize,
     this.labelFontWeight = FontWeight.w600,
     this.avatarUrl,
+    this.avatarBytes,
     this.avatarInitial,
     this.dividerBefore = const {},
     this.destructiveIndices = const {},
@@ -79,6 +80,9 @@ class IosMessageCreateButton extends HookConsumerWidget {
   final double? labelFontSize;
   final FontWeight labelFontWeight;
   final String? avatarUrl, avatarInitial;
+
+  /// See [AvatarImageContent.imageBytes].
+  final Uint8List? avatarBytes;
   final String icon;
   final double? iconSize;
 
@@ -136,6 +140,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
           ? null
           : nativeAvatarImage(
               url: avatarUrl,
+              bytes: avatarBytes,
               initial: avatarInitial!,
               circular: true,
               background: context.colors.primaryContainer,
@@ -149,6 +154,7 @@ class IosMessageCreateButton extends HookConsumerWidget {
             ),
       [
         avatarUrl,
+        avatarBytes,
         media,
         avatarInitial,
         context.colors.primaryContainer,
