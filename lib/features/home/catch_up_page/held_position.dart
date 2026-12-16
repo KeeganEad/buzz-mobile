@@ -49,6 +49,7 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
   // Keep the selected row's extent even after intervening rows push it
   // out of the sliver cache.
   ({String id, double height})? _preview;
+  bool _previewCached = false;
 
   @override
   void performLayout() {
@@ -67,9 +68,9 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       removedHeight = _heldHeight;
     } else if (_held != null &&
         above != null &&
-        // Only a cached list head is reset to zero by Flutter. Farther
-        // down the list, surviving children retain their layout offsets.
-        firstData?.index == 0 &&
+        // Flutter reuses the removed slot's offset when it was cached.
+        // The first slot also resets to zero even if the preview was evicted.
+        (_previewCached || firstData?.index == 0) &&
         _heldIndex > 0 &&
         rowAt(_heldIndex - 1) == _held &&
         !containsId(above.id)) {
@@ -110,6 +111,7 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
     var firstOffset = 0.0;
     var firstIndex = 0;
     var firstHeight = 0.0;
+    _previewCached = false;
     double? previewStart;
     double? moved;
     for (
@@ -128,7 +130,10 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
         _preview = (id: previewId!, height: offset - previewStart);
         previewStart = null;
       }
-      if (row.id == previewId) previewStart = offset;
+      if (row.id == previewId) {
+        _previewCached = true;
+        previewStart = offset;
+      }
       // Follow the held card only while it and the card after it keep their
       // place in the sort order. When a reply re-sorts either of them, the
       // cards around them did not move, so stay put and hold the new top card.

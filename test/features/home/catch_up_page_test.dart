@@ -3464,6 +3464,10 @@ void main() {
     'expanded farther close',
     'expanded distant close',
     'expanded cached close',
+    'expanded top nested close',
+    'expanded top nested reduced',
+    'expanded farther nested close',
+    'expanded distant nested close',
     'sections arrival',
     'sections exit',
     'ties arrival',
@@ -3472,8 +3476,8 @@ void main() {
     testWidgets('Duo holds the visible card during $mode', (tester) async {
       final expanded = mode.startsWith('expanded');
       final tall = mode == 'expanded tall close';
-      final distant = mode == 'expanded distant close';
-      final farther = distant || mode == 'expanded farther close';
+      final distant = mode.startsWith('expanded distant');
+      final farther = distant || mode.startsWith('expanded farther');
       final target = distant
           ? 5
           : farther
@@ -3541,7 +3545,7 @@ void main() {
               mentionIds: {'m$i'},
             ),
       ];
-      final start = cached
+      final start = cached || mode.contains('nested')
           ? -5
           : sections
           ? 1
@@ -3568,7 +3572,7 @@ void main() {
       double y(int i) => tester.getTopLeft(card(i)).dy;
       void place(int i, double top) =>
           scroll.jumpTo(scroll.pixels + y(i) - top);
-      if (cached) {
+      if (start < 0) {
         scroll.jumpTo(5 * tester.getSize(card(start)).height);
         await tester.pumpAndSettle();
       }
