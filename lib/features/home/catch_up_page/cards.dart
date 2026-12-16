@@ -8,14 +8,23 @@ double _cardMessageAvatarSize(BuildContext context) => math.min(
 );
 
 class _ExpandableHomeCard extends HookWidget {
-  const _ExpandableHomeCard({required this.child, required this.color});
+  const _ExpandableHomeCard({
+    required this.storageId,
+    required this.child,
+    required this.color,
+  });
+  final (String, String, String) storageId;
   final Color color;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final expanded = useState(false);
-    final overflows = useState(false);
+    // The departing preview remounts this bubble on its first frame.
+    final storage = PageStorage.maybeOf(context);
+    final expanded = useState(
+      storage?.readState(context, identifier: storageId) == true,
+    );
+    final overflows = useState(expanded.value);
     final limit = MediaQuery.sizeOf(context).height / 3;
     final buttonSpace = expanded.value ? 48.0 : 0.0;
     return _FeedSize(
@@ -66,6 +75,11 @@ class _ExpandableHomeCard extends HookWidget {
                 child: TextButton(
                   onPressed: () {
                     expanded.value = !expanded.value;
+                    storage?.writeState(
+                      context,
+                      expanded.value,
+                      identifier: storageId,
+                    );
                     if (!expanded.value) {
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         if (context.mounted) {
@@ -401,6 +415,7 @@ class _ChannelRecap extends StatelessWidget {
           borderRadius: _messageBubbleCorners,
         ),
         child: _ExpandableHomeCard(
+          storageId: (item.channel.id, item.id, event.id),
           color: _homeMessageSurface(context),
           child: _CardMessage(
             message.content,

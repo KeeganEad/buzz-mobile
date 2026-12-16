@@ -90,3 +90,19 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
     _heldOffset = firstOffset;
   }
 }
+
+/// Match the feed's newest-first order within a section. Keep the old
+/// position for ties and when the preview is the only row in its section.
+int _previewIndex(List<_FeedRow> rows, CatchUpEntry entry, int fallback) {
+  var lower = 0;
+  var upper = rows.length;
+  for (final (i, row) in rows.indexed) {
+    if (row.section != entry.section) continue;
+    if (row.at > entry.at) lower = i + 1;
+    if (row.at < entry.at) {
+      upper = i;
+      break;
+    }
+  }
+  return fallback.clamp(lower, upper);
+}

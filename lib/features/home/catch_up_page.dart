@@ -219,7 +219,7 @@ class CatchUpPage extends HookConsumerWidget {
     }, [held, preview]);
     final insert = held != null && !rows.any((row) => row.id == held.entry.id);
     final digest = insert
-        ? (List.of(rows)..insert(held.index.clamp(0, rows.length), (
+        ? (List.of(rows)..insert(_previewIndex(rows, held.entry, held.index), (
             id: held.entry.id,
             section: held.entry.section,
             at: held.entry.at,
@@ -339,7 +339,7 @@ class CatchUpPage extends HookConsumerWidget {
     }
     final ordered = sections.values.expand((rows) => rows).toList();
     if (leaving != null) {
-      ordered.insert(leaving.index.clamp(0, ordered.length), (
+      ordered.insert(_previewIndex(ordered, leaving.entry, leaving.index), (
         id: leaving.entry.id,
         section: leaving.entry.section,
         at: leaving.entry.at,
@@ -708,6 +708,8 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       ),
     );
+    // Keep the first Duo card in the anchored list when a preview leaves.
+    final start = split ? 0 : 1;
     final cardSlivers = <Widget>[
       SliverLayoutBuilder(
         builder: (context, constraints) {
@@ -767,7 +769,7 @@ class CatchUpPage extends HookConsumerWidget {
                 ],
               ),
             );
-          } else if (ordered.isNotEmpty) {
+          } else if (!split && ordered.isNotEmpty) {
             firstCard = Padding(
               padding: const EdgeInsets.symmetric(horizontal: Grid.half),
               child: buildCard(ordered.first),
@@ -807,20 +809,20 @@ class CatchUpPage extends HookConsumerWidget {
           );
         },
       ),
-      if (ordered.length > 1)
+      if (ordered.length > start)
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.half),
           sliver: _HeldFeedPosition(
-            rowAt: (index) => ordered.elementAtOrNull(index + 1),
+            rowAt: (index) => ordered.elementAtOrNull(index + start),
             sliver: SliverList.builder(
-              itemCount: ordered.length - 1,
+              itemCount: ordered.length - start,
               findChildIndexCallback: (key) {
                 final index = ordered.indexWhere(
                   (entry) => ValueKey(('card', entry.id)) == key,
                 );
-                return index < 1 ? null : index - 1;
+                return index < start ? null : index - start;
               },
-              itemBuilder: (_, index) => buildCard(ordered[index + 1]),
+              itemBuilder: (_, index) => buildCard(ordered[index + start]),
             ),
           ),
         ),
