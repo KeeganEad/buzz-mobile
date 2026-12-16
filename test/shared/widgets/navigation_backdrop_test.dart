@@ -6,6 +6,7 @@ import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
@@ -161,19 +162,15 @@ void main() {
   );
 }
 
-class _Counter extends StatefulWidget {
+class _Counter extends HookWidget {
   const _Counter();
 
   @override
-  State<_Counter> createState() => _CounterState();
-}
-
-class _CounterState extends State<_Counter> {
-  var _count = 0;
-
-  @override
-  Widget build(BuildContext context) => GestureDetector(
-    onTap: () => setState(() => _count++),
-    child: Text('$_count'),
-  );
+  Widget build(BuildContext context) {
+    final count = useState(0);
+    return GestureDetector(
+      onTap: () => count.value++,
+      child: Text('${count.value}'),
+    );
+  }
 }
