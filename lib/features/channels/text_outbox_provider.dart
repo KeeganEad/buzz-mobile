@@ -298,8 +298,20 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
 /// flight, or the conversation metadata when the last read failed. A roster
 /// cached before a failed read can predate a member who joined in place,
 /// whom the preflight already admitted from the metadata.
+///
+/// With no page holding the roster, as for a forward to a DM it just opened,
+/// it reads the channel list's members, else the metadata: reading the
+/// roster here would start a relay read and a live subscription the queued
+/// send doesn't need.
 List<ChannelMember>? _queuedDmRoster(Ref ref, String channelId) {
-  final read = ref.read(channelMembersProvider(channelId));
+  final roster = channelMembersProvider(channelId);
+  if (!ref.exists(roster)) {
+    final listed = ref
+        .read(channelsProvider.notifier)
+        .cachedMembersForChannel(channelId);
+    return listed.isEmpty ? null : listed;
+  }
+  final read = ref.read(roster);
   if (read.hasError && !read.isLoading) return null;
   return ref.read(latestChannelMembersProvider(channelId));
 }

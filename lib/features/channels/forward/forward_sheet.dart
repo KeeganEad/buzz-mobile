@@ -21,7 +21,6 @@ import 'forward_directory.dart';
 import 'forward_models.dart';
 import 'forward_note.dart';
 import 'forward_picker.dart';
-import 'forward_prefill.dart';
 import 'forward_sender.dart';
 import 'forward_source.dart';
 
@@ -137,29 +136,6 @@ class ForwardSheet extends HookConsumerWidget {
       [draftKey],
     );
 
-    // A Solo chat's note starts with a mention of its agent, which the note
-    // keeps while it is untouched and the destination changes.
-    final prefilled = useRef<String?>(null);
-    void choose(ForwardTarget value) {
-      final draft = drafts.draftFor(draftKey);
-      final text = draft?.text ?? '';
-      if (text.trim().isEmpty || text == prefilled.value) {
-        final prefill = forwardNotePrefill(ref, value, me);
-        if (prefill != null) {
-          drafts.save(
-            key: draftKey,
-            channelId: draftKey,
-            text: prefill.text,
-            mentions: prefill.mentions,
-          );
-        } else if (draft != null) {
-          drafts.remove(draftKey);
-        }
-        prefilled.value = prefill?.text;
-      }
-      target.value = value;
-    }
-
     final data = ref.watch(forwardPickerDataProvider(query.value));
     final chosen = target.value;
 
@@ -241,12 +217,12 @@ class ForwardSheet extends HookConsumerWidget {
                       width: 80,
                       label: 'Next',
                       onPressed: () =>
-                          choose(ForwardPeopleTarget(picked.value)),
+                          target.value = ForwardPeopleTarget(picked.value),
                     )
                   : TextButton(
                       key: const Key('forward-next'),
                       onPressed: () =>
-                          choose(ForwardPeopleTarget(picked.value)),
+                          target.value = ForwardPeopleTarget(picked.value),
                       child: const Text('Next'),
                     ))
             : null,
@@ -256,7 +232,7 @@ class ForwardSheet extends HookConsumerWidget {
                 picked: picked.value,
                 maxPeople: forwardMaxPeople,
                 onQueryChanged: (value) => query.value = value,
-                onChoose: choose,
+                onChoose: (value) => target.value = value,
                 onPickPerson: (person) {
                   picked.value = [...picked.value, person];
                   ref

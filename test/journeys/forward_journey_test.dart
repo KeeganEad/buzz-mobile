@@ -1,6 +1,7 @@
 import 'package:buzz/features/channels/forward/forward_models.dart';
 import 'package:buzz/features/channels/forward/forward_sheet.dart';
 import 'package:buzz/features/channels/text_outbox_provider.dart';
+import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/shared/forward/forward_snapshot.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_assistants.dart';
@@ -406,6 +407,19 @@ void main() {
       roster.tags.where((t) => t.first == 'p').map((t) => t[1]),
       unorderedEquals([app.relay.pubkey, ada.public, grace.public]),
     );
+    // Opening the DM read its roster; the queued send starts no other read
+    // or live subscription for it.
+    final rosterReads = app.relay.reqs.where(
+      (req) => req
+          .skip(2)
+          .whereType<Map>()
+          .any(
+            (f) =>
+                ((f['kinds'] as List?)?.contains(39002) ?? false) &&
+                ((f['#d'] as List?)?.contains(dmId) ?? false),
+          ),
+    );
+    expect(rosterReads, hasLength(lessThanOrEqualTo(1)));
     await app.quit();
   });
 
@@ -602,23 +616,43 @@ void main() {
     await app.quit();
   });
 
-  testWidgets('a deleted prefilled mention wakes no one, and an untouched one '
-      'leaves with the Solo chat', (tester) async {
+  testWidgets('a prefilled mention is no draft until edited, an untouched one '
+      'leaves with the Solo chat, and a deleted one wakes no one', (
+    tester,
+  ) async {
     final agent = nostr.Keys.generate().public;
     final app = await _startSolo(tester, agent: agent);
     expect(await _openSoloNote(tester, app), startsWith('@'));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ForwardSheet)),
+    );
+    // An untouched prefill takes no slot from the saved drafts.
+    expect(
+      container
+          .read(composeDraftsProvider)
+          .where((d) => d.key.startsWith('forward-note:')),
+      isEmpty,
+    );
 
-    await tester.tap(find.byKey(const Key('forward-change-destination')));
-    await app.settle();
-    await tester.tap(find.byKey(const Key('forward-row-$_general')));
-    await app.settle();
+    Future<void> pick(String channel) async {
+      await tester.tap(find.byKey(const Key('forward-change-destination')));
+      await app.settle();
+      await tester.tap(find.byKey(Key('forward-row-$channel')));
+      await app.settle();
+    }
+
+    await pick(_general);
     expect(await _noteText(tester, app), isEmpty);
-
-    await tester.tap(find.byKey(const Key('forward-change-destination')));
-    await app.settle();
-    await tester.tap(find.byKey(const Key('forward-row-$_solo')));
-    await app.settle();
+    await pick(_solo);
     expect(await _noteText(tester, app), startsWith('@'));
+
+    // An edited note is the viewer's own and stays across a change.
+    await tester.enterText(_inSheet(find.byType(TextField)), 'thoughts?');
+    await app.settle(const Duration(seconds: 1));
+    await pick(_general);
+    expect(await _noteText(tester, app), 'thoughts?');
+    await pick(_solo);
+    expect(await _noteText(tester, app), 'thoughts?');
 
     final event = await _sendSoloNote(tester, app, 'thoughts?');
     expect(event.content, startsWith('thoughts?\n\nForwarded message from '));

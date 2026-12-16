@@ -1,21 +1,21 @@
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import '../../../shared/drafts/compose_drafts_provider.dart';
 import '../../../shared/me/me_sync.dart';
 import '../../../shared/profile/user_cache_provider.dart';
 import '../channel_management_provider.dart';
 import '../channels_provider.dart';
 import '../me/me_chat_assistant.dart' show meAssistantPrefKey;
 import '../mentions/mention_candidates.dart';
+import '../mentions/mention_ranking.dart';
 import 'forward_models.dart';
 
-/// The note a forward into one of the viewer's own Solo chats starts with:
-/// a mention of the agent picked in the chat's header, else of everyone else
-/// in the chat. It wakes them as a message typed there would, and stays
-/// editable, so nobody is addressed without showing in the note. Read from
-/// loaded state without waiting; null for any other destination, or while
-/// the chat's members aren't known.
-({String text, List<ComposeDraftMention> mentions})? forwardNotePrefill(
+/// The mentions a forward's note into one of the viewer's own Solo chats
+/// starts with: the agent picked in the chat's header, else everyone else in
+/// the chat. They wake whoever they name as a message typed there would, and
+/// stay editable, so nobody is addressed without showing in the note. Read
+/// from loaded state without waiting; null for any other destination, or
+/// while the chat's members aren't known.
+List<MentionCandidate>? forwardNotePrefill(
   WidgetRef ref,
   ForwardTarget target,
   String? me,
@@ -35,32 +35,23 @@ import 'forward_models.dart';
       if (m.pubkey.toLowerCase() != me?.toLowerCase()) m,
   ];
   final sync = ref.read(meSyncProvider);
-  final picked = sync.prefs?.getString(meAssistantPrefKey(sync, id));
-  final pickedMember = others
-      .where((m) => m.pubkey.toLowerCase() == picked?.toLowerCase())
-      .toList();
+  final picked = sync.prefs
+      ?.getString(meAssistantPrefKey(sync, id))
+      ?.toLowerCase();
+  final pickedMember = [
+    for (final m in others)
+      if (m.pubkey.toLowerCase() == picked) m,
+  ];
   final addressed = pickedMember.isNotEmpty ? pickedMember : others;
   if (addressed.isEmpty) return null;
 
   final profiles = ref.read(userCacheProvider);
-  final text = StringBuffer();
-  final mentions = <ComposeDraftMention>[];
-  for (final member in addressed) {
-    final label = memberMentionCandidate(
-      member,
-      userCache: profiles,
-      ownerByAgentPubkey: const {},
-    ).label;
-    final start = text.length;
-    text.write('@$label');
-    mentions.add(
-      ComposeDraftMention(
-        start: start,
-        end: text.length,
-        pubkey: member.pubkey.toLowerCase(),
+  return [
+    for (final member in addressed)
+      memberMentionCandidate(
+        member,
+        userCache: profiles,
+        ownerByAgentPubkey: const {},
       ),
-    );
-    text.write(' ');
-  }
-  return (text: text.toString(), mentions: mentions);
+  ];
 }

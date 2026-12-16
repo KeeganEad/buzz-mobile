@@ -73,6 +73,9 @@ TimelineMessage? latestOwnTimelineMessage(
 /// level the viewer hasn't written in prefills their agent if it alone wrote
 /// there (see [agentOnlyThreadMentions]).
 ///
+/// [fixed], when set, is the prefill instead, whoever it names, with no
+/// message behind it (Forward's note into a Solo chat).
+///
 /// The prefill is not a draft: [prefillText] holds it so the draft saver skips
 /// it until the viewer edits. Any edit ends the prefill for that message, so a
 /// removed agent stays removed until the composer is shown again or the
@@ -87,6 +90,7 @@ void _useAgentMentionPrefill({
   required ObjectRef<String?> prefillText,
   required ObjectRef<bool> isModifyingText,
   required bool hasAttachments,
+  List<MentionCandidate>? fixed,
 }) {
   final viewer = ref.watch(currentPubkeyProvider);
   // `value` keeps the last list while a reconnect reloads it, so an untouched
@@ -96,7 +100,14 @@ void _useAgentMentionPrefill({
       : ref.watch(ownedAgentDirectoryProvider).value;
   // The composer rebuilds on every keystroke; rescan only when the loaded
   // messages, the viewer or their agents change.
+  final fixedKey = fixed?.map((c) => '${c.pubkey}:${c.label}').join(',');
   final source = useMemoized(() {
+    if (fixed != null) {
+      return (
+        messageId: 'fixed:$fixedKey',
+        pubkeys: [for (final c in fixed) c.pubkey],
+      );
+    }
     if (scopeMessages == null) return null;
     final own = latestOwnMessageMentions(scopeMessages, viewer: viewer);
     if (own != null || threadHeadId == null || ownAgents == null) return own;
@@ -105,9 +116,9 @@ void _useAgentMentionPrefill({
       headId: threadHeadId,
       ownAgents: {for (final agent in ownAgents) agent.pubkey.toLowerCase()},
     );
-  }, [scopeMessages, viewer, threadHeadId, ownAgents]);
+  }, [scopeMessages, viewer, threadHeadId, ownAgents, fixedKey]);
   // Current members only: an agent that has left is not carried forward.
-  final members = source == null || source.pubkeys.isEmpty
+  final members = fixed != null || source == null || source.pubkeys.isEmpty
       ? null
       : ref.watch(channelMembersProvider(channelId)).asData?.value;
   // The composer rebuilds on every keystroke; look the agents up in the
@@ -124,7 +135,7 @@ void _useAgentMentionPrefill({
     }
     return found;
   }, [members, source]);
-  final agents = <MentionCandidate>[];
+  final agents = <MentionCandidate>[...?fixed];
   if (members != null) {
     final userCache = ref.watch(userCacheProvider);
     final ownerByAgentPubkey =

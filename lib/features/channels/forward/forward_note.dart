@@ -9,6 +9,7 @@ import '../channels_provider.dart';
 import '../compose_bar.dart';
 import '../mentions/mention_candidates_provider.dart';
 import 'forward_models.dart';
+import 'forward_prefill.dart';
 
 /// The sentence shown when a forward carries a private message somewhere
 /// else, or null when nothing leaves where it was readable.
@@ -101,6 +102,9 @@ class ForwardNote extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final members = forwardNoteMembers(ref, target, me);
+    final prefill = useMemoized(() => forwardNotePrefill(ref, target, me), [
+      target.key,
+    ]);
     final scopes = ref.read(mentionScopesProvider.notifier);
     final signature = [for (final m in members) m.pubkey].join(',');
     useEffect(() {
@@ -236,6 +240,7 @@ class ForwardNote extends HookConsumerWidget {
             hintText: 'Add a note (optional)',
             draftMembers: members,
             optionalNote: true,
+            prefillMentions: prefill,
             onSend: onSend,
           ),
         ],

@@ -54,6 +54,10 @@ class ComposeBar extends HookConsumerWidget {
   /// the viewer's own agents has written in prefills that agent.
   final bool prefillWholeLevel;
 
+  /// Mentions an empty composer starts with instead of the agents from
+  /// [prefillScopeMessages], kept out of the draft until edited.
+  final List<MentionCandidate>? prefillMentions;
+
   /// The draft's text style. Null uses [chatBodyTextStyle], which matches chat
   /// bubbles; Forum passes [messageBodyTextStyle] to match its published posts.
   final TextStyle? textStyle;
@@ -80,6 +84,7 @@ class ComposeBar extends HookConsumerWidget {
     this.onFocusRequested,
     this.prefillScopeMessages,
     this.prefillWholeLevel = false,
+    this.prefillMentions,
     this.textStyle,
     required this.onSend,
     this.onQueueText,
@@ -386,6 +391,7 @@ class ComposeBar extends HookConsumerWidget {
       prefillText: prefillText,
       isModifyingText: isModifyingText,
       hasAttachments: attachments.hasMedia,
+      fixed: prefillMentions,
     );
 
     // Detect @mention query and broadcast typing on text / selection change.
