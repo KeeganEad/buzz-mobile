@@ -522,6 +522,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     String myPk, {
     bool countQuiet = false,
     QuietAgentMessages? quiet,
+    bool upgrade = false,
   }) {
     if (_unscopedUnreadDeletedIds.contains(event.id) ||
         _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) == true) {
@@ -577,6 +578,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
             : null,
       ),
       _unreadCatchUpLimit,
+      upgrade: upgrade,
     );
 
     // Refresh and reconnect replay history the registry already holds. Only
