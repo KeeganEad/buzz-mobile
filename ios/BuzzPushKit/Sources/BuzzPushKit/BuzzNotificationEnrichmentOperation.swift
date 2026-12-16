@@ -197,8 +197,7 @@ final class BuzzNotificationEnrichmentOperation {
       return BuzzPushCachedProfile(
         communityID: community.id, relayOrigin: scope.relayOrigin,
         pubkey: event.pubkey, displayName: metadata.displayName,
-        pictureHash: metadata.pictureHash,
-        avatarPNG: metadata.pictureHash == nil ? nil : avatar?.data,
+        pictureHash: metadata.pictureHash, avatarPNG: avatar?.data,
         eventID: record.event.id, eventCreatedAt: record.event.createdAt,
         cachedAt: Int(record.checkedAt.timeIntervalSince1970))
     }

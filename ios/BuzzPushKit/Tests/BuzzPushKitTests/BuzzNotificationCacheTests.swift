@@ -47,7 +47,9 @@ struct BuzzNotificationCacheTests {
     let replacementRequest = try #require(
       try cache.beginAvatarRequest(
         profileID: replacement.id, pubkey: first.pubkey, scope: scope))
-    let removal = try signedEvent(privateKey: key, createdAt: 3, kind: 0, content: #"{"name":"A"}"#)
+    let removal = try signedEvent(
+      privateKey: key, createdAt: 3, kind: 0,
+      content: #"{"name":"A","picture":"data:image/svg+xml,%3Csvg%2F%3E"}"#)
     try cache.save(event: removal, scope: scope)
     try cache.saveAvatar(
       bytes, source: "https://image.example/b.png",

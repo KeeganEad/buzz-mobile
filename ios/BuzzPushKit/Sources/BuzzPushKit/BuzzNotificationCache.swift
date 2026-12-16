@@ -203,7 +203,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
               && Self.identifier($0.event) == Self.identifier(event)
           }
         }
-        if event.kind == 0, Self.removesPicture(event) {
+        if event.kind == 0, Self.picture(event) == nil {
           state.avatars.removeAll { $0.pubkey == event.pubkey }
         }
       }
@@ -352,21 +352,12 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     }
   }
 
-  /// Normalized source from a verified profile. Missing or empty picture means removal.
+  /// Normalized source from a verified profile. A picture that cannot be shown means removal.
   static func picture(_ event: VerifiedNostrEvent) -> String? {
     guard let data = event.content.data(using: .utf8),
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { return nil }
     return BuzzPushPresentationCacheStore.normalizedAvatarURL(object["picture"] as? String)
-  }
-
-  private static func removesPicture(_ event: VerifiedNostrEvent) -> Bool {
-    guard let data = event.content.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else { return false }
-    guard let value = object["picture"], !(value is NSNull) else { return true }
-    guard let value = value as? String else { return false }
-    return value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   private static func identifier(_ event: VerifiedNostrEvent) -> String? {
