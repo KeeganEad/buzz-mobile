@@ -89,6 +89,10 @@ class _Profiles extends UserCacheNotifier {
   @override
   Map<String, UserProfile> build() => {
     author: const UserProfile(pubkey: author, displayName: 'Honey'),
+    'hidden-agent': const UserProfile(
+      pubkey: 'hidden-agent',
+      ownerPubkey: author,
+    ),
     'long-byline': const UserProfile(
       pubkey: 'long-byline',
       displayName:
@@ -586,6 +590,8 @@ void main() {
     ('hidden override', 900, 0),
     ('threads', 900, 0),
     ('threads', 900, 999),
+    ('startup', 16, 0),
+    ('startup', 17, 0),
     ('people', 900, 999),
     ('people', 900, 984),
     ('attention', 17, 0),
@@ -619,6 +625,9 @@ void main() {
         category: 'activity',
       );
       final shown = [for (var i = 0; i < count; i++) reply(1000 - i)];
+      final startup = selection == 'startup';
+      final cached = reply(1000 - count);
+      final loading = Completer<HomeFeedResponse>();
       final inbox = ValueNotifier(
         buildInboxItems(alreadyRead ? [reply(1001)] : shown),
       );
@@ -626,7 +635,7 @@ void main() {
       final sender = ValueNotifier(selection == 'people' ? 'People' : 'Anyone');
       addTearDown(sender.dispose);
       final filter = ValueNotifier(
-        selection == 'threads' || selection == 'attention'
+        startup || selection == 'threads' || selection == 'attention'
             ? InboxFilter.thread
             : InboxFilter.all,
       );
@@ -634,16 +643,19 @@ void main() {
       await _openHome(
         tester,
         liveInbox: inbox,
+        observedRows: startup ? buildInboxItems([cached, ...shown]) : null,
         completeWindow: false,
         relay: _ReactionRelay(),
         reads: () => reads,
-        activityLoad: () async => HomeFeedResponse(
-          mentions: [],
-          needsAction: [],
-          activity: selection == 'attention' ? shown : [],
-          agentActivity: [],
-          complete: selection == 'attention',
-        ),
+        activityLoad: startup
+            ? () => loading.future
+            : () async => HomeFeedResponse(
+                mentions: [],
+                needsAction: [],
+                activity: selection == 'attention' ? shown : [],
+                agentActivity: [],
+                complete: selection == 'attention',
+              ),
         page: AdaptiveConversationDestination(
           controller: pane,
           preferredListWidth: 375,
@@ -651,7 +663,13 @@ void main() {
           child: ActivityPage(
             typeFilter: filter,
             senderFilter: sender,
-            attentionGroups: selection == 'attention'
+            attentionGroups: startup
+                ? Provider<List<AttentionGroup>?>(
+                    (ref) => [
+                      (events: [cached], soloMarks: const <String, int>{}),
+                    ],
+                  )
+                : selection == 'attention'
                 ? attentionGroupsProvider
                 : null,
           ),
@@ -787,6 +805,15 @@ void main() {
         expect(reads.explicitMessages.length, selection == 'threads' ? 0 : 17);
         return;
       }
+      if (startup) {
+        expect(peer, {
+          threadContextKey(nestedParentId): cached.createdAt - 1,
+          for (final e in shown) msgContextKey(e.id): e.createdAt,
+        });
+        expect(isInboxEventRead(cached, markerOf: (key) => peer[key]), isFalse);
+        expect(find.byKey(ValueKey('inbox-row-${cached.id}')), findsOneWidget);
+        return;
+      }
       if (selection == 'attention') {
         expect(peer, {for (final e in shown) msgContextKey(e.id): e.createdAt});
         return;
@@ -827,17 +854,19 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
-  for (final (refreshing, incomplete, cold, people, selected) in [
-    (true, false, false, false, true),
-    (false, false, false, false, true),
-    (true, true, false, false, true),
-    (false, false, true, false, true),
-    (false, false, false, true, false),
-    (false, false, false, true, true),
-    (false, true, false, true, true),
+  for (final (refreshing, incomplete, cold, people, selected, agentAt) in [
+    (true, false, false, false, true, -1),
+    (false, false, false, false, true, -1),
+    (true, true, false, false, true, -1),
+    (false, false, true, false, true, -1),
+    (false, false, false, true, false, -1),
+    (false, false, false, true, true, -1),
+    (false, true, false, true, true, -1),
+    for (final selected in [false, true])
+      for (final at in [1, 17]) (false, false, false, true, selected, at),
   ]) {
     testWidgets(
-      'one read per conversation (People $people, selected $selected, incomplete $incomplete, cold $cold) during ${refreshing ? 'refresh' : 'partial Activity'}',
+      'one read per conversation (People $people, agent $agentAt, selected $selected, incomplete $incomplete, cold $cold) during ${refreshing ? 'refresh' : 'partial Activity'}',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(951, 669);
@@ -859,7 +888,7 @@ void main() {
                     ? exceptionId
                     : '${thread ? 'reply' : 'dm'}-$i',
                 kind: 9,
-                pubkey: author,
+                pubkey: thread && i == agentAt ? 'hidden-agent' : author,
                 content: 'Message $i',
                 createdAt: 2000 - i,
                 channelId: thread ? 'mobile' : manualDm.id,
@@ -949,7 +978,12 @@ void main() {
         final markers = scope.read(readStateProvider).contexts;
         expect(markers, {
           if (!people) manualDm.id: 2000,
-          threadContextKey(groupRoot): people ? 2000 : 1999,
+          threadContextKey(groupRoot): agentAt >= 0
+              ? 1999 - agentAt
+              : people
+              ? 2000
+              : 1999,
+          for (var i = 0; i < agentAt; i++) msgContextKey('reply-$i'): 2000 - i,
           if (!people) msgContextKey(exceptionId): 2000,
         });
         if (refreshing) pending.complete(feed(true));

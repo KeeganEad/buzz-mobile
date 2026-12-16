@@ -493,7 +493,13 @@ class ActivityPage extends HookConsumerWidget {
               (isThreadReply(e.tags) &&
                   threadReferenceOf(e.tags).rootId == root));
       var through = latest;
-      for (final group in current ?? const <AttentionGroup>[]) {
+      // A separate unread row at gesture start is never a late arrival,
+      // even if its cached group disappears while history loads.
+      final separateRow = groups?.any((g) => g.events.any(hidden)) ?? false;
+      for (final group in [
+        ...?groups,
+        if (!identical(groups, current)) ...?current,
+      ]) {
         for (final e in group.events) {
           if (hidden(e)) through = min(through, e.createdAt - 1);
         }
@@ -524,7 +530,7 @@ class ActivityPage extends HookConsumerWidget {
         }
       }
       if (through < latest && !history) return null;
-      return (frontier, through, fullRow);
+      return (frontier, through, fullRow && !separateRow);
     }
 
     void markItemRead(InboxItem item) {
