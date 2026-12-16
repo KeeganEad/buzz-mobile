@@ -527,13 +527,9 @@ class RunnerTests: XCTestCase {
   func testNativeRemovalConfirmationUsesDestructiveAlertAndCancelsOnce() async throws {
     let messenger = NavigationTestMessenger()
     let parent = UIViewController()
-    let window = UIWindow(frame: UIScreen.main.bounds)
-    window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-    window.rootViewController = parent
     parent.view.backgroundColor = .systemBackground
-    window.makeKeyAndVisible()
+    let window = try await keyWindow(showing: parent)
     defer { window.isHidden = true }
-    await waitUntilKey(window, showing: parent)
     let coordinator = NativeConfirmationDialogCoordinator(messenger: messenger, parentViewController: parent)
     let arguments: [String: Any] = ["title": "Remove community?",
       "message": "Are you sure you want to remove “Alpha”? You can pair with it again later.",

@@ -7,6 +7,26 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
 void main() {
+  testWidgets('disconnected profile status lookups use socket history', (
+    tester,
+  ) async {
+    final session = _DisconnectedRelaySession();
+    final container = ProviderContainer(
+      overrides: [
+        relayClientProvider.overrideWithValue(
+          RelayClient(baseUrl: 'https://relay.example'),
+        ),
+        relaySessionProvider.overrideWith(() => session),
+      ],
+    );
+    try {
+      container.read(userStatusCacheProvider.notifier).track(['alice']);
+      await tester.pump(const Duration(milliseconds: 51));
+      expect(session.history.single.authors, ['alice']);
+    } finally {
+      container.dispose();
+    }
+  });
   test(
     'publishes the selected status expiration on the final signed event',
     () async {
@@ -213,6 +233,16 @@ class _StatusRelaySession extends _RecordingRelaySession {
 }
 
 class _DisconnectedRelaySession extends RelaySessionNotifier {
+  final history = <NostrFilter>[];
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    history.add(filter);
+    return [];
+  }
+
   @override
   SessionState build() =>
       const SessionState(status: SessionStatus.disconnected);

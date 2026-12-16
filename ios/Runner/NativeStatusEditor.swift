@@ -273,6 +273,11 @@ final class NativeStatusEditorViewController: UITableViewController, UITextField
     submit(clear: false)
   }
 
+  var interruptedDraft: [String: Any] {
+    ["interrupted": true, "text": statusField.text ?? "", "emoji": effectiveEmoji,
+     "duration": duration, "expiresAt": datePicker.date.timeIntervalSince1970]
+  }
+
   private func submit(clear: Bool) {
     onSet([
       "text": statusField.text ?? "", "emoji": effectiveEmoji,

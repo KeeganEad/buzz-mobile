@@ -50,6 +50,9 @@ class SidebarRelay {
   final snapshotHosts = <String>[];
   final _liveSubIds = <String?, String>{};
   int historyFailures = 0;
+
+  /// The next history read for this `d` tag fails.
+  String? rejectHistoryFor;
   int writerFailures = 0;
   final writerQueries = <String>[];
   NostrEvent Function(NostrEvent)? replaceNextPublish;
@@ -168,6 +171,11 @@ class SidebarRelay {
 
   Future<void> _answerHistory(String subId, List<String>? dTags) async {
     await holdHistory?.future;
+    final rejected = rejectHistoryFor;
+    if (rejected != null && (dTags?.contains(rejected) ?? false)) {
+      rejectHistoryFor = null;
+      return _reply(['CLOSED', subId, 'error: overloaded']);
+    }
     if (historyFailures > 0) {
       historyFailures--;
       return _reply(['CLOSED', subId, 'error: overloaded']);

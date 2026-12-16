@@ -54,7 +54,7 @@ void main() {
           buildNumber: '432',
           buildSignature: '',
         );
-        SharedPreferences.setMockInitialValues({});
+        SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
         final prefs = await SharedPreferences.getInstance();
         final presence = _Presence();
         final nativeChannels = <MethodChannel>[];

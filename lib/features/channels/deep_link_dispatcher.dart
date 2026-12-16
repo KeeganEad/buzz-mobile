@@ -1,3 +1,4 @@
+import '../../shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'dart:async';
 
@@ -51,6 +52,7 @@ class DeepLinkDispatcher extends ConsumerStatefulWidget {
 }
 
 class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
+  bool _closingProfile = false;
   bool _preparingInvite = false;
   bool _preparingShare = false;
 
@@ -100,6 +102,18 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
 
   void _maybeDispatch(BuzzDeepLink? link) {
     if (link == null || _preparingInvite || _handlingOnboarding) return;
+    if (_closingProfile) return;
+    final dismissal = dismissNativeProfilesForNavigation();
+    if (dismissal != null) {
+      _closingProfile = true;
+      unawaited(
+        dismissal.whenComplete(() {
+          _closingProfile = false;
+          if (mounted) _maybeDispatch(ref.read(pendingDeepLinkProvider));
+        }),
+      );
+      return;
+    }
     if (link is AgentCreationDeepLink) {
       // Held until signed in and the community is hydrated.
       if (!widget.dispatchMessageLinks) return;

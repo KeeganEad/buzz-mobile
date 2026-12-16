@@ -278,9 +278,11 @@ class NostrFilter {
 @immutable
 class ProfileData {
   final String pubkey;
+  final String? name;
   final String? displayName;
   final String? avatarUrl;
   final String? about;
+  final String? timeZone;
   final String? nip05;
 
   /// The profile declares itself an agent (`is_agent` or `isAgent` true in
@@ -290,9 +292,11 @@ class ProfileData {
 
   const ProfileData({
     required this.pubkey,
+    this.name,
     this.displayName,
     this.avatarUrl,
     this.about,
+    this.timeZone,
     this.nip05,
     this.declaresAgent = false,
   });
@@ -305,10 +309,15 @@ class ProfileData {
     } catch (_) {}
     return ProfileData(
       pubkey: event.pubkey,
+      name: meta['name'] as String?,
       displayName:
           (meta['display_name'] as String?) ?? (meta['name'] as String?),
       avatarUrl: meta['picture'] as String?,
       about: meta['about'] as String?,
+      timeZone: switch (meta['tz']) {
+        String zone => zone,
+        _ => null,
+      },
       nip05: meta['nip05'] as String?,
       declaresAgent: meta['is_agent'] == true || meta['isAgent'] == true,
     );

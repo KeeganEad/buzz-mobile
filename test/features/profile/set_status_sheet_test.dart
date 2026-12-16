@@ -2,6 +2,8 @@ import 'package:buzz/features/profile/set_status_sheet.dart';
 import 'package:buzz/features/profile/user_status.dart';
 import 'package:buzz/features/profile/user_status_provider.dart';
 import 'package:buzz/shared/custom_emoji/custom_emoji_provider.dart';
+import 'package:buzz/shared/relay/relay.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
@@ -25,7 +27,15 @@ void main() {
             expect(call.method, 'presentStatus');
             calls.add(call.arguments as Map<dynamic, dynamic>);
             if (calls.length == 3) return {'clear': true};
-            if (calls.length == 4) return null;
+            if (calls.length == 4) {
+              return {
+                'interrupted': true,
+                'text': 'In progress',
+                'emoji': '🐝',
+                'duration': 3600,
+              };
+            }
+            if (calls.length >= 5) return null;
             return {
               'text': 'Focused',
               'emoji': ':buzz:',
@@ -79,6 +89,22 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
       expect(calls, hasLength(4));
+      final container = ProviderScope.containerOf(
+        tester.element(find.text('Open')),
+      );
+      final original = container.read(relayConfigProvider);
+      final config = container.read(relayConfigProvider.notifier);
+      config.update(baseUrl: 'https://other.example');
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(calls.last['text'], 'Old');
+      config.update(baseUrl: original.baseUrl, nsec: original.nsec);
+      expect(notifier.savedText, '');
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(calls.last['text'], 'In progress');
+      expect(calls.last['emoji'], '🐝');
+      expect(calls.last['duration'], 3600);
       expect(notifier.savedText, '');
       debugDefaultTargetPlatformOverride = null;
     },

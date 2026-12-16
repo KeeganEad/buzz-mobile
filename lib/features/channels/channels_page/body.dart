@@ -220,6 +220,15 @@ class _SliverChannelsList extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // One Solo element for All, the filters and the empty list, so a chip
+    // change moves it instead of mounting a new one. The outer subtree has
+    // no key because LeadingSection reuses a section's key.
+    final soloKey = useMemoized(GlobalKey.new);
+    final keyedSolo = soloSliver == null
+        ? null
+        : KeyedSubtree(
+            child: KeyedSubtree(key: soloKey, child: soloSliver!),
+          );
     final readState = ref.watch(readStateProvider);
     final sectionsState = ref.watch(channelSectionsProvider);
     final layout = ref.watch(sidebarLayoutProvider);
@@ -764,7 +773,7 @@ class _SliverChannelsList extends HookConsumerWidget {
       ChannelSortMode mode() => display.sortFor(sortState.store, group);
       final channels = orderedRows(key);
       if (key == 'solo' && quickFilter != _QuickFilter.unreads) {
-        return soloSliver;
+        return keyedSolo;
       }
       final previewLimit = filtered
           ? null
@@ -967,9 +976,21 @@ class _SliverChannelsList extends HookConsumerWidget {
         : inset(soloSliver == null ? section : _homeBucket(context, section));
     final inventory = SliverMainAxisGroup(
       slivers: [
+        // Filtered lists render their own rows. Keep Home's creation
+        // actions mounted without showing the Solo section or its shortcuts.
+        if (filtered && !empty && soloSliver != null)
+          SliverOffstage(
+            offstage: true,
+            sliver: FilteredSoloActions(
+              workspaceId: quickFilter == _QuickFilter.project
+                  ? project.value?.substring(6)
+                  : null,
+              child: keyedSolo!,
+            ),
+          ),
         if (empty) ...[
           if (pinsCard != null) bucket(pinsCard),
-          if (soloSliver != null) inset(soloSliver!),
+          if (soloSliver != null) inset(keyedSolo!),
           inset(const SliverToBoxAdapter(child: _EmptyState())),
         ],
         if (!empty && sections.isEmpty && filtered)

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../shared/widgets/native_profile_sheet.dart';
 import '../../shared/me/default_agent.dart';
 import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/shortcuts/home_screen_shortcuts.dart';
@@ -115,7 +116,15 @@ class HomeScreenShortcutHost extends HookConsumerWidget {
           },
         };
         // Navigation and notifier writes must wait until this build finishes.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (!context.mounted ||
+              pendingHomeScreenShortcut.value != pendingShortcut ||
+              WidgetsBinding.instance.lifecycleState !=
+                  AppLifecycleState.resumed) {
+            return;
+          }
+          final dismissal = dismissNativeProfilesForNavigation();
+          if (dismissal != null) await dismissal;
           if (!context.mounted ||
               WidgetsBinding.instance.lifecycleState !=
                   AppLifecycleState.resumed ||
