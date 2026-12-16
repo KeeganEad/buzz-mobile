@@ -4851,7 +4851,8 @@ void main() {
     reads.contexts.clear();
     tester.widget<InboxReadSwipe>(swipe).onAction();
     await tester.pumpAndSettle();
-    expect(reads.messages, {'mention-0': now});
+    // The viewport already read this mention. Dismiss it without another write.
+    expect(reads.messages, isEmpty);
     expect(reads.contexts, isNot(contains('channel')));
     expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
     expect(

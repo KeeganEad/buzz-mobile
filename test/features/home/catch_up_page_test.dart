@@ -30,6 +30,9 @@ import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
 import 'package:buzz/features/activity/inbox_item.dart';
+import 'package:buzz/features/activity/inbox_local_state_provider.dart';
+import 'package:buzz/features/activity/inbox_read_state.dart';
+import 'package:buzz/shared/read_state/read_state_packing.dart';
 import 'package:buzz/shared/auth/auth.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/shared/widgets/message_author_meta.dart';
@@ -513,15 +516,21 @@ void main() {
     },
   );
 
-  for (final (bridged, count, late) in [
-    (true, 0, 0),
-    (true, 900, 0),
-    (false, 900, 999),
-    (false, 900, 200),
+  for (final (selection, count, late) in [
+    ('restored', 0, 0),
+    ('retained', 0, 0),
+    ('restored', 900, 0),
+    ('retained', 900, 0),
+    ('unread', 900, 999),
+    ('unread', 900, 985),
+    ('unread', 900, 984),
+    ('unread', 900, 200),
+    ('hidden override', 900, 0),
   ]) {
-    testWidgets('held thread swipe bridge $bridged count $count late $late', (
+    testWidgets('held thread swipe $selection count $count late $late', (
       tester,
     ) async {
+      final alreadyRead = selection == 'retained' || selection == 'restored';
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(951, 669);
       tester.view.viewPadding = const FakeViewPadding(right: 76);
@@ -545,7 +554,7 @@ void main() {
       );
       final shown = [for (var i = 0; i < count; i++) reply(1000 - i)];
       final inbox = ValueNotifier(
-        buildInboxItems(bridged ? [reply(1001)] : shown),
+        buildInboxItems(alreadyRead ? [reply(1001)] : shown),
       );
       addTearDown(inbox.dispose);
       await _openHome(
@@ -569,7 +578,7 @@ void main() {
         ),
       );
       final row = find.byKey(
-        ValueKey(bridged ? 'inbox-row-r1001' : 'inbox-row-r1000'),
+        ValueKey(alreadyRead ? 'inbox-row-r1001' : 'inbox-row-r1000'),
       );
       await tester.tap(row);
       await tester.pumpAndSettle();
@@ -577,15 +586,33 @@ void main() {
         tester.element(row),
         listen: false,
       );
-      if (bridged) {
+      if (alreadyRead) {
         reads.markContextRead('msg:r1001', 1001);
-        inbox.value = buildInboxItems(shown);
+        scope.read(inboxLocalStateProvider.notifier).markUnread([
+          'r1001',
+        ], baseline: 1001);
+        inbox.value = buildInboxItems([
+          if (selection == 'retained') reply(1001),
+          ...shown,
+        ]);
         await tester.pumpAndSettle();
       }
       final swipe = tester.widget<InboxReadSwipe>(
         find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
       );
-      if (!bridged) {
+      if (selection == 'hidden override') {
+        reads.apply(
+          const ReadStateState(
+            isReady: true,
+            pubkey: 'reader',
+            contexts: {},
+            version: 1,
+            forcedUnreadContexts: {'msg:hidden': 'mobile'},
+          ),
+        );
+        reads.hiddenOverride = true;
+      }
+      if (late > 0) {
         (scope.read(channelsProvider.notifier) as _Channels).deliver(
           ObservedUnreadEvent(
             id: 'late',
@@ -611,24 +638,47 @@ void main() {
       swipe.onAction();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
-      expect(marks.length, lessThanOrEqualTo(17));
-      expect(
-        marks[threadContextKey(nestedParentId)],
-        bridged ? (count == 0 ? null : 1000) : late - 1,
-      );
-      if (bridged) expect(marks.length, count == 0 ? 1 : 2);
-      if (late == 999) {
+      if (alreadyRead) {
+        expect(
+          scope.read(inboxLocalStateProvider).unreadBaselines,
+          isNot(contains('r1001')),
+        );
         expect(marks, {
-          threadContextKey(nestedParentId): 998,
-          'msg:r999': 999,
-          'msg:r1000': 1000,
+          'msg:r1001': 1001,
+          if (count > 0) threadContextKey(nestedParentId): 1000,
         });
+        if (count == 0) {
+          inbox.value = buildInboxItems([reply(1000)]);
+          await tester.pumpAndSettle();
+          expect(find.byKey(const ValueKey('inbox-row-r1000')), findsOneWidget);
+        }
+        return;
       }
-      expect(reads.localOnly, {
-        if (late == 200)
-          for (var i = 200; i <= 1000; i++) 'r$i': i,
+      final peer = {
+        for (final slot in packReadStateContexts(marks, clientId: 'phone'))
+          ...slot,
+      };
+      if (late < 985) {
+        expect(marks, isEmpty);
+        expect(peer, isEmpty);
+        expect(row, findsOneWidget);
+        expect(
+          find.textContaining('Try again after it refreshes'),
+          findsWidgets,
+        );
+        return;
+      }
+      expect(peer, {
+        threadContextKey(nestedParentId): late - 1,
+        for (var i = late; i <= 1000; i++) 'msg:r$i': i,
       });
-      expect(marks.containsKey('msg:late'), isFalse);
+      expect(
+        shown.every(
+          (event) => isInboxEventRead(event, markerOf: (key) => peer[key]),
+        ),
+        isTrue,
+      );
+      expect(peer.containsKey('msg:late'), isFalse);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 

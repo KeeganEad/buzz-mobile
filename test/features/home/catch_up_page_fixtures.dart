@@ -369,10 +369,15 @@ class _Reads extends ReadStateNotifier {
 
   void apply(ReadStateState next) => state = next;
 
-  final localOnly = <String, int>{};
+  bool hiddenOverride = false;
   @override
-  void markMessagesReadLocally(Map<String, int> messages) =>
-      localOnly.addAll(messages);
+  bool coversUndisplayedMark(
+    String channelId,
+    String frontier,
+    Map<String, int> displayed,
+  ) =>
+      hiddenOverride ||
+      super.coversUndisplayedMark(channelId, frontier, displayed);
 
   @override
   void markMessagesRead(Map<String, int> messages) {

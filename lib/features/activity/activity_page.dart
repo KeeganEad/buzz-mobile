@@ -518,31 +518,59 @@ class ActivityPage extends HookConsumerWidget {
 
     void markItemRead(InboxItem item) {
       final held = keepInUnread(item);
-      if (held) openedUnread.value = null;
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // A held row may already have left attention. Never fall through
       // to a channel-wide read for a standalone mention.
       if (held || attentionRows.contains(item)) {
-        final marks =
+        final displayed =
             soloMarks[item] ??
             {for (final event in item.groupItems) event.id: event.createdAt};
-        // A selection restored after history dropped it is already read.
-        // It keeps the row visible but contributes no read evidence.
-        if (held && keepTarget) marks.remove(target.id);
-        if (marks.isEmpty) return;
-        inbox.clearUnread(marks.keys);
+        final marks = Map.of(displayed);
+        // The selected message may have been read separately while this
+        // swipe was in progress, whether or not history still contains it.
+        if (held &&
+            target != null &&
+            isInboxEventRead(
+              target,
+              markerOf: ref.read(readStateProvider).effectiveTimestamp,
+            )) {
+          marks.remove(target.id);
+        }
+
+        // Check the whole action before releasing the selection or clearing
+        // local overrides. Explicit reads must agree across devices.
+        bool acceptRead(int messageCount) {
+          if (held && messageCount > 16) {
+            ScaffoldMessenger.of(context).showFeedbackSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Couldn’t mark this conversation read. Try again after it refreshes.',
+                ),
+              ),
+              kind: ToastKind.error,
+            );
+            return false;
+          }
+          if (held) openedUnread.value = null;
+          inbox.clearUnread(displayed.keys);
+          notifier.clearCovered(displayed: displayed.keys);
+          return true;
+        }
+
+        if (marks.isEmpty) {
+          acceptRead(0);
+          return;
+        }
         final id = item.item.channelId;
         if (id != null) {
           if (readFrontier(item, id, marks) case (
             final frontier,
             final through,
           )) {
-            notifier.clearCovered(displayed: marks.keys);
             final root = item.threadRootId;
             final thread = root != null && frontier == threadContextKey(root);
             final exceptions = <String, int>{};
-            final afterGap = <String, int>{};
             int? latest;
             for (final event in item.groupItems) {
               if (!marks.containsKey(event.id)) continue;
@@ -554,9 +582,10 @@ class ActivityPage extends HookConsumerWidget {
               }
               latest = max(latest ?? event.createdAt, event.createdAt);
               if (event.createdAt > through) {
-                afterGap[event.id] = event.createdAt;
+                exceptions[event.id] = event.createdAt;
               }
             }
+            if (!acceptRead(exceptions.length)) return;
             if (latest != null) {
               final timestamp = thread ? min(through, latest) : through;
               notifier.markContextRead(frontier, timestamp);
@@ -566,18 +595,11 @@ class ActivityPage extends HookConsumerWidget {
                     .clearObservedUnreadCoveredByRead(id, timestamp);
               }
             }
-            // A late event can precede hundreds of displayed replies. Keep
-            // the synced frontier safe and bound the extra wire records.
-            if (afterGap.length > 16) {
-              notifier.markMessagesReadLocally(afterGap);
-            } else {
-              exceptions.addAll(afterGap);
-            }
             if (exceptions.isNotEmpty) notifier.markMessagesRead(exceptions);
             return;
           }
         }
-        notifier.markMessagesRead(marks);
+        if (acceptRead(marks.length)) notifier.markMessagesRead(marks);
         return;
       }
       inbox.clearUnread(groupedInboxItemIds(item));
