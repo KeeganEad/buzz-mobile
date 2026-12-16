@@ -24,6 +24,16 @@ Widget _statusEdge(double top) => IgnorePointer(
   ),
 );
 
+// The pinned toolbar is a sibling of the viewport, outside Scrollable.of.
+class _PinnedFeed extends InheritedWidget {
+  const _PinnedFeed(this.scrolling, {required super.child});
+  final ValueNotifier<bool> scrolling;
+
+  @override
+  bool updateShouldNotify(_PinnedFeed oldWidget) =>
+      scrolling != oldWidget.scrolling;
+}
+
 /// Both feeds send scroll depth to UIKit without rebuilding their rows.
 class ActivityScrollScaffold extends HookWidget {
   const ActivityScrollScaffold({
@@ -36,9 +46,13 @@ class ActivityScrollScaffold extends HookWidget {
   final Widget body;
   final Widget toolbar;
 
+  static ValueNotifier<bool>? pinnedScrollingOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_PinnedFeed>()?.scrolling;
+
   @override
   Widget build(BuildContext context) {
     final offset = useValueNotifier(0.0);
+    final scrolling = useValueNotifier(false);
     return IosScrollToTop(
       child: IosNavigationScrollScope(
         offset: offset,
@@ -46,6 +60,12 @@ class ActivityScrollScaffold extends HookWidget {
           onNotification: (notification) {
             if (notification.depth == 0 &&
                 notification.metrics.axis == Axis.vertical) {
+              if (notification is ScrollStartNotification) {
+                scrolling.value = true;
+              }
+              if (notification is ScrollEndNotification) {
+                scrolling.value = false;
+              }
               offset.value = notification.metrics.pixels;
             }
             return false;
@@ -72,7 +92,7 @@ class ActivityScrollScaffold extends HookWidget {
                           child: Stack(
                             key: const ValueKey('inbox-toolbar-overlay'),
                             clipBehavior: Clip.none,
-                            children: [toolbar],
+                            children: [_PinnedFeed(scrolling, child: toolbar)],
                           ),
                         ),
                       ),
@@ -100,18 +120,60 @@ List<Widget> activityHeaderSlivers(
       SliverToBoxAdapter(child: _FixedDuringSwipe(child: segments)),
     ];
   }
+  // The Duo row shares vertical space with the status indicators. Keep
+  // it inside the painted toolbar sliver and below the pinned fade.
+  final header =
+      scrollingToolbar != null && defaultTargetPlatform == TargetPlatform.iOS
+      ? IosNavigationMetrics.of(
+          context,
+        ).portraitHeaderFor(MediaQuery.sizeOf(context))
+      : null;
+  final edge = header == null ? top : header.top.clamp(0.0, top);
   return [
-    PinnedHeaderSliver(child: _statusEdge(top)),
+    PinnedHeaderSliver(
+      // Only the short edge contributes to scroll extent. Paint the full
+      // status inset beside the row without pushing the toolbar down.
+      child: header == null || edge == top
+          ? _statusEdge(edge)
+          : _FixedDuringSwipe(
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  SizedBox(height: edge, width: double.infinity),
+                  Positioned(
+                    left: header.left,
+                    top: 0,
+                    width: header.width,
+                    child: _statusEdge(edge),
+                  ),
+                  if (header.left > 0)
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      width: header.left,
+                      child: _statusEdge(top),
+                    ),
+                  if (header.right < MediaQuery.sizeOf(context).width)
+                    Positioned(
+                      left: header.right,
+                      top: 0,
+                      right: 0,
+                      child: _statusEdge(top),
+                    ),
+                ],
+              ),
+            ),
+    ),
     if (scrollingToolbar != null)
       SliverToBoxAdapter(
         child: SizedBox(
-          height: (toolbarHeight! - top).clamp(0.0, double.infinity),
+          height: (toolbarHeight! - edge).clamp(0.0, double.infinity),
           child: Stack(
             clipBehavior: Clip.none,
             children: [
               // The native bar already includes the status inset.
               Positioned.fill(
-                top: -top,
+                top: -edge,
                 child: Stack(
                   children: [
                     _FixedDuringSwipe(

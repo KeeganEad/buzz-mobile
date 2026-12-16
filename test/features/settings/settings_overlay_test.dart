@@ -59,7 +59,7 @@ void main() {
           buildNumber: '432',
           buildSignature: '',
         );
-        SharedPreferences.setMockInitialValues({});
+        SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
         final prefs = await SharedPreferences.getInstance();
         final presence = _Presence();
         final nativeChannels = <MethodChannel>[];
@@ -465,7 +465,8 @@ void _settingsAfterSignInKeepsHomeNativeViews() {
 
 void _wideFeedHeaderKeepsItsPill() {
   // The feed header's keys go on its joined controls, so Inbox options and
-  // Search still share one pill, and one native view, beside each other.
+  // Search still share one pill, and one native view, beside each other,
+  // and the first-use tip still finds Inbox options in it.
   testWidgets('a wide feed header keeps Inbox options and Search in one '
       'pill', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -522,6 +523,12 @@ void _wideFeedHeaderKeepsItsPill() {
         ),
       ),
       findsNothing,
+    );
+    // The first-use tip still anchors on Inbox options inside the pill.
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+    expect(
+      tester.getCenter(find.byKey(const ValueKey('inbox-tip-target'))),
+      nativeNavigationControlCenter(tester, 'Inbox options'),
     );
     await tester.pumpWidget(const SizedBox());
     debugDefaultTargetPlatformOverride = null;

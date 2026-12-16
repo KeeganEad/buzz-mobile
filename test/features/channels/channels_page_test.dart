@@ -161,7 +161,7 @@ void main() {
   });
   late SharedPreferences emptyPrefs;
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
     emptyPrefs = await SharedPreferences.getInstance();
   });
   Widget buildTestable({

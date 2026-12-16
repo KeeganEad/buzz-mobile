@@ -1,18 +1,13 @@
 import 'package:buzz/shared/widgets/reduce_motion.dart';
 import 'dart:async';
-
 import 'dart:math' as math;
-
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import '../../shared/widgets/inbox_read_swipe.dart';
-
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_transcription_control.dart';
 import '../../shared/widgets/native_route_controls.dart';
-
 import 'package:duo_kit/duo_kit.dart';
-
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/feedback_snackbar.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
@@ -20,7 +15,6 @@ import '../../shared/widgets/duo_workspace_scaffold.dart';
 import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/ios_navigation_metrics.dart';
 import '../../shared/widgets/android_expanding_menu_button.dart';
-
 import 'package:flutter/material.dart';
 import '../../shared/widgets/pinned_activity_controls.dart';
 import '../../shared/widgets/top_level_page_header.dart';
@@ -649,7 +643,9 @@ class HomePage extends HookConsumerWidget {
       // Every other layout has New in its tab bar or rail.
       creationActions: tabless ? creationActions : const [],
       headerActions: feedKeys.actions(
-        inboxOptions: tabless ? null : inboxOptions,
+        inboxOptions: tabless
+            ? null
+            : () => inboxOptions(visible, expandHome ? null : conversations),
         profile: showProfile ? profileButton : null,
         search: phoneNavigation ? null : searchButton,
       ),
@@ -919,7 +915,7 @@ class HomePage extends HookConsumerWidget {
                         senderFilter: activitySender,
                         leading: communityMenuButton(),
                         actions: [
-                          inboxOptions(),
+                          inboxOptions(activitySelected, activityConversations),
                           if (showProfile) ...[
                             const SizedBox(width: Grid.xxs),
                             profileButton(),
@@ -1188,7 +1184,7 @@ class HomePage extends HookConsumerWidget {
         unawaited(Navigator.of(context).maybePop());
         return true;
       },
-      child: workspace,
+      child: _InboxTouchGuard(child: workspace),
     );
     return defaultTargetPlatform == TargetPlatform.android
         ? MenuSnapshotBoundary(child: shortcuts)

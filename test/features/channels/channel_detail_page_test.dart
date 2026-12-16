@@ -1695,7 +1695,7 @@ void main() {
   archiveNavigationTests();
   joinedTypingTests();
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
     _testPrefs = await SharedPreferences.getInstance();
   });
 
