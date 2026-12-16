@@ -19,18 +19,28 @@ bool isMentionKey(String key) => _key.hasMatch(key);
 /// addresses, so it does not count. The relay adds a plain `p` tag when a
 /// workflow does mention its owner. This matches the relay's
 /// `is_workflow_owner_attribution`.
+///
+/// Unread catch-up asks this of every message it reads, most of which carry
+/// no `p` tag, so it is one pass that does nothing for the other tags.
 bool tagsAddress(Iterable<List<String>> tags, String pubkey) {
-  final normalized = pubkey.toLowerCase();
-  final workflow = tags.any(
-    (tag) => tag.length == 2 && tag[0] == 'buzz:workflow' && tag[1] == 'true',
-  );
-  return tags.any(
-    (tag) =>
-        tag.length >= 2 &&
-        tag[0] == 'p' &&
-        tag[1].toLowerCase() == normalized &&
-        !(workflow && tag.length >= 4 && tag[3] == 'owner'),
-  );
+  String? normalized;
+  var workflow = false;
+  var ownerAttribution = false;
+  for (final tag in tags) {
+    if (tag.length < 2) continue;
+    final name = tag[0];
+    if (name == 'p') {
+      if (tag[1].toLowerCase() != (normalized ??= pubkey.toLowerCase())) {
+        continue;
+      }
+      // Any other `p` tag for the key addresses it, workflow or not.
+      if (tag.length < 4 || tag[3] != 'owner') return true;
+      ownerAttribution = true;
+    } else if (name == 'buzz:workflow' && tag.length == 2 && tag[1] == 'true') {
+      workflow = true;
+    }
+  }
+  return ownerAttribution && !workflow;
 }
 
 /// Why a writer refused a message's mention tags.

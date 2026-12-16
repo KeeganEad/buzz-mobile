@@ -4,7 +4,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'channel.dart';
 import 'channel_detail_page.dart';
-import 'open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 
 /// What a tap on a message, notification or search result opens.
 class ConversationTarget {

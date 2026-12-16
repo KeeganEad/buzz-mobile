@@ -17,6 +17,7 @@ import os.log
   private var flutterEngine: FlutterEngine?
   private var nativeMessagePresentationCoordinator: NativeMessagePresentationCoordinator?
   private var mediaUploadChannel: FlutterMethodChannel?
+  private let imageConversionQueue = ImageConversionQueue()
   private var pushChannel: FlutterMethodChannel?
   private let apnsRegistrationBuffer = APNsRegistrationBuffer()
   private let pushNavigationBuffer = BuzzPushNavigationBuffer()
@@ -964,38 +965,29 @@ import os.log
         return
       }
 
-      guard let image = UIImage(data: typedData.data) else {
-        result(
-          FlutterError(
+      imageConversionQueue.run({ () -> Any? in
+        guard let image = UIImage(data: typedData.data) else {
+          return FlutterError(
             code: "sanitize_failed",
             message: "Unable to decode picked image.",
             details: nil
           )
-        )
-        return
-      }
-
-      do {
-        guard let sanitizedData = try MediaSanitizer.sanitizeImage(image, mimeType: mimeType) else {
-          result(
-            FlutterError(
-              code: "sanitize_failed",
-              message: "Unable to sanitize picked image.",
-              details: mimeType
-            )
-          )
-          return
         }
-        result(FlutterStandardTypedData(bytes: sanitizedData))
-      } catch {
-        result(
-          FlutterError(
-            code: "sanitize_failed",
-            message: "Unable to sanitize picked image.",
-            details: mimeType
-          )
+        let sanitizeFailure = FlutterError(
+          code: "sanitize_failed",
+          message: "Unable to sanitize picked image.",
+          details: mimeType
         )
-      }
+        do {
+          guard let sanitizedData = try MediaSanitizer.sanitizeImage(image, mimeType: mimeType)
+          else {
+            return sanitizeFailure
+          }
+          return FlutterStandardTypedData(bytes: sanitizedData)
+        } catch {
+          return sanitizeFailure
+        }
+      }, completion: result)
     case "transcodeImageToJpeg":
       guard let typedData = call.arguments as? FlutterStandardTypedData else {
         result(
@@ -1008,38 +1000,24 @@ import os.log
         return
       }
 
-      guard let image = UIImage(data: typedData.data) else {
-        result(
-          FlutterError(
-            code: "transcode_failed",
-            message: "Unable to convert picked image to JPEG.",
-            details: nil
-          )
+      imageConversionQueue.run({ () -> Any? in
+        let transcodeFailure = FlutterError(
+          code: "transcode_failed",
+          message: "Unable to convert picked image to JPEG.",
+          details: nil
         )
-        return
-      }
-
-      do {
-        guard let jpegData = try MediaSanitizer.encodeJpeg(image) else {
-          result(
-            FlutterError(
-              code: "transcode_failed",
-              message: "Unable to convert picked image to JPEG.",
-              details: nil
-            )
-          )
-          return
+        guard let image = UIImage(data: typedData.data) else {
+          return transcodeFailure
         }
-        result(FlutterStandardTypedData(bytes: jpegData))
-      } catch {
-        result(
-          FlutterError(
-            code: "transcode_failed",
-            message: "Unable to convert picked image to JPEG.",
-            details: nil
-          )
-        )
-      }
+        do {
+          guard let jpegData = try MediaSanitizer.encodeJpeg(image) else {
+            return transcodeFailure
+          }
+          return FlutterStandardTypedData(bytes: jpegData)
+        } catch {
+          return transcodeFailure
+        }
+      }, completion: result)
     case "transcodeVideoToMp4":
       guard let sourcePath = call.arguments as? String else {
         result(

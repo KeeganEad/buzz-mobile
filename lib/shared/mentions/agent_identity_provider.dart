@@ -139,6 +139,39 @@ List<AgentDirectoryEntry> _heldAgentDirectory(Ref ref) =>
     ref.watch(_agentDirectoryMemoProvider).agents ??
     const [];
 
+/// Agents identified one at a time, such as a DM partner whose own kind
+/// 10100 a conversation looked up directly, which can fall outside the
+/// latest-100 directory. Only positive evidence is added, and it lasts for the
+/// relay scope, so a send reads it without waiting on the network.
+final resolvedAgentPubkeysProvider =
+    NotifierProvider<ResolvedAgentPubkeys, Set<String>>(
+      ResolvedAgentPubkeys.new,
+    );
+
+class ResolvedAgentPubkeys extends Notifier<Set<String>> {
+  @override
+  Set<String> build() {
+    ref.watch(relayConfigProvider);
+    return const {};
+  }
+
+  void add(String pubkey) {
+    final key = pubkey.toLowerCase();
+    if (state.contains(key)) return;
+    state = Set.unmodifiable({...state, key});
+  }
+}
+
+/// The agents a send can count without waiting on the network: the directory
+/// only if something already built it (a cold notification reply must not
+/// start that read), plus agents a conversation resolved directly. Live
+/// sends and queued text both decide a 1:1 partner's tag from this.
+Set<String> readSendAgentPubkeys(Ref ref) => {
+  if (ref.exists(knownAgentPubkeysProvider))
+    ...ref.read(knownAgentPubkeysProvider),
+  ...ref.read(resolvedAgentPubkeysProvider),
+};
+
 /// Pubkeys currently known to represent agents across the active relay.
 ///
 /// Message surfaces that do not own channel membership can use this shared

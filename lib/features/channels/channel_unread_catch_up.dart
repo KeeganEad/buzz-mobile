@@ -375,11 +375,12 @@ extension _UnreadCatchUp on ChannelsNotifier {
         {...batchDeletedIds, ...headDeletedIds},
       );
 
+      final me = myPk.toLowerCase();
       var threadInterestChanged = false;
       for (final event in events) {
         if (batchDeletedIds.contains(event.id)) continue;
         if (EventKind.channelMessageEventKinds.contains(event.kind) &&
-            event.pubkey.toLowerCase() == myPk.toLowerCase() &&
+            event.pubkey.toLowerCase() == me &&
             _addSelfThreadInterest(event)) {
           threadInterestChanged = true;
         }
@@ -418,7 +419,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         if (event.threadReference.rootId case final rootId?) {
           followNotifier.noteThreadChannel(rootId, channelId);
         }
-        if (event.pubkey.toLowerCase() == myPk.toLowerCase()) continue;
+        if (event.pubkey.toLowerCase() == me) continue;
         if (readAt != null && event.createdAt <= readAt) continue;
         if (!shouldNotifyForEvent(
           event,
@@ -615,27 +616,31 @@ extension _UnreadCatchUp on ChannelsNotifier {
       // A new device may receive the reply long after the viewer's original
       // post has fallen outside this unread window. Enrich those replies after
       // ordinary badge updates, independently of catch-up readiness.
-      final windowIds = {for (final event in events) event.id};
       _homeRoots.pending.removeWhere(
         (_, event) =>
             !channelById.containsKey(event.channelId) ||
             event.createdAt <= (readAtByChannel[event.channelId] ?? 0),
       );
       final missingRoots = <String, Set<String>>{};
+      // Most of a window is top-level posts, which have no root to recover.
+      // The checks below are independent, so they run cheapest first, and the
+      // window's IDs are collected only once a reply needs them.
+      final me = myPk.toLowerCase();
+      late final windowIds = {for (final event in events) event.id};
       for (final event in events) {
-        final channel = event.channelId;
         final root = event.threadReference.rootId;
-        if (!EventKind.channelMessageEventKinds.contains(event.kind) ||
-            event.pubkey.toLowerCase() == myPk.toLowerCase() ||
-            isQuietAgentMessage(event.tags) ||
-            channel == null ||
+        if (root == null) continue;
+        final channel = event.channelId;
+        if (channel == null ||
             !channelById.containsKey(channel) ||
-            root == null ||
-            windowIds.contains(root) ||
-            _homeRoots.resolved.contains((channel, root)) ||
             event.createdAt <= (readAtByChannel[channel] ?? 0) ||
+            !EventKind.channelMessageEventKinds.contains(event.kind) ||
             _authoredRootIds.contains(root) ||
-            _participatedRootIds.contains(root)) {
+            _participatedRootIds.contains(root) ||
+            event.pubkey.toLowerCase() == me ||
+            isQuietAgentMessage(event.tags) ||
+            _homeRoots.resolved.contains((channel, root)) ||
+            windowIds.contains(root)) {
           continue;
         }
         _homeRoots.pending[event.id] = event;
@@ -699,21 +704,26 @@ extension _UnreadCatchUp on ChannelsNotifier {
       }
       if (recoveredInterest) _writeThreadInterestStores(myPk);
       final changed = <String, int>{};
+      // This pass is synchronous, so every reply is judged by the same read
+      // state, follow choices and mutes. Each is read at most once, and only
+      // if a reply gets that far: a provider read per reply blocks frames on
+      // a large window.
+      late final reads = _lifecycleRef.read(readStateProvider);
+      late final follows = _lifecycleRef.read(threadFollowsProvider);
+      late final mutedChannelIds = _mutedChannelIds();
       for (final event in candidates) {
         final channel = channelById[event.channelId];
+        final root = event.threadReference.rootId;
         if (channel == null ||
-            missingRoots[channel.id]?.contains(event.threadReference.rootId) !=
-                true ||
-            !_authoredRootIds.contains(event.threadReference.rootId) ||
+            missingRoots[channel.id]?.contains(root) != true ||
+            !_authoredRootIds.contains(root) ||
             event.pubkey == myPk ||
             isQuietAgentMessage(event.tags) ||
             event.createdAt <=
-                (_lifecycleRef
-                        .read(readStateProvider)
-                        .effectiveTimestamp(
-                          channel.id,
-                          now: currentUnixSeconds(),
-                        ) ??
+                (reads.effectiveTimestamp(
+                      channel.id,
+                      now: currentUnixSeconds(),
+                    ) ??
                     0) ||
             _unscopedUnreadDeletedIds.contains(event.id) ||
             _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) ==
@@ -722,14 +732,14 @@ extension _UnreadCatchUp on ChannelsNotifier {
               event,
               myPk,
               participatedRootIds: _participatedRootIds,
-              followedRootIds: _followedRootIds(),
+              followedRootIds: follows.followedRootIds,
               authoredRootIds: _authoredRootIds,
               mutedRootIds: _unfollowedRootIdsIn(
                 channel.isDm,
-                _mutedChannelIds().contains(channel.id),
-                _unfollowedRootIds(),
+                mutedChannelIds.contains(channel.id),
+                follows.unfollowedRootIds,
               ),
-              mutedChannelIds: _mutedChannelIds(),
+              mutedChannelIds: mutedChannelIds,
               channelId: channel.id,
             )) {
           continue;
