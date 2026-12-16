@@ -186,6 +186,17 @@ void main() {
     );
     expect(shown, findsOneWidget);
 
+    // The kept ranking holds the list it ranked. A replacement list with the
+    // same channels drops it, so the old list is not kept alive.
+    final search = ProviderScope.containerOf(
+      tester.element(find.byType(SearchPage)),
+    ).read(searchProvider.notifier);
+    expect(search.debugRankedList, same(channels.state.requireValue));
+    channels.state = AsyncData([...channels.state.requireValue]);
+    await tester.pump();
+    expect(search.debugRankedList, isNull);
+    expect(shown, findsOneWidget);
+
     // A new channel changes the set, so it is ranked in: joined ties
     // keep the list's order.
     channels.state = AsyncData([

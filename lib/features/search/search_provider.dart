@@ -317,6 +317,9 @@ class SearchNotifier extends Notifier<SearchState> {
     ref.listen(channelsProvider, (previous, next) {
       final channels = next.asData?.value;
       if (channels == null) return;
+      // A ranking for a replaced list is never reused or narrowed (both need
+      // the same list object); drop it so it does not keep that list alive.
+      if (!identical(channels, _ranked?.list)) _forgetRankedChannels();
       final before = previous?.asData?.value;
       if (before == null || !_sameChannels(before, channels)) {
         _refreshChannels();
@@ -572,6 +575,10 @@ class SearchNotifier extends Notifier<SearchState> {
   }
 
   void _forgetRankedChannels() => _ranked = null;
+
+  /// The channel list the kept ranking was made for, if any.
+  @visibleForTesting
+  Iterable<Channel>? get debugRankedList => _ranked?.list;
 
   /// Publishes the channel rows and spinner for the current query.
   void _refreshChannels() {
