@@ -78,7 +78,7 @@ class WakeNotifierGenericTest {
         // A later wake's 2-second card re-posts it. A new store, as a new
         // process has, still knows what it waits on and when it first showed.
         paceUpdate()
-        assertTrue(notifier.postGeneric())
+        notifier.postGeneric()
         awaitRepost(waiting, Generic.SHOWING)
         assertEquals(
             PendingGeneric(1_000, setOf(SECOND)),
@@ -109,24 +109,28 @@ class WakeNotifierGenericTest {
         assertFalse(notifier.cancelGeneric(setOf(FIRST)))
         awaitGeneric(Generic.NONE)
 
-        // A wake's own generic alert silences its result. A generic card
+        // A wake's own generic alert, when allowed, silences its result. A card
         // that did not alert does not, and an earlier wake's card never does.
+        // Alert expectations follow the device's current channel, permission
+        // and DND settings; creating a channel does not reset user choices.
         // Timestamps do not affect that decision, including late delivery
         // and a sender whose clock is behind.
         data class Result(val why: String, val genericSilent: Boolean, val sameWake: Boolean)
         val rows = listOf(
-            Result("this wake's generic alerted", genericSilent = false, sameWake = true),
+            Result("this wake tries to alert", genericSilent = false, sameWake = true),
             Result("this wake posted silently", genericSilent = true, sameWake = true),
-            Result("a later wake after an alert", genericSilent = false, sameWake = false),
+            Result("a later wake after an attempted alert", genericSilent = false, sameWake = false),
             Result("a later wake after a silent card", genericSilent = true, sameWake = false),
         )
         for ((index, row) in rows.withIndex()) {
             clock = System.currentTimeMillis()
             val postingWake = WakeGenericState()
+            val genericCanAlert = notifier.channelCanAlert(WakeNotifier.OTHER_CHANNEL)
+            val conversationCanAlert = notifier.channelCanAlert(WakeCategory.DIRECT_MESSAGE.channelId)
             val genericAlerted = notifier.postGeneric(silent = row.genericSilent, failedCommunityIds = setOf(FIRST))
             postingWake.posted(genericAlerted)
             awaitGeneric(Generic.SHOWING)
-            assertEquals(!row.genericSilent, genericAlerted, row.why)
+            assertEquals(!row.genericSilent && genericCanAlert, genericAlerted, row.why)
             val conversation = "result-$index"
             val resultWake = if (row.sameWake) postingWake else WakeGenericState()
             val silent = resultWake.alerted
@@ -138,8 +142,9 @@ class WakeNotifierGenericTest {
                 ),
                 emptyMap(),
                 silent = silent,
+                checkAlerts = true,
             )
-            assertEquals(!silent, alerted, row.why)
+            assertEquals(!silent && conversationCanAlert, alerted, row.why)
             assertEquals(silent, postedSilently(conversation, messages = 3), row.why)
             notifier.cancelGeneric()
             awaitGeneric(Generic.NONE)
@@ -150,10 +155,7 @@ class WakeNotifierGenericTest {
         notifier.postGeneric()
         val timerCard = awaitGeneric(Generic.SHOWING)
         paceUpdate()
-        assertEquals(
-            GenericPost(posted = true, alerted = false),
-            notifier.keepGeneric(shownThisWake = true, silent = true),
-        )
+        assertTrue(notifier.keepGeneric(shownThisWake = true, silent = true).posted)
         awaitRepost(timerCard, Generic.LOST)
         assertFalse(notifier.cancelGeneric())
         drain()
@@ -176,18 +178,12 @@ class WakeNotifierGenericTest {
         awaitGeneric(Generic.SHOWING)
         clearGeneric()
         awaitGeneric(Generic.NONE)
-        assertEquals(
-            GenericPost(posted = false, alerted = false),
-            notifier.keepGeneric(shownThisWake = true, silent = true),
-        )
+        assertFalse(notifier.keepGeneric(shownThisWake = true, silent = true).posted)
         drain()
         assertEquals(Generic.NONE, generic())
 
-        // Nothing posted this wake yet: the kept card is posted, and alerts.
-        assertEquals(
-            GenericPost(posted = true, alerted = true),
-            notifier.keepGeneric(shownThisWake = false, silent = false),
-        )
+        // Nothing posted this wake yet: the kept card is posted, and tries to alert.
+        assertTrue(notifier.keepGeneric(shownThisWake = false, silent = false).posted)
         awaitGeneric(Generic.LOST)
 
         // A card kept for a lost message waits on what the wake could not read.

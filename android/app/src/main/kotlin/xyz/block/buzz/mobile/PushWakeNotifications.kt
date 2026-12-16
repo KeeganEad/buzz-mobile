@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationChannelCompat
@@ -182,12 +183,15 @@ internal class WakeNotifier(
      * keeps them from alerting, for a result that replaces a generic
      * notification its wake posted with an alert.
      *
-     * Returns whether any conversation was posted to alert.
+     * With [checkAlerts], returns whether any conversation was posted to a
+     * channel that can alert. Only a result with an unreported message needs
+     * that check; other results avoid the platform channel lookups.
      */
     fun postConversations(
         notifications: List<WakeNotification>,
         avatars: Map<String, ByteArray>,
         silent: Boolean,
+        checkAlerts: Boolean = false,
     ): Boolean {
         // Each sender's avatar is decoded once per post, however many messages
         // they sent.
@@ -195,6 +199,7 @@ internal class WakeNotifier(
         fun icon(key: String): IconCompat? = icons.getOrPut(key) {
             avatars[key]?.let { png -> decodeAvatar(png)?.let { IconCompat.createWithBitmap(it) } }
         }
+        val channelAlerts = mutableMapOf<String, Boolean>()
         var alerted = false
         for ((conversationId, messages) in notifications.groupBy { it.conversationId }) {
             val oldestFirst = messages.sortedWith(compareBy({ it.createdAtMillis }, { it.eventId }))
@@ -238,7 +243,12 @@ internal class WakeNotifier(
                 .build()
             AgeRestriction.unlessRestricted {
                 manager.notify(tag, CONVERSATION_ID, notification)
-                if (!silent && channelCanAlert(newest.category.channelId)) alerted = true
+                if (checkAlerts && !silent) {
+                    val canAlert = channelAlerts.getOrPut(newest.category.channelId) {
+                        channelCanAlert(newest.category.channelId)
+                    }
+                    if (canAlert) alerted = true
+                }
             }
         }
         return alerted
@@ -338,21 +348,32 @@ internal class WakeNotifier(
     }
 
     /**
-     * Whether this channel can make a sound or vibrate. Under Do Not Disturb
-     * we conservatively count no alert, even for a bypass channel: Android
-     * can filter sound and vibration separately. Trying the message's own
-     * channel is safer than suppressing it on an uncertain generic alert.
+     * Whether this message channel can make a sound or vibrate. Priority DND
+     * counts only known message allowances or, before API 35, channel bypass.
+     * Newer modes can block bypass channels without exposing that decision.
      * The ringer and device volume are not evidence of a channel preference.
      */
-    private fun channelCanAlert(channelId: String): Boolean {
+    internal fun channelCanAlert(channelId: String): Boolean {
         val channel = manager.getNotificationChannelCompat(channelId)
         val system = context.getSystemService(NotificationManager::class.java)
+        val filter = system.currentInterruptionFilter
+        val policy = if (filter == NotificationManager.INTERRUPTION_FILTER_PRIORITY && Build.VERSION.SDK_INT >= 30) {
+            system.consolidatedNotificationPolicy
+        } else null
+        val messagesFromAnyone = policy != null &&
+            policy.priorityCategories and NotificationManager.Policy.PRIORITY_CATEGORY_MESSAGES != 0 &&
+            policy.priorityMessageSenders == NotificationManager.Policy.PRIORITY_SENDERS_ANY
         return WakeAlertPolicy.canAlert(
             notificationsEnabled = manager.areNotificationsEnabled(),
             importance = channel?.importance ?: NotificationManagerCompat.IMPORTANCE_NONE,
-            hasSound = channel?.sound != null,
+            hasSound = channel?.sound?.let { it != Uri.EMPTY } == true,
             vibrates = channel?.shouldVibrate() == true,
-            interruptionsAllowed = system.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL,
+            interruptionsAllowed = WakeAlertPolicy.interruptionsAllowed(
+                sdk = Build.VERSION.SDK_INT,
+                filter = filter,
+                messagesFromAnyone = messagesFromAnyone,
+                bypassesDnd = channel?.canBypassDnd() == true,
+            ),
         )
     }
 

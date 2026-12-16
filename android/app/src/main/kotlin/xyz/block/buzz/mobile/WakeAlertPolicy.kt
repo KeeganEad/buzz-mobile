@@ -1,9 +1,23 @@
 package xyz.block.buzz.mobile
 
+import android.app.NotificationManager
 import androidx.core.app.NotificationManagerCompat
 
 /** A post counts as an alert only when its channel can make sound or vibrate. */
 internal object WakeAlertPolicy {
+    /** Both the generic and conversation posts are messages without contacts. */
+    fun interruptionsAllowed(
+        sdk: Int,
+        filter: Int,
+        messagesFromAnyone: Boolean,
+        bypassesDnd: Boolean,
+    ): Boolean = when (filter) {
+        NotificationManager.INTERRUPTION_FILTER_ALL -> true
+        NotificationManager.INTERRUPTION_FILTER_PRIORITY ->
+            (sdk >= 30 && messagesFromAnyone) || (sdk in 29..34 && bypassesDnd)
+        else -> false
+    }
+
     fun canAlert(
         notificationsEnabled: Boolean,
         importance: Int,

@@ -220,7 +220,12 @@ internal object PushWake {
                 val avatars = (map["avatars"] as? Map<*, *>).orEmpty().entries.mapNotNull { (key, png) ->
                     if (key is String && png is ByteArray) key to png else null
                 }.toMap()
-                alerted = notifier.postConversations(notifications, avatars, silent = generic.alerted)
+                alerted = notifier.postConversations(
+                    notifications,
+                    avatars,
+                    silent = generic.alerted,
+                    checkAlerts = map["unreported"] == true,
+                )
                 log("posted count=${notifications.size}")
             }
             when {
@@ -228,7 +233,7 @@ internal object PushWake {
                 // later wake finds it, so the generic notification stands in
                 // for it, beside any named ones, until the user clears it.
                 map["unreported"] == true -> {
-                    val silent = generic.alerted || alerted
+                    val silent = generic.shown || alerted
                     val kept = notifier.keepGeneric(generic.shown, silent, failed)
                     if (kept.posted) generic.posted(kept.alerted)
                 }
