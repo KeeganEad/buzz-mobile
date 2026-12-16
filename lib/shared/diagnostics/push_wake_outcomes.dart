@@ -133,9 +133,11 @@ PushWakeCount parsePushWakeOutcome(String text, {required DateTime now}) {
   final receivedAt = json['received_at_ms'];
   final durationMillis = json['duration_ms'];
   if (receivedAt is! int ||
-      receivedAt.abs() > _latestMillis ||
+      receivedAt < -_latestMillis ||
+      receivedAt > _latestMillis ||
       durationMillis is! int ||
-      durationMillis < 0) {
+      durationMillis < 0 ||
+      durationMillis > _latestMillis) {
     throw const FormatException('a push wake outcome has no valid times');
   }
   final outcome = value(PushWakeOutcome.values, json['outcome']);

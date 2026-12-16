@@ -110,8 +110,13 @@ void main() {
       ('an unknown failure kind', _record(reason: 'relayFailed', failure: 'x')),
       ('a time as text', _record(receivedAt: '1797000000000')),
       ('a time no date can hold', _record(receivedAt: 8640000000000001)),
+      (
+        'the smallest time a record can hold',
+        _record(receivedAt: -9223372036854775808),
+      ),
       ('no duration', _record(duration: null)),
       ('a negative duration', _record(duration: -1)),
+      ('a duration too long to hold', _record(duration: 9223372036854775807)),
     ];
     for (final (name, text) in invalid) {
       test('refuses $name', () {
