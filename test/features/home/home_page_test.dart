@@ -2793,13 +2793,27 @@ void main() {
         );
         expect(isOpenChannelShown(route, top()), isTrue);
         expect(hint, findsNothing);
+        final divider = find.byKey(const ValueKey('duo-divider'));
+        route.navigator!.push(
+          ConversationPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Thread detail')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(divider, findsNothing);
         selectTab(tester, MobileTab.home);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
         expect(find.text('Select a conversation'), findsOneWidget);
         expect(hint, findsOneWidget);
         expect(find.text('Conversation'), findsNothing);
+        expect(divider, findsOneWidget);
+        expect(find.bySemanticsLabel('List width'), findsOneWidget);
         selectTab(tester, MobileTab.messages);
+        await tester.pumpAndSettle();
+        expect(find.text('Thread detail'), findsOneWidget);
+        expect(divider, findsNothing);
+        route.navigator!.pop();
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isTrue);
         selectTab(tester, MobileTab.activity);
@@ -5057,6 +5071,29 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(incoming).dx, 0);
     }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Opening a phone chat lets the Inbox slide finish', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All Activity'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 110));
+    double left() => tester.getTopLeft(find.byType(ActivityPage)).dx;
+    final before = left();
+    expect(before, greaterThan(0));
+    openWorkingChat(tester, activityPane(tester), staged: () => false);
+    await tester.pump();
+    expect(left(), closeTo(before, 1));
+    await tester.pump(const Duration(milliseconds: 110));
+    expect(left(), closeTo(0, 1));
+    await tester.pumpAndSettle();
+    expect(find.text('Conversation'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Inbox taps ease out in 220 ms in both directions', (

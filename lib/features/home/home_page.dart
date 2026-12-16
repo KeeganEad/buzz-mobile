@@ -1175,7 +1175,7 @@ class HomePage extends HookConsumerWidget {
       },
       child: _InboxTouchGuard(
         child: DuoWorkspaceSplit(
-          pane: activePane,
+          pane: emptySummary ? null : activePane,
           strip: hasRail && wide ? strip : null,
           child: workspace,
         ),

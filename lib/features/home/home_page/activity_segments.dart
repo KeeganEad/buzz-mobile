@@ -386,7 +386,8 @@ Widget Function(int, Widget) _useInboxSlide(
   useEffect(() {
     if (!pagingEnabled && (homeSelected || activitySelected)) {
       final target = activitySelected ? 1.0 : 0.0;
-      if (page.value != target || page.isAnimating) page.value = target;
+      // A running settle already targets this tab. Let it finish under a chat push.
+      if (!page.isAnimating && page.value != target) page.value = target;
     }
     return null;
   }, [pagingEnabled, homeSelected, activitySelected]);

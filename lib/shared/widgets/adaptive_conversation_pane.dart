@@ -22,6 +22,7 @@ import '../theme/theme.dart';
 
 part 'adaptive_conversation_pane/bottom_controls_clearance.dart';
 part 'adaptive_conversation_pane/centered_conversation.dart';
+part 'adaptive_conversation_pane/duo_conversation_prompt.dart';
 part 'adaptive_conversation_pane/duo_workspace_split.dart';
 
 /// Duo uses the phone navigation model in portrait, even on its large display.
@@ -434,45 +435,6 @@ class _ConversationPaneActive extends InheritedWidget {
   @override
   bool updateShouldNotify(_ConversationPaneActive oldWidget) =>
       active != oldWidget.active || shown != oldWidget.shown;
-}
-
-const _conversationPrompt = 'Select a conversation';
-
-class _DuoConversationPrompt extends StatelessWidget {
-  const _DuoConversationPrompt();
-
-  @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      primary: false,
-      padding: const EdgeInsets.all(Grid.gutter),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          CircleAvatar(
-            radius: Grid.md,
-            backgroundColor: context.controlSurface,
-            foregroundColor: context.colors.onSurface,
-            child: const Icon(BuzzIcons.messageCircle, size: Grid.md),
-          ),
-          const SizedBox(height: Grid.xs),
-          Text(
-            _conversationPrompt,
-            textAlign: TextAlign.center,
-            style: context.textTheme.titleMedium,
-          ),
-          const SizedBox(height: Grid.half),
-          Text(
-            'Read and reply to messages here.',
-            textAlign: TextAlign.center,
-            style: context.textTheme.bodyMedium?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 /// Keeps both the list and its detail navigator mounted across compact/regular

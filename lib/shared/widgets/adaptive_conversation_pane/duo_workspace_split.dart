@@ -10,7 +10,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     super.key,
   });
 
-  final ConversationPaneController pane;
+  final ConversationPaneController? pane;
   final FoldStrip? strip;
   final Widget child;
 
@@ -37,7 +37,8 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     final dragWidth = useState<double?>(null);
     final width = (dragWidth.value ?? preferred.value).clamp(min, max);
     final origin = useRef(0.0);
-    final pushed = useValueListenable(pane._pushed);
+    useListenable(pane?._pushed);
+    final pushed = pane?._pushed.value ?? false;
     final resizable =
         rail != null &&
         book == null &&
