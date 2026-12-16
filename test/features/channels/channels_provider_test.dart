@@ -4896,6 +4896,20 @@ NostrEvent _membership(
   sig: 'sig',
 );
 
+/// A notice that the reader was added to a channel, which says the channel
+/// list may have changed.
+NostrEvent _listNotice() => NostrEvent(
+  id: 'list-notice',
+  pubkey: 'relay',
+  createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+  kind: EventKind.memberAddedNotification,
+  tags: const [
+    ['p', 'me'],
+  ],
+  content: '',
+  sig: '',
+);
+
 NostrEvent _hiddenDms(List<String> channelIds, {required String pubkey}) =>
     NostrEvent(
       id: 'hidden-${channelIds.join('-')}',

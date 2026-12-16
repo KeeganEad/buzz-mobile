@@ -539,11 +539,119 @@ void _unreadReadinessCases() {
         clock.elapse(const Duration(minutes: 10));
         expect(session.membershipRequestCount, after);
         expect(session.queryBatches, hasLength(queries));
+
+        // The list has been read, so the backoff starts over: the retry
+        // after another such failure is due in 3.75 to 6.25 s again.
+        session.pauseNextUnreadCatchUpQuery();
+        unawaited(notifier.refresh());
+        clock.flushMicrotasks();
+        session.membershipFailures = 1;
+        unawaited(notifier.refresh());
+        clock.flushMicrotasks();
+        session.resumePausedUnreadCatchUpQuery();
+        clock.flushMicrotasks();
+        expect(container.read(unreadHistoryIncompleteProvider), isTrue);
+        final again = session.membershipRequestCount;
+        clock.elapse(const Duration(seconds: 7));
+        expect(session.membershipRequestCount, again + perRead);
+        expect(container.read(unreadHistoryIncompleteProvider), isFalse);
       } finally {
         container.dispose();
       }
     });
   }
+
+  // The wait is only for a read that began after the last change. Here the
+  // list changes once a link's read is out, so that read cannot have seen
+  // the change: the read that comes due is made, and retires it, as before.
+  _testWithClock('a list read that comes due does not wait for one that '
+      'began before the change', (clock) {
+    final session = _FakeRelaySession(
+      memberships: [_membership(_channelA, 'me')],
+      metadata: [_meta(id: _channelA, name: 'Alpha')],
+    );
+    final container = _buildContainer(session: session);
+    container.listen(channelsProvider, (_, _) {});
+    clock.flushMicrotasks();
+    final notifier = container.read(channelsProvider.notifier);
+    try {
+      final perRead = session.membershipRequestCount;
+      final gate = session.metadataGate = Completer<void>();
+      Object? refused;
+      notifier
+          .fetchFresh(fetchLastMessage: false)
+          .then<void>((_) {}, onError: (Object error) => refused = error);
+      clock.flushMicrotasks();
+      expect(session.membershipRequestCount, perRead * 2);
+
+      session.emit(_listNotice());
+      clock.elapse(const Duration(seconds: 3));
+      expect(
+        session.membershipRequestCount,
+        perRead * 3,
+        reason: 'waited for a read that began before the change',
+      );
+      session.metadataGate = null;
+      gate.complete();
+      clock.flushMicrotasks();
+      expect(refused, isA<StaleChannelRefresh>());
+    } finally {
+      container.dispose();
+    }
+  });
+
+  // Nor is it for a background read, which a read that comes due queues
+  // behind, as before: if the background read fails, the queued one is made
+  // once the gap between two reads is over, not after another backoff.
+  _testWithClock('a list read that comes due queues behind a background '
+      'read', (clock) {
+    final session = _FakeRelaySession(
+      memberships: [_membership(_channelA, 'me')],
+      metadata: [_meta(id: _channelA, name: 'Alpha')],
+    )..pauseNextUnreadCatchUpQuery();
+    final container = _buildContainer(session: session);
+    container.listen(channelsProvider, (_, _) {});
+    clock.flushMicrotasks();
+    final notifier = container.read(channelsProvider.notifier);
+    try {
+      // A refresh fails at 0 s with unread history out: the retry is due at
+      // 3.75 to 6.25 s.
+      final perRead = session.membershipRequestCount;
+      session.membershipFailures = 1;
+      unawaited(notifier.refresh());
+      clock.flushMicrotasks();
+      session.resumePausedUnreadCatchUpQuery();
+      clock.flushMicrotasks();
+      expect(container.read(unreadHistoryIncompleteProvider), isTrue);
+
+      // A list notice at 0.5 s starts a background read at 2.5 s, held at
+      // its metadata. The retry comes due inside the gap after that read
+      // began, and at 12.5 s, the gap over, queues behind it.
+      clock.elapse(const Duration(milliseconds: 500));
+      final reads = session.membershipRequestCount;
+      final gate = session.metadataGate = Completer<void>();
+      session.emit(_listNotice());
+      clock.elapse(const Duration(seconds: 2));
+      expect(session.membershipRequestCount, reads + perRead);
+      clock.elapse(const Duration(milliseconds: 17500));
+      expect(session.membershipRequestCount, reads + perRead);
+
+      // The background read fails at 20 s. The queued read is made at
+      // 22.5 s, when the gap is over. A retry would be due at 27.5 s or
+      // later.
+      session.metadataError = Exception('down');
+      session.metadataGate = null;
+      gate.complete();
+      clock.flushMicrotasks();
+      session.metadataError = null;
+      expect(session.membershipRequestCount, reads + perRead);
+      clock.elapse(const Duration(seconds: 3));
+      expect(session.membershipRequestCount, reads + perRead * 2);
+      expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+    } finally {
+      container.dispose();
+    }
+  });
 
   for (final failure in ['deadline', 'exception', 'read-state unavailable']) {
     test('destination unread $failure permits degraded landing', () async {

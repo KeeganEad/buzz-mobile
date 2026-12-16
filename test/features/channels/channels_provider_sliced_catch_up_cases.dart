@@ -789,54 +789,60 @@ void _slicedCatchUpCases() {
     // that replaces it never sees the reader's reply. The later reply still
     // counts, as it does when the same lands just after the response is
     // applied: the thread was saved in the turn the response landed. Unless
-    // the response deletes the reader's reply.
-    for (final deleted in [false, true]) {
-      test(
-        'keeps the threads of the reader\'s own posts when a refresh '
-        'retires it between two slices'
-        '${deleted ? ', but not of a post the response deletes' : ''}',
-        () async {
-          if (deleted) events = [...events, deletion('own reply', 35)];
-          final later = post('later reply', stream, 3, replyTo: joinedThread);
-          void act(_CatchUpWorld w) {
-            w.relay.recentMessages = [...events, later];
-            w.reads.read({stream: now - 39});
-            unawaited(w.container.read(channelsProvider.notifier).refresh());
-          }
+    // the response deletes the reader's reply, as its author or a moderator
+    // can.
+    final ownReplyDeletions = {
+      '': null,
+      ', but not of a post the response deletes': EventKind.deletion,
+      ', but not of a post a moderator deletes in the response':
+          EventKind.nip29DeleteEvent,
+    };
+    for (final MapEntry(key: name, value: kind) in ownReplyDeletions.entries) {
+      final deleted = kind != null;
+      test('keeps the threads of the reader\'s own posts when a refresh '
+          'retires it between two slices$name', () async {
+        if (kind != null) {
+          events = [...events, deletion('own reply', 35, kind: kind)];
+        }
+        final later = post('later reply', stream, 3, replyTo: joinedThread);
+        void act(_CatchUpWorld w) {
+          w.relay.recentMessages = [...events, later];
+          w.reads.read({stream: now - 39});
+          unawaited(w.container.read(channelsProvider.notifier).refresh());
+        }
 
-          // What the reader has of the later reply: whether it counts, with
-          // its Home activity, and the saved thread.
-          String view(String state) {
-            final lines = state.split('\n');
-            return [
-              ...lines.where((line) => line.startsWith('  later reply ')),
-              'activity=${lines.any((line) => line.startsWith('activity=') && line.contains('later reply'))}',
-              ...lines.where(
-                (line) => line.startsWith('buzz-thread-participation'),
-              ),
-            ].join('\n');
-          }
+        // What the reader has of the later reply: whether it counts, with
+        // its Home activity, and the saved thread.
+        String view(String state) {
+          final lines = state.split('\n');
+          return [
+            ...lines.where((line) => line.startsWith('  later reply ')),
+            'activity=${lines.any((line) => line.startsWith('activity=') && line.contains('later reply'))}',
+            ...lines.where(
+              (line) => line.startsWith('buzz-thread-participation'),
+            ),
+          ].join('\n');
+        }
 
-          final after = await run(act: act, afterApplied: true);
+        final after = await run(act: act, afterApplied: true);
+        expect(
+          view(after.state),
+          deleted
+              ? 'activity=false\nbuzz-thread-participation.v1:me=[]'
+              : '  later reply root=$joinedThread $threadReply\n'
+                    'activity=true\n'
+                    'buzz-thread-participation.v1:me=["$joinedThread"]',
+        );
+        final sliced = await run(slice: 1);
+        for (var at = 1; at <= sliced.planPauses + 2; at++) {
+          final between = await run(slice: 1, at: at, act: act);
           expect(
+            view(between.state),
             view(after.state),
-            deleted
-                ? 'activity=false\nbuzz-thread-participation.v1:me=[]'
-                : '  later reply root=$joinedThread $threadReply\n'
-                      'activity=true\n'
-                      'buzz-thread-participation.v1:me=["$joinedThread"]',
+            reason: 'at pause $at',
           );
-          final sliced = await run(slice: 1);
-          for (var at = 1; at <= sliced.planPauses + 2; at++) {
-            final between = await run(slice: 1, at: at, act: act);
-            expect(
-              view(between.state),
-              view(after.state),
-              reason: 'at pause $at',
-            );
-          }
-        },
-      );
+        }
+      });
     }
 
     // A reply also sent to the channel, in a thread that is not the
@@ -924,32 +930,38 @@ void _slicedCatchUpCases() {
     // Here the ones that name no chat are at it, and the oldest names a post
     // of the response. One more pushes that one out, wherever it lands, so
     // the post counts again: the plan that judged it deleted is worked out
-    // again.
-    test('is worked out again when a live deletion pushes out an older one '
-        'of a post it holds', () async {
-      void full(_CatchUpWorld w) => w.relay.emit(
-        deletion(
-          'plain',
-          9,
-          channel: null,
-          id: 'full',
-          also: [for (var i = 1; i < 1000; i++) 'ghost $i'],
-        ),
-      );
-      void act(_CatchUpWorld w) =>
-          w.relay.emit(deletion('one more', 2, channel: null));
+    // again. The same holds when the chat's own are two short of the limit:
+    // one more leaves room for only one of the two the response applies.
+    for (final (name, channel, held) in [
+      ('', null, 1000),
+      (", with the response's own deletions", stream, 998),
+    ]) {
+      test('is worked out again when a live deletion pushes out an older one '
+          'of a post it holds$name', () async {
+        void full(_CatchUpWorld w) => w.relay.emit(
+          deletion(
+            'plain',
+            9,
+            channel: channel,
+            id: 'full',
+            also: [for (var i = 1; i < held; i++) 'ghost $i'],
+          ),
+        );
+        void act(_CatchUpWorld w) =>
+            w.relay.emit(deletion('one more', 2, channel: channel));
 
-      final held = await run(first: full);
-      expect(held.state, isNot(contains('  plain root=null')));
-      final before = await run(first: full, act: act);
-      expect(before.state, contains('  plain root=null $ordinary'));
-      final sliced = await run(slice: 1, first: full);
-      expect(sliced.state, held.state);
-      for (var at = 1; at <= sliced.planPauses; at++) {
-        final between = await run(slice: 1, at: at, first: full, act: act);
-        expect(between.state, before.state, reason: 'at pause $at');
-      }
-    });
+        final kept = await run(first: full);
+        expect(kept.state, isNot(contains('  plain root=null')));
+        final before = await run(first: full, act: act);
+        expect(before.state, contains('  plain root=null $ordinary'));
+        final sliced = await run(slice: 1, first: full);
+        expect(sliced.state, kept.state);
+        for (var at = 1; at <= sliced.planPauses; at++) {
+          final between = await run(slice: 1, at: at, first: full, act: act);
+          expect(between.state, before.state, reason: 'at pause $at');
+        }
+      });
+    }
 
     // A catch-up whose inputs change at every pause still finishes: after a
     // few attempts it is worked out in one go. Each deletion names a post
