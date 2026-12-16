@@ -91,7 +91,7 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-        <!-- A swipe clears this generic card, not the messages behind it. -->
+        <!-- A swipe clears only the matching generic notification record. -->
         <receiver
             android:name=".GenericDismissedReceiver"
             android:exported="false" />

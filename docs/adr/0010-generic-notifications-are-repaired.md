@@ -24,7 +24,7 @@ A wake still running when the app reports remembers only that a report happened,
 
 A wake that only refreshes an earlier wake's notification does not own it. The earlier record is handled normally when the report arrives. If the running wake never posted its own generic notification, its result still applies the normal `afterWake(failed)` rule to that earlier record: intersect its named communities with those that failed. Failed communities remain; a lost-message notification is retained by the existing clean-wake rule. The report does not pretend the running wake read every community. If that wake did post its own generic notification, it clears the notification and record unconditionally instead.
 
-A swipe clears the card's record and tells the running wake that posted it not to post another generic notification, even for a lost message. This uses the delete callback, not Android's asynchronous visible list. A tap removes the card without sending that callback. Neither is evidence that the app took over.
+A swipe's delete callback clears only the matching card's saved record. A tap sends no delete callback. Neither is evidence that the app took over.
 
 ## Android: a later wake
 
@@ -35,7 +35,9 @@ A wake already posts every unshown message it finds ([ADR 0006](0006-android-not
 
 A swipe withholds no message. The card names no sender and no text, so clearing it says nothing about the real messages behind it. Later wakes post those messages with their alerts, as before, and can post their own "New activity" for a later push.
 
-Each new card gets a saved counter generation, independent of the clock. Each post carries that generation in a distinct immutable delete intent. A matching delete clears the record; a delete for an older generation cannot clear a newer card. The counter alone survives clearing. The running wake also checks its own posted generation, even if a result has already cleared the record. Its swipe flag lasts only for that run and changes no conversation posts or alert history. A callback not yet delivered cannot stop a result that runs first. An older build's card has no delete callback; its record still loads.
+Each new card gets a saved counter generation, independent of the clock. Each post carries that generation in a distinct immutable delete intent. A matching delete clears the record; an older delete leaves a newer record alone. Only the counter survives clearing. Older records load with generation zero; an updated card gets its first usable generation without changing what it waits on.
+
+This adds no user-visible behavior over the foreground hand-off above: it only keeps the saved record tidy after a swipe. In a single-result wake, ordinary failures only name the card already posted. For a lost message, `keepGeneric` already avoids reposting when Android reports that card gone. That check still uses Android's asynchronous visible list; the delete callback adds no posting guard. A second push joining the run must remain free to post after a clean first result resets the shown state. A run-wide swipe flag would suppress that second push, including a lost message that no later wake can notify.
 
 The record belongs to one notification. One posted while none is showing starts a new record, so a generic notification the person cleared or opened the app from leaves nothing for the next to wait on.
 

@@ -248,22 +248,15 @@ class WakeNotifierGenericTest {
         drain()
         assertEquals(Generic.NONE, generic())
 
-        // A swipe's callback, unlike Android's visible list, is definitive.
-        // Keep the old token and send it after a different-generation card exists.
+        // A delete clears only its matching saved record. Keep the old token
+        // and send it after a different-generation card exists.
         notifier.postGeneric(failedCommunityIds = setOf(FIRST))
         val firstCard = requireNotNull(awaitGeneric(Generic.SHOWING))
         val firstGeneration = requireNotNull(pending.read()).generation
         val oldDelete = requireNotNull(firstCard.notification.deleteIntent)
         sendDelete(oldDelete)
         assertNull(pending.read())
-        // Sending a delete intent simulates the callback, not Android's swipe cancel.
-        // Leave the card visible to exercise the stale-positive list path.
-        assertEquals(GenericPost(false, false), notifier.keepGeneric(true, true, dismissed = true))
-        assertEquals(
-            GenericPost(false, false),
-            notifier.standIn(setOf(SECOND), false, true, dismissed = true),
-        )
-        assertNull(pending.read())
+        // Sending the intent does not simulate Android cancelling the card.
         clearGeneric()
         awaitGeneric(Generic.NONE)
         notifier.postGeneric(failedCommunityIds = setOf(SECOND))

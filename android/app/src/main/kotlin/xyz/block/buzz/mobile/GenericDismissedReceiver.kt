@@ -12,9 +12,6 @@ class GenericDismissedReceiver : BroadcastReceiver() {
         if (intent.action != ACTION || !intent.hasExtra(GENERATION)) return
         val generation = intent.getLongExtra(GENERATION, 0)
         PendingGenericStore(context).recordDismissal(generation)
-        // A result may already have cleared the record. The run still checks
-        // its own generation, independently, before accepting this callback.
-        PushWake.genericDismissed(generation)
     }
 
     companion object {

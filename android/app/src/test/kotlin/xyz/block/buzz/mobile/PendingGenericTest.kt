@@ -184,31 +184,6 @@ class PendingGenericTest {
         }
     }
 
-    @Test
-    fun swipingDuringAWakeLeavesTheCardGoneWithOrWithoutALostMessage() {
-        // A delete wins over both foreground hand-off and failure naming.
-        // A lost-message callback in the same run must not recreate it either.
-        for (seen in listOf(false, true)) {
-            for (posted in listOf(false, true)) {
-                for (lost in listOf(false, true)) {
-                    val why = "seen=$seen, posted=$posted, lost=$lost"
-                    assertEquals(
-                        WakeStandIn.LEAVE,
-                        PendingGeneric.standInAfter(seen, posted, dismissed = true),
-                        why,
-                    )
-                    if (lost) assertEquals(false, PendingGeneric.lostStandInAfter(dismissed = true), why)
-                }
-            }
-        }
-
-        // The flag belongs to that run, not to subsequent messages or wakes.
-        assertEquals(WakeStandIn.POST, PendingGeneric.standInAfter(false, false))
-        assertEquals(WakeStandIn.NAME, PendingGeneric.standInAfter(false, true))
-        assertEquals(true, PendingGeneric.lostStandInAfter(dismissed = false))
-        assertEquals(PendingGeneric(NOW, setOf("a")), PendingGeneric.afterFailure(null, setOf("a"), NOW))
-    }
-
     private class ForegroundWake(
         val why: String,
         val current: PendingGeneric?,

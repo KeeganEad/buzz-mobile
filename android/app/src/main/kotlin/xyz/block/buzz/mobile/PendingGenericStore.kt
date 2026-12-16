@@ -62,15 +62,11 @@ internal data class PendingGeneric(
         fun nextGeneration(previous: Long): Long = Math.incrementExact(previous)
 
         /** No generic post survives a report during this wake, whatever failed. */
-        fun standInAfter(seenInForeground: Boolean, postedThisWake: Boolean, dismissed: Boolean = false): WakeStandIn = when {
-            dismissed -> WakeStandIn.LEAVE
+        fun standInAfter(seenInForeground: Boolean, postedThisWake: Boolean): WakeStandIn = when {
             seenInForeground -> WakeStandIn.REMOVE
             postedThisWake -> WakeStandIn.NAME
             else -> WakeStandIn.POST
         }
-
-        /** A lost message cannot bring back a card this run's delete callback cleared. */
-        fun lostStandInAfter(dismissed: Boolean): Boolean = !dismissed
 
         /**
          * Remove this wake's own card without consulting Android's asynchronous
@@ -123,7 +119,7 @@ internal data class PendingGeneric(
 }
 
 /** A wake either posts, names its existing card, or yields to the foreground app. */
-internal enum class WakeStandIn { POST, NAME, REMOVE, LEAVE }
+internal enum class WakeStandIn { POST, NAME, REMOVE }
 
 /**
  * The record of the generic notification: when it was first posted, which
@@ -187,7 +183,7 @@ internal class PendingGenericStore(
             } else {
                 PendingGeneric.afterFailure(current, failedCommunityIds, now())
             }
-            val next = if (newNotification || current == null) {
+            val next = if (newNotification || current == null || current.generation == 0L) {
                 record.copy(generation = PendingGeneric.nextGeneration(preferences.getLong(COUNTER_KEY, 0)))
             } else record
             if (next != current) write(next)

@@ -10,8 +10,7 @@ import kotlin.test.assertNull
  * field is read back by a second store, as a new process has, the app's
  * report and a foreground wake save nothing beside the record and its
  * generation counter, and no change waits for the file to be written.
- * An unnamed record saves no
- * distinction between an unknown failure and a lost message.
+ * An unnamed record saves no distinction between an unknown failure and a lost message.
  */
 class PendingGenericStoreTest {
     private val saved = InMemoryPreferences()
@@ -217,7 +216,12 @@ class PendingGenericStoreTest {
             assertEquals(false, store.recordDismissal(generation))
             assertEquals(legacy, savedRecord())
         }
-        val remaining = legacy.copy(failedCommunityIds = setOf("b"))
+        // Updating an older card assigns a delete identity without resetting
+        // its original time or the communities it waits on.
+        val updated = legacy.copy(generation = 1)
+        assertEquals(updated, store.recordFailure(null))
+        assertEquals(updated, savedRecord())
+        val remaining = updated.copy(failedCommunityIds = setOf("b"))
         assertEquals(remaining, store.recordSeenInForeground("a"))
         assertEquals(remaining, savedRecord())
         assertEquals(false, store.recordDismissal(0))
@@ -225,14 +229,14 @@ class PendingGenericStoreTest {
         assertNull(store.recordWake(emptySet()))
         assertNull(savedRecord())
         assertEquals(setOf(counterKey), savedKeys())
-        assertEquals(0L, saved.getLong(counterKey, -1))
+        assertEquals(1L, saved.getLong(counterKey, -1))
 
-        val generated = PendingGeneric(clock, setOf("c"), generation = 1)
+        val generated = PendingGeneric(clock, setOf("c"), generation = 2)
         assertEquals(generated, store.recordFailure(setOf("c")))
         assertEquals(generated, savedRecord())
         assertEquals(false, store.recordDismissal(0))
         assertEquals(generated, savedRecord())
-        assertEquals(true, store.recordDismissal(1))
+        assertEquals(true, store.recordDismissal(2))
         assertNull(savedRecord())
         assertEquals(setOf(counterKey), savedKeys())
         assertEquals(0, saved.writesWaitedFor)

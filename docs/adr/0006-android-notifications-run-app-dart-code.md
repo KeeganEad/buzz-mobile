@@ -12,4 +12,4 @@ The handler posts the fetched notifications directly, because the category (and 
 
 iOS could later share this Dart code too, but a notification service extension's memory limit (about 24 MB) is well below the background engine's footprint (about 57 MB in the prototype), so that needs its own measurement and work first.
 
-A swipe clears only "New activity", not its messages. Its delete callback stops the same wake from posting that card again, including for a lost message. Later wakes post their own cards and messages normally.
+A swipe clears only "New activity", not its messages. Its delete callback clears the matching saved record, with no change to posting. Later wakes post their cards and messages normally.
