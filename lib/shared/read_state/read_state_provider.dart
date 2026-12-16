@@ -440,6 +440,9 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     _currentManager?.seedContextRead(contextId, unixTimestamp);
   }
 
+  int? publishableTimestamp(String key) =>
+      _currentManager?.publishableTimestamp(key);
+
   /// Seed the first channel-list landing once, durably across restarts.
   void seedContextsRead(Map<String, int> contexts) {
     _currentManager?.seedInitialContextsRead(contexts);

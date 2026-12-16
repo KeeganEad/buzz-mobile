@@ -45,14 +45,19 @@ bool isInboxEventRead(
   Map<String, int> displayed,
   Iterable<FeedItem> held, {
   required int? Function(String) markerOf,
+  required int? Function(String) publishableMarkerOf,
 }) {
   final grouped = Map.of(displayed);
   final individual = <String, int>{};
-  int? shared(String key) =>
-      key.startsWith(msgContextPrefix) ? null : markerOf(key);
   for (final event in held) {
     if (!isInboxEventRead(event, markerOf: markerOf)) continue;
     final at = grouped.remove(event.id);
+    // Both the initial channel time and a passive message read can be
+    // device-only. Neither proves the other device has seen the mention.
+    int? shared(String key) =>
+        key == event.channelId || key.startsWith(msgContextPrefix)
+        ? publishableMarkerOf(key)
+        : markerOf(key);
     if (at != null && !isInboxEventRead(event, markerOf: shared)) {
       individual[event.id] = at;
     }

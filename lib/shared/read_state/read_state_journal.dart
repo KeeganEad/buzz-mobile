@@ -5,6 +5,10 @@ const _viewportReadByteLimit = 32 * 1024;
 
 /// The local journal: this installation's durable read-state copy.
 extension ReadStateJournal on ReadStateManager {
+  /// This installation's syncable frontier, excluding first-list seeds and
+  /// passive message reads that exist only in the effective state.
+  int? publishableTimestamp(String key) => _localContexts[key];
+
   /// Baseline the first channel-list landing once per identity/community.
   /// The journal persists even an empty scope: later channels remain unread
   /// after process death, rather than becoming a new "first" snapshot.

@@ -531,6 +531,7 @@ class ActivityPage extends HookConsumerWidget {
           displayed,
           held ? item.groupItems : const [],
           markerOf: ref.read(readStateProvider).effectiveTimestamp,
+          publishableMarkerOf: notifier.publishableTimestamp,
         );
 
         // Check the whole action before releasing the selection or clearing

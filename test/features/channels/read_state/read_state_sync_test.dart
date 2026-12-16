@@ -881,6 +881,57 @@ void main() {
     expect(readStateBlobs().single, {message: clock - 20});
   });
 
+  for (final delayed in [false, true]) {
+    test(
+      'explicit mention sync with different first channel times, delayed seed $delayed',
+      () async {
+        final phone = await device('phone');
+        final desktop = await device('desktop');
+        final mention = FeedItem(
+          id: 'c' * 64,
+          kind: 9,
+          pubkey: 'alice',
+          content: 'hi',
+          createdAt: clock - 20,
+          channelId: channel,
+          channelName: '',
+          tags: const [],
+          category: 'mention',
+        );
+        desktop.seedInitialContextsRead({channel: clock - 30});
+        void seed() => phone.seedInitialContextsRead({channel: clock - 10});
+        if (!delayed) seed();
+        phone.markContextRead(
+          msgContextKey(mention.id),
+          mention.createdAt,
+          fromReadingDwell: true,
+        );
+        if (delayed) seed();
+        await phone.flush();
+        expect(phone.getEffectiveTimestamp(channel), clock - 10);
+        expect(desktop.getEffectiveTimestamp(channel), clock - 30);
+        expect(readStateBlobs(), isEmpty);
+        final (grouped, individual) = inboxSwipeMarks(
+          {mention.id: mention.createdAt},
+          [mention],
+          markerOf: phone.getEffectiveTimestamp,
+          publishableMarkerOf: phone.publishableTimestamp,
+        );
+        expect(grouped, isEmpty);
+        phone.markMessagesRead(individual);
+        await sync(phone, desktop);
+        expect(readStateBlobs().single, {
+          msgContextKey(mention.id): mention.createdAt,
+        });
+        expect(desktop.getEffectiveTimestamp(channel), clock - 30);
+        expect(
+          isInboxEventRead(mention, markerOf: desktop.getEffectiveTimestamp),
+          isTrue,
+        );
+      },
+    );
+  }
+
   test(
     'an explicit swipe publishes a previously passive mention alone',
     () async {
