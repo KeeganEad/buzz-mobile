@@ -71,6 +71,7 @@ import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
 
+part 'catch_up_page/held_position.dart';
 part 'catch_up_page/cards.dart';
 part 'catch_up_page/feed_card.dart';
 part 'catch_up_page/channel_unreads.dart';
@@ -691,15 +692,18 @@ class CatchUpPage extends HookConsumerWidget {
       if (ordered.length > 1)
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.half),
-          sliver: SliverList.builder(
-            itemCount: ordered.length - 1,
-            findChildIndexCallback: (key) {
-              final index = ordered.indexWhere(
-                (entry) => ValueKey(('card', entry.id)) == key,
-              );
-              return index < 1 ? null : index - 1;
-            },
-            itemBuilder: (_, index) => buildCard(ordered[index + 1]),
+          sliver: _HeldFeedPosition(
+            idAt: (index) => ordered.elementAtOrNull(index + 1)?.id,
+            sliver: SliverList.builder(
+              itemCount: ordered.length - 1,
+              findChildIndexCallback: (key) {
+                final index = ordered.indexWhere(
+                  (entry) => ValueKey(('card', entry.id)) == key,
+                );
+                return index < 1 ? null : index - 1;
+              },
+              itemBuilder: (_, index) => buildCard(ordered[index + 1]),
+            ),
           ),
         ),
       if (ready &&

@@ -2415,6 +2415,60 @@ void main() {
     );
   });
 
+  testWidgets('a new card above a scrolled feed leaves the screen still', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n',
+      createdAt: 100 + n,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    final shown = [
+      for (var n = 0; n < 10; n++)
+        if (find.text('Mention number $n').hitTestable().evaluate().isNotEmpty)
+          find.text('Mention number $n'),
+    ];
+    expect(shown, isNotEmpty);
+    final before = [for (final card in shown) tester.getTopLeft(card)];
+
+    // Two arrive at once, then one more: each lands above the screen.
+    for (final batch in [
+      [10, 11],
+      [12],
+    ]) {
+      live.value = buildInboxItems([
+        for (final n in batch) mention(n),
+        ...live.value.map((row) => row.item),
+      ]);
+      await tester.pump();
+      expect(
+        [for (final card in shown) tester.getTopLeft(card)],
+        before,
+        reason: 'the cards on screen do not move in the frame it arrives',
+      );
+      await tester.pumpAndSettle();
+      expect([for (final card in shown) tester.getTopLeft(card)], before);
+    }
+    expect(find.text('Mention number 12'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('source view groups mentions, Solo and thread replies', (
     tester,
   ) async {
