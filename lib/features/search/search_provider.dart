@@ -646,7 +646,10 @@ class SearchNotifier extends Notifier<SearchState> {
     // short, since the pass is linear in the cached names whatever the text's
     // length.
     final cachedLookup = _cachedPeople(query, generation);
-    final retries = ReadRetries(random: ref.read(peopleRetryJitterProvider));
+    final retries = ReadRetries(
+      random: ref.read(peopleRetryJitterProvider),
+      stopwatch: ref.read(peopleRetryStopwatchProvider)(),
+    );
     final superseded = _peopleRead = Completer<void>();
     while (true) {
       List<DirectoryUser>? relay;
@@ -929,6 +932,14 @@ class SearchNotifier extends Notifier<SearchState> {
 /// Draws the jitter of the waits before a failed people search is sent again
 /// ([ReadRetries]). Tests supply it, so a wait's length is known.
 final peopleRetryJitterProvider = Provider<Random>((ref) => Random());
+
+/// Makes the stopwatch that measures [readRetryWindow] for a people search
+/// ([ReadRetries]): a monotonic one, which a change of the system clock does
+/// not move. Tests supply one that follows their fake time, which a real
+/// stopwatch does not.
+final peopleRetryStopwatchProvider = Provider<Stopwatch Function()>(
+  (ref) => Stopwatch.new,
+);
 
 final searchProvider = NotifierProvider<SearchNotifier, SearchState>(
   SearchNotifier.new,

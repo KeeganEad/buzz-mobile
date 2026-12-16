@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io' show SocketException;
 import 'dart:math';
 
-import 'package:clock/clock.dart';
 import 'package:cronet_http/cronet_http.dart' show CronetException;
 import 'package:cupertino_http/cupertino_http.dart' show NSErrorClientException;
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -125,11 +124,16 @@ bool isRetryableUrlErrorCode(int code) => code == -1004 || code == -1005;
 /// fails. The owner waits, sends the read again unless [isPastWindow], and
 /// cancels the wait when the read is no longer wanted.
 class ReadRetries {
-  /// [random] draws the jitter and [clock] measures the time since the read
-  /// was first sent; tests supply both.
-  ReadRetries({Random? random, Clock? clock})
+  /// [random] draws the jitter and [stopwatch] measures the time since the
+  /// read was first sent; tests supply both.
+  ///
+  /// The default is a `dart:core` [Stopwatch], which counts monotonic time.
+  /// The system clock would not do: it can be set, by the user or by a time
+  /// sync, and one set back during a read would let retries out after
+  /// [readRetryWindow].
+  ReadRetries({Random? random, Stopwatch? stopwatch})
     : _random = random ?? Random(),
-      _sinceFirstRead = (clock ?? _zoneClock).stopwatch()..start();
+      _sinceFirstRead = (stopwatch ?? Stopwatch())..start();
 
   final Random _random;
   final Stopwatch _sinceFirstRead;
@@ -160,6 +164,3 @@ class ReadRetries {
   /// isolate is busy or the app is suspended, and fires when that ends.
   bool get isPastWindow => _sinceFirstRead.elapsed > readRetryWindow;
 }
-
-/// The current zone's clock, which a test's fake time replaces.
-Clock get _zoneClock => clock;

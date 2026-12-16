@@ -94,7 +94,10 @@ List<int?> _waits({
   Duration late = Duration.zero,
 }) {
   var now = DateTime.utc(2026);
-  final retries = ReadRetries(random: _Jitter(jitter), clock: Clock(() => now));
+  final retries = ReadRetries(
+    random: _Jitter(jitter),
+    stopwatch: Clock(() => now).stopwatch(),
+  );
   final waits = <int?>[];
   for (final error in errors) {
     now = now.add(took);
@@ -204,6 +207,34 @@ void main() {
         reason: 'a first wait that ends $late late',
       );
     }
+  });
+
+  test('the 10 seconds are counted by a stopwatch, not the system clock', () {
+    // The zone's clock stands for the system clock, which can be set. With
+    // no stopwatch supplied, a clock set 11 seconds forward ends no window:
+    // the read can still be sent again, and still gets its first wait.
+    var system = DateTime.utc(2026);
+    withClock(Clock(() => system), () {
+      final retries = ReadRetries(random: _Jitter(0));
+      system = system.add(const Duration(seconds: 11));
+      expect(retries.isPastWindow, isFalse);
+      expect(retries.waitAfter(_dropped), const Duration(milliseconds: 500));
+    });
+
+    // A supplied stopwatch is the one that counts. A clock set back a minute
+    // does not reopen a window that its 10,001 ms have closed.
+    var counted = DateTime.utc(2026);
+    system = DateTime.utc(2026);
+    withClock(Clock(() => system), () {
+      final retries = ReadRetries(
+        random: _Jitter(0),
+        stopwatch: Clock(() => counted).stopwatch(),
+      );
+      counted = counted.add(const Duration(milliseconds: 10001));
+      system = system.subtract(const Duration(minutes: 1));
+      expect(retries.isPastWindow, isTrue);
+      expect(retries.waitAfter(_dropped), isNull);
+    });
   });
 
   test('only a lost connection or an unavailable relay is read again', () {

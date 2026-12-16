@@ -22,6 +22,7 @@ import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/bottom_up_page_route.dart';
 import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -50,7 +51,8 @@ import '../../helpers/widget_helpers.dart';
 // pane a conversation opens in, as it does in the app. The page, the pane,
 // the search notifier, the channel actions, the channel list and the profile
 // cache are real; only the relay session, the jitter of the retry waits and
-// stored state are faked, and profiles are parsed in place.
+// stored state are faked, profiles are parsed in place, and the 10 seconds of
+// the retries are counted in the test's fake time.
 
 // The viewer's channels: a DM with Sam Rivera, a channel they share with
 // one of the relay's Sams, and one named as Desmond's name starts.
@@ -176,6 +178,11 @@ void main() {
           savedPrefsProvider.overrideWithValue(prefs),
           meGroupsProvider.overrideWith((ref) => const Stream.empty()),
           peopleRetryJitterProvider.overrideWithValue(jitter),
+          // The 10 seconds of the retries are counted in the test's fake
+          // time, which the app's own stopwatch does not follow.
+          peopleRetryStopwatchProvider.overrideWithValue(
+            () => clock.stopwatch(),
+          ),
           // Profile parsing is real, but off the isolate fake time can't run.
           profileEventBatchParserProvider.overrideWithValue(
             (events) async => events.map(parseProfileEvent).toList(),
@@ -538,6 +545,14 @@ void main() {
     // a 750 ms wait held until exactly then is followed by the read, and one
     // held a millisecond longer by nothing. The spinner settles either way:
     // the read sent again fails with no time left for another wait.
+    //
+    // Those 10 seconds are counted here in fake time. In the app they are
+    // counted by a stopwatch the clock does not move: one made as the app
+    // makes it has counted no 10 seconds after both waits, 40 seconds of the
+    // clock on.
+    final plain = ProviderContainer();
+    addTearDown(plain.dispose);
+    final appStopwatch = plain.read(peopleRetryStopwatchProvider)()..start();
     for (final (text, held, reads) in const [
       ('quit', 10000, 2),
       ('quits', 10001, 1),
@@ -557,6 +572,7 @@ void main() {
       await tester.pump(const Duration(seconds: 10));
       expect(session.searches, List.filled(reads, text), reason: text);
     }
+    expect(appStopwatch.elapsed, lessThan(const Duration(seconds: 10)));
 
     // Messages lists no people, so a read the relay drops there is not sent
     // again, and the spinner settles after the one read.
