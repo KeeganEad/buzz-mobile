@@ -53,6 +53,12 @@ extension _ChannelSnapshots on ChannelsNotifier {
         authorities.acceptChannel(channel);
       }
       _hiddenDmIds = Set.unmodifiable(snapshot.hiddenDmIds);
+      // The groups as they were: until they are read, mentions are judged
+      // with them, and only groups beyond them count as gained.
+      if (snapshot.groupIds case final ids?) {
+        _groups.cachedGroupIds = ids;
+        _groups.groupsKnown = true;
+      }
       _hasLoaded = true;
       _hasCachedSnapshot = true;
       _needsSnapshotRevalidation = true;
@@ -86,6 +92,7 @@ extension _ChannelSnapshots on ChannelsNotifier {
         ],
         hiddenDmIds: hiddenDmIds,
         verifiedHuddleIds: Set.of(_verifiedHuddleIds),
+        groupIds: _groups.groupsKnown ? _mentionGroups() : null,
       );
       unawaited(
         storage
