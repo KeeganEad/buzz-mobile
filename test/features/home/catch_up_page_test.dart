@@ -596,6 +596,7 @@ void main() {
     ('startup', 16, 0),
     ('startup', 17, 0),
     ('people', 900, 999),
+    ('refresh', 1, 0),
     ('people', 900, 984),
     ('attention', 17, 0),
     ('broadcasts', 17, 0),
@@ -616,7 +617,7 @@ void main() {
       FeedItem reply(int at) => FeedItem(
         id: 'r$at',
         kind: 9,
-        pubkey: author,
+        pubkey: at == 999 && selection == 'refresh' ? 'hidden-agent' : author,
         content: 'Reply $at',
         createdAt: at,
         channelId: 'mobile',
@@ -625,17 +626,23 @@ void main() {
           const ['e', nestedParentId, '', 'reply'],
           if (selection == 'broadcasts') const ['broadcast', '1'],
         ],
-        category: 'activity',
+        category: at == 999 && selection == 'refresh' ? 'mention' : 'activity',
       );
       final shown = [for (var i = 0; i < count; i++) reply(1000 - i)];
       final startup = selection == 'startup';
       final cached = reply(1000 - count);
       final loading = Completer<HomeFeedResponse>();
       final inbox = ValueNotifier(
-        buildInboxItems(alreadyRead ? [reply(1001)] : shown),
+        buildInboxItems(
+          alreadyRead
+              ? [reply(1001)]
+              : [...shown, if (selection == 'refresh') reply(999)],
+        ),
       );
       addTearDown(inbox.dispose);
-      final sender = ValueNotifier(selection == 'people' ? 'People' : 'Anyone');
+      final sender = ValueNotifier(
+        selection == 'people' || selection == 'refresh' ? 'People' : 'Anyone',
+      );
       addTearDown(sender.dispose);
       final filter = ValueNotifier(
         startup || selection == 'threads' || selection == 'attention'
@@ -715,6 +722,27 @@ void main() {
         tester.element(row),
         listen: false,
       );
+      if (selection == 'refresh') {
+        final drag = await tester.startGesture(tester.getCenter(row));
+        await drag.moveBy(const Offset(-40, 0));
+        await tester.pump();
+        await drag.moveBy(const Offset(-260, 0));
+        await tester.pump();
+        inbox.value = buildInboxItems(shown);
+        await tester.pump();
+        await drag.up();
+        await tester.pumpAndSettle();
+        final marks = scope.read(readStateProvider).contexts;
+        expect(marks, {
+          threadContextKey(nestedParentId): 998,
+          msgContextKey('r1000'): 1000,
+        });
+        expect(
+          isInboxEventRead(reply(999), markerOf: (key) => marks[key]),
+          isFalse,
+        );
+        return;
+      }
       final dwell = count < 900;
       if (alreadyRead) {
         reads.markContextRead('msg:r1001', 1001);

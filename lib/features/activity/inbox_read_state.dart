@@ -207,3 +207,62 @@ const inboxSwipeExceptionLimit = 16;
   }
   return (timestamp: timestamp, exceptions: exceptions);
 }
+
+/// Choose the same filtered read boundary before and after selection.
+/// Only displayed events beyond the boundary need their own receipts.
+({String frontier, int? watermark, Map<String, int> exceptions})
+partialInboxReadPlan(
+  InboxItem item,
+  String channelId,
+  Iterable<InboxItem> allItems, {
+  required bool isDmRow,
+  required int? Function(String) markerOf,
+  required Map<String, int>? candidates,
+  required Map<String, int> individual,
+  required int? limit,
+}) {
+  final shown = {
+    for (final e in [item.item, ...item.groupItems])
+      if (candidates == null || candidates.containsKey(e.id)) e.id: e,
+  };
+  final rootId = isDmRow ? null : item.threadRootId;
+  bool inContext(FeedItem e) =>
+      e.channelId == channelId &&
+      (isDmRow || !readsByOwnMark(e)) &&
+      (rootId == null ||
+          (isThreadReply(e.tags) &&
+              threadReferenceOf(e.tags).rootId == rootId));
+  final events = {
+    for (final e in [...allItems.expand((i) => i.groupItems), ...shown.values])
+      if (inContext(e)) e.id: e,
+  }.values.toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+  int? cap;
+  for (final e in events) {
+    if (!shown.containsKey(e.id) && !isInboxEventRead(e, markerOf: markerOf)) {
+      cap = e.createdAt - 1;
+      break;
+    }
+    cap = e.createdAt;
+  }
+  // With no shown event in context, the row holds only replies read by
+  // their own marks, and no watermark is due.
+  if (limit != null && cap != null) cap = min(cap, limit);
+  final watermark = shown.values.any(inContext) ? cap : null;
+  final frontier = rootId == null ? channelId : threadContextKey(rootId);
+  final exceptions = <String, int>{
+    for (final e in item.groupItems)
+      if (individual.containsKey(e.id) &&
+          !isInboxEventRead(
+            e,
+            markerOf: (key) => key == frontier ? watermark : null,
+          ))
+        e.id: e.createdAt,
+  };
+  for (final e in shown.values) {
+    if (inContext(e) && watermark != null && e.createdAt <= watermark) {
+      continue;
+    }
+    exceptions[e.id] = e.createdAt;
+  }
+  return (frontier: frontier, watermark: watermark, exceptions: exceptions);
+}

@@ -348,63 +348,31 @@ class ActivityPage extends HookConsumerWidget {
       return null;
     }, [preloadPubkeysKey]);
 
-    // A filtered row holds only part of its conversation. Its synced thread
-    // or channel marker is one watermark, so advance it through every event
-    // that is now read (shown here, or already read) and stop just before the
-    // first unread event the filter hides. Shown events past that point get
-    // local per-message marks until the hidden one is read too.
+    // Both selected and unopened filtered rows stop at the first hidden
+    // unread. A swipe can also supply a tighter bound from live history.
     void markPartialRowRead(
       InboxItem item,
       String channelId, {
       required bool isDmRow,
+      Map<String, int>? candidates,
+      Map<String, int> individual = const {},
+      int? limit,
     }) {
       final notifier = ref.read(readStateProvider.notifier);
-      final shown = {
-        for (final e in [item.item, ...item.groupItems]) e.id: e,
-      };
-      final rootId = isDmRow ? null : item.threadRootId;
-      bool inContext(FeedItem e) =>
-          e.channelId == channelId &&
-          (isDmRow || !readsByOwnMark(e)) &&
-          (rootId == null ||
-              (isThreadReply(e.tags) &&
-                  threadReferenceOf(e.tags).rootId == rootId));
-      final events = {
-        for (final e in [
-          ...allItems.expand((i) => i.groupItems),
-          ...shown.values,
-        ])
-          if (inContext(e)) e.id: e,
-      }.values.toList()..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-      int? cap;
-      for (final e in events) {
-        if (!shown.containsKey(e.id) &&
-            !isInboxEventRead(e, markerOf: markerOf)) {
-          cap = e.createdAt - 1;
-          break;
-        }
-        cap = e.createdAt;
-      }
-      // With no shown event in context, the row holds only replies read by
-      // their own marks, and no watermark is due.
-      final watermark = shown.values.any(inContext) ? cap : null;
+      final (:frontier, :watermark, :exceptions) = partialInboxReadPlan(
+        item,
+        channelId,
+        allItems,
+        isDmRow: isDmRow,
+        markerOf: ref.read(readStateProvider).effectiveTimestamp,
+        candidates: candidates,
+        individual: individual,
+        limit: limit,
+      );
       if (watermark != null) {
-        notifier.markContextRead(
-          rootId == null ? channelId : threadContextKey(rootId),
-          watermark,
-          explicit: true,
-        );
+        notifier.markContextRead(frontier, watermark, explicit: true);
       }
-      for (final e in shown.values) {
-        if (inContext(e) && watermark != null && e.createdAt <= watermark) {
-          continue;
-        }
-        notifier.markContextRead(
-          msgContextKey(e.id),
-          e.createdAt,
-          explicit: true,
-        );
-      }
+      if (exceptions.isNotEmpty) notifier.markMessagesRead(exceptions);
     }
 
     // The catch-up scope covering a row: its thread, or its whole channel
@@ -431,13 +399,7 @@ class ActivityPage extends HookConsumerWidget {
       // Filtered history has the same visible messages before and after
       // selection. Only attention rows depend on a complete window.
       final history = keepInUnread(item) && !attentionRows.contains(item);
-      final fullRow =
-          history &&
-          (!rowsArePartial ||
-              (byThread &&
-                  sender.value == 'Anyone' &&
-                  item.threadRootId != null &&
-                  !isDm(id)));
+      final fullRow = history && !rowsArePartial;
       if (!history &&
           (!directory.hasCompleteUnreadWindow(id) ||
               feed.isLoading ||
@@ -507,7 +469,10 @@ class ActivityPage extends HookConsumerWidget {
       final reads = ref.read(readStateProvider);
       final frontier = threadOnly ? threadContextKey(root) : id;
       if (notifier.coversUndisplayedMark(id, frontier, displayed)) return null;
-      for (final row in ref.read(inboxItemsProvider)) {
+      // Refresh can remove a mention between drag and confirmation.
+      final live = ref.read(inboxItemsProvider);
+      for (final row
+          in identical(allItems, live) ? live : allItems.followedBy(live)) {
         for (final e in row.groupItems) {
           if (hidden(e) &&
               !isInboxEventRead(e, markerOf: reads.effectiveTimestamp)) {
@@ -539,6 +504,7 @@ class ActivityPage extends HookConsumerWidget {
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // A held row may already have left attention. Never fall through
       // to a channel-wide read for a standalone mention.
+      final id = item.item.channelId;
       if (held || attentionRows.contains(item)) {
         final displayed =
             soloMarks[item] ??
@@ -571,13 +537,24 @@ class ActivityPage extends HookConsumerWidget {
           return true;
         }
 
-        final id = item.item.channelId;
         if (id != null && marks.isNotEmpty) {
           if (readFrontier(item, id, marks, displayed) case (
             final frontier,
             final through,
             final fullRow,
           )) {
+            if (rowsArePartial && !attentionRows.contains(item)) {
+              acceptRead();
+              markPartialRowRead(
+                item,
+                id,
+                isDmRow: isDm(id),
+                candidates: marks,
+                individual: individual,
+                limit: through,
+              );
+              return;
+            }
             final (:timestamp, :exceptions) = inboxReadPlan(
               item,
               frontier,
