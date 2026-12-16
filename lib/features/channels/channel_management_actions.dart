@@ -685,7 +685,8 @@ class ChannelActions {
 
   /// User search by profile name ([RelaySessionNotifier.searchProfiles]).
   /// Text that is a public key ([typedPublicKey]) names one person: their
-  /// profile is read in place of the search ([_keyOwner]).
+  /// profile is read in place of the search ([_keyOwner]), unless this
+  /// device already knows them.
   ///
   /// A caller whose search can be superseded passes [abort] and completes it
   /// when the answer is no longer wanted: a name search still in flight then
@@ -725,7 +726,13 @@ class ChannelActions {
   /// else would: the row's name lookup (`watchIdentityNames`) reads only
   /// the people the cache lacks.
   ///
-  /// A profile the cache does not hold is read in one request
+  /// A person the cache holds no profile for, whom the community has
+  /// verified, is not read here either, and is not in the answer: main
+  /// Search, the one caller, lists them from the verified directory itself
+  /// (`findCachedPeople`), as it lists them for their name. The row's name
+  /// lookup then reads their profile, once, and only if the row is shown.
+  ///
+  /// Any other key's profile is read in one request
   /// ([UserCacheNotifier.resolve]), and kept. The row's name lookup then
   /// finds it there and reads nothing, and so does the same key typed
   /// again. That read throws here when it fails, so its caller can send it
@@ -736,6 +743,8 @@ class ChannelActions {
     var profile = _ref.read(userCacheProvider)[key];
     if (profile != null) {
       unawaited(cache.preload([key]));
+    } else if (_ref.read(verifiedProfilesProvider).containsKey(key)) {
+      return const [];
     } else {
       profile = (await cache.resolve([key]))[key];
     }

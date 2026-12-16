@@ -622,7 +622,9 @@ class SearchNotifier extends Notifier<SearchState> {
   /// people it did not return, best name match first ([rankSearchPeople]).
   /// For a public key that person's profile is read instead, through the
   /// profile cache ([ChannelActions.searchUsers]): at most one request, and
-  /// none when the cache holds the profile.
+  /// none when the cache holds the profile or the person is verified. A
+  /// verified person with no cached profile is not in that answer: the
+  /// cached lookup lists them, with no read to wait for.
   ///
   /// A read the connection or the relay dropped is sent again quietly, as
   /// desktop search does ([ReadRetries]): at most three more requests, and

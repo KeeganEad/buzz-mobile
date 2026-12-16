@@ -42,7 +42,8 @@ import '../../helpers/widget_helpers.dart';
 // people, and a
 // pasted public key reads that one person, through the profile cache, so
 // the row's name lookup does not read them a second time, and lists a person
-// the cache already holds without waiting for a read. A read the relay
+// the cache already holds, or the community has verified, without waiting
+// for a read. A read the relay
 // or the connection drops is sent again quietly, up to three times, while
 // People is on screen: listed by the filter, with Search open, uncovered and
 // the app in use. A read still in flight when its answer stops being wanted
@@ -71,6 +72,9 @@ final _alex = 'a5' * 32;
 
 // Cached as Noor Vale. On the relay their profile is now named Rivera.
 final _noor = 'a6' * 32;
+// Known only by the name their community verified, Tove Lund: this device
+// holds no profile of theirs, and nor does the relay.
+final _tove = 'a7' * 32;
 
 // More archived matches than search keeps, each a better match for "rivera"
 // than Sam Rivera.
@@ -168,6 +172,14 @@ void main() {
               _alex: const VerifiedProfile(
                 displayName: 'Alex Jones',
                 username: 'ajones',
+                issuerLabel: 'Example Org',
+                verifiedAt: 1,
+                checked: true,
+                multipleIssuers: false,
+              ),
+              _tove: const VerifiedProfile(
+                displayName: 'Tove Lund',
+                username: 'tlund',
                 issuerLabel: 'Example Org',
                 verifiedAt: 1,
                 checked: true,
@@ -951,6 +963,40 @@ void main() {
     expect(find.text("No results for '$_remy'"), findsOneWidget);
     await tester.pump(const Duration(seconds: 10));
     expect(reads(_remy), 1);
+
+    // This device knows Tove Lund by their verified name alone, which is
+    // enough to list them: their key reads nothing and waits for nothing.
+    // The row is there when the debounce ends, with no spinner, though the
+    // relay is out of reach and no read of their profile ends.
+    final toveRead = session.profileHolds[_tove] = Completer<void>();
+    await type(_tove);
+    expect(_row(_tove), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(_inRow(_tove, 'Tove Lund'), findsOneWidget);
+    expect(spinner, findsNothing);
+    // The row's name lookup asks for the profile it lacks, as for any row:
+    // one read. The relay refuses it, and the row stays, with nothing read
+    // again.
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_tove), 1);
+    session.closes[_tove] = 'restricted: not a member';
+    toveRead.complete();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 10));
+    expect(_inRow(_tove, 'Tove Lund'), findsOneWidget);
+    expect(reads(_tove), 1);
+    // Under Messages no row is shown, so nothing asks for the profile: the
+    // key typed again reads nothing. Back under All the row is shown, and
+    // its lookup reads the profile once more.
+    await filter('Messages');
+    await search(_npub(_tove));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_tove), 1);
+    await filter('All');
+    expect(_inRow(_tove, 'Tove Lund'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(reads(_tove), 2);
 
     // This device now knows more people than one turn of the event loop
     // reads: the profile cache is read 2,000 entries at a time, with a turn
