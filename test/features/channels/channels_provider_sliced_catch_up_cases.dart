@@ -14,9 +14,12 @@ void _slicedCatchUpCases() {
   // A large unread catch-up is worked out a slice at a time, with the event
   // loop running in between, and applied in one go. Whatever lands between
   // two slices must leave what the same thing landing before the response
-  // leaves, and nothing may show until the whole response is applied. A live
-  // reply in a thread the response makes the reader's is the exception: it
-  // must leave what it leaves landing just after the response is applied.
+  // leaves, and nothing may show until the whole response is applied. The
+  // reader's own threads are the exception: the response's are saved in the
+  // turn it lands, as they were when it was applied in one go. So a live
+  // reply in one of them must leave what it leaves landing just after the
+  // response is applied, and a catch-up retired between two slices leaves
+  // them saved.
   group('a catch-up worked out in slices', () {
     const stream = _channelA;
     const other = _channelB;
@@ -70,6 +73,12 @@ void _slicedCatchUpCases() {
     );
     const mention = [
       ['p', 'me'],
+    ];
+    const quiet = [
+      ['audience', 'agents'],
+    ];
+    const toChannel = [
+      ['broadcast', '1'],
     ];
     late NostrEvent signed;
     late NostrEvent named;
@@ -176,6 +185,7 @@ void _slicedCatchUpCases() {
         var pauses = 0;
         var planPauses = 0;
         final early = <int>[];
+        final unsavedAt = <int>[];
         var acted = false;
         late int publishedAtResponse;
         debugUnreadCatchUpPause = () async {
@@ -194,11 +204,16 @@ void _slicedCatchUpCases() {
                     container
                         .read(threadFollowsProvider)
                         .channelByRoot
-                        .isNotEmpty ||
-                    prefs.getKeys().any(
-                      (key) => key.startsWith('buzz-thread-'),
-                    ))) {
+                        .isNotEmpty)) {
               early.add(pauses);
+            }
+            // The one exception: the reader's own threads in the response
+            // are saved in the turn it lands, before the first pause.
+            if (!acted &&
+                !(prefs.getString('buzz-thread-authored.v1:me') ?? '').contains(
+                  ownRoot,
+                )) {
+              unsavedAt.add(pauses);
             }
           }
           if (act != null && (everyPause ? !applied : pauses == at)) {
@@ -224,15 +239,27 @@ void _slicedCatchUpCases() {
         }
         await _settle();
         expect(early, isEmpty, reason: 'pauses that saw part of the response');
+        expect(
+          unsavedAt,
+          isEmpty,
+          reason: "pauses that found the reader's own threads unsaved",
+        );
         if (disposed) {
           return (state: 'gone', planPauses: planPauses, published: 0);
         }
 
         final channels = container.read(channelsProvider).value ?? const [];
         final observed = notifier().observedUnreadEventsByChannel;
+        final lit = computeChannelListHighlights(
+          channels: channels,
+          readState: container.read(readStateProvider),
+          channelsNotifier: notifier(),
+        );
         final state = [
           for (final channel in channels) ...[
-            '${channel.name} last=${switch (channel.lastMessageAt) {
+            '${channel.name} bold=${lit.rowUnread.contains(channel.id)} '
+                'dot=${lit.attention.contains(channel.id)} '
+                'last=${switch (channel.lastMessageAt) {
                   final at? => now - at.millisecondsSinceEpoch ~/ 1000,
                   null => null,
                 }} '
@@ -284,7 +311,7 @@ void _slicedCatchUpCases() {
           // The deleted post is gone, and a reply in someone else's thread
           // does not count. The reply in the reader's own thread does, and
           // sets the latest time.
-          'chat-1 last=39 observed=${now - 39} window=true latest=none',
+          'chat-1 bold=true dot=true last=39 observed=${now - 39} window=true latest=none',
           '  plain root=null $ordinary',
           '  mention root=null $mentioned',
           '  doomed root=null $mentioned',
@@ -292,11 +319,11 @@ void _slicedCatchUpCases() {
           '  reply to own root=$ownRoot $threadReply',
           // Counted once the lookup found its root to be the reader's.
           '  reply to mine root=$mine $threadReply',
-          'chat-2 last=50 observed=${now - 50} window=true latest=none',
+          'chat-2 bold=true dot=false last=50 observed=${now - 50} window=true latest=none',
           '  other plain root=null $ordinary',
           // The signed post is the chat's latest activity: the newer one is
           // named by a deletion, though the deletion is in another chat.
-          'chat-4 last=38 observed=${now - 38} window=true latest=38',
+          'chat-4 bold=true dot=true last=38 observed=${now - 38} window=true latest=38',
           '  dm root=null $mentioned',
           '  ${signed.id} root=null $mentioned',
           'unlisted={}',
@@ -325,6 +352,30 @@ void _slicedCatchUpCases() {
               !line.startsWith('buzz-thread-') && !line.startsWith('threads='),
         )
         .join('\n');
+    // The outcome whatever order its records were stored in. A live post is
+    // stored where it lands, before or after the response's, and neither
+    // the unread state nor Home reads anything from the order.
+    String unordered(String state) {
+      final lines = state.split('\n');
+      final sorted = <String>[];
+      var records = <String>[];
+      for (final line in lines) {
+        if (line.startsWith('  ')) {
+          records.add(line);
+          continue;
+        }
+        sorted.addAll(records..sort());
+        records = [];
+        final list = RegExp(r'^(activity|buzz-thread-[^=]*)=\[(.*)\]$');
+        sorted.add(switch (list.firstMatch(line)) {
+          final match? =>
+            '${match[1]}=${match[2]!.split(RegExp(', ?|(?<="),(?=")'))..sort()}',
+          null => line,
+        });
+      }
+      return [...sorted, ...records..sort()].join('\n');
+    }
+
     final interleavings =
         <
           String,
@@ -341,6 +392,10 @@ void _slicedCatchUpCases() {
             // the response was applied in one go, not while the request is
             // still out.
             bool afterApplied,
+            // Whether it retires the catch-up with nobody left to read the
+            // response again, so that between two slices it leaves the
+            // reader's own threads saved where landing earlier leaves none.
+            bool leavesOwnThreads,
           })
         >{
           'a live post the response also holds': (
@@ -348,18 +403,21 @@ void _slicedCatchUpCases() {
             anywhere: false,
             changes: true,
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           'a live post newer than the response': (
             act: (w) => w.relay.emit(post('live', stream, 5, tags: mention)),
             anywhere: false,
             changes: '  live root=null mention=true',
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           'a live deletion of a post in the response': (
             act: (w) => w.relay.emit(deletion('doomed', 4)),
             anywhere: false,
             changes: true,
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           "a live deletion, in another chat, of a chat's newest post": (
             act: (w) => w.relay.emit(deletion(signed.id, 4)),
@@ -367,6 +425,7 @@ void _slicedCatchUpCases() {
             // No older post was verified, so the chat has no latest activity.
             changes: 'window=true latest=none\n  dm root=null',
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           // The reply makes the thread the reader's at once, so the one
           // after it counts where it lands and is not judged again.
@@ -381,11 +440,13 @@ void _slicedCatchUpCases() {
                 '  mention root=null $mentioned\n'
                 '  reply to theirs root=$theirs $threadReply',
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
-          // Neither thread is the reader's until the response is applied, so
-          // a reply that lands before then is judged again when it is. One
-          // also sent to the channel is held as ordinary unread meanwhile,
-          // and a reaction in the thread is not a reply.
+          // Both threads are the reader's from the turn the response lands,
+          // so a reply that lands between two slices is judged as one that
+          // lands after the response is applied: one also sent to the
+          // channel is a mention, and a reaction in the thread is not a
+          // reply.
           "live replies in threads the response makes the reader's": (
             act: (w) => w.relay
               ..emit(post('live to own', stream, 4, replyTo: ownRoot))
@@ -416,7 +477,7 @@ void _slicedCatchUpCases() {
             // the channel as a mention, each with its Home activity, ahead
             // of the reply whose older root is looked up.
             changes: [
-              'chat-1 last=2 observed=',
+              'chat-1 bold=true dot=true last=2 observed=',
               '  reply to own root=$ownRoot $threadReply\n'
                   '  live to own root=$ownRoot $threadReply\n'
                   '  live to all root=null $mentioned\n'
@@ -424,12 +485,13 @@ void _slicedCatchUpCases() {
                   '  reply to mine root=$mine $threadReply',
             ],
             afterApplied: true,
+            leavesOwnThreads: false,
           ),
           // The response makes the thread the reader's, and so does a reply
           // from the reader's other device that lands after the first live
-          // replies. Those were judged before either, so they are judged
-          // again though the plan, worked out again, no longer adds the
-          // thread itself.
+          // replies. The thread is the reader's from the turn the response
+          // lands, so the replies count where they land and the reader's
+          // own changes nothing.
           "the reader's own live reply after live replies in a thread the "
               "response makes the reader's": (
             act: (w) => w.relay
@@ -456,17 +518,18 @@ void _slicedCatchUpCases() {
               ),
             anywhere: true,
             changes: [
-              'chat-1 last=3 observed=',
+              'chat-1 bold=true dot=true last=3 observed=',
               '  reply to own root=$ownRoot $threadReply\n'
                   '  live to joined root=$joinedThread $threadReply\n'
                   '  live to all joined root=null $mentioned\n'
                   '  reply to mine root=$mine $threadReply',
             ],
             afterApplied: true,
+            leavesOwnThreads: false,
           ),
-          // Held as ordinary unread where it lands, as its thread is not yet
-          // the reader's. The refresh retires the catch-up that would have
-          // judged it again, and the one it starts reads the reply too.
+          // Its thread is the reader's from the turn the response lands, so
+          // it is a mention where it lands. The refresh retires the catch-up
+          // and the one it starts reads the reply too, which changes nothing.
           'a live reply also sent to the channel, in a thread the response '
               "makes the reader's, then a refresh": (
             act: (w) {
@@ -485,38 +548,42 @@ void _slicedCatchUpCases() {
               unawaited(w.container.read(channelsProvider.notifier).refresh());
             },
             anywhere: true,
-            // The newer catch-up's record of it takes the place of the held
-            // one: a mention, with its Home activity.
+            // A mention, with its Home activity.
             changes: [
               '  reply to own root=$ownRoot $threadReply\n'
                   '  live to all root=null $mentioned\n',
               'activity=[mention, doomed, reply to own, live to all, ',
             ],
-            afterApplied: false,
+            afterApplied: true,
+            leavesOwnThreads: false,
           ),
           'a thread followed': (
             act: (w) => w.follows.choose(followed: {theirs}),
             anywhere: false,
             changes: '  other reply to theirs root=$theirs',
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           'a thread unfollowed': (
             act: (w) => w.follows.choose(unfollowed: {mine, ownRoot}),
             anywhere: false,
             changes: true,
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           'a chat read': (
             act: (w) => w.reads.read({stream: now - 47}),
             anywhere: false,
             changes: true,
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           'a chat muted': (
             act: (w) => w.mutes.mute(other),
             anywhere: false,
             changes: true,
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           'a refresh that finds a newly joined channel': (
             act: (w) {
@@ -539,6 +606,7 @@ void _slicedCatchUpCases() {
             anywhere: false,
             changes: '  joined plain root=null',
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           'a refresh after leaving a channel': (
             act: (w) {
@@ -552,6 +620,7 @@ void _slicedCatchUpCases() {
             anywhere: false,
             changes: true,
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           'a reconnect': (
             act: (w) {
@@ -568,6 +637,7 @@ void _slicedCatchUpCases() {
             anywhere: false,
             changes: '  gone root=null mention=true',
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
           'a switch to another identity': (
             act: (w) {
@@ -578,6 +648,7 @@ void _slicedCatchUpCases() {
             anywhere: true,
             changes: '  theirs to read root=null',
             afterApplied: false,
+            leavesOwnThreads: true,
           ),
           'signing out': (
             act: (w) =>
@@ -585,12 +656,14 @@ void _slicedCatchUpCases() {
             anywhere: false,
             changes: true,
             afterApplied: false,
+            leavesOwnThreads: true,
           ),
           'the channel list going away': (
             act: (w) => w.dispose(),
             anywhere: true,
             changes: 'gone',
             afterApplied: false,
+            leavesOwnThreads: false,
           ),
         };
     // One test a row, so each has the whole time limit to itself.
@@ -621,18 +694,184 @@ void _slicedCatchUpCases() {
             final between = await run(slice: 1, at: at, act: row.act);
             // Past the plan's own pauses the response is applied, and what it
             // saved and noted of the reader's threads stays.
-            final view = at > sliced.planPauses && !row.afterApplied
+            final view =
+                row.leavesOwnThreads ||
+                    at > sliced.planPauses && !row.afterApplied
                 ? unsaved
                 : (String state) => state;
+            // Which roots were looked up, not how often: an applied response
+            // has started its lookup before a refresh that lands after it.
+            String lookedUp(String state) => row.afterApplied
+                ? state.replaceFirst(RegExp(r'lookups=\d+ '), 'lookups=')
+                : state;
+            expect(
+              unordered(lookedUp(view(between.state))),
+              unordered(lookedUp(view(before.state))),
+              reason: '$name at pause $at',
+            );
+            if (row.leavesOwnThreads && at <= sliced.planPauses) {
+              expect(
+                between.state,
+                allOf(
+                  contains('buzz-thread-authored.v1:me=["$ownRoot"]'),
+                  contains('buzz-thread-participation.v1:me=["$joinedThread"]'),
+                ),
+                reason: '$name at pause $at',
+              );
+              expect(before.state, isNot(contains(':me=')), reason: name);
+            }
+          }
+        },
+      );
+    }
+
+    // A full window of quiet agent posts can hide an older unread post, so
+    // its oldest quiet post is counted and the chat stays unread. Here that
+    // post is a reply in the reader's own thread. Its live copy is refused
+    // wherever it lands, and must not cost the chat the copy the response
+    // holds.
+    test('keeps the quiet post that stands for a full window when its live '
+        'copy lands between two slices', () async {
+      final marker = post(
+        'quiet reply',
+        stream,
+        2999,
+        replyTo: ownRoot,
+        tags: quiet,
+      );
+      events = [
+        post(ownRoot, stream, 3000, pubkey: 'me'),
+        marker,
+        for (var i = 0; i < 998; i++)
+          post('quiet $i', stream, 2998 - i, tags: quiet),
+      ];
+      void live(_CatchUpWorld w) => w.relay.emit(marker);
+
+      final whole = await run();
+      expect(
+        whole.state,
+        allOf(
+          startsWith('chat-1 bold=true dot=false '),
+          contains('\n  quiet reply root=null $ordinary\n'),
+          isNot(contains('  quiet 0 ')),
+        ),
+      );
+      expect((await run(act: live)).state, whole.state);
+      expect((await run(act: live, afterApplied: true)).state, whole.state);
+      final sliced = await run(slice: 600);
+      expect(sliced.planPauses, greaterThan(5));
+      expect(sliced.state, whole.state);
+      for (var at = 1; at <= sliced.planPauses; at++) {
+        final between = await run(slice: 600, at: at, act: live);
+        expect(between.state, whole.state, reason: 'at pause $at');
+      }
+    });
+
+    // The reader's only reply in someone else's thread is in the response,
+    // and a later reply in that thread is not. The chat's read mark moves
+    // past the reader's reply and a refresh retires the catch-up, so the one
+    // that replaces it never sees the reader's reply. The later reply still
+    // counts, as it does when the same lands just after the response is
+    // applied: the thread was saved in the turn the response landed. Unless
+    // the response deletes the reader's reply.
+    for (final deleted in [false, true]) {
+      test(
+        'keeps the threads of the reader\'s own posts when a refresh '
+        'retires it between two slices'
+        '${deleted ? ', but not of a post the response deletes' : ''}',
+        () async {
+          if (deleted) events = [...events, deletion('own reply', 35)];
+          final later = post('later reply', stream, 3, replyTo: joinedThread);
+          void act(_CatchUpWorld w) {
+            w.relay.recentMessages = [...events, later];
+            w.reads.read({stream: now - 39});
+            unawaited(w.container.read(channelsProvider.notifier).refresh());
+          }
+
+          // What the reader has of the later reply: whether it counts, with
+          // its Home activity, and the saved thread.
+          String view(String state) {
+            final lines = state.split('\n');
+            return [
+              ...lines.where((line) => line.startsWith('  later reply ')),
+              'activity=${lines.any((line) => line.startsWith('activity=') && line.contains('later reply'))}',
+              ...lines.where(
+                (line) => line.startsWith('buzz-thread-participation'),
+              ),
+            ].join('\n');
+          }
+
+          final after = await run(act: act, afterApplied: true);
+          expect(
+            view(after.state),
+            deleted
+                ? 'activity=false\nbuzz-thread-participation.v1:me=[]'
+                : '  later reply root=$joinedThread $threadReply\n'
+                      'activity=true\n'
+                      'buzz-thread-participation.v1:me=["$joinedThread"]',
+          );
+          final sliced = await run(slice: 1);
+          for (var at = 1; at <= sliced.planPauses + 2; at++) {
+            final between = await run(slice: 1, at: at, act: act);
             expect(
               view(between.state),
-              view(before.state),
-              reason: '$name at pause $at',
+              view(after.state),
+              reason: 'at pause $at',
             );
           }
         },
       );
     }
+
+    // A reply also sent to the channel, in a thread that is not the
+    // reader's, is ordinary unread. A catch-up that reads it again once the
+    // thread is followed leaves the record it holds, so there is nothing for
+    // an unfollow to undo.
+    test('leaves a held reply also sent to the channel as it is when its '
+        'thread is followed, then unfollowed', () async {
+      events = [
+        post('plain', stream, 60),
+        post('to all', stream, 50, replyTo: theirs, tags: toChannel),
+      ];
+      Future<void> followed(_CatchUpWorld w, {required bool then}) async {
+        bool isUnread(List<NostrFilter> batch) =>
+            batch.isNotEmpty && batch.every((filter) => filter.since != null);
+        int catchUps() => w.relay.queryBatches.where(isUnread).length;
+        var before = catchUps();
+        w.follows.choose(followed: {theirs}, channelByRoot: {theirs: stream});
+        await _waitUntil(() => catchUps() > before);
+        await _settle();
+        if (!then) return;
+        before = catchUps();
+        w.follows.choose(unfollowed: {theirs}, channelByRoot: {theirs: stream});
+        await _settle();
+        await w.container.read(channelsProvider.notifier).refresh();
+        await _waitUntil(() => catchUps() > before);
+        await _settle();
+      }
+
+      String held(String state) => state
+          .split('\n')
+          .where(
+            (line) => line.startsWith('chat-1') || line.startsWith('  to all'),
+          )
+          .join('\n')
+          .replaceFirst(RegExp(r' last=.*'), '');
+      const asOrdinary =
+          'chat-1 bold=true dot=false\n'
+          '  to all root=null $ordinary';
+      expect(held((await run()).state), asOrdinary);
+      final follow = await run(
+        act: (w) => followed(w, then: false),
+        afterApplied: true,
+      );
+      expect(held(follow.state), asOrdinary);
+      final unfollow = await run(
+        act: (w) => followed(w, then: true),
+        afterApplied: true,
+      );
+      expect(held(unfollow.state), asOrdinary);
+    });
 
     // A catch-up whose inputs change at every pause still finishes: after a
     // few attempts it is worked out in one go.

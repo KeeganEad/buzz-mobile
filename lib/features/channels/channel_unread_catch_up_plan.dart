@@ -40,6 +40,10 @@ Future<void> Function() debugUnreadCatchUpPause = () =>
 /// out again. Everything else that changes between slices is read when the
 /// plan is applied, so a plan applied while current gives what the whole
 /// catch-up would have given had it run at that moment in one go.
+///
+/// The reader's threads already hold the ones the response's own posts add:
+/// the catch-up saves those in the turn the response lands, before the first
+/// slice (see [_ownPostsIn]).
 class _CatchUpPlan {
   _CatchUpPlan({
     required this.events,
@@ -59,12 +63,10 @@ class _CatchUpPlan {
     required bool sliced,
   }) : _unscopedDeletedIds = unscopedDeletedIds,
        _deletedIdsByChannel = deletedIdsByChannel,
-       _participatedAtStart = participatedRootIds,
-       _participatedCountAtStart = participatedRootIds.length,
-       _authoredAtStart = authoredRootIds,
-       _authoredCountAtStart = authoredRootIds.length,
        _participated = participatedRootIds,
+       _participatedCountAtStart = participatedRootIds.length,
        _authored = authoredRootIds,
+       _authoredCountAtStart = authoredRootIds.length,
        _me = myPk.toLowerCase(),
        _slice = sliced ? debugUnreadCatchUpSlice : null;
 
@@ -85,9 +87,9 @@ class _CatchUpPlan {
   final int deletionRevision;
   final Set<String> _unscopedDeletedIds;
   final Map<String, Set<String>> _deletedIdsByChannel;
-  final Set<String> _participatedAtStart;
+  final Set<String> _participated;
   final int _participatedCountAtStart;
-  final Set<String> _authoredAtStart;
+  final Set<String> _authored;
   final int _authoredCountAtStart;
   final Set<String> followedRootIds;
   final Set<String> unfollowedRootIds;
@@ -110,16 +112,6 @@ class _CatchUpPlan {
   final pageSizes = <String, int>{};
   final pageMessages = <String, List<NostrEvent>>{};
   final deletionCounts = <String, int>{};
-
-  /// The thread roots the reader's own posts add, in order.
-  final participatedAdded = <String>[];
-  final authoredAdded = <String>[];
-
-  /// Every thread the reader's own posts in the response make the reader's,
-  /// whether or not it already was. A plan worked out again after the
-  /// reader's own live reply no longer adds that reply's thread, so what
-  /// the plan adds does not tell which live replies to judge again.
-  final ownThreads = <String>{};
 
   /// Per channel, the unread posts read: a full window can hide older ones.
   final windowSizeByChannel = <String, int>{};
@@ -153,13 +145,10 @@ class _CatchUpPlan {
   bool get paused => _paused;
   var _paused = false;
 
-  // The deletions and thread roots as they will be once the plan is
-  // applied. Copied before the first change, so the plan never changes what
-  // it was built with.
+  // The deletions as they will be once the plan is applied. Copied before
+  // the first change, so the plan never changes what it was built with.
   Set<String>? _unscopedCopy;
   final _deletedCopies = <String, Set<String>>{};
-  Set<String> _participated;
-  Set<String> _authored;
 
   // The slice an [advance] may read, the pass it is in and how far into it.
   final int? _slice;
@@ -187,7 +176,7 @@ class _CatchUpPlan {
       }
       left -= switch (_pass) {
         0 => _readDeletions(left),
-        1 => _readPagesAndOwnThreads(left),
+        1 => _readPages(left),
         2 => _judgePosts(left),
         3 => _findHomeReplies(left),
         4 => _collectWindowIds(left),
@@ -208,9 +197,9 @@ class _CatchUpPlan {
     required Set<String> authoredRootIds,
   }) =>
       deletionRevision == this.deletionRevision &&
-      identical(participatedRootIds, _participatedAtStart) &&
+      identical(participatedRootIds, _participated) &&
       participatedRootIds.length == _participatedCountAtStart &&
-      identical(authoredRootIds, _authoredAtStart) &&
+      identical(authoredRootIds, _authored) &&
       authoredRootIds.length == _authoredCountAtStart;
 
   /// Whether the follow choices the plan read are still the ones in force.
@@ -255,15 +244,10 @@ class _CatchUpPlan {
     for (var i = _at; i < stop; i++) {
       final event = events[i];
       final channelId = event.channelId;
-      if (channelId != null &&
-          event.createdAt < (sinceByChannel[channelId] ?? 0) &&
-          _isDeletion(event)) {
+      final deletion = _responseDeletion(event, channelById, sinceByChannel);
+      if (deletion == _ResponseDeletion.beforeWindow) {
         headDeletedIds.addAll(_deletionTargets(event));
-        continue;
-      }
-      if ((channelById.containsKey(channelId) ||
-              (channelId == null && event.kind == EventKind.deletion)) &&
-          _isUnreadDeletion(event)) {
+      } else if (deletion == _ResponseDeletion.applied) {
         final targets = _deletionTargets(event);
         deletions.add(event);
         homeTargets.addAll(targets);
@@ -281,53 +265,26 @@ class _CatchUpPlan {
     return _readTo(stop, events.length);
   }
 
-  /// Saved pages and the reader's own thread interest.
-  int _readPagesAndOwnThreads(int budget) {
-    final me = _me;
-    final stop = _stop(events.length, budget);
+  /// Saved pages, when they can be extended.
+  int _readPages(int budget) {
+    final length = savesPages ? events.length : 0;
+    final stop = _stop(length, budget);
     for (var i = _at; i < stop; i++) {
       final event = events[i];
-      final isMessage = EventKind.channelMessageEventKinds.contains(event.kind);
-      if (savesPages) {
-        final channelId = event.channelId;
-        if (channelId != null && channelById.containsKey(channelId)) {
-          if (isMessage) {
-            pageSizes.update(channelId, (n) => n + 1, ifAbsent: () => 1);
-            if (!batchDeletedIds.contains(event.id) &&
-                !headDeletedIds.contains(event.id) &&
-                !_isDeleted(event.id, channelId)) {
-              pageMessages.putIfAbsent(channelId, () => []).add(event);
-            }
-          } else if (_isDeletion(event)) {
-            deletionCounts.update(channelId, (n) => n + 1, ifAbsent: () => 1);
-          }
+      final channelId = event.channelId;
+      if (channelId == null || !channelById.containsKey(channelId)) continue;
+      if (EventKind.channelMessageEventKinds.contains(event.kind)) {
+        pageSizes.update(channelId, (n) => n + 1, ifAbsent: () => 1);
+        if (!batchDeletedIds.contains(event.id) &&
+            !headDeletedIds.contains(event.id) &&
+            !_isDeleted(event.id, channelId)) {
+          pageMessages.putIfAbsent(channelId, () => []).add(event);
         }
-      }
-      if (!isMessage ||
-          batchDeletedIds.contains(event.id) ||
-          event.pubkey.toLowerCase() != me) {
-        continue;
-      }
-      // As [ChannelsNotifier._addSelfThreadInterest] will add them.
-      final rootId = event.threadReference.rootId;
-      ownThreads.add(rootId ?? event.id);
-      if (rootId != null) {
-        if (_participated.contains(rootId)) continue;
-        if (identical(_participated, _participatedAtStart)) {
-          _participated = {..._participated};
-        }
-        _participated.add(rootId);
-        participatedAdded.add(rootId);
-      } else {
-        if (_authored.contains(event.id)) continue;
-        if (identical(_authored, _authoredAtStart)) {
-          _authored = {..._authored};
-        }
-        _authored.add(event.id);
-        authoredAdded.add(event.id);
+      } else if (_isDeletion(event)) {
+        deletionCounts.update(channelId, (n) => n + 1, ifAbsent: () => 1);
       }
     }
-    return _readTo(stop, events.length);
+    return _readTo(stop, length);
   }
 
   /// Which posts count as unread. All events share the same follow choices.
@@ -485,6 +442,69 @@ class _CatchUpPlan {
     }
     return _readTo(stop, activityCandidates.length);
   }
+}
+
+/// What an unread catch-up does with a deletion in its response.
+enum _ResponseDeletion {
+  /// Not a deletion the unread state applies.
+  none,
+
+  /// From before its channel's own window; see [_UnreadCatchUp]. It only
+  /// reaches the Active head.
+  beforeWindow,
+
+  /// Applied to the unread state.
+  applied,
+}
+
+_ResponseDeletion _responseDeletion(
+  NostrEvent event,
+  Map<String, Channel> channelById,
+  Map<String, int> sinceByChannel,
+) {
+  if (event.kind != EventKind.deletion &&
+      event.kind != EventKind.nip29DeleteEvent) {
+    return _ResponseDeletion.none;
+  }
+  final channelId = event.channelId;
+  // NIP-09 can omit `h`; a relay deletion cannot.
+  if (channelId == null) {
+    return event.kind == EventKind.deletion
+        ? _ResponseDeletion.applied
+        : _ResponseDeletion.none;
+  }
+  if (event.createdAt < (sinceByChannel[channelId] ?? 0)) {
+    return _ResponseDeletion.beforeWindow;
+  }
+  return channelById.containsKey(channelId)
+      ? _ResponseDeletion.applied
+      : _ResponseDeletion.none;
+}
+
+/// The reader's own posts in an unread catch-up's response that none of the
+/// deletions it applies names: the posts whose threads become the reader's.
+///
+/// One pass that reads each event's kind and author, so the catch-up can
+/// save those threads in the turn the response lands, however large it is.
+List<NostrEvent> _ownPostsIn(
+  List<NostrEvent> events,
+  Map<String, Channel> channelById,
+  Map<String, int> sinceByChannel,
+  String myPk,
+) {
+  final me = myPk.toLowerCase();
+  final own = <NostrEvent>[];
+  Set<String>? deleted;
+  for (final event in events) {
+    if (EventKind.channelMessageEventKinds.contains(event.kind)) {
+      if (event.pubkey.toLowerCase() == me) own.add(event);
+    } else if (_responseDeletion(event, channelById, sinceByChannel) ==
+        _ResponseDeletion.applied) {
+      (deleted ??= {}).addAll(_deletionTargets(event));
+    }
+  }
+  if (deleted != null) own.removeWhere((post) => deleted!.contains(post.id));
+  return own;
 }
 
 /// Whether the unread state applies [event] as a deletion. NIP-09 can omit

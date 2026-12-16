@@ -39,7 +39,6 @@ extension _ChannelThreadFollows on ChannelsNotifier {
         _addSelfThreadInterest(event)) {
       _writeThreadInterestStores(myPk);
     }
-    if (event.threadReference.rootId != null) _repliesSincePlan?.add(event);
     _noteThreadChannel(event, channelId);
   }
 
