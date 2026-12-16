@@ -1,4 +1,5 @@
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -626,6 +627,7 @@ bool messageActionShowsUnread(
           message.tags,
           readerPubkey,
           groups: ref.read(effectiveMentionGroupsProvider),
+          createdAt: message.createdAt,
         ),
       );
   return isMessageUnread(
@@ -708,6 +710,7 @@ class _MarkReadUnreadTile extends ConsumerWidget {
                     message.tags,
                     readerPubkey,
                     groups: ref.read(effectiveMentionGroupsProvider),
+                    createdAt: message.createdAt,
                   ),
                 ),
           );

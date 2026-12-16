@@ -24,7 +24,10 @@ bool isMentionKey(String key) => _key.hasMatch(key);
 /// `is_workflow_owner_attribution`.
 ///
 /// A `["g", <group id>]` tag addresses the viewer too when the group is in
-/// [groups], the groups the viewer is in.
+/// [groups], the groups the viewer is in, and the message was written
+/// at or after the viewer joined it ([createdAt] against the group's join
+/// time; a group with no known join time, or a message with no time, counts).
+/// Like `p`, a group mention reaches its members from when they joined.
 ///
 /// Unread catch-up asks this of every message it reads, most of which carry
 /// no `p` tag, so it is one pass that does nothing for the other tags.
@@ -32,6 +35,7 @@ bool tagsAddress(
   Iterable<List<String>> tags,
   String pubkey, {
   GroupMentionScope groups = const {},
+  int? createdAt,
 }) {
   String? normalized;
   var workflow = false;
@@ -40,7 +44,11 @@ bool tagsAddress(
     if (tag.length < 2) continue;
     final name = tag[0];
     if (name == 'g') {
-      if (groups.contains(tag[1])) return true;
+      if (groups.isEmpty || !groups.containsKey(tag[1])) continue;
+      final joinedAt = groups[tag[1]];
+      if (joinedAt == null || createdAt == null || createdAt >= joinedAt) {
+        return true;
+      }
     } else if (name == 'p') {
       if (tag[1].toLowerCase() != (normalized ??= pubkey.toLowerCase())) {
         continue;
@@ -67,8 +75,10 @@ String? groupIdOfMentionKey(String key) => key.startsWith(_groupKeyPrefix)
     ? key.substring(_groupKeyPrefix.length)
     : null;
 
-/// The ids of the groups the viewer is in, mentionable now or not.
-typedef GroupMentionScope = Set<String>;
+/// The groups the viewer is in, mentionable now or not, by group id, each
+/// with the time in Unix seconds the viewer joined it, or null when that time
+/// is unknown.
+typedef GroupMentionScope = Map<String, int?>;
 
 /// The group ids a message's `["g", <id>]` tags name, in first-seen order.
 List<String> readGroupMentionTags(Iterable<List<String>> tags) {
