@@ -862,6 +862,7 @@ class HomePage extends HookConsumerWidget {
           ),
         ),
         _InboxPager(
+          activitySelected: activitySelected,
           progress: page,
           split: hasRail && wide,
           children: [

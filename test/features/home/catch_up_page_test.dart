@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui show Tristate;
@@ -515,6 +516,16 @@ void main() {
     testWidgets(
       'one read per conversation during ${refreshing ? 'refresh' : 'partial Activity'}',
       (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(951, 669);
+        tester.view.viewPadding = const FakeViewPadding(right: 76);
+        tester.view.padding = tester.view.viewPadding;
+        addTearDown(tester.view.reset);
+        final pane = ConversationPaneController();
+        addTearDown(pane.dispose);
+        // The fixture's default root has additional hidden unread replies.
+        const groupRoot =
+            'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
         final messages = [
           for (final thread in [false, true])
             for (var i = 0; i < 900; i++)
@@ -528,7 +539,7 @@ void main() {
                 channelName: '',
                 tags: thread
                     ? const [
-                        ['e', root, '', 'reply'],
+                        ['e', groupRoot, '', 'reply'],
                       ]
                     : const [],
                 category: 'activity',
@@ -558,9 +569,14 @@ void main() {
             ),
           ),
           activityLoad: () async => reload ? pending.future : feed(true),
-          page: ActivityPage(
-            attentionGroups: attentionGroupsProvider,
-            manualChannels: manualInboxChannelsProvider,
+          page: AdaptiveConversationDestination(
+            controller: pane,
+            preferredListWidth: 375,
+            listToolbarSlots: 1,
+            child: ActivityPage(
+              attentionGroups: attentionGroupsProvider,
+              manualChannels: manualInboxChannelsProvider,
+            ),
           ),
         );
         final scope = ProviderScope.containerOf(
@@ -583,6 +599,9 @@ void main() {
         expect(scope.read(activityProvider).requireValue.complete, refreshing);
         expect(scope.read(catchUpCountReadyProvider), isFalse);
         for (final id in ['dm-0', 'reply-0']) {
+          await tester.tap(find.byKey(ValueKey('inbox-row-$id')));
+          await tester.pumpAndSettle();
+          expect(pane.selectedId, isNotNull);
           await tester.drag(
             find.byKey(ValueKey('inbox-row-$id')),
             const Offset(-600, 0),
@@ -591,10 +610,11 @@ void main() {
         }
         final markers = scope.read(readStateProvider).contexts;
         expect(markers.length, 2);
-        expect(markers, {manualDm.id: 2000, threadContextKey(root): 2000});
+        expect(markers, {manualDm.id: 2000, threadContextKey(groupRoot): 2000});
         if (refreshing) pending.complete(feed(true));
         await tester.pumpAndSettle();
       },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
   }
 
@@ -2986,7 +3006,37 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
-  testWidgets('Duo batches a grouped preview into one read update', (
+  testWidgets('Duo covers staged work with a centered Updates conversation', (
+    tester,
+  ) async {
+    final pane = await openDuoSummary(tester);
+    pane.open(
+      'staged',
+      (_) => HookBuilder(
+        builder: (context) {
+          usePinPopGuard(context, () => true, lostWhenCovered: () => false);
+          return const Scaffold(body: Text('Staged composer'));
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tapDuoUpdate(tester, 'Update in Walkthrough prep');
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('conversation-backdrop-fade')),
+      findsOneWidget,
+    );
+    expect(pane.selectedId, 'staged');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(pane.holdsWork, isTrue);
+    expect(
+      find.byKey(const ValueKey('conversation-backdrop-fade')),
+      findsNothing,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Duo leaves unseen grouped replies unread on selection change', (
     tester,
   ) async {
     final inbox = ValueNotifier(
@@ -3027,14 +3077,14 @@ void main() {
     final sub = container.listen(readStateProvider, (_, next) => updates++);
     await tester.tap(find.text('Update in Walkthrough prep'));
     sub.close();
-    expect(updates, 1);
+    expect(updates, 0);
     expect(
       container
           .read(readStateProvider)
           .contexts
           .keys
           .where((key) => key.startsWith('msg:event-')),
-      hasLength(100),
+      isEmpty,
     );
     await tester.pumpAndSettle();
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
@@ -3179,9 +3229,10 @@ void main() {
           container.read(readStateProvider).contexts[activityContextKey(
             solo.channel.id,
           )],
-          solo.at,
+          isNull,
         );
-        // The controlled feed delivers the resulting update.
+        expect(card, findsOneWidget);
+        // Only a subsequent viewport read removes the previous card.
         feed.value = [thread];
         await tester.pumpAndSettle();
       }

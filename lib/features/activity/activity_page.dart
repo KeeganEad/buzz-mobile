@@ -421,12 +421,20 @@ class ActivityPage extends HookConsumerWidget {
     String? readFrontier(InboxItem item, String id, Map<String, int> marks) {
       final directory = ref.read(channelsProvider.notifier);
       final feed = ref.read(activityProvider);
+      // A held, unfiltered history row represents its entire thread or DM
+      // even while Activity refreshes. Still check hidden unreads below.
+      final fullRow =
+          keepInUnread(item) &&
+          !rowsArePartial &&
+          !attentionRows.contains(item);
       if (!directory.hasCompleteUnreadWindow(id) ||
-          feed.isLoading ||
-          feed.asData?.value.complete != true) {
+          (!fullRow &&
+              (feed.isLoading || feed.asData?.value.complete != true))) {
         return null;
       }
-      final current = ref.read(attentionGroups!);
+      final current = attentionGroups == null
+          ? null
+          : ref.read(attentionGroups!);
       if (current == null) return null;
       final observed = directory.observedUnreadEventsByChannel[id];
       bool missing(String key, int at) =>
@@ -494,18 +502,9 @@ class ActivityPage extends HookConsumerWidget {
       if (held) openedUnread.value = null;
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
-      // The pane can read the selection before the user clears its held
-      // row. Publish only those messages, leaving unseen siblings unread.
-      if (held && !attentionRows.contains(item)) {
-        final marks = {
-          for (final event in item.groupItems) event.id: event.createdAt,
-        };
-        inbox.clearUnread(marks.keys);
-        notifier.markMessagesRead(marks);
-        return;
-      }
-      // Partial rows retain precise per-message marks.
-      if (attentionRows.contains(item)) {
+      // A held row may already have left attention. Never fall through
+      // to a channel-wide read for a standalone mention.
+      if (held || attentionRows.contains(item)) {
         final marks =
             soloMarks[item] ??
             {for (final event in item.groupItems) event.id: event.createdAt};

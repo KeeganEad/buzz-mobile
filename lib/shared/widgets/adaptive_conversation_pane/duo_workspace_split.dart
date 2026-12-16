@@ -70,10 +70,11 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
           ),
           if (resizable)
             Positioned(
-              left: divider - 12,
+              // Leave the list side available for row swipes.
+              left: divider,
               top: 0,
               bottom: 0,
-              width: 24,
+              width: 12,
               child: Semantics(
                 label: 'List width',
                 value: describe(width),
@@ -100,16 +101,19 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
                   },
                   onHorizontalDragCancel: () => dragWidth.value = null,
                   child: IgnorePointer(
-                    child: Center(
-                      child: AnimatedOpacity(
-                        opacity: dragWidth.value == null ? 0 : 1,
-                        duration: const Duration(milliseconds: 120),
-                        child: Container(
-                          width: 5,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            color: context.colors.onSurfaceVariant,
-                            borderRadius: BorderRadius.circular(3),
+                    child: Transform.translate(
+                      offset: const Offset(-6, 0),
+                      child: Center(
+                        child: AnimatedOpacity(
+                          opacity: dragWidth.value == null ? 0 : 1,
+                          duration: const Duration(milliseconds: 120),
+                          child: Container(
+                            width: 5,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: context.colors.onSurfaceVariant,
+                              borderRadius: BorderRadius.circular(3),
+                            ),
                           ),
                         ),
                       ),

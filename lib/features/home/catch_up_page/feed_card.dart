@@ -147,7 +147,9 @@ class _FeedCard extends HookConsumerWidget {
           : null;
       final previousKey = pane?.selectionKey;
       final phoneThread = phone && thread != null && !item.channel.isForum;
-      final inCenteredRoute = duoRoute && !openOnStack;
+      final preserveComposer =
+          pane != null && pane.holdsWork && !pane.losesWorkWhenHidden;
+      final inCenteredRoute = (duoRoute || preserveComposer) && !openOnStack;
       openConversation(
         context,
         ConversationTarget(
@@ -177,9 +179,10 @@ class _FeedCard extends HookConsumerWidget {
         if (previous != null &&
             previous.key == previousKey &&
             previous.entry.id != item.id) {
-          onRetire?.call(previous.entry);
-          if (ref.read(_feedIndexProvider).containsKey(previous.entry.id)) {
-            _markSummaryRead(ref, previous.entry, automatic: true);
+          // Switching selections only releases the preview. The viewport
+          // and explicit swipes own reads, including unseen thread replies.
+          if (!ref.read(_feedIndexProvider).containsKey(previous.entry.id)) {
+            onRetire?.call(previous.entry);
           }
         }
         preview!.value = (
@@ -595,11 +598,7 @@ bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
   );
 }
 
-void _markSummaryRead(
-  WidgetRef ref,
-  CatchUpEntry item, {
-  bool automatic = false,
-}) {
+void _markSummaryRead(WidgetRef ref, CatchUpEntry item) {
   final allMessages = item.channelMessages;
   final messages = allMessages.skip(
     math.max(0, allMessages.length - _previewLimit),
@@ -609,29 +608,13 @@ void _markSummaryRead(
     if (allMessages.isEmpty || item.messageId == item.replyRootId)
       item.messageId,
   });
-  // A selection change must not undo an explicit Mark unread. A swipe
-  // is an explicit read and can clear those overrides.
-  if (automatic) {
-    final reads = ref.read(readStateProvider);
-    final manual = ref.read(inboxLocalStateProvider).unreadBaselines;
-    if (reads.isForcedUnread(item.channel.id) || manual.containsKey(item.id)) {
-      return;
-    }
-    for (final id in item.marks.keys) {
-      if (reads.isForcedUnread(msgContextKey(id)) || manual.containsKey(id)) {
-        excluded.add(id);
-      }
-    }
-  }
   final marks = excluded.isEmpty
       ? item.marks
       : (Map.of(item.marks)..removeWhere((id, _) => excluded.contains(id)));
-  if (!automatic) {
-    ref.read(inboxLocalStateProvider.notifier).clearUnread([
-      if (excluded.isEmpty) item.id,
-      ...marks.keys,
-    ]);
-  }
+  ref.read(inboxLocalStateProvider.notifier).clearUnread([
+    if (excluded.isEmpty) item.id,
+    ...marks.keys,
+  ]);
   if (marks.isEmpty) return;
   final source = item.id == 'source:${item.channel.id}';
   final ordinaryRecap = source && !item.channel.isDm;

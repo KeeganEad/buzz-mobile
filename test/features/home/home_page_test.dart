@@ -2326,7 +2326,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(find.byType(SearchPage)).width, 425);
     await restart();
-    expect(tester.getCenter(divider).dx, 425);
+    expect(tester.getTopLeft(divider).dx, 425);
     await selectNativeTab('search');
     await tester.pumpAndSettle();
     await tester.drag(divider, const Offset(-160, 0));
@@ -2335,9 +2335,9 @@ void main() {
     final control = tester.getSemantics(find.bySemanticsLabel('List width'));
     control.owner!.performAction(control.id, ui.SemanticsAction.increase);
     await tester.pumpAndSettle();
-    expect(tester.getCenter(divider).dx, 399);
+    expect(tester.getTopLeft(divider).dx, 399);
     await restart();
-    expect(tester.getCenter(divider).dx, 399);
+    expect(tester.getTopLeft(divider).dx, 399);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Duo portrait shares the native header row across Home tabs', (
@@ -4894,7 +4894,11 @@ void main() {
         expect(detail, findsOneWidget);
         expect(find.byType(CatchUpPage), findsNothing);
       }
-      final drag = await tester.startGesture(tester.getCenter(row));
+      final drag = await tester.startGesture(
+        wide
+            ? tester.getRect(row).centerRight - const Offset(6, 0)
+            : tester.getCenter(row),
+      );
       await drag.moveBy(const Offset(-30, 0));
       await drag.moveBy(const Offset(-120, 0));
       await tester.pump();
@@ -4919,6 +4923,14 @@ void main() {
       if (wide) expect(tester.getRect(detail), chat);
       for (final rect in tester.renderObjectList<RenderBox>(inboxTabs)) {
         expect(rect.localToGlobal(Offset.zero).dx, closeTo(tabs.left, .01));
+      }
+      if (wide) {
+        await slide.moveBy(const Offset(300, 0));
+        await tester.pump();
+        expect(tester.getRect(detail), chat);
+        await slide.moveBy(const Offset(-270, 0));
+        await tester.pump();
+        expect(tester.getRect(detail), chat);
       }
       await slide.moveBy(const Offset(170, 0));
       await slide.up();

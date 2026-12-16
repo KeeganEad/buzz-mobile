@@ -185,11 +185,13 @@ class _InboxPager extends StatelessWidget {
   const _InboxPager({
     required this.progress,
     required this.split,
+    required this.activitySelected,
     required this.children,
   });
 
   final Animation<double> progress;
   final bool split;
+  final bool activitySelected;
   final List<Widget> children;
 
   @override
@@ -204,8 +206,12 @@ class _InboxPager extends StatelessWidget {
     Widget page(int index, Widget child) => AnimatedBuilder(
       animation: progress,
       child: child,
-      builder: (context, child) =>
-          Offstage(offstage: (index - progress.value).abs() >= 1, child: child),
+      builder: (context, child) => Offstage(
+        offstage:
+            !(split && index == 1 && activitySelected) &&
+            (index - progress.value).abs() >= 1,
+        child: child,
+      ),
     );
     return ClipRect(
       child: Stack(
