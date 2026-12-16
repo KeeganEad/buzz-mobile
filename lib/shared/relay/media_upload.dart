@@ -18,6 +18,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'animated_image_sanitizer.dart';
 import 'media_auth.dart';
 import 'mp4_fast_start.dart';
+import 'relay_media_urls.dart';
 import 'relay_provider.dart';
 import '../hosted/hosted_relay_auth.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
@@ -919,11 +920,20 @@ Future<void> _hashChunks(SendPort main) async {
   main.send(digest.toString());
 }
 
-/// Leaves the `attachment` hint off images narrower than 1:2, such as phone
-/// screenshots. The hint has the relay build `.medium` right after the upload,
-/// holding one of its shared variant-build slots, but phones draw such tall
-/// images from `.large`, so that build would often go unread. Without the
-/// hint the relay builds `.medium` only when a reader asks for it.
+/// The widest image card a phone draws in a channel or DM row, in device
+/// pixels: the 210 lp stack card in `media_stack.dart` at 4x.
+const _densestPhoneCardWidth = 840;
+
+/// Enough of an encoded image to read its size: JPEG, PNG, GIF, WebP and
+/// animated PNG headers all fit. Animated WebP needs more than 4 KiB.
+const _imageHeaderBytes = 64 * 1024;
+
+/// Leaves the `attachment` hint off images narrower than about 2:3, 9:16 and
+/// phone screenshots included. The hint has the relay build `.medium` right
+/// after the upload, holding one of its shared variant-build slots, but a
+/// dense phone draws such tall images from `.large`, so that build would
+/// often go unread. Without the hint the relay builds `.medium` only when a
+/// reader asks for it.
 Future<MediaUploadUsage?> _usageToSign(
   Uint8List bytes,
   MediaUploadUsage? usage,
@@ -934,15 +944,25 @@ Future<MediaUploadUsage?> _usageToSign(
   }
   final size = await _encodedImageSize(bytes);
   if (size == null) return usage;
-  return size.width / size.height < 0.5 ? null : usage;
+  final variant = MediaVariant.covering(
+    _densestPhoneCardWidth,
+    size.width / size.height,
+  );
+  return variant == MediaVariant.medium ? usage : null;
 }
 
-/// Reads an encoded image's stored width and height without decoding pixels.
+/// Reads an encoded image's stored width and height from its header, without
+/// copying the whole upload or decoding pixels.
 ///
 /// Stored dimensions are the displayed ones: the relay rejects images that
 /// carry EXIF metadata, so an accepted upload has no orientation to apply.
 Future<({int width, int height})?> _encodedImageSize(Uint8List bytes) async {
-  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  final head = Uint8List.sublistView(
+    bytes,
+    0,
+    math.min(bytes.length, _imageHeaderBytes),
+  );
+  final buffer = await ui.ImmutableBuffer.fromUint8List(head);
   try {
     final descriptor = await ui.ImageDescriptor.encoded(buffer);
     try {

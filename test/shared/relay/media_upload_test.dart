@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
@@ -430,7 +431,7 @@ void main() {
     });
 
     test(
-      'signs the attachment hint only for images at least half as wide as tall',
+      'signs the attachment hint only for images a dense phone reads at medium',
       () async {
         final signedUsage = <String, List<List<String>>>{};
         final client = http_testing.MockClient((request) async {
@@ -456,6 +457,9 @@ void main() {
           pickGalleryImage: () async => null,
           sanitizeImageBytes: (bytes, _) async => bytes,
         );
+        const attachment = [
+          ['usage', 'attachment'],
+        ];
 
         Future<List<List<String>>> usageFor(int width, int height) async {
           final png = image.encodePng(
@@ -468,12 +472,43 @@ void main() {
           return signedUsage[descriptor.sha256]!;
         }
 
-        // Phones draw a screenshot this tall from `.large`, so a `.medium`
-        // prebuilt at upload would go unread.
+        // A 210 lp card at 4x reads anything narrower than 840 / 1280 (about
+        // 2:3) from `.large`, so a `.medium` prebuilt at upload goes unread.
+        expect(await usageFor(41, 64), isEmpty);
+        expect(await usageFor(42, 64), attachment);
+        expect(await usageFor(90, 160), isEmpty);
         expect(await usageFor(46, 100), isEmpty);
-        expect(await usageFor(75, 100), [
-          ['usage', 'attachment'],
+        expect(await usageFor(75, 100), attachment);
+
+        // A file-picked image is sent as application/octet-stream, and only
+        // its header is read for the size.
+        final random = math.Random(304);
+        final noise = image.Image(width: 300, height: 500);
+        for (final pixel in noise) {
+          pixel
+            ..r = random.nextInt(256)
+            ..g = random.nextInt(256)
+            ..b = random.nextInt(256);
+        }
+        final tallFile = image.encodePng(noise);
+        expect(tallFile.length, greaterThan(64 * 1024));
+        final file = await service.uploadFile(
+          XFile.fromData(tallFile, name: 'tall.png'),
+          usage: MediaUploadUsage.attachment,
+        );
+        expect(signedUsage[file.sha256], isEmpty);
+
+        // An unreadable header keeps the hint and still uploads.
+        final unreadable = Uint8List.fromList([
+          ..._pngBytes.take(8),
+          ...List.filled(64, 0x5a),
         ]);
+        final upload = await service.uploadBytes(
+          unreadable,
+          mimeType: 'image/png',
+          usage: MediaUploadUsage.attachment,
+        );
+        expect(signedUsage[upload.sha256], attachment);
       },
     );
 
