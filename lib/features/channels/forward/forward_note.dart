@@ -3,10 +3,13 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../shared/forward/forward_snapshot.dart';
+import '../../../shared/profile/user_cache_provider.dart';
+import '../../../shared/profile/user_profile.dart';
 import '../../../shared/theme/theme.dart';
 import '../channel_management_provider.dart';
 import '../channels_provider.dart';
 import '../compose_bar.dart';
+import '../mentions/mention_candidates.dart';
 import '../mentions/mention_candidates_provider.dart';
 import 'forward_models.dart';
 import 'forward_prefill.dart';
@@ -102,9 +105,24 @@ class ForwardNote extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final members = forwardNoteMembers(ref, target, me);
-    final prefill = useMemoized(() => forwardNotePrefill(ref, target, me), [
+    // Who the note starts by mentioning is settled at the pick; their names
+    // follow the profile cache, so a cold cache doesn't post a key.
+    final addressed = useMemoized(() => forwardNotePrefill(ref, target, me), [
       target.key,
     ]);
+    final profiles = addressed == null
+        ? const <String, UserProfile>{}
+        : ref.watch(userCacheProvider);
+    final prefill = addressed == null
+        ? null
+        : [
+            for (final member in addressed)
+              memberMentionCandidate(
+                member,
+                userCache: profiles,
+                ownerByAgentPubkey: const {},
+              ),
+          ];
     final scopes = ref.read(mentionScopesProvider.notifier);
     final signature = [for (final m in members) m.pubkey].join(',');
     useEffect(() {

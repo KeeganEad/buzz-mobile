@@ -9,6 +9,8 @@ import 'package:buzz/shared/me/me_groups.dart';
 import 'package:buzz/shared/me/me_sync.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'dart:async';
@@ -591,6 +593,25 @@ void main() {
     expect(event.content, startsWith('${prefill}thoughts?\n\nForwarded '));
     expect(event.tags.where((t) => t.first == 'p').map((t) => t[1]), [agent]);
     expect(find.byType(ForwardSheet), findsNothing);
+    await app.quit();
+  });
+
+  testWidgets('an untouched prefilled mention takes the agent\'s name once '
+      'its profile arrives', (tester) async {
+    final agent = nostr.Keys.generate().public;
+    final app = await _startSolo(tester, agent: agent);
+    final prefill = await _openSoloNote(tester, app);
+    expect(prefill, startsWith('@'));
+    expect(prefill, isNot('@Helper '));
+
+    ProviderScope.containerOf(tester.element(find.byType(ForwardSheet)))
+        .read(userCacheProvider.notifier)
+        .put(UserProfile(pubkey: agent, displayName: 'Helper'));
+    await app.settle();
+    expect(await _noteText(tester, app), '@Helper ');
+
+    final event = await _sendSoloNote(tester, app, '@Helper thoughts?');
+    expect(event.tags.where((t) => t.first == 'p').map((t) => t[1]), [agent]);
     await app.quit();
   });
 

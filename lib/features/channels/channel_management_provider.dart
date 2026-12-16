@@ -577,6 +577,23 @@ List<ChannelMember>? watchLatestChannelMembers(Ref ref, String channelId) {
       );
 }
 
+/// The newest roster held for [channelId] without reading the relay: the
+/// last loaded one in this scope, else the channel list's member snapshot.
+List<ChannelMember>? readCachedChannelMembers(Ref ref, String channelId) {
+  final cached = ref
+      .read(_channelMembersSnapshotCacheProvider)
+      .read(
+        relayBaseUrl: ref.read(relayConfigProvider).baseUrl,
+        pubkey: ref.read(myPubkeyProvider)?.toLowerCase(),
+        channelId: channelId,
+      );
+  if (cached != null) return cached;
+  final listed = ref
+      .read(channelsProvider.notifier)
+      .cachedMembersForChannel(channelId);
+  return listed.isEmpty ? null : listed;
+}
+
 /// The roster to draw right away for [channelId]: the latest loaded one, or
 /// before any load in this scope, the channel list's member snapshot.
 ///

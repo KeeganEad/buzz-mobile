@@ -259,6 +259,8 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
+    // The DM's page holds the roster while its read is in flight.
+    container.listen(channelMembersProvider(dm.id), (_, _) {});
     await container.read(queueConversationTextProvider)(
       scope: _scope,
       id: 'send',
