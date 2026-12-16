@@ -374,7 +374,7 @@ void main() {
         (
           name:
               "an earlier query's row stays only while a shown or hidden "
-              'name matches',
+              'name matches, and a dropped one hides nobody',
           query: 'sam r',
           relay: const [],
           stale: [
@@ -383,11 +383,20 @@ void main() {
             _relay('nameless'),
             _relay('shown', shown: 'Sam Rivera'),
             _relay('verified', shown: 'Sammy'),
+            // Dropped, and the same person is a cached match.
+            _relay('recached', shown: 'Sal Park'),
+            // Dropped, and a later row of the same person matches: that
+            // row is listed, and their cached match is not listed too.
+            _relay('twice', shown: 'Sal Roe'),
+            _relay('twice', shown: 'Sam Roe'),
           ],
-          cached: const [],
+          cached: [
+            _cached('recached', 'Sam Reyes', 1),
+            _cached('twice', 'Sam Ruiz', 1),
+          ],
           verified: {_key('verified'): _verified('Sam', full: 'Sam Reyes')},
           profiles: const {},
-          expected: ['shown', 'verified', 'hidden'],
+          expected: ['shown', 'verified', 'twice', 'recached', 'hidden'],
         ),
         (
           name:

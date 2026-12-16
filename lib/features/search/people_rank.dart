@@ -450,11 +450,12 @@ Future<List<CachedPersonMatch>> findCachedPeople(
 /// A relay row keeps its own facts and is never dropped: one that no name
 /// matches goes last. That keep is for this query's answer only: a [stale]
 /// row stays while a shown or hidden name of it matches [query], and is
-/// dropped otherwise. [verified] names the rows' verified profiles, and
-/// [profiles] is the profile cache, keyed by lowercase public key: a relay
-/// or earlier row is ranked by the name its title shows, which is the cached
-/// name where the row has no verified one. Its own name is then a hidden
-/// name.
+/// dropped otherwise. A dropped row does not stand for its person, who is
+/// still listed by a later [stale] row or a [cached] match. [verified] names
+/// the rows' verified profiles, and [profiles] is the profile cache, keyed
+/// by lowercase public key: a relay or earlier row is ranked by the name its
+/// title shows, which is the cached name where the row has no verified one.
+/// Its own name is then a hidden name.
 ///
 /// When [query] is a public key, only the person it names is listed, by
 /// their relay row, earlier row or cached match, in that order of choice.
@@ -497,9 +498,12 @@ List<DirectoryUser> rankSearchPeople(
   }
   for (final user in stale) {
     final pubkey = user.pubkey.toLowerCase();
-    if (unlisted(pubkey) || !seen.add(pubkey)) continue;
+    if (unlisted(pubkey) || seen.contains(pubkey)) continue;
     final tier = tierOf(user, pubkey);
-    if (tier != _unmatchedTier) place(user, pubkey, tier);
+    // A dropped row leaves its person to a later row or a cached match.
+    if (tier == _unmatchedTier) continue;
+    seen.add(pubkey);
+    place(user, pubkey, tier);
   }
   for (final (:user, :tier) in cached) {
     final pubkey = user.pubkey.toLowerCase();
