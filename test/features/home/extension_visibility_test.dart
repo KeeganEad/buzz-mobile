@@ -52,6 +52,21 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    // The switches sit one level below Settings, behind an Extensions row.
+    Future<void> openExtensions() async {
+      final row = find.byKey(const Key('settings-extensions'));
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> leaveExtensions() async {
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('settings-extensions')), findsOneWidget);
+    }
+
     Future<void> closeSettings() async {
       Navigator.of(tester.element(find.byType(SettingsPage))).pop();
       await tester.pumpAndSettle();
@@ -84,6 +99,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Board page'), findsOneWidget);
     await openSettings();
+    expect(find.bySemanticsIdentifier(draftsSwitch), findsNothing);
+    await openExtensions();
     final section = find.bySemanticsIdentifier(draftsSwitch);
     await tester.ensureVisible(section);
     await tester.pumpAndSettle();
@@ -125,6 +142,7 @@ void main() {
       tester.getSemantics(find.bySemanticsIdentifier(draftsSwitch)),
       isSemantics(isToggled: true),
     );
+    await leaveExtensions();
     await closeSettings();
     expect(find.text('Board page'), findsNothing);
     expect(find.byType(MessagesNavigationBar).hitTestable(), findsOneWidget);
@@ -134,9 +152,11 @@ void main() {
 
     // Settings still lists the hidden one, so it can be turned back on.
     await openSettings();
+    await openExtensions();
     await tester.ensureVisible(find.bySemanticsIdentifier(boardSwitch));
     expect(find.bySemanticsIdentifier(boardSwitch), findsOneWidget);
     expect(find.bySemanticsIdentifier(draftsSwitch), findsOneWidget);
+    await leaveExtensions();
     await closeSettings();
 
     // The choices outlast the app.

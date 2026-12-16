@@ -265,7 +265,24 @@ class SettingsPage extends HookConsumerWidget {
                     const _FollowUpSetting(),
                     const _NotificationsSection(),
                     if (_extensionsVisible(ref))
-                      const _ExtensionsSection(label: 'Extensions'),
+                      AppListCard(
+                        verticalPadding: Grid.twelve,
+                        children: [
+                          AppListRow(
+                            key: const Key('settings-extensions'),
+                            title: 'Extensions',
+                            trailing: const _RowChevron(),
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => detail(
+                                  'Extensions',
+                                  const _ExtensionsSection(),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     _ConnectionSection(
                       identityRecoveryPageBuilder: identityRecoveryPageBuilder,
                     ),

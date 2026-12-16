@@ -7,10 +7,7 @@ bool _extensionsVisible(WidgetRef ref) =>
 /// A switch per compiled-in extension destination, to show or hide its
 /// navigation entry on this device.
 class _ExtensionsSection extends ConsumerWidget {
-  const _ExtensionsSection({this.label});
-
-  /// Shown above the card where no page title names the section.
-  final String? label;
+  const _ExtensionsSection();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -18,7 +15,6 @@ class _ExtensionsSection extends ConsumerWidget {
     final shown = ref.watch(extensionDestinationShownProvider);
     final visibility = ref.read(extensionDestinationShownProvider.notifier);
     return AppListCard(
-      label: label,
       verticalPadding: Grid.twelve,
       children: [
         for (final hosted in destinations)
