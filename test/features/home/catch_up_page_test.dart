@@ -3461,6 +3461,9 @@ void main() {
     'expanded top reduced',
     'expanded top close',
     'expanded tall close',
+    'expanded farther close',
+    'expanded distant close',
+    'expanded cached close',
     'sections arrival',
     'sections exit',
     'ties arrival',
@@ -3469,6 +3472,14 @@ void main() {
     testWidgets('Duo holds the visible card during $mode', (tester) async {
       final expanded = mode.startsWith('expanded');
       final tall = mode == 'expanded tall close';
+      final distant = mode == 'expanded distant close';
+      final farther = distant || mode == 'expanded farther close';
+      final target = distant
+          ? 5
+          : farther
+          ? 2
+          : 1;
+      final cached = mode == 'expanded cached close';
       final atTop = mode.startsWith('expanded top');
       final sections = mode.startsWith('sections');
       if (mode.endsWith('reduced')) {
@@ -3530,7 +3541,12 @@ void main() {
               mentionIds: {'m$i'},
             ),
       ];
-      final live = ValueNotifier(entries(sections ? 1 : 0));
+      final start = cached
+          ? -5
+          : sections
+          ? 1
+          : 0;
+      final live = ValueNotifier(entries(start));
       final count = ValueNotifier(live.value.length);
       live.addListener(() => count.value = live.value.length);
       addTearDown(count.dispose);
@@ -3548,12 +3564,14 @@ void main() {
         ),
       );
       Finder card(int i) => find.byKey(ValueKey('m$i'));
-      final scroll = Scrollable.of(
-        tester.element(card(sections ? 1 : 0)),
-      ).position;
+      final scroll = Scrollable.of(tester.element(card(start))).position;
       double y(int i) => tester.getTopLeft(card(i)).dy;
       void place(int i, double top) =>
           scroll.jumpTo(scroll.pixels + y(i) - top);
+      if (cached) {
+        scroll.jumpTo(5 * tester.getSize(card(start)).height);
+        await tester.pumpAndSettle();
+      }
       place(selected == 2 ? 1 : 0, selected == 2 ? -15 : 100);
       await tester.pumpAndSettle();
       await tester.tapAt(
@@ -3561,8 +3579,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(pane.selectedId, 'm$selected');
-      live.value = entries(sections ? 1 : 0, read: true);
+      live.value = entries(start, read: true);
       await tester.pumpAndSettle();
+      var gap = 0.0;
       if (expanded) {
         await tester.tap(find.text('See more'));
         await tester.pumpAndSettle();
@@ -3574,12 +3593,33 @@ void main() {
           scroll.jumpTo(scroll.pixels + tester.getBottomLeft(card(0)).dy - 280);
           await tester.pumpAndSettle();
           if (atTop) place(1, -15);
+          if (farther) {
+            place(2, -15);
+            if (distant) {
+              await tester.pumpAndSettle();
+              place(4, -15);
+              await tester.pumpAndSettle();
+              place(target, -15);
+            }
+          }
+          if (cached) {
+            gap = y(1) - tester.getBottomLeft(card(0)).dy;
+            place(1, tester.view.physicalSize.height + 80);
+          }
         }
       } else {
         place(1, -15);
       }
       await tester.pumpAndSettle();
-      final before = tall ? tester.view.physicalSize.height : y(1);
+      final before = tall
+          ? tester.view.physicalSize.height
+          : cached
+          ? tester.getBottomLeft(card(0)).dy + gap
+          : y(target);
+      if (farther) expect(before, closeTo(-15, 1));
+      if (cached) {
+        expect(before, closeTo(tester.view.physicalSize.height + 80, 1));
+      }
       if (atTop) expect(before, closeTo(-15, 1));
       if (mode.endsWith('close')) {
         pane.clear();
@@ -3595,7 +3635,14 @@ void main() {
       void checkImmediateRemoval() {
         if (!expanded || mode == 'expanded') return;
         expect(card(0), findsNothing);
-        if (atTop) {
+        if (farther) {
+          expect(y(target), closeTo(-15, 1));
+        } else if (cached) {
+          expect(
+            y(1),
+            inInclusiveRange(0.0, tester.view.physicalSize.height - 1),
+          );
+        } else if (atTop) {
           expect(y(1), closeTo(-15, 1));
         } else {
           expect(y(1), inInclusiveRange(0.0, tall ? before - 1 : before + 1));

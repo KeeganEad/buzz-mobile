@@ -4,11 +4,13 @@ part of '../catch_up_page.dart';
 /// arrive, leave or change height. Wraps the feed's card list.
 class _HeldFeedPosition extends SingleChildRenderObjectWidget {
   const _HeldFeedPosition({
+    required this.previewId,
     required this.rowAt,
     required this.containsId,
     required Widget sliver,
   }) : super(child: sliver);
 
+  final String? previewId;
   final bool Function(String) containsId;
 
   /// The card at a list index with its place in the sort order, or null past
@@ -17,20 +19,22 @@ class _HeldFeedPosition extends SingleChildRenderObjectWidget {
 
   @override
   _RenderHeldFeedPosition createRenderObject(BuildContext context) =>
-      _RenderHeldFeedPosition(rowAt, containsId);
+      _RenderHeldFeedPosition(rowAt, containsId, previewId);
 
   @override
   void updateRenderObject(
     BuildContext context,
     _RenderHeldFeedPosition renderObject,
   ) {
+    renderObject.previewId = previewId;
     renderObject.rowAt = rowAt;
     renderObject.containsId = containsId;
   }
 }
 
 class _RenderHeldFeedPosition extends RenderProxySliver {
-  _RenderHeldFeedPosition(this.rowAt, this.containsId);
+  _RenderHeldFeedPosition(this.rowAt, this.containsId, this.previewId);
+  String? previewId;
   bool Function(String) containsId;
 
   _FeedRow? Function(int index) rowAt;
@@ -42,13 +46,19 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
   double _heldOffset = 0;
   int _heldIndex = 0;
   double _heldHeight = 0;
-  ({String id, double height})? _above;
+  // Keep the selected row's extent even after intervening rows push it
+  // out of the sliver cache.
+  ({String id, double height})? _preview;
 
   @override
   void performLayout() {
     // Correct before layout can evict a short card following a tall
     // preview. The top card itself or its predecessor may have gone.
-    final above = _above;
+    final above = _preview;
+    final sliver = child;
+    final firstData = sliver is RenderSliverMultiBoxAdaptor
+        ? sliver.firstChild?.parentData as SliverMultiBoxAdaptorParentData?
+        : null;
     double? removedHeight;
     if (_held != null &&
         _heldNext != null &&
@@ -57,6 +67,9 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       removedHeight = _heldHeight;
     } else if (_held != null &&
         above != null &&
+        // Only a cached list head is reset to zero by Flutter. Farther
+        // down the list, surviving children retain their layout offsets.
+        firstData?.index == 0 &&
         _heldIndex > 0 &&
         rowAt(_heldIndex - 1) == _held &&
         !containsId(above.id)) {
@@ -69,12 +82,13 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       );
       _held = null;
       _heldNext = null;
-      _above = null;
+      _preview = null;
       if (delta.abs() > precisionErrorTolerance) {
         geometry = SliverGeometry(scrollOffsetCorrection: delta);
         return;
       }
     }
+    if (_preview?.id != previewId) _preview = null;
     super.performLayout();
     final list = child;
     if (list is! RenderSliverMultiBoxAdaptor) return;
@@ -96,7 +110,7 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
     var firstOffset = 0.0;
     var firstIndex = 0;
     var firstHeight = 0.0;
-    ({String id, double height})? predecessor;
+    double? previewStart;
     double? moved;
     for (
       var card = list.firstChild;
@@ -110,6 +124,11 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       final row = rowAt(index);
       if (row == null) continue;
       final inFeed = constraints.precedingScrollExtent + offset;
+      if (previewStart != null) {
+        _preview = (id: previewId!, height: offset - previewStart);
+        previewStart = null;
+      }
+      if (row.id == previewId) previewStart = offset;
       // Follow the held card only while it and the card after it keep their
       // place in the sort order. When a reply re-sorts either of them, the
       // cards around them did not move, so stay put and hold the new top card.
@@ -118,17 +137,15 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       }
       // The card across the top edge is the last one that starts above it.
       if (first == null || offset <= top) {
-        if (first != null) {
-          predecessor = (id: first.id, height: inFeed - firstOffset);
-        }
-        // If the next row is beyond the layout cache, bring its start
+        // If the next row is outside the viewport, bring its start
         // into view instead of scrolling past unseen cards.
         firstHeight = top - offset;
         first = row;
         firstNext = rowAt(index + 1);
         firstOffset = inFeed;
         firstIndex = index;
-      } else if (index == firstIndex + 1) {
+      } else if (index == firstIndex + 1 &&
+          offset < top + constraints.remainingPaintExtent) {
         firstHeight = inFeed - firstOffset;
       }
     }
@@ -140,7 +157,7 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
     }
     _heldIndex = firstIndex;
     _heldHeight = firstHeight;
-    _above = predecessor;
+
     _held = first;
     _heldNext = firstNext;
     _heldOffset = firstOffset;
