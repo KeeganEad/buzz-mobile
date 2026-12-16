@@ -1854,7 +1854,10 @@ void main() {
           expect(requestTypes, ['video/mp4', 'image/jpeg']);
           // The relay builds the timeline variant from each blob's own hint.
           const attachment = ['usage', 'attachment'];
-          expect(usageTags, [[attachment], [attachment]]);
+          expect(usageTags, [
+            [attachment],
+            [attachment],
+          ]);
         } finally {
           await tempFile.parent.delete(recursive: true);
         }
