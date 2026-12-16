@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show OrdinalSortKey;
 
@@ -11,10 +10,6 @@ import 'navigation_backdrop.dart';
 
 /// Space to the first line box, allowing for the heading’s own leading.
 const inboxHeadingGap = Grid.md - Grid.quarter;
-
-bool usesPinnedInboxToolbar(BuildContext context) =>
-    defaultTargetPlatform == TargetPlatform.iOS &&
-    MediaQuery.sizeOf(context).shortestSide < 600;
 
 Widget _statusEdge(double top) => IgnorePointer(
   child: NavigationBackdrop(
@@ -55,7 +50,7 @@ class ActivityScrollScaffold extends HookWidget {
             backgroundColor: backgroundColor,
             // UIKit paints the soft edge beyond the bar's bounds. Keep it
             // outside the sliver and its clip, as on Messages.
-            body: usesPinnedInboxToolbar(context)
+            body: usesPhoneHomeToolbar(context)
                 ? Stack(
                     fit: StackFit.expand,
                     children: [
@@ -98,7 +93,7 @@ List<Widget> activityHeaderSlivers(
   Widget? scrollingToolbar,
   double? toolbarHeight,
 }) {
-  if (scrollingToolbar != null && usesPinnedInboxToolbar(context)) {
+  if (scrollingToolbar != null && usesPhoneHomeToolbar(context)) {
     return [
       SliverToBoxAdapter(child: SizedBox(height: toolbarHeight!)),
       SliverToBoxAdapter(child: _FixedDuringSwipe(child: segments)),

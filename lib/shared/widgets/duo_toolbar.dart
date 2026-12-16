@@ -52,6 +52,16 @@ Offset duoRailAnchor(
 /// value.
 const double duoHeaderTopClearance = 24;
 
+/// The open Duo uses phone navigation in portrait. Its tall status inset
+/// distinguishes it from a tablet before UIKit measures the header.
+bool usesPhoneHomeToolbar(BuildContext context, {Size? windowSize}) {
+  final size = windowSize ?? MediaQuery.sizeOf(context);
+  return defaultTargetPlatform == TargetPlatform.iOS &&
+      (size.shortestSide < 600 ||
+          (size.height >= size.width &&
+              MediaQuery.viewPaddingOf(context).top > 50));
+}
+
 /// Whether Duo controls should use the compact cover arrangement.
 bool isCompactDuoWindow(BuildContext context) {
   // Subscribe to resizing even inside a pane whose MediaQuery is narrower.

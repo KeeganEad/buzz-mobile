@@ -265,8 +265,7 @@ class ChannelsPage extends HookConsumerWidget {
     final strip =
         DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip;
     final scrollingMessagesFilters =
-        iosMessages &&
-        (strip != null || MediaQuery.sizeOf(context).shortestSide < 600);
+        iosMessages && (strip != null || usesPhoneHomeToolbar(context));
     final largeMessagesTitle = iosMessages && !scrollingMessagesFilters;
     final duoPins = iosMessages && strip != null && soloSliver != null;
     final androidTitle =

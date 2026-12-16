@@ -180,7 +180,7 @@ extension _HomeControls on HomePage {
     );
     Widget segmentControl() => Padding(
       padding: EdgeInsets.only(
-        top: hasRail || usesPinnedInboxToolbar(context)
+        top: hasRail || usesPhoneHomeToolbar(context)
             ? phoneFilterTopGap +
                   math.max(
                     0.0,

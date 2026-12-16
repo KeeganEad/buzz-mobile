@@ -11,6 +11,7 @@ import 'duo_toolbar.dart';
 import 'filter_chip_bar.dart';
 import 'frosted_app_bar.dart';
 import 'frosted_scaffold.dart';
+import 'ios_navigation_metrics.dart';
 
 /// Space between a top-level header's controls row and the content below.
 double get topLevelPageBottomPadding =>
@@ -30,8 +31,30 @@ TextStyle? topLevelPageTitleStyle(BuildContext context) =>
 // Inbox builds its tabs above the pane scope. Read the window there.
 bool _usesDuoFilters(BuildContext context) =>
     defaultTargetPlatform == TargetPlatform.iOS &&
-    (DuoToolbarScope.maybeStripOf(context) ?? FoldGeometry.of(context).strip) !=
-        null;
+    ((DuoToolbarScope.maybeStripOf(context) ??
+                FoldGeometry.of(context).strip) !=
+            null ||
+        hasIosPortraitHeader(context));
+
+/// Fit the field beside the status cluster. The full-width filter row can
+/// start once both the cluster and the field (including its gap) are clear.
+EdgeInsets? duoPortraitSearchInsets(BuildContext context, double fieldHeight) {
+  final view = View.of(context);
+  final window = view.physicalSize / view.devicePixelRatio;
+  final row = IosNavigationMetrics.of(context).portraitHeaderFor(window);
+  if (row == null) return null;
+  final top = math.max(0.0, row.center.dy - fieldHeight / 2);
+  final bottom = math.max(
+    phoneFilterTopGap,
+    MediaQuery.paddingOf(context).top - top - fieldHeight,
+  );
+  return EdgeInsets.fromLTRB(
+    row.left + Grid.gutter,
+    top,
+    window.width - row.right + Grid.gutter,
+    bottom,
+  );
+}
 
 double duoSearchFieldTop(BuildContext context, double fieldHeight) {
   final center = duoCoverCameraCenterY(context);
@@ -52,6 +75,10 @@ double phoneFilterToolbarHeight(BuildContext context) {
       context,
       minimum: buzzNavigationActionSize,
     );
+    final portrait = duoPortraitSearchInsets(context, fieldHeight);
+    if (portrait != null) {
+      return portrait.vertical + fieldHeight - phoneFilterTopGap;
+    }
     return MediaQuery.paddingOf(context).top +
         duoSearchFieldTop(context, fieldHeight) +
         fieldHeight;

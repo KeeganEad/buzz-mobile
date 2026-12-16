@@ -2340,6 +2340,69 @@ void main() {
     expect(tester.getCenter(divider).dx, 399);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets('Duo portrait shares the native header row across Home tabs', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    await pumpMessages(
+      tester,
+      IosNavigationMetricsHost(child: await buildHome(longSolo: true)),
+    );
+    IosNavigationMetrics.updatePortraitHeader(
+      tester.element(find.byType(HomePage)),
+      [669, 951, 0, 20, 535, 56],
+    );
+    await tester.pumpAndSettle();
+    final chip = find.byKey(const ValueKey('filter-selection'));
+    final bar = tester.widget<FrostedAppBar>(find.byType(FrostedAppBar).first);
+    expect(bar.nativeTitle, isEmpty);
+    expect(bar.nativeLargeTitle, isFalse);
+    expect(tester.getCenter(chip).dy, 110);
+    final options = nativeNavigationControlCenter(tester, 'Messages options');
+    expect(options.dy, 48);
+    await tester.dragFrom(const Offset(290, 500), const Offset(0, -250));
+    await tester.pumpAndSettle();
+    expect(chip.hitTestable(), findsNothing);
+    expect(nativeNavigationControlCenter(tester, 'Messages options'), options);
+
+    void checkInbox() {
+      expect(tester.getCenter(inboxTabs).dy, 110);
+      expect(nativeNavigationControlCenter(tester, 'Inbox options').dy, 48);
+      final edge = tester.widget<IosNavigationBar>(
+        find.descendant(
+          of: find.byKey(const ValueKey('inbox-toolbar-overlay')),
+          matching: find.byWidgetPredicate(
+            (w) => w is IosNavigationBar && w.backdropOnly,
+          ),
+        ),
+      );
+      expect(edge.prefersSoftTopEdge, isTrue);
+    }
+
+    await selectNativeTab('activity');
+    await tester.pumpAndSettle();
+    checkInbox();
+    await tester.tap(find.text('All Activity'));
+    await tester.pumpAndSettle();
+    checkInbox();
+    await selectNativeTab('search');
+    await tester.pumpAndSettle();
+    final field = tester.getRect(
+      find.byKey(const Key('search-field-container')),
+    );
+    expect(field.center.dy, 48);
+    expect(field.right, 535 - Grid.gutter);
+    expect(tester.getCenter(chip).dy, 110);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('search-header-filters'))).width,
+      669,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('Duo centers Inbox, Messages and Search filters on one line', (
     tester,
   ) async {

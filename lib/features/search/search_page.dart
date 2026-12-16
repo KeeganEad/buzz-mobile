@@ -102,6 +102,9 @@ class SearchPage extends HookConsumerWidget {
       context,
       minimum: phoneTab ? controlSize : Grid.xl,
     );
+    final portraitInsets = phoneTab && !hasStrip
+        ? duoPortraitSearchInsets(context, fieldHeight)
+        : null;
     final filtersHeight = phoneTab && hasStrip
         ? topLevelFilterRowHeight(context)
         : nativeIos
@@ -178,7 +181,7 @@ class SearchPage extends HookConsumerWidget {
         body: SafeArea(
           left: !hasStrip,
           right: !hasStrip,
-          top: !hasStrip,
+          top: !hasStrip && portraitInsets == null,
           bottom: false,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -198,24 +201,26 @@ class SearchPage extends HookConsumerWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          Grid.gutter,
-                          phoneTab && hasStrip
-                              ? duoSearchFieldTop(context, fieldHeight)
-                              : phoneTab
-                              ? (kToolbarHeight - controlSize) / 2
-                              : expandedIos
-                              ? Grid.twelve
-                              : compactDuo
-                              ? Grid.xs
-                              : Grid.half,
-                          Grid.gutter,
-                          phoneTab && hasStrip
-                              ? phoneFilterTopGap
-                              : phoneTab
-                              ? Grid.xs
-                              : Grid.xxs,
-                        ),
+                        padding:
+                            portraitInsets ??
+                            EdgeInsets.fromLTRB(
+                              Grid.gutter,
+                              phoneTab && hasStrip
+                                  ? duoSearchFieldTop(context, fieldHeight)
+                                  : phoneTab
+                                  ? (kToolbarHeight - controlSize) / 2
+                                  : expandedIos
+                                  ? Grid.twelve
+                                  : compactDuo
+                                  ? Grid.xs
+                                  : Grid.half,
+                              Grid.gutter,
+                              phoneTab && hasStrip
+                                  ? phoneFilterTopGap
+                                  : phoneTab
+                                  ? Grid.xs
+                                  : Grid.xxs,
+                            ),
                         child: Row(
                           children: [
                             if (!embedded && !hasStrip) ...[

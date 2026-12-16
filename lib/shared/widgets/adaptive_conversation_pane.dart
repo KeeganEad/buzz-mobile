@@ -33,12 +33,9 @@ bool usesConversationPanes(
 }) {
   final size = windowSize ?? MediaQuery.sizeOf(context);
   final rail = strip ?? FoldGeometry.of(context).strip;
-  // The portrait Duo status cluster becomes a tall top inset, not a side
-  // strip. Keep that phone layout compact without excluding ordinary iPads.
-  final phoneStatusCluster = MediaQuery.viewPaddingOf(context).top > 50;
   if (defaultTargetPlatform == TargetPlatform.iOS &&
       size.height >= size.width &&
-      (rail != null || phoneStatusCluster || size.shortestSide < 600)) {
+      (rail != null || usesPhoneHomeToolbar(context, windowSize: size))) {
     return false;
   }
   final bookDivision = bookDivisionOf(context);

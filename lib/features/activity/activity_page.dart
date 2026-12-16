@@ -915,7 +915,7 @@ class ActivityPage extends HookConsumerWidget {
     );
     if (segmentControl case final control?) {
       final ios = defaultTargetPlatform == TargetPlatform.iOS;
-      final pinnedInbox = usesPinnedInboxToolbar(context);
+      final pinnedInbox = usesPhoneHomeToolbar(context);
       final top = frostedAppBarHeight(context, alignWithStatusRegion: ios);
       final inset = MediaQuery.paddingOf(context).top;
       final toolbar = FrostedAppBar(

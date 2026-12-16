@@ -536,7 +536,7 @@ class CatchUpPage extends HookConsumerWidget {
             defaultTargetPlatform == TargetPlatform.iOS &&
             strip != null);
     final scrollHeader = segmentControl != null && !railOwnsHeader;
-    final pinnedInbox = scrollHeader && usesPinnedInboxToolbar(context);
+    final pinnedInbox = scrollHeader && usesPhoneHomeToolbar(context);
     final toolbar = FrostedAppBar(
       useNativeNavigation: !pinnedInbox,
       prefersSoftTopEdge: pinnedInbox,
