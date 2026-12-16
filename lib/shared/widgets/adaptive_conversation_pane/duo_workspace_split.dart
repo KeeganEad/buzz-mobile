@@ -5,10 +5,12 @@ part of '../adaptive_conversation_pane.dart';
 class DuoWorkspaceSplit extends HookConsumerWidget {
   const DuoWorkspaceSplit({
     required this.strip,
+    required this.pane,
     required this.child,
     super.key,
   });
 
+  final ConversationPaneController pane;
   final FoldStrip? strip;
   final Widget child;
 
@@ -35,7 +37,12 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     final dragWidth = useState<double?>(null);
     final width = (dragWidth.value ?? preferred.value).clamp(min, max);
     final origin = useRef(0.0);
-    final resizable = rail != null && book == null && max > min;
+    final pushed = useValueListenable(pane._pushed);
+    final resizable =
+        rail != null &&
+        book == null &&
+        max > min &&
+        !(defaultTargetPlatform == TargetPlatform.iOS && pushed);
     useEffect(() {
       if (!resizable) dragWidth.value = null;
       return null;

@@ -512,9 +512,14 @@ void main() {
     },
   );
 
-  for (final refreshing in [true, false]) {
+  for (final (refreshing, incomplete, cold) in [
+    (true, false, false),
+    (false, false, false),
+    (true, true, false),
+    (false, false, true),
+  ]) {
     testWidgets(
-      'one read per conversation during ${refreshing ? 'refresh' : 'partial Activity'}',
+      'one read per conversation (incomplete $incomplete, cold $cold) during ${refreshing ? 'refresh' : 'partial Activity'}',
       (tester) async {
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(951, 669);
@@ -564,6 +569,7 @@ void main() {
         await _openHome(
           tester,
           historyReady: null,
+          completeWindow: !incomplete,
           relay: _ReactionRelay(),
           useLiveRows: true,
           reads: () => _Reads(
@@ -581,7 +587,9 @@ void main() {
             preferredListWidth: 375,
             listToolbarSlots: 1,
             child: ActivityPage(
-              attentionGroups: attentionGroupsProvider,
+              attentionGroups: cold
+                  ? Provider((ref) => null)
+                  : attentionGroupsProvider,
               manualChannels: manualInboxChannelsProvider,
             ),
           ),
@@ -597,7 +605,7 @@ void main() {
           manualDm,
         ]);
         await tester.pumpAndSettle();
-        expect(scope.read(catchUpCountReadyProvider), isTrue);
+        if (!incomplete) expect(scope.read(catchUpCountReadyProvider), isTrue);
         reload = true;
         scope.invalidate(activityProvider);
         if (!refreshing) pending.complete(feed(false));
@@ -2888,35 +2896,6 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
-  Future<ConversationPaneController> openDuoSummary(
-    WidgetTester tester, {
-    _ReactionRelay? relay,
-    _Reads? reads,
-    ValueNotifier<List<InboxItem>>? inbox,
-  }) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(951, 669);
-    tester.view.viewPadding = const FakeViewPadding(right: 76);
-    tester.view.padding = tester.view.viewPadding;
-    addTearDown(tester.view.reset);
-    final pane = ConversationPaneController();
-    addTearDown(pane.dispose);
-    await _openHome(
-      tester,
-      relay: relay,
-      reads: reads == null ? null : () => reads,
-      liveInbox: inbox,
-      page: AdaptiveConversationDestination(
-        controller: pane,
-        preferredListWidth: 375,
-        listToolbarSlots: 1,
-        child: const CatchUpPage(segmentControl: SizedBox(height: 48)),
-      ),
-      timeline: const [],
-    );
-    return pane;
-  }
-
   for (final readFirst in [false, true]) {
     testWidgets(
       'Duo removes deleted selected mention (read first: $readFirst)',
@@ -2925,7 +2904,7 @@ void main() {
         final inbox = ValueNotifier(inboxRows('Which frame?'));
         addTearDown(inbox.dispose);
         final reads = _Reads();
-        final pane = await openDuoSummary(
+        final pane = await _openDuoSummary(
           tester,
           relay: relay,
           reads: reads,
@@ -2974,7 +2953,7 @@ void main() {
     'Duo respects manual unread on selection and clears it on a swipe',
     (tester) async {
       final reads = _Reads();
-      final pane = await openDuoSummary(tester, reads: reads);
+      final pane = await _openDuoSummary(tester, reads: reads);
       await tester.tap(find.text('Which frame?'));
       await tester.pumpAndSettle();
       reads.markContextRead('msg:mention', 99);
@@ -3019,7 +2998,7 @@ void main() {
   testWidgets('Duo covers staged work with a centered Updates conversation', (
     tester,
   ) async {
-    final pane = await openDuoSummary(tester);
+    final pane = await _openDuoSummary(tester);
     pane.open(
       'staged',
       (_) => HookBuilder(
@@ -3049,38 +3028,8 @@ void main() {
   testWidgets('Duo leaves unseen grouped replies unread on selection change', (
     tester,
   ) async {
-    final inbox = ValueNotifier(
-      buildInboxItems([
-        for (var i = 0; i < 100; i++)
-          FeedItem(
-            id: 'event-$i',
-            kind: 9,
-            pubkey: author,
-            content: 'Reply $i',
-            createdAt: 100 + i,
-            channelId: 'mobile',
-            channelName: 'mobile',
-            tags: const [
-              ['e', root, '', 'reply'],
-            ],
-            category: 'activity',
-          ),
-      ]),
-    );
-    addTearDown(inbox.dispose);
-    final pane = await openDuoSummary(tester, inbox: inbox);
-    await _scrollToCard(tester, 'Thread replies');
-    await tester.pumpAndSettle();
-    final thread = find.byKey(const ValueKey('thread:$root'));
-    await tester.ensureVisible(find.text('Reply 99'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Reply 99'));
-    await tester.pumpAndSettle();
-    expect(pane.selectedId, 'event-99');
-    final container = ProviderScope.containerOf(
-      tester.element(thread),
-      listen: false,
-    );
+    final (:container, :thread, clearInbox: _, deliver: _) =
+        await selectSummaryThread(tester);
     Scrollable.of(tester.element(thread)).position.jumpTo(0);
     await tester.pumpAndSettle();
     var updates = 0;
@@ -4262,4 +4211,83 @@ void main() {
       },
     );
   }
+}
+
+Future<ConversationPaneController> _openDuoSummary(
+  WidgetTester tester, {
+  _ReactionRelay? relay,
+  _Reads? reads,
+  ValueNotifier<List<InboxItem>>? inbox,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(951, 669);
+  tester.view.viewPadding = const FakeViewPadding(right: 76);
+  tester.view.padding = tester.view.viewPadding;
+  addTearDown(tester.view.reset);
+  final pane = ConversationPaneController();
+  addTearDown(pane.dispose);
+  await _openHome(
+    tester,
+    relay: relay,
+    reads: reads == null ? null : () => reads,
+    liveInbox: inbox,
+    page: AdaptiveConversationDestination(
+      controller: pane,
+      preferredListWidth: 375,
+      listToolbarSlots: 1,
+      child: const CatchUpPage(segmentControl: SizedBox(height: 48)),
+    ),
+    timeline: const [],
+  );
+  return pane;
+}
+
+Future<
+  ({
+    ProviderContainer container,
+    Finder thread,
+    VoidCallback clearInbox,
+    void Function(NostrEvent) deliver,
+  })
+>
+selectSummaryThread(WidgetTester tester) async {
+  final inbox = ValueNotifier(
+    buildInboxItems([
+      for (var i = 0; i < 100; i++)
+        FeedItem(
+          id: 'event-$i',
+          kind: 9,
+          pubkey: author,
+          content: 'Reply $i',
+          createdAt: 100 + i,
+          channelId: 'mobile',
+          channelName: 'mobile',
+          tags: const [
+            ['e', root, '', 'reply'],
+          ],
+          category: 'activity',
+        ),
+    ]),
+  );
+  addTearDown(inbox.dispose);
+  final relay = _ReactionRelay();
+  final pane = await _openDuoSummary(tester, inbox: inbox, relay: relay);
+  await _scrollToCard(tester, 'Thread replies');
+  await tester.pumpAndSettle();
+  final thread = find.byKey(const ValueKey('thread:$root'));
+  await tester.ensureVisible(find.text('Reply 99'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Reply 99'));
+  await tester.pumpAndSettle();
+  expect(pane.selectedId, 'event-99');
+  final container = ProviderScope.containerOf(
+    tester.element(thread),
+    listen: false,
+  );
+  return (
+    container: container,
+    thread: thread,
+    clearInbox: () => inbox.value = [],
+    deliver: (event) => relay.deliver('mobile', event),
+  );
 }

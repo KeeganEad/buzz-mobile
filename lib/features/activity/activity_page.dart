@@ -427,21 +427,25 @@ class ActivityPage extends HookConsumerWidget {
           keepInUnread(item) &&
           !rowsArePartial &&
           !attentionRows.contains(item);
-      if (!directory.hasCompleteUnreadWindow(id) ||
-          (!fullRow &&
-              (feed.isLoading || feed.asData?.value.complete != true))) {
+      if (!fullRow &&
+          (!directory.hasCompleteUnreadWindow(id) ||
+              feed.isLoading ||
+              feed.asData?.value.complete != true)) {
         return null;
       }
       final current = attentionGroups == null
           ? null
           : ref.read(attentionGroups!);
-      if (current == null) return null;
+      if (current == null && !fullRow) return null;
       final observed = directory.observedUnreadEventsByChannel[id];
       bool missing(String key, int at) =>
           at <= item.latestActivityAt && !marks.containsKey(key);
       final notifier = ref.read(readStateProvider.notifier);
       final solo = soloMarks.containsKey(item);
       if (solo) {
+        if (current == null || !directory.hasCompleteUnreadWindow(id)) {
+          return null;
+        }
         if (!marks.keys.every(
           (key) => observed?[key]?.channelCatchUp == true,
         )) {
@@ -475,7 +479,7 @@ class ActivityPage extends HookConsumerWidget {
           e.channelId == id &&
           missing(e.id, e.createdAt) &&
           (!threadOnly || threadReferenceOf(e.tags).rootId == root);
-      if (current.any((g) => g.events.any(hidden))) return null;
+      if (current?.any((g) => g.events.any(hidden)) == true) return null;
       final reads = ref.read(readStateProvider);
       final frontier = threadOnly ? threadContextKey(root) : id;
       if (notifier.coversUndisplayedMark(id, frontier, marks)) return null;

@@ -2243,6 +2243,19 @@ void main() {
     await tester.pumpAndSettle();
     final detail = find.text('Activity detail');
     final rect = tester.getRect(detail);
+    final divider = find.byKey(const ValueKey('duo-divider'));
+    expect(divider, findsOneWidget);
+    Navigator.of(tester.element(detail)).push(
+      ConversationPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('Nested page')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(Offset(rect.left + 4, 300), const Offset(400, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Nested page'), findsNothing);
+    expect(tester.getRect(detail), rect);
+    expect(divider, findsOneWidget);
     final tabs = tester.getRect(inboxTabs);
     expect(rect.left, greaterThanOrEqualTo(375));
     for (final destination in ['messages', 'search']) {

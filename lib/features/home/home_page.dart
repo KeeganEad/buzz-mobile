@@ -305,20 +305,8 @@ class HomePage extends HookConsumerWidget {
             if (mayCover()) action();
           };
     void cover(VoidCallback action) => covering(action)!();
-    void openSearch() => cover(
-      () => Navigator.of(context).push(
-        BottomUpPageRoute<void>(
-          builder: (_) => CoveredRouteKeyboardInsets(
-            child: AdaptiveConversationDestination(
-              preferredListWidth: sidebarWidth,
-              listToolbarSlots: 1,
-              child: const SearchPage(),
-            ),
-          ),
-          reducedMotion: reducedMotion,
-        ),
-      ),
-    );
+    void openSearch() =>
+        cover(() => _pushSearch(context, sidebarWidth, reducedMotion));
     void openSettings() => cover(
       () => Navigator.of(
         context,
@@ -336,18 +324,8 @@ class HomePage extends HookConsumerWidget {
           Navigator.of(context).push(MaterialPageRoute<void>(builder: builder)),
     );
     void openAgentsPage() => cover(() => onAgents(context));
-    void openInbox() => cover(
-      () => Navigator.of(context).push(
-        BottomUpPageRoute<void>(
-          builder: (_) => AdaptiveConversationDestination(
-            preferredListWidth: sidebarWidth,
-            listToolbarSlots: 1,
-            child: ActivityPage(attentionGroups: attentionGroupsProvider),
-          ),
-          reducedMotion: reducedMotion,
-        ),
-      ),
-    );
+    void openInbox() =>
+        cover(() => _pushInbox(context, sidebarWidth, reducedMotion));
     final currentTab = searchSelected
         ? MobileTab.search
         : agentsSelected
@@ -390,24 +368,14 @@ class HomePage extends HookConsumerWidget {
       hidesMessagesChat: (tab) => messagesChatShown && hidesMessagesChat(tab),
     );
 
-    void settle(MobileTab tab) {
-      final target = tab == MobileTab.activity ? 1.0 : 0.0;
-      if (reducedMotion ||
-          !supportsInboxSlides ||
-          !(homeSelected || activitySelected)) {
-        page.value = target;
-      } else {
-        // A full slide takes 220 ms. Shorten the finish after a drag.
-        final remaining = (target - page.value).abs();
-        page.animateTo(
-          target,
-          duration: Duration(
-            milliseconds: math.max(150, (220 * remaining).round()),
-          ),
-          curve: Curves.easeOut,
-        );
-      }
-    }
+    void settle(MobileTab tab) => _settleInbox(
+      page,
+      tab,
+      animate:
+          !reducedMotion &&
+          supportsInboxSlides &&
+          (homeSelected || activitySelected),
+    );
 
     // The only writer of the selected tab.
     bool changeTab(MobileTab tab) {
@@ -796,19 +764,8 @@ class HomePage extends HookConsumerWidget {
       newDm.value,
       newChannel.value,
     ]);
-    // Activity and Agents end above the floating bar's real top, which grows
-    // with the system's bottom inset, not above a fixed reserve.
-    // As on the platform, padding is what the keyboard leaves of that inset,
-    // so a sheet over a chat sits on the keyboard, not above the bar's room.
-    MediaQueryData bottomRoom(MediaQueryData media, double bottom) =>
-        media.copyWith(
-          padding: media.viewPadding.copyWith(
-            bottom: math.max(0, bottom - media.viewInsets.bottom),
-          ),
-          viewPadding: media.viewPadding.copyWith(bottom: bottom),
-        );
     MediaQueryData overviewTabMedia(MediaQueryData media) =>
-        bottomRoom(media, phoneNavigation ? barTop : media.viewPadding.bottom);
+        _bottomRoom(media, phoneNavigation ? barTop : media.viewPadding.bottom);
 
     // The tab bar beside a tablet's list, which the list's content clears.
     final footer = wide && !hasRail
@@ -824,28 +781,13 @@ class HomePage extends HookConsumerWidget {
         (homeSelected || activitySelected) &&
         !chatShown &&
         !activityChatShown;
-    // Folding can dispose the drag recognizer without an end or cancel.
-    // Restore the selected segment before its compact detail is painted.
-    useEffect(() {
-      if (!pagingEnabled && (homeSelected || activitySelected)) {
-        final target = activitySelected ? 1.0 : 0.0;
-        if (page.value != target || page.isAnimating) page.value = target;
-      }
-      return null;
-    }, [pagingEnabled, homeSelected, activitySelected]);
-    Widget slide(int index, Widget child) => _InboxSlide(
-      index: index,
-      progress: page,
-      activity: activitySelected,
-      enabled: pagingEnabled,
-      prepare: () => prepared.value = true,
-      select: (activity) {
-        final next = activity ? MobileTab.activity : MobileTab.home;
-        if (next == currentTab || !switchByGesture(next)) {
-          settle(currentTab);
-        }
-      },
-      child: child,
+    final slide = _useInboxSlide(
+      page,
+      prepared,
+      currentTab,
+      pagingEnabled,
+      switchByGesture,
+      settle,
     );
     final destinations = IndexedStack(
       index: searchSelected
@@ -915,7 +857,7 @@ class HomePage extends HookConsumerWidget {
                   maxWidth: activityWidth,
                   // Its chat and sheets get a Messages chat's room, the list the bar's.
                   child: MediaQueryOverride(
-                    transform: (media) => bottomRoom(
+                    transform: (media) => _bottomRoom(
                       activityWidth == null
                           ? media
                           : media.copyWith(size: window),
@@ -1233,6 +1175,7 @@ class HomePage extends HookConsumerWidget {
       },
       child: _InboxTouchGuard(
         child: DuoWorkspaceSplit(
+          pane: activePane,
           strip: hasRail && wide ? strip : null,
           child: workspace,
         ),

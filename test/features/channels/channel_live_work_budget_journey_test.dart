@@ -29,6 +29,8 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
+import '../home/catch_up_page_test.dart' show selectSummaryThread;
+import 'package:buzz/features/home/catch_up_page.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _otherChannelId = '22222222-3333-4444-8555-666666666666';
@@ -58,6 +60,67 @@ typedef _BurstCase = ({
 });
 
 void main() {
+  testWidgets('selected Summary thread bounds live preview work per burst', (
+    tester,
+  ) async {
+    final (:container, :thread, :clearInbox, :deliver) =
+        await selectSummaryThread(tester);
+    clearInbox();
+    await tester.pumpAndSettle();
+    expect(thread, findsOneWidget);
+    final watched = [
+      for (var i = 0; i < 100; i++)
+        if (container.exists(
+          catchUpParentDeletedProvider((
+            channelId: 'mobile',
+            messageId: 'event-$i',
+          )),
+        ))
+          i,
+    ];
+    expect(watched, [97, 98, 99]);
+    var builds = 0, snapshots = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    addTearDown(() => debugOnRebuildDirtyWidget = previous);
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      if (element.widget is CatchUpPage) builds++;
+      previous?.call(element, builtOnce);
+    };
+    final sub = container.listen(
+      channelThreadPreviewSnapshotProvider('mobile'),
+      (_, _) => snapshots++,
+    );
+    addTearDown(sub.close);
+    final timeline = container.read(channelTimelineSnapshotProvider('mobile'));
+    NostrEvent deletion(int i) => NostrEvent(
+      id: 'delete-$i',
+      kind: EventKind.deletion,
+      pubkey: 'a' * 64,
+      createdAt: 300 + i,
+      tags: [
+        ['h', 'mobile'],
+        ['e', 'event-$i'],
+      ],
+      content: '',
+      sig: '',
+    );
+    for (var i = 0; i < 64; i++) {
+      final event = deletion(i);
+      deliver(event);
+      timeline.value = [event];
+    }
+    await tester.pumpAndSettle();
+    expect(snapshots, 1);
+    expect(builds, 0);
+    expect(thread, findsOneWidget);
+    for (final i in watched) {
+      deliver(deletion(i));
+    }
+    await tester.pumpAndSettle();
+    expect(thread, findsNothing);
+    expect(builds, inInclusiveRange(1, 2));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets(
     'loaded links and batched misses keep their bylines across scroll and reconnect',
     (tester) async {

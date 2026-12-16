@@ -337,3 +337,108 @@ class _InboxSlide extends StatelessWidget {
     },
   );
 }
+
+void _settleInbox(
+  AnimationController page,
+  MobileTab tab, {
+  required bool animate,
+}) {
+  final target = tab == MobileTab.activity ? 1.0 : 0.0;
+  if (!animate) {
+    page.value = target;
+  } else {
+    // A full slide takes 220 ms. Shorten the finish after a drag.
+    final remaining = (target - page.value).abs();
+    page.animateTo(
+      target,
+      duration: Duration(
+        milliseconds: math.max(150, (220 * remaining).round()),
+      ),
+      curve: Curves.easeOut,
+    );
+  }
+}
+
+// Activity and Agents end above the floating bar's real top, which grows
+// with the system's bottom inset, not above a fixed reserve.
+// As on the platform, padding is what the keyboard leaves of that inset,
+// so a sheet over a chat sits on the keyboard, not above the bar's room.
+MediaQueryData _bottomRoom(MediaQueryData media, double bottom) =>
+    media.copyWith(
+      padding: media.viewPadding.copyWith(
+        bottom: math.max(0, bottom - media.viewInsets.bottom),
+      ),
+      viewPadding: media.viewPadding.copyWith(bottom: bottom),
+    );
+
+Widget Function(int, Widget) _useInboxSlide(
+  AnimationController page,
+  ValueNotifier<bool> prepared,
+  MobileTab currentTab,
+  bool pagingEnabled,
+  bool Function(MobileTab) switchByGesture,
+  ValueChanged<MobileTab> settle,
+) {
+  final homeSelected = currentTab == MobileTab.home;
+  final activitySelected = currentTab == MobileTab.activity;
+  // Folding can dispose the drag recognizer without an end or cancel.
+  // Restore the selected segment before its compact detail is painted.
+  useEffect(() {
+    if (!pagingEnabled && (homeSelected || activitySelected)) {
+      final target = activitySelected ? 1.0 : 0.0;
+      if (page.value != target || page.isAnimating) page.value = target;
+    }
+    return null;
+  }, [pagingEnabled, homeSelected, activitySelected]);
+  Widget slide(int index, Widget child) => _InboxSlide(
+    index: index,
+    progress: page,
+    activity: activitySelected,
+    enabled: pagingEnabled,
+    prepare: () => prepared.value = true,
+    select: (activity) {
+      final next = activity ? MobileTab.activity : MobileTab.home;
+      if (next == currentTab || !switchByGesture(next)) {
+        settle(currentTab);
+      }
+    },
+    child: child,
+  );
+  return slide;
+}
+
+void _pushSearch(
+  BuildContext context,
+  double? sidebarWidth,
+  bool reducedMotion,
+) {
+  Navigator.of(context).push(
+    BottomUpPageRoute<void>(
+      builder: (_) => CoveredRouteKeyboardInsets(
+        child: AdaptiveConversationDestination(
+          preferredListWidth: sidebarWidth,
+          listToolbarSlots: 1,
+          child: const SearchPage(),
+        ),
+      ),
+      reducedMotion: reducedMotion,
+    ),
+  );
+}
+
+void _pushInbox(
+  BuildContext context,
+  double? sidebarWidth,
+  bool reducedMotion,
+) {
+  Navigator.of(context).push(
+    BottomUpPageRoute<void>(
+      builder: (_) => AdaptiveConversationDestination(
+        preferredListWidth: sidebarWidth,
+        listToolbarSlots: 1,
+        child: ActivityPage(attentionGroups: attentionGroupsProvider),
+      ),
+      reducedMotion: reducedMotion,
+    ),
+  );
+}

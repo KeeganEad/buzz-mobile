@@ -173,13 +173,21 @@ bool _losesWorkWhenHidden(NavigatorState navigator) => _coverGuards.entries.any(
 /// Tracks whether a sheet, viewer or other page covers the conversation, so
 /// controls drawn over the pane, like a phone tab bar, can step aside.
 class _DetailCoverObserver extends NavigatorObserver {
-  ValueNotifier<bool>? covered;
+  ValueNotifier<bool>? covered, pushed;
   final _routes = <Route<dynamic>>[];
 
   static bool _covers(Route<dynamic> route) =>
       route.settings is! Page && route is! ConversationPageRoute;
 
-  void _sync() => covered?.value = _routes.isNotEmpty && _covers(_routes.last);
+  void _sync() {
+    covered?.value = _routes.isNotEmpty && _covers(_routes.last);
+    // The placeholder and selected chat are both declarative pages.
+    // Threads keep the conversation controls but own the Back gesture.
+    // Navigator can replace its pages while the parent split is building.
+    scheduleMicrotask(() {
+      pushed?.value = _routes.isNotEmpty && _routes.last.settings is! Page;
+    });
+  }
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
@@ -229,6 +237,7 @@ class ConversationPaneController extends ChangeNotifier {
 
   /// Whether a sheet, viewer or other page covers the conversation.
   final detailCovered = ValueNotifier(false);
+  final _pushed = ValueNotifier(false);
 
   /// Keeps the last conversation identifiable when a compact detail closes.
   String? lastOpenedId;
@@ -329,6 +338,7 @@ class ConversationPaneController extends ChangeNotifier {
   @override
   void dispose() {
     detailCovered.dispose();
+    _pushed.dispose();
     super.dispose();
   }
 }
@@ -538,10 +548,13 @@ class AdaptiveConversationPane extends HookConsumerWidget {
     );
     // Lives with the navigator and reports to the current controller.
     final coverObserver = useMemoized(_DetailCoverObserver.new, stackKeys)
-      ..covered = controller.detailCovered;
+      ..covered = controller.detailCovered
+      ..pushed = controller._pushed;
     useEffect(
-      () =>
-          () => coverObserver.covered = null,
+      () => () {
+        coverObserver.covered = null;
+        coverObserver.pushed = null;
+      },
       [coverObserver],
     );
     useEffect(() => screenObserver.dispose, [screenObserver]);
