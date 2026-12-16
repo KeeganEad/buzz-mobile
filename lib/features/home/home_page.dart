@@ -171,7 +171,6 @@ class HomePage extends HookConsumerWidget {
     final activitySegment = useRef(inboxStart);
     final page = useAnimationController(
       initialValue: inboxStart == MobileTab.activity ? 1 : 0,
-      duration: const Duration(milliseconds: 280),
     );
     final prepared = useState(false);
     final revealMessagesOnOpen = useRef(false);
@@ -395,26 +394,15 @@ class HomePage extends HookConsumerWidget {
           !(homeSelected || activitySelected)) {
         page.value = target;
       } else {
-        // Ease out of a full slide so taps respond immediately.
-        // Keep the quicker, distance-based finish for a partially dragged page.
-        if ((target - page.value).abs() == 1) {
-          page.animateTo(
-            target,
-            duration: const Duration(milliseconds: 360),
-            curve: Curves.easeOut,
-          );
-        } else {
-          page.animateTo(
-            target,
-            duration: Duration(
-              milliseconds: (320 * (target - page.value).abs()).round().clamp(
-                150,
-                300,
-              ),
-            ),
-            curve: Curves.easeOut,
-          );
-        }
+        // A full slide takes 220 ms. Shorten the finish after a drag.
+        final remaining = (target - page.value).abs();
+        page.animateTo(
+          target,
+          duration: Duration(
+            milliseconds: math.max(150, (220 * remaining).round()),
+          ),
+          curve: Curves.easeOut,
+        );
       }
     }
 

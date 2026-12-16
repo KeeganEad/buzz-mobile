@@ -4818,14 +4818,14 @@ void main() {
       }
       await tester.tap(find.text('All Activity'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 180));
+      await tester.pump(const Duration(milliseconds: 110));
       final outgoing = tester.getRect(find.byType(CatchUpPage));
       final incoming = tester.getRect(find.byType(ActivityPage));
       expect(outgoing.width, width);
       expect(outgoing.right, closeTo(incoming.left, .01));
       expect(-outgoing.left, closeTo(width * Curves.easeOut.transform(.5), 1));
       if (wide) expect(tester.getRect(detail), chat);
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 110));
       expect(tester.getRect(inboxTabs), tabs);
       expect(find.byType(CatchUpPage), findsNothing);
       if (wide) {
@@ -4869,7 +4869,9 @@ void main() {
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  testWidgets('Inbox taps ease out in both directions', (tester) async {
+  testWidgets('Inbox taps ease out in 220 ms in both directions', (
+    tester,
+  ) async {
     await loadInboxFont(tester);
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
@@ -4889,7 +4891,7 @@ void main() {
     for (final label in ['All Activity', 'Updates']) {
       await tester.tap(find.text(label));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 180));
+      await tester.pump(const Duration(milliseconds: 110));
       expect(clicks, ['HapticFeedbackType.selectionClick']);
       clicks.clear();
       final summary = tester.getRect(find.byType(CatchUpPage));
@@ -4911,7 +4913,7 @@ void main() {
         arrowCenter ??= center;
         expect(center, closeTo(arrowCenter, .01));
       }
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 110));
       if (label == 'All Activity') {
         expect(tester.getCenter(arrows).dx, closeTo(arrowCenter!, .01));
       }
