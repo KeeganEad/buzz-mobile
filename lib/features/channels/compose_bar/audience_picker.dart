@@ -7,13 +7,15 @@ class _AudiencePicker extends StatelessWidget {
   const _AudiencePicker({
     super.key,
     required this.source,
+    required this.removeUnavailable,
     required this.zoom,
     required this.agents,
     required this.selected,
     required this.onToggle,
   });
 
-  final GlobalKey source;
+  final Offset? source;
+  final VoidCallback? removeUnavailable;
   final Animation<double> zoom;
   final List<ComposerAudienceAgent> agents;
   final List<String> selected;
@@ -56,10 +58,17 @@ class _AudiencePicker extends StatelessWidget {
                 : ListView.separated(
                     shrinkWrap: true,
                     padding: const EdgeInsets.all(appMenuInset),
-                    itemCount: agents.length,
+                    itemCount:
+                        agents.length + (removeUnavailable == null ? 0 : 1),
                     separatorBuilder: (context, index) =>
                         const SizedBox(height: _rowGap),
                     itemBuilder: (context, index) {
+                      if (index == agents.length) {
+                        return AppMenuRow(
+                          label: 'Remove unavailable agents',
+                          onTap: removeUnavailable!,
+                        );
+                      }
                       final agent = agents[index];
                       return AppMenuRow(
                         key: ValueKey('audience-row-${agent.pubkey}'),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:ui' show SemanticsAction;
 
 import 'package:buzz/features/channels/me/me_chat_assistant.dart';
@@ -70,6 +71,25 @@ class _Harness extends HookConsumerWidget {
       ),
     );
   }
+}
+
+class _CountingEvents extends ListBase<NostrEvent> {
+  _CountingEvents(this.events);
+  final List<NostrEvent> events;
+  int reads = 0;
+  @override
+  int get length => events.length;
+  @override
+  set length(int value) => throw UnsupportedError('read only');
+  @override
+  NostrEvent operator [](int index) {
+    reads++;
+    return events[index];
+  }
+
+  @override
+  void operator []=(int index, NostrEvent value) =>
+      throw UnsupportedError('read only');
 }
 
 class _AudienceHarness extends HookConsumerWidget {
@@ -752,7 +772,7 @@ void main() {
       ],
       sig: '',
     );
-    final history = ValueNotifier([message(1, 'a')]);
+    final history = ValueNotifier(List.generate(500, (i) => message(i, 'a')));
     addTearDown(history.dispose);
     var members = ['a', 'b'];
     await tester.pumpWidget(
@@ -792,7 +812,15 @@ void main() {
       tester.element(find.byType(_AudienceHarness)),
     );
     expect(toolbar(), 'a');
-    history.value = [...history.value, message(2, 'b')];
+    final appended = _CountingEvents([...history.value, message(501, 'b')]);
+    history.value = appended;
+    await tester.pumpAndSettle();
+    expect(appended.reads, lessThan(10));
+    expect(toolbar(), 'b');
+    history.value = [message(502, 'a')];
+    await tester.pumpAndSettle();
+    expect(toolbar(), 'a');
+    history.value = [...history.value, message(503, 'b')];
     await tester.pumpAndSettle();
     expect(toolbar(), 'b');
     container.read(soloToolbarPickProvider('chat').notifier).set([]);

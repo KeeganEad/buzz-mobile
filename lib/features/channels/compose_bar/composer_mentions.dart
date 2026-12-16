@@ -223,7 +223,7 @@ _resolveComposerMentions(
   required bool mentionsInvalid,
   required _MemberMentions members,
   required List<MentionCandidate> restoredCandidates,
-  required List<TextRange> code,
+  required List<TextRange> Function() code,
 }) {
   // A broken record cannot fall back to a same-name roster entry.
   if (mentionsInvalid || mentions.any((m) => m.candidate.pubkey.isEmpty)) {
@@ -254,6 +254,7 @@ _resolveComposerMentions(
         mention.candidate;
   }
   final nameEnds = <int, int>{};
+  List<TextRange>? ranges;
   final typed = <({int start, int end, String label})>[];
   for (final range in mentionOccurrences(text, {
     ...byName.keys,
@@ -262,7 +263,11 @@ _resolveComposerMentions(
     nameEnds[range.start] = range.end;
     if (mentions.any((m) => m.start == range.start)) continue;
     if (!typedMentionNotifies(text, range.start, range.end)) continue;
-    if (code.any((c) => c.start < range.start && range.end < c.end)) continue;
+    if ((ranges ??= code()).any(
+      (c) => c.start < range.start && range.end < c.end,
+    )) {
+      continue;
+    }
     typed.add(range);
   }
   // One parse for the whole draft, and none without code or link syntax.

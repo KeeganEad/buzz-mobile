@@ -103,7 +103,14 @@ class _QueueView {
       : mentions.where(destination.agents.contains).toSet();
   Set<String> targets(_Row row) =>
       (row['agents'] as List?)?.cast<String>().toSet() ??
-      {if (row['agent'] != null) row['agent'] as String};
+      ((row['mentions'] as List).isNotEmpty
+          ? (row['mentions'] as List).cast<String>().toSet()
+          : {if (row['agent'] != null) row['agent'] as String});
+
+  bool canRoute(_Row row) =>
+      row['agents'] == null ||
+      (row['mentions'] as List).isNotEmpty ||
+      row['agent'] == widget.agent;
   bool blocked(Set<String> keys) => keys.any(
     (key) =>
         widget.busyAgents.contains(key) ||
@@ -154,10 +161,7 @@ class _QueueView {
     final earlier = <String>{};
     for (final row in rows) {
       final keys = targets(row);
-      if (((row['mentions'] as List).isNotEmpty ||
-              row['agent'] == widget.agent) &&
-          !blocked(keys) &&
-          !keys.any(earlier.contains)) {
+      if (canRoute(row) && !blocked(keys) && !keys.any(earlier.contains)) {
         return row;
       }
       earlier.addAll(keys);
@@ -236,7 +240,7 @@ class _QueueView {
 
   Future<void> deliver(_Row row, {bool automatic = false}) async {
     if (sending || !rows.contains(row) || !widget.connected) return;
-    if ((row['mentions'] as List).isEmpty && widget.agent != row['agent']) {
+    if (!canRoute(row)) {
       setState(
         () => error = 'Select the original agent to send this follow-up.',
       );
@@ -257,9 +261,7 @@ class _QueueView {
         save(),
         if (animate) Future<void>.delayed(QueuedFollowUpRow.transitionDuration),
       ]);
-      if (!mounted ||
-          ((row['mentions'] as List).isEmpty && widget.agent != row['agent']) ||
-          (automatic && blocked(targets(row)))) {
+      if (!mounted || !canRoute(row) || (automatic && blocked(targets(row)))) {
         return;
       }
       final journal = QueuedEventJournal(
@@ -273,6 +275,8 @@ class _QueueView {
         },
       );
       final mentions = (row['mentions'] as List).cast<String>();
+      final legacyPlain = row['agents'] == null && mentions.isEmpty;
+      final recipients = legacyPlain ? [row['agent'] as String] : mentions;
       holdForActivity(typingGrace, targets(row));
       await ComposerSendOrigin.run(
         origin,
@@ -283,10 +287,10 @@ class _QueueView {
           () => journal.run(
             () => ComposerSendOrigin.withAudience(
               (row['implicit'] as List?)?.cast<String>() ??
-                  mentions.where(widget.agents.contains).toList(),
+                  (legacyPlain ? recipients : const <String>[]),
               () => widget.send(
                 row['text'] as String,
-                mentions,
+                recipients,
                 mediaTags: [
                   for (final tag in row['media'] as List)
                     (tag as List).cast<String>(),
@@ -389,22 +393,29 @@ class _QueueView {
         final activity = ref.watch(
           observerRelayProvider.select((state) {
             var started = 0, finished = 0;
-            for (final frame
-                in state.framesByAgent[key] ?? const <ObserverFrame>[]) {
+            // The observer stores frames in chronological order.
+            final frames = state.framesByAgent[key] ?? const <ObserverFrame>[];
+            for (final frame in frames.reversed) {
               if (frame.channelId != widget.channelId ||
                   (frame.kind != 'turn_started' &&
                       frame.kind != 'turn_liveness' &&
                       frame.kind != 'turn_completed')) {
                 continue;
               }
+              if (frame.kind == 'turn_completed'
+                  ? finished != 0
+                  : started != 0) {
+                continue;
+              }
               final time =
                   DateTime.tryParse(frame.timestamp)?.millisecondsSinceEpoch ??
                   0;
               if (frame.kind == 'turn_completed') {
-                if (time > finished) finished = time;
-              } else if (time > started) {
+                finished = time;
+              } else {
                 started = time;
               }
+              if (started != 0 && finished != 0) break;
             }
             return (started, finished);
           }),
@@ -502,13 +513,20 @@ class _QueueView {
         if (rows.isEmpty && error != null) Text(error!),
         Flexible(
           flex: editing == null ? 1 : 0,
-          child: Offstage(
-            offstage: editing != null,
-            child: widget.composer(
-              (content, mentions, {mediaTags = const []}) =>
-                  submit(destination, content, mentions, mediaTags: mediaTags),
-              null,
-              editing == null ? queue : null,
+          child: TickerMode(
+            enabled: editing == null,
+            child: Offstage(
+              offstage: editing != null,
+              child: widget.composer(
+                (content, mentions, {mediaTags = const []}) => submit(
+                  destination,
+                  content,
+                  mentions,
+                  mediaTags: mediaTags,
+                ),
+                null,
+                editing == null ? queue : null,
+              ),
             ),
           ),
         ),

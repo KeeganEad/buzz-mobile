@@ -266,18 +266,13 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       enabled: personalChat,
       channelId: channel.id,
     );
-    // Listen to recipient changes (including Edit on a failed upload),
-    // without rebuilding the timeline for each keystroke.
+    // Sample the draft when the chat or history changes. Keystrokes must
+    // not subscribe the timeline to the draft store. Edit restores via the picker.
     final restoredToolbar = personalChat
-        ? ref.watch(
-            composeDraftsProvider.select(
-              (drafts) => drafts
-                  .where((draft) => draft.key == composeDraftKey(channel.id))
-                  .firstOrNull
-                  ?.soloToolbar
-                  ?.join(','),
-            ),
-          )
+        ? ref
+              .read(composeDraftsProvider.notifier)
+              .draftFor(composeDraftKey(channel.id))
+              ?.soloToolbar
         : null;
     final assistant = useMeChatAssistant(
       context,
@@ -285,7 +280,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       enabled: personalChat,
       channelId: channel.id,
       initial: initialAssistant,
-      restored: restoredToolbar == '' ? const [] : restoredToolbar?.split(','),
+      restored: restoredToolbar,
+      historyLoading: !relayMessagesState.hasValue,
       messages: relayMessagesState.value ?? const [],
     );
     final detailsAsync = ref.watch(channelDetailsProvider(channel.id));

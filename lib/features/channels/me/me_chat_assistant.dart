@@ -76,6 +76,7 @@ useMeChatAssistant(
   required String? initial,
   required List<NostrEvent> messages,
   List<String>? restored,
+  bool historyLoading = false,
 }) {
   final sync = enabled ? ref.watch(meSyncProvider) : null;
   final key = sync == null
@@ -93,12 +94,22 @@ useMeChatAssistant(
     for (final agent in agents)
       if (members.any((member) => member.pubkey == agent.pubkey)) agent.pubkey,
   };
+  final history = useMemoized(SoloRecipientHistory.new, [
+    key,
+    available.join(','),
+  ]);
+  final recent = useMemoized(
+    () => sync == null || available.isEmpty
+        ? const <NostrEvent>[]
+        : history.update(messages, sync.pubkey, available),
+    [history, messages],
+  );
   final selected = useMemoized(
     () => resolveMeAssistant(
       selected: saved ?? initial,
       available: available,
       viewer: sync?.pubkey ?? '',
-      messages: messages,
+      messages: recent,
     ),
     [key, saved, initial, available.join(','), messages],
   );
@@ -136,7 +147,7 @@ useMeChatAssistant(
     () => sync == null || hasPick
         ? const <String>[]
         : seedSoloToolbar(
-            messages: messages,
+            messages: recent,
             viewer: sync.pubkey,
             available: available,
             main: selected,
@@ -285,7 +296,7 @@ useMeChatAssistant(
   final audience = !enabled || sync == null
       ? null
       : ComposerAudience(
-          loading: !ready,
+          loading: !ready || (historyLoading && !hasPick),
           agents: [
             for (final agent in agents)
               if (available.contains(agent.pubkey))

@@ -1,6 +1,84 @@
 part of '../compose_bar_test.dart';
 
 void audiencePickerTests() {
+  testWidgets(
+    'Solo legacy Retry uses tagged recipients alone or the saved agent',
+    (tester) async {
+      final bo = 'b' * 64;
+      final ada = 'a' * 64;
+      final audience = ValueNotifier<ComposerAudience?>(
+        ComposerAudience(
+          agents: [
+            ComposerAudienceAgent(pubkey: bo, label: 'Bo'),
+            ComposerAudienceAgent(pubkey: ada, label: 'Ada'),
+          ],
+          toolbar: [ada],
+          onToolbarChanged: (_) {},
+        ),
+      );
+      addTearDown(audience.dispose);
+      final sent = <List<String>>[];
+      final implicit = <List<String>>[];
+      await tester.pumpWidget(
+        _buildComposeBar(
+          audience: audience,
+          channels: [_makeCurrentChannel()],
+          members: [
+            ChannelMember(
+              pubkey: bo,
+              displayName: 'Bo',
+              role: 'bot',
+              joinedAt: DateTime(2026),
+            ),
+          ],
+          uploadService: _testUploadService(nostr.Keys.generate().nsec),
+          onSend: (_, keys, {mediaTags = const []}) async {
+            sent.add(keys);
+            implicit.add(ComposerSendOrigin.implicitAgents!);
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final store = ProviderScope.containerOf(
+        tester.element(find.byType(ComposeBar)),
+      ).read(composeDraftsProvider.notifier);
+      for (final tagged in [true, false]) {
+        if (!tagged) {
+          audience.value = ComposerAudience(
+            agents: audience.value!.agents,
+            toolbar: [bo],
+            onToolbarChanged: (_) {},
+          );
+          await tester.pumpAndSettle();
+        }
+        store.save(
+          key: 'channel-1',
+          channelId: 'channel-1',
+          text: tagged ? 'ask @Bo hi' : 'photo',
+          mentions: [
+            if (tagged) ComposeDraftMention(start: 4, end: 7, pubkey: bo),
+          ],
+          attachments: const [
+            DraftAttachment(
+              kind: DraftAttachmentKind.gif,
+              name: 'GIF',
+              url: 'https://example.org/g.gif',
+              preview: 'https://example.org/p.gif',
+            ),
+          ],
+        );
+        expect(store.draftFor('channel-1')!.soloToolbar, isNull);
+        final finish = store.beginUpload('channel-1', soloDestination: ada)!;
+        await finish(false);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Retry'));
+        await tester.pumpAndSettle();
+        expect(sent.last, [tagged ? bo : ada]);
+        expect(implicit.last, [if (!tagged) ada]);
+      }
+    },
+  );
+
   testWidgets('Solo photo Retry stops if a typed recipient left', (
     tester,
   ) async {
@@ -101,21 +179,6 @@ void audiencePickerTests() {
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
     expect(drafts.draftFor('channel-1')!.soloToolbar, ['a', 'b']);
-    // Simulate an older failed upload with just a bare agent destination.
-    drafts.save(
-      key: 'channel-1',
-      channelId: 'channel-1',
-      text: 'photo',
-      soloToolbar: ['b'],
-    );
-    final finish = drafts.beginUpload('channel-1', soloDestination: 'b')!;
-    await finish(false);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Retry'));
-    await _pumpUntilUpload(
-      tester,
-      () => uploads == 3 && find.text('Retry').evaluate().isNotEmpty,
-    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -413,6 +476,10 @@ void audiencePickerTests() {
     final stack = find.byKey(const ValueKey('composer-audience'));
     final face = find.descendant(of: stack, matching: find.byType(AvatarImage));
     expect(face, findsNothing);
+    expect(
+      find.descendant(of: stack, matching: find.byType(BuzzAgentIcon)),
+      findsOneWidget,
+    );
     await tester.tap(stack);
     await tester.pumpAndSettle();
     expect(find.text('No agents available in this chat.'), findsOneWidget);

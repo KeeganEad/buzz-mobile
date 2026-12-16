@@ -17,8 +17,10 @@ class _FailedSends extends ConsumerWidget {
     required this.editor,
     required this.retry,
     required this.canEdit,
+    required this.audience,
   });
   final String editor;
+  final ComposerAudience? audience;
   final bool Function() canEdit;
   final ValueChanged<ComposeDraft>? retry;
 
@@ -77,6 +79,8 @@ class _FailedSends extends ConsumerWidget {
                             context,
                             'Finish your current draft before editing this message.',
                           );
+                        } else if (row.soloToolbar case final keys?) {
+                          audience?.onToolbarChanged(keys);
                         }
                       },
                       child: Text('Edit', semanticsLabel: 'Edit $name'),

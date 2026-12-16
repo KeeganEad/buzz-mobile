@@ -9356,10 +9356,12 @@ void main() {
       pressSend();
       await tester.pumpAndSettle();
       expect(picker, findsNothing);
-      expect(store.editing, isNull);
-      expect(store.rows.single['text'], 'Revised follow-up');
-      expect(store.rows.single['agent'], 'departed-agent');
-
+      expect(store.editing!['text'], 'Revised follow-up');
+      expect(store.rows, isEmpty);
+      expect(find.text('No agents available in this chat.'), findsOneWidget);
+      // Restore a held queue to exercise the landscape layout below.
+      store.rows.add(store.editing!);
+      store.editing = null;
       for (final text in ['Second follow-up', 'Third follow-up']) {
         store.rows.add({...store.rows.first, 'text': text});
       }
@@ -19095,7 +19097,28 @@ void main() {
       expect(store.rows.single['implicit'], ['other']);
       tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['agent']);
       await tester.pumpAndSettle();
+      await tester.enterText(field, 'Unsent');
+      await tester.pumpAndSettle();
+      tester.widget<TextField>(field).focusNode!.unfocus();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      final picker = find.byKey(const ValueKey('audience-picker'));
+      expect(picker, findsOneWidget);
+      store.rows.single['implicit'] = ['other', 'missing'];
       await tester.tap(find.text('First draft'));
+      await tester.pumpAndSettle();
+      expect(picker, findsNothing);
+      expect(
+        ModalRoute.of(tester.element(bar))!.popDisposition,
+        isNot(RoutePopDisposition.doNotPop),
+      );
+      await submit('Hidden recipient');
+      expect(store.editing, isNotNull);
+      expect(solo.recipients, isEmpty);
+      await tester.tap(find.text('Remove unavailable agents'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
       await tester.pumpAndSettle();
       expect(tester.widget<ComposeBar>(bar).audience!.toolbar, ['other']);
       await submit('Revised');

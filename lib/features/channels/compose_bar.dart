@@ -27,6 +27,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'package:buzz/shared/widgets/buzz_agent_icon.dart';
 
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:uuid/uuid.dart';

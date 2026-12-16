@@ -11,7 +11,6 @@ import '../../shared/relay/relay_provider.dart';
 import '../../shared/widgets/buzz_agent_icon.dart';
 import '../../shared/widgets/avatar_image.dart';
 
-import '../../shared/theme/buzz_icons.dart';
 import '../../shared/theme/theme.dart';
 import 'channel_identity_names_provider.dart';
 import 'mentions/mention_candidates_provider.dart';
@@ -127,8 +126,6 @@ class MessageMentionPill extends ConsumerWidget {
     final size = fontSize;
     final icon = !isAgent
         ? Text('@', style: style)
-        : composer
-        ? Icon(BuzzIcons.bot, size: size, color: ink)
         : BuzzAgentIcon(size: size, color: ink);
 
     // The span's scale covers the chip's text too, so it must not scale again.

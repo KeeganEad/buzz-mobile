@@ -539,9 +539,8 @@ class ComposeBar extends HookConsumerWidget {
       input.settleLegacyMentions(memberMentions, complete: false);
       final draft = input.text;
       final mentions = input.mentions;
-      final code = input._styledCodeRanges(draft);
       final submitted = _submittedAudience(audience, retry);
-      final route = _audienceRoute(input, submitted);
+      final route = _audienceRoute(input, submitted, retry);
       final submittedOrigin = ComposerSendOrigin.capture(sendSurfaceKey);
       final bindings = [for (final m in input.bindings) m.toDraft().toJson()];
       final fingerprint =
@@ -553,7 +552,6 @@ class ComposeBar extends HookConsumerWidget {
       final invalid = input.mentionsInvalid;
       final originalText = input.value;
       final originalBindings = input.bindings;
-      if (retry != null) input.dispose();
       final cleanupStoredDraft = attachments.drafts.cleanupAfterSend(draftKey);
       // Resolved before any await: see
       // `_reportSendCancelledByCommunitySwitch`.
@@ -573,7 +571,7 @@ class ComposeBar extends HookConsumerWidget {
           mentions,
           mentionsInvalid: invalid,
           members: memberMentions(),
-          code: code,
+          code: () => input._styledCodeRanges(draft),
           restoredCandidates: buildMentionCandidates(
             members: membersAsync.asData?.value ?? const [],
             relayAgents: relayAgents ?? const [],
@@ -598,6 +596,8 @@ class ComposeBar extends HookConsumerWidget {
           kind: ToastKind.error,
         );
         return;
+      } finally {
+        if (retry != null) input.dispose();
       }
       // Namesakes of different keys are told apart on the wire; the
       // composer itself never showed the key.
@@ -658,7 +658,7 @@ class ComposeBar extends HookConsumerWidget {
 
       if (!context.mounted || !attachments.current) return;
       if (route?.call(outgoing, placed) == false) {
-        audienceOpen.value = true;
+        _missingAudience(context, retry, audienceOpen);
         return;
       }
       final destination = _uploadDestination(soloDestination, outgoing, retry);
@@ -998,7 +998,7 @@ class ComposeBar extends HookConsumerWidget {
       open: audienceOpen,
       members: memberMentions,
       reducedMotion: reducedMotion,
-      enabled: !readOnly,
+      enabled: !readOnly && !sending,
       query: pickerQuery,
       audience: audience,
       latest: audienceRef,
@@ -1105,6 +1105,7 @@ class ComposeBar extends HookConsumerWidget {
               Flexible(
                 child: _FailedSends(
                   editor: draftKey,
+                  audience: audience,
                   canEdit: () =>
                       attachments.current &&
                       !lockedNow.value &&

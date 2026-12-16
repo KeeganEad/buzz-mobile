@@ -115,13 +115,10 @@ class _ComposerInputTray extends HookWidget {
           );
           if (photos) panel = SingleChildScrollView(child: panel);
         }
-        final source = !android && content is _AudiencePicker
-            ? content.source.currentContext?.findRenderObject()
-            : null;
-        final pivot = source is RenderBox && source.attached && source.hasSize
-            ? source.localToGlobal(source.size.center(Offset.zero)) -
-                  Offset(origin.dx, anchor)
-            : Offset.zero;
+        final source = content is _AudiencePicker ? content.source : null;
+        final pivot = source == null
+            ? Offset.zero
+            : source - Offset(origin.dx, anchor);
         final boundedPanel = ConstrainedBox(
           constraints: BoxConstraints(
             maxHeight: maxHeight,

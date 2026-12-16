@@ -37,8 +37,27 @@ List<String> seedSoloToolbar({
   required Set<String> available,
   required String? main,
 }) {
-  NostrEvent? latest;
-  for (final event in messages) {
+  final latest = _latestTagged(messages, viewer, available);
+  if (latest != null) {
+    return {
+      for (final tag in latest.tags)
+        if (tag.length > 1 && tag[0] == 'p' && available.contains(tag[1]))
+          tag[1],
+    }.toList();
+  }
+  if (main != null && available.contains(main)) return [main];
+  return [?available.firstOrNull];
+}
+
+NostrEvent? _latestTagged(
+  List<NostrEvent> messages,
+  String viewer,
+  Set<String> available, {
+  int start = 0,
+  NostrEvent? latest,
+}) {
+  for (var i = start; i < messages.length; i++) {
+    final event = messages[i];
     if (event.pubkey != viewer ||
         !EventKind.channelMessageEventKinds.contains(event.kind)) {
       continue;
@@ -52,13 +71,35 @@ List<String> seedSoloToolbar({
       latest = event;
     }
   }
-  if (latest != null) {
-    return {
-      for (final tag in latest.tags)
-        if (tag.length > 1 && tag[0] == 'p' && available.contains(tag[1]))
-          tag[1],
-    }.toList();
+  return latest;
+}
+
+/// Scope to one viewer, channel and available agent set. Timeline appends
+/// retain existing event objects. Reloads, edits and backfills reset the scan.
+class SoloRecipientHistory {
+  List<NostrEvent> _previous = const [];
+  NostrEvent? _latest;
+  List<NostrEvent> update(
+    List<NostrEvent> messages,
+    String viewer,
+    Set<String> available,
+  ) {
+    if (!identical(messages, _previous)) {
+      final count = _previous.length;
+      final appended =
+          count > 0 &&
+          messages.length > count &&
+          identical(messages.first, _previous.first) &&
+          identical(messages[count - 1], _previous.last);
+      _latest = _latestTagged(
+        messages,
+        viewer,
+        available,
+        start: appended ? count : 0,
+        latest: appended ? _latest : null,
+      );
+      _previous = messages;
+    }
+    return [?_latest];
   }
-  if (main != null && available.contains(main)) return [main];
-  return [?available.firstOrNull];
 }

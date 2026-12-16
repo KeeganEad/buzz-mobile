@@ -62,8 +62,7 @@ class _AudienceStack extends HookWidget {
         agent.pubkey: _AudienceFace(agent: agent, size: _face),
       if (more > 0) #overflow: _AudienceCount(count: more, size: _face),
       if (faces.isEmpty)
-        #empty: Icon(
-          BuzzIcons.bot,
+        #empty: BuzzAgentIcon(
           size: Grid.sm,
           color: context.colors.onSurfaceVariant,
         ),

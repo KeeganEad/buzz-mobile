@@ -132,6 +132,10 @@ void main() {
                       return queue ?? const SizedBox();
                     },
                 send: (text, keys, {mediaTags = const []}) async {
+                  if (text == 'legacy') {
+                    expect(keys, ['saved']);
+                    expect(ComposerSendOrigin.implicitAgents, ['saved']);
+                  }
                   sent.add(text);
                   ComposerSendOrigin.didInsertLocalMessage();
                 },
@@ -154,7 +158,7 @@ void main() {
         store.rows.add({
           'text': keys.join(','),
           'mentions': keys,
-          'agents': keys,
+          if (keys.first != 'agent') 'agents': keys,
           'media': [],
           'agent': keys.first,
         });
@@ -165,6 +169,15 @@ void main() {
       await tester.pump(const Duration(seconds: 9));
       await tester.pumpAndSettle();
       expect(sent, ['d']);
+      store.rows.add({
+        'text': 'legacy',
+        'mentions': [],
+        'agent': 'saved',
+        'media': [],
+      });
+      store.changed();
+      await tester.pumpAndSettle();
+      expect(sent, ['d', 'legacy']);
     },
   );
 

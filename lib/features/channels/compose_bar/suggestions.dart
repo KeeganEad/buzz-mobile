@@ -196,7 +196,7 @@ abstract final class _MentionSuggestionInfo {
     return Row(
       children: [
         if (candidate.isAgent) ...[
-          Icon(BuzzIcons.bot, size: 12, color: context.colors.onSurfaceVariant),
+          BuzzAgentIcon(size: 12, color: context.colors.onSurfaceVariant),
           const SizedBox(width: Grid.half),
           Text('agent', style: style),
         ] else if (isAdmin)

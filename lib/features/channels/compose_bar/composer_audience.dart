@@ -75,7 +75,7 @@ List<_ComposerMention> _audienceMentions(
       mentionsInvalid: controller.mentionsInvalid,
       members: members(),
       restoredCandidates: [for (final chip in chips) chip.candidate],
-      code: controller._styledCodeRanges(text),
+      code: () => controller._styledCodeRanges(text),
     );
     return [
       ...chips,
@@ -297,16 +297,18 @@ List<String> _audienceRecipients(
   required ObjectRef<ComposerAudience?> latest,
   required _MarkdownEditingController controller,
 }) {
+  final active = TickerMode.valuesOf(useContext()).enabled;
   final queryActive = query.$1 != null || query.$2 != null;
   // The query the picker was opened over, which it keeps covering.
   final coveredQuery = useRef<(String?, String?)?>(null);
   useEffect(() {
-    if (queryActive && open.value && query != coveredQuery.value) {
+    if (!active || (queryActive && open.value && query != coveredQuery.value)) {
       open.value = false;
     }
     return null;
-  }, [query]);
+  }, [query, active]);
   final source = useMemoized(() => GlobalKey());
+  final center = useRef<Offset?>(null);
   final zoom = useAnimationController(
     duration: const Duration(milliseconds: 320),
     reverseDuration: const Duration(milliseconds: 220),
@@ -316,7 +318,8 @@ List<String> _audienceRecipients(
       audience != null &&
       open.value &&
       !(queryActive && query != coveredQuery.value);
-  final animate = defaultTargetPlatform == TargetPlatform.iOS && !reducedMotion;
+  final animate =
+      active && defaultTargetPlatform == TargetPlatform.iOS && !reducedMotion;
   useEffect(() {
     if (!animate || queryActive && !show || audience == null) {
       zoom.value = show ? 1 : 0;
@@ -345,6 +348,9 @@ List<String> _audienceRecipients(
     );
   }
 
+  final visible = audience.toolbar
+      .where((key) => audience.agents.any((a) => a.pubkey == key))
+      .toList();
   final picker = !show && !closing.value
       ? null
       : _AudiencePicker(
@@ -352,7 +358,13 @@ List<String> _audienceRecipients(
           agents: audience.agents,
           selected: selected,
           onToggle: toggle,
-          source: source,
+          removeUnavailable:
+              !audience.loading &&
+                  visible.isNotEmpty &&
+                  visible.length < audience.toolbar.length
+              ? () => audience.onToolbarChanged(visible)
+              : null,
+          source: center.value,
           zoom: zoom,
         );
   return (
@@ -371,6 +383,10 @@ List<String> _audienceRecipients(
             selected: selected,
             enabled: enabled,
             onTap: () {
+              final box = source.currentContext?.findRenderObject();
+              if (box is RenderBox && box.attached && box.hasSize) {
+                center.value = box.localToGlobal(box.size.center(Offset.zero));
+              }
               coveredQuery.value = query;
               open.value = !open.value;
             },
@@ -394,10 +410,23 @@ bool Function(
 _audienceRoute(
   _MarkdownEditingController controller,
   ComposerAudience? audience,
+  ComposeDraft? retry,
 ) {
   if (audience == null) return null;
   final draft = controller.text;
   return (outgoing, placed) {
+    // Legacy Solo sends addressed explicit mentions alone. The stored
+    // header is only a fallback, even when today's toolbar differs.
+    if (_legacyUpload(retry)) {
+      if (placed.isNotEmpty && outgoing.pubkeys.isEmpty) return false;
+      final saved = retry!.soloDestination!;
+      final implicit = outgoing.pubkeys.isEmpty && saved.isNotEmpty
+          ? [saved]
+          : <String>[];
+      outgoing.implicitAgents = implicit;
+      if (implicit.isNotEmpty) outgoing.pubkeys = implicit;
+      return outgoing.pubkeys.isNotEmpty;
+    }
     final explicit = outgoing.pubkeys.toSet();
     outgoing.pubkeys = _audienceRecipients(
       draft,
@@ -409,10 +438,20 @@ _audienceRoute(
       for (final key in outgoing.pubkeys)
         if (!explicit.contains(key)) key,
     ];
+    if (outgoing.implicitAgents!.any(
+      (key) => !audience.agents.any((agent) => agent.pubkey == key),
+    )) {
+      return false;
+    }
     return outgoing.pubkeys.isNotEmpty ||
         (audience.agents.isEmpty && audience.toolbar.isEmpty);
   };
 }
+
+bool _legacyUpload(ComposeDraft? retry) =>
+    retry != null &&
+    retry.soloToolbar == null &&
+    retry.soloDestination?.contains('|') == false;
 
 ComposerAudience? _submittedAudience(
   ComposerAudience? live,
@@ -438,6 +477,7 @@ String? _uploadDestination(
   // Older uploads stored only the original agent key. They still require
   // that destination. New uploads additionally pin the resolved recipients.
   final original = retry?.soloDestination;
+  if (_legacyUpload(retry)) return original;
   if (original != null && !original.contains('|')) return destination;
   if (original != null && retry?.soloToolbar != null) {
     destination = original.split('|').first;
@@ -478,4 +518,19 @@ bool _canRetryDestination(
         : 'Select the original Solo agent and workspace or edit the message first.',
   );
   return false;
+}
+
+void _missingAudience(
+  BuildContext context,
+  ComposeDraft? retry,
+  ValueNotifier<bool> open,
+) {
+  if (retry != null) {
+    showBuzzToast(
+      context,
+      'Recipients changed. Edit the message before retrying.',
+    );
+  } else {
+    open.value = true;
+  }
 }
