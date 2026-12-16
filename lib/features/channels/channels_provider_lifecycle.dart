@@ -234,7 +234,10 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
   /// The retry is the list's own: the failure counts as a change the list
   /// has not read, so the first list read to begin from here on answers it.
   /// Counted when a timer of its own came due, it could be counted after
-  /// that read began, and the list would be read again for nothing.
+  /// that read began, and the list would be read again for nothing. A retry
+  /// the catch-up had pending from an earlier failure would be counted the
+  /// same way, so it is dropped: the list's retry answers both, and the
+  /// catch-up's backoff carries on from where it was.
   Never _settleUnreadAfterFailedRead(Object error, StackTrace stack) {
     final live = _liveFence;
     if (error is! StaleChannelRefresh &&
@@ -246,6 +249,7 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
       _settledUnreadGeneration = _subscriptionVersion;
       _notifyUnreadReadinessChanged();
       _channelListChanges++;
+      _unreadCatchUpRetry.cancelPending();
       _listReadRetry.schedule(_readListIfChanged);
     }
     Error.throwWithStackTrace(error, stack);

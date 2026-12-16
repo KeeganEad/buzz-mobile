@@ -5111,6 +5111,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
   int directoryFailures = 0;
   bool failClaimedMemberMetadataQuery = false;
   bool failClaimedUnreadCatchUpQuery = false;
+
+  /// While set, unread catch-up reads fail with it.
+  Object? unreadCatchUpError;
   int membershipRequestCount = 0;
   int metadataPageRequestCount = 0;
 
@@ -5548,6 +5551,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
     }
     final messageSnapshot = List.of(recentMessages);
     if (isUnreadCatchUp) {
+      if (unreadCatchUpError case final error?) throw error;
       // Claim the parked slot so the refresh that follows the switch can run
       // its own catch-up unblocked while this one stays parked.
       final paused = _pausedUnreadCatchUp;

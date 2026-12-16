@@ -383,6 +383,70 @@ void _unreadReadinessCases() {
     });
   }
 
+  // The catch-up's own retry may be pending too, from unread history that
+  // failed earlier. Left to come due, it would count a change once the list
+  // retry's read had begun, and the list would be read again for nothing.
+  // So the failed refresh leaves one retry pending, whichever was due first.
+  _testWithClock('a refresh that fails an unread catch-up leaves one retry '
+      "pending when the catch-up's own was", (clock) {
+    final session = _FakeRelaySession(
+      memberships: [_membership(_channelA, 'me')],
+      metadata: [_meta(id: _channelA, name: 'Alpha')],
+    );
+    final container = _buildContainer(session: session);
+    container.listen(channelsProvider, (_, _) {});
+    clock.flushMicrotasks();
+    final notifier = container.read(channelsProvider.notifier);
+    try {
+      // The unread history of a refresh times out at 0 s: its retry is due
+      // at 3.75 to 6.25 s.
+      final perRead = session.membershipRequestCount;
+      session.unreadCatchUpError = RelayException(
+        503,
+        '{"error":"query timed out"}',
+      );
+      unawaited(notifier.refresh());
+      clock.flushMicrotasks();
+      session.unreadCatchUpError = null;
+      expect(container.read(unreadHistoryIncompleteProvider), isTrue);
+      // Another refresh succeeds, and its catch-up's request stays out.
+      session.pauseNextUnreadCatchUpQuery();
+      unawaited(notifier.refresh());
+      clock.flushMicrotasks();
+      expect(session.membershipRequestCount, perRead * 3);
+
+      // At 1 s a refresh fails. The list retry it schedules takes the place
+      // of the catch-up's.
+      clock.elapse(const Duration(seconds: 1));
+      final reads = session.membershipRequestCount;
+      final timers = clock.pendingTimers.length;
+      session.membershipFailures = 1;
+      unawaited(notifier.refresh());
+      clock.flushMicrotasks();
+      expect(session.membershipFailures, 0);
+      expect(container.read(unreadHistoryIncompleteProvider), isTrue);
+      expect(clock.pendingTimers, hasLength(timers), reason: 'a second retry');
+
+      // The retry's read is held at its metadata until 9 s, past the time
+      // either retry could come due.
+      final gate = session.metadataGate = Completer<void>();
+      clock.elapse(const Duration(seconds: 8));
+      expect(session.membershipRequestCount, reads + perRead);
+      session.metadataGate = null;
+      gate.complete();
+      clock.flushMicrotasks();
+      expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+
+      // That read answered both failures: nothing reads memberships or
+      // unread history again.
+      final queries = session.queryBatches.length;
+      clock.elapse(const Duration(minutes: 10));
+      expect(session.membershipRequestCount, reads + perRead);
+      expect(session.queryBatches, hasLength(queries));
+    } finally {
+      container.dispose();
+    }
+  });
   for (final failure in ['deadline', 'exception', 'read-state unavailable']) {
     test('destination unread $failure permits degraded landing', () async {
       final session = _UnreadFailureSession(failure);
