@@ -330,9 +330,11 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final baseChannel = listedChannel ?? channel;
     final merged =
         detailsAsync.whenData(baseChannel.mergeDetails).value ?? baseChannel;
-    // The list holds this client's accepted edits; a details read from before
-    // the relay caught up can't put the old name back.
-    final relayChannel = listedChannel == null
+    // A joined chat's list entry holds this client's accepted edits; a details
+    // read from before the relay caught up can't put the old name back. An
+    // unjoined chat's entry comes from the saved directory, which a fresh
+    // details read can correct.
+    final relayChannel = listedChannel == null || !listedChannel.isMember
         ? merged
         : merged.copyWith(
             name: listedChannel.name,

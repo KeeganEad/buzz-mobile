@@ -19910,34 +19910,43 @@ void main() {
       expect(badge, findsNothing);
     });
 
-    testWidgets('the header takes name, description and archive state from '
-        'the list over an older details read', (tester) async {
-      Channel stream({required String name, DateTime? archivedAt}) => Channel(
-        id: _channelId,
-        name: name,
-        channelType: 'stream',
-        visibility: 'open',
-        description: name == 'renamed' ? 'new topic' : '',
-        createdBy: 'self',
-        createdAt: DateTime(2025),
-        memberCount: 2,
-        isMember: true,
-        archivedAt: archivedAt,
-      );
-      final old = stream(name: 'general');
-      final listed = stream(name: 'renamed', archivedAt: DateTime(2026));
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: const [],
-          channel: old,
-          channelsNotifier: _FakeChannelsNotifier([listed]),
-          channelDetails: () => ChannelDetails.fromChannel(old),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.textContaining('renamed'), findsWidgets);
-      expect(find.textContaining('general'), findsNothing);
-    });
+    // A joined chat's list entry holds this client's accepted edits, newer
+    // than a details read from a lagging replica. An unjoined chat's entry
+    // comes from the saved directory, which a fresh details read corrects.
+    for (final joined in [true, false]) {
+      testWidgets('the header shows the ${joined ? 'list' : 'details'} '
+          'name, description and archive state of a '
+          '${joined ? 'joined' : 'unjoined'} chat', (tester) async {
+        Channel stream({required String name, DateTime? archivedAt}) => Channel(
+          id: _channelId,
+          name: name,
+          channelType: 'stream',
+          visibility: 'open',
+          description: name == 'renamed' ? 'new topic' : '',
+          createdBy: 'self',
+          createdAt: DateTime(2025),
+          memberCount: 2,
+          isMember: joined,
+          archivedAt: archivedAt,
+        );
+        final general = stream(name: 'general');
+        final renamed = stream(name: 'renamed', archivedAt: DateTime(2026));
+        final (listed, details) = joined
+            ? (renamed, general)
+            : (general, renamed);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: const [],
+            channel: general,
+            channelsNotifier: _FakeChannelsNotifier([listed]),
+            channelDetails: () => ChannelDetails.fromChannel(details),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('renamed'), findsWidgets);
+        expect(find.textContaining('general'), findsNothing);
+      });
+    }
 
     testWidgets('an idle chat counts its cleanup down each minute', (
       tester,

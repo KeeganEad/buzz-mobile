@@ -103,11 +103,13 @@ Future<List<NostrEvent>> _fetchChannelMemberships(
 Future<List<NostrEvent>> _fetchChannelDirectoryMetas(
   RelaySessionNotifier session, {
   int? since,
+  bool strong = false,
 }) => _fetchPaginatedChannelEvents(
   session,
   kind: 39000,
   operation: 'Channel directory',
   since: since,
+  strong: strong,
 );
 
 /// Thrown when a channel-list request is retired before it settles.
@@ -510,7 +512,8 @@ class _ChannelRefreshCoordinator {
   /// for a directory already shown. A [quiet] load (a catch-up, or the daily
   /// full read behind a saved copy) leaves the load status alone, so search
   /// keeps showing the saved copy without a spinner; its failure is logged
-  /// and retried the next time a reader opens.
+  /// and retried the next time a reader opens. A [strong] load reads the
+  /// writer pool (see [ChannelsNotifierEdits]).
   ///
   /// Returns the metadata with when the read started, or null when the
   /// request failed inside the current scope, which means
@@ -524,6 +527,7 @@ class _ChannelRefreshCoordinator {
     _DirectoryLoadFence fence, {
     int? since,
     bool quiet = false,
+    bool strong = false,
   }) async {
     if (quiet && _loudGeneration == _directoryGeneration) return null;
     final directoryGeneration = ++_directoryGeneration;
@@ -539,7 +543,11 @@ class _ChannelRefreshCoordinator {
     _forgottenByLoad.add(forgotten);
     final List<NostrEvent> metas;
     try {
-      metas = await _fetchChannelDirectoryMetas(session, since: since);
+      metas = await _fetchChannelDirectoryMetas(
+        session,
+        since: since,
+        strong: strong,
+      );
     } catch (error, stackTrace) {
       fence.ensureCurrent();
       if (directoryGeneration != _directoryGeneration) return null;
@@ -889,6 +897,27 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
     full: true,
   );
 
+  /// Takes the member read's newer revisions [memberMetas] of channels the
+  /// held directory lists into it, so a channel left after a rename keeps
+  /// its new name until the next directory read.
+  void _takeNewerDirectoryRevisions(
+    List<NostrEvent> memberMetas,
+    String scope,
+  ) {
+    if (_savedDirectory.scope != scope) return;
+    final held = {
+      for (final event in _directoryMetas) ?event.getTagValue('d'): event,
+    };
+    final newer = [
+      for (final event in memberMetas)
+        if (held[event.getTagValue('d')] case final heldEvent?
+            when event.createdAt > heldEvent.createdAt)
+          event,
+    ];
+    if (newer.isEmpty) return;
+    _installDirectory([..._directoryMetas, ...newer], scope);
+  }
+
   /// Restores this scope's saved directory into the list, unless the
   /// notifier already holds it. Returns whether a directory is now held.
   Future<bool> _restoreSavedDirectory(String scope) async {
@@ -1016,6 +1045,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
         fence,
         since: since,
         quiet: true,
+        strong: _readsFromWriter,
       );
       if (read == null) return;
       if (since == null) {
@@ -1046,12 +1076,13 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
   /// Drops [channelId] from the held directory and from the list's unjoined
   /// channels, as when opening it finds the relay no longer serves it.
   void _forgetDirectoryChannel(String channelId) {
+    // A load in flight may bring it back even when none is held yet.
+    _refreshCoordinator.forget(channelId);
     final scope = _savedDirectory.scope;
     if (scope == null ||
         !_directoryMetas.any((event) => event.getTagValue('d') == channelId)) {
       return;
     }
-    _refreshCoordinator.forget(channelId);
     _installDirectory([
       for (final event in _directoryMetas)
         if (event.getTagValue('d') != channelId) event,
@@ -1073,6 +1104,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
       final read = await _refreshCoordinator.loadDirectory(
         _lifecycleRef.read(relaySessionProvider.notifier),
         fence,
+        strong: _readsFromWriter,
       );
       if (read == null) return null;
       _installFullRead(read, fence.scope);
@@ -1105,11 +1137,7 @@ extension _ChannelsNotifierDirectory on ChannelsNotifier {
           data.channelType == 'dm') {
         continue;
       }
-      final row = _channelFromMeta(event, data, isMember: false);
-      // Own accepted edits show on unjoined rows too.
-      final edit = _confirmedEdits[data.id];
-      final channel = edit == null ? row : edit.applyTo(row);
-      if (channel == null) continue;
+      final channel = _channelFromMeta(event, data, isMember: false);
       final lastMessageAt = previous[data.id]?.lastMessageAt;
       channels.add(
         lastMessageAt == null

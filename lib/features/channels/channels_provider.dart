@@ -84,10 +84,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   int _nextLiveChunkGeneration = 0;
   // Closed by the relay for capacity, so retried with backoff.
   final Set<String> _terminallyClosedLiveChunks = {};
-  // This client's own confirmed joins, removals and edits replicas may lag.
+  // This client's own confirmed joins and removals that replicas may lag.
   final Set<String> _confirmedJoins = {}, _confirmedRemovals = {};
-  final _confirmedEdits = <String, _ConfirmedEdit>{};
-  final _editsAtWriter = Set<_ConfirmedEdit>.identity();
+  DateTime? _ownEditReadsUntil;
   // Refused for good, so left alone until the next connection.
   final Set<String> _refusedLiveChunks = {};
   String? _subscriptionRelayBaseUrl;
@@ -171,11 +170,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Ref get _lifecycleRef => ref;
   AsyncValue<List<Channel>> get _listState => state;
   set _listState(AsyncValue<List<Channel>> value) => state = value;
-
-  /// Lays this client's accepted edits over every list it holds.
-  @override
-  set state(AsyncValue<List<Channel>> value) =>
-      super.state = _withConfirmedEdits(value);
 
   /// The member snapshot already returned while loading the channel list.
   ///
@@ -371,7 +365,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           await _refreshInBackground();
         }),
       );
-      return _applyConfirmedEdits(snapshot);
+      return snapshot;
     }
 
     return _loadInitialChannels(
@@ -429,11 +423,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // send those reads together instead of one round trip after another. A
     // user with no memberships must still continue to directory discovery.
     final memberChannelIdList = memberChannelIds.toList();
-    final memberMetasRequest = memberChannelIds.isEmpty
-        ? Future.value(const <NostrEvent>[])
-        : session.fetchHistory(
-            NostrFilters.channelMetadata(memberChannelIdList),
-          );
+    final memberMetasRequest = _fetchMemberMetas(session, memberChannelIdList);
     final hiddenDmIdsRequest = _fetchHiddenDmIds(session, myPk);
     final huddleStartsRequest = _fetchHuddleStarts(
       session,
@@ -463,9 +453,15 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // private channels and DMs below so discovery fails closed if that contract
     // ever regresses. The composite cursor preserves tied-timestamp rows.
     if (fetchDirectory) {
-      final read = await _refreshCoordinator.loadDirectory(session, fence);
+      final read = await _refreshCoordinator.loadDirectory(
+        session,
+        fence,
+        strong: _readsFromWriter,
+      );
       if (read != null) _installFullRead(read, fence.scope);
     }
+    fence.ensureCurrent();
+    _takeNewerDirectoryRevisions(memberMetas, fence.scope);
     final directoryMetas = _directoryMetas;
 
     // Merge and dedupe by `d` tag. Kind:39000 is parameterized-replaceable,
@@ -554,7 +550,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // then incomplete, so it stays counted as unread and is retried.
     if (hiddenDmIds != null) _hiddenDmIds = Set.unmodifiable(hiddenDmIds);
 
-    var channels = <Channel>[];
+    final channels = <Channel>[];
     for (final entry in visibleMetas) {
       final id = entry.value.id;
       final isMember = memberChannelIds.contains(id);
@@ -646,8 +642,6 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (!identical(directoryMetas, _directoryMetas)) {
       _replaceDirectoryChannels(channels);
     }
-    _settleConfirmedEdits(session, memberChannelIds, memberMetas);
-    channels = _applyConfirmedEdits(channels);
     _sortChannels(channels);
 
     // Details are a separate cache. Invalidate changes that would otherwise

@@ -66,8 +66,8 @@ typedef ChannelDetailsDraft = ({String? name, String? description});
 /// Edits sent from this client that the relay hasn't accepted yet, by channel.
 ///
 /// The relay-backed list in [channelsProvider] stays as the relay last
-/// reported it, with accepted edits laid over it until the relay's writer
-/// confirms them ([ChannelsNotifierEdits]). Screens show it through
+/// reported it, with accepted edits written into it on OK
+/// ([ChannelsNotifierEdits]). Screens show it through
 /// [listedChannelsProvider], which puts these edits on top. A write that
 /// fails only removes its edit, so whatever the relay reported meanwhile
 /// (such as a rename from another device) shows instead of the value from
@@ -150,8 +150,8 @@ class PendingChannelEdits
             );
         _remove(channelId, edit);
         // As before this edit was instant, the list reloads after the write.
-        // That read asks the writer for the edited channel, settling the edit
-        // above. A failure keeps it for the next read.
+        // Shortly after an own edit, list reads go to the writer, so this one
+        // can't bring the old value back.
         unawaited(ref.read(channelsProvider.notifier).refresh());
       },
       onError: (Object _) {
@@ -238,8 +238,9 @@ final listedChannelsProvider = Provider<AsyncValue<List<Channel>>>((ref) {
 });
 
 /// [channel] as a screen opened on it shows it now: its name, description
-/// and archived state from the relay list's entry when the list has one, then
-/// this client's pending edits on top. The rest comes from [channel], which
+/// and archived state from the relay list's entry when the list has it as
+/// joined (an unjoined entry comes from the saved directory and may be older
+/// than [channel]), then this client's pending edits on top. The rest comes from [channel], which
 /// may know more than the list (such as a DM that just grew). A screen
 /// holding a snapshot uses this so a rejected edit or another device's change
 /// replaces what the snapshot captured.
@@ -252,7 +253,7 @@ Channel watchShownChannel(WidgetRef ref, Channel channel) {
       return null;
     }),
   );
-  final base = listed == null
+  final base = listed == null || !listed.isMember
       ? channel
       : channel.copyWith(
           name: listed.name,
