@@ -1,6 +1,7 @@
 import '../../shared/widgets/tabler_star_icon.dart';
 import '../../shared/widgets/adaptive_conversation_pane.dart';
 import '../../shared/widgets/native_conversation_menu.dart';
+import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 
 import 'dart:async';
@@ -689,6 +690,9 @@ Future<void> _confirmAndRun(
   final ownerRoute = ModalRoute.of(sheetContext);
   final pageContext = Navigator.of(sheetContext, rootNavigator: true).context;
   final messenger = ScaffoldMessenger.maybeOf(sheetContext);
+  // A pending notice follows the action's round trip, after this sheet may be
+  // gone. The root overlay outlives it, and shows above every sheet.
+  final overlay = Overlay.of(sheetContext, rootOverlay: true);
   final confirmed = await showBuzzDialog<bool>(
     context: pageContext,
     builder: (dialogContext) => AlertDialog(
@@ -721,6 +725,12 @@ Future<void> _confirmAndRun(
     if (ownerNavigator.mounted && ownerRoute?.isCurrent == true) {
       ownerNavigator.pop(true);
     }
+  } on MembershipRequestPending catch (request) {
+    // Nothing changed yet: keep the conversation open. The sheet can still
+    // cover the page's snackbar, so say it above every route.
+    detachedResult?.complete(null);
+    if (!overlay.mounted) return;
+    showBuzzToastOn(overlay, request.message, kind: ToastKind.generic);
   } catch (error) {
     detachedResult?.complete(null);
     if (messenger == null || !messenger.mounted) return;

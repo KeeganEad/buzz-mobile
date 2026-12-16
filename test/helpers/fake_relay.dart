@@ -57,6 +57,7 @@ class FakeRelay {
   final closes = <String>[];
   final unanswerable = <String>[];
   final _rejections = <({bool Function(NostrEvent) match, String message})>[];
+  final _requests = <bool Function(NostrEvent)>[];
   final _refusals =
       <({bool Function(Map<String, dynamic>) match, String message})>[];
   final _standingRefusals =
@@ -181,6 +182,11 @@ class FakeRelay {
   void rejectNext(String message, {bool Function(NostrEvent)? match}) =>
       _rejections.add((match: match ?? (_) => true, message: message));
 
+  /// Published events that [match] are stored as requests, the way a relay
+  /// answers a membership change in a channel with a membership authority
+  /// (NIP-MA): `OK true "pending: ..."`.
+  void storeAsRequests(bool Function(NostrEvent) match) => _requests.add(match);
+
   /// Withholds OK for accepted events until the completer completes.
   Completer<void> holdOk() => _okHold = Completer<void>();
 
@@ -299,9 +305,12 @@ class FakeRelay {
     stored.add(event);
     final okHold = _okHold?.future;
     final echoHold = _echoHold?.future;
+    final message = _requests.any((match) => match(event))
+        ? 'pending: stored for the membership authority'
+        : '';
     Future<void> ok() async {
       await okHold;
-      socket._reply(['OK', event.id, true, '']);
+      socket._reply(['OK', event.id, true, message]);
     }
 
     Future<void> echo() async {

@@ -6,6 +6,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/widgets/buzz_toast.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
@@ -337,6 +338,19 @@ class _MemberTile extends ConsumerWidget {
         : ref
               .read(channelIdentityNamesProvider(channelId))
               .labelFor(member.pubkey);
+    // The notice follows a relay round trip, and this row may unmount first:
+    // the lazy roster recycles it, or the members sheet closes. The root
+    // overlay outlives both, and shows above every sheet.
+    final overlay = Overlay.of(context, rootOverlay: true);
+    Future<void> change(Future<void> Function() send) async {
+      try {
+        await send();
+      } on MembershipRequestPending catch (request) {
+        if (!overlay.mounted) return;
+        showBuzzToastOn(overlay, request.message, kind: ToastKind.generic);
+      }
+    }
+
     showBuzzModalBottomSheet<void>(
       context: context,
       title: label,
@@ -368,13 +382,14 @@ class _MemberTile extends ConsumerWidget {
                 selectedRole: member.isBot ? 'member' : member.role,
                 onChanged: (role) async {
                   Navigator.of(sheetContext).pop();
-                  await ref
-                      .read(channelActionsProvider)
-                      .changeMemberRole(
-                        channelId: channelId,
-                        pubkey: member.pubkey,
-                        role: role,
-                      );
+                  final actions = ref.read(channelActionsProvider);
+                  await change(
+                    () => actions.changeMemberRole(
+                      channelId: channelId,
+                      pubkey: member.pubkey,
+                      role: role,
+                    ),
+                  );
                 },
               ),
             ],
@@ -401,12 +416,13 @@ class _MemberTile extends ConsumerWidget {
                         confirmLabel: 'Remove',
                       );
                       if (confirmed == true) {
-                        await ref
-                            .read(channelActionsProvider)
-                            .removeMember(
-                              channelId: channelId,
-                              pubkey: member.pubkey,
-                            );
+                        final actions = ref.read(channelActionsProvider);
+                        await change(
+                          () => actions.removeMember(
+                            channelId: channelId,
+                            pubkey: member.pubkey,
+                          ),
+                        );
                       }
                     },
                   ),

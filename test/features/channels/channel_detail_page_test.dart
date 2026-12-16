@@ -6684,11 +6684,17 @@ void main() {
                 if (attempts == 1) {
                   throw const AddMembersException({_directoryBob: 'rejected'});
                 }
+                // NIP-MA: the retry is stored as a request, not applied.
+                throw const MembershipRequestPending(
+                  addRequestedMessage,
+                  requested: {_directoryBob},
+                );
               },
             ),
           ),
         );
         await tester.pumpAndSettle();
+        final semantics = tester.ensureSemantics();
 
         await tester.tap(
           find.byKey(const ValueKey('channel-header-settings-trigger')),
@@ -6768,6 +6774,26 @@ void main() {
           [_directoryAlice, _directoryBob],
           [_directoryBob],
         ]);
+        // A request is a result, not a failure: the sheet stays open and says
+        // so, nothing is left selected, and a screen reader hears it.
+        expect(find.text(addRequestedMessage), findsOneWidget);
+        expect(find.byType(InputChip), findsNothing);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(const ValueKey('add-channel-members-submit')),
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel(addRequestedMessage))
+              .flagsCollection
+              .isLiveRegion,
+          isTrue,
+        );
+        semantics.dispose();
       },
     );
 
@@ -7037,6 +7063,49 @@ void main() {
       },
     );
 
+    testWidgets('a join stored as a request says so and offers no Join', (
+      tester,
+    ) async {
+      final openChannel = _testChannel.copyWith(isMember: false);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: openChannel,
+          channelsNotifier: _FakeChannelsNotifier([openChannel]),
+          createChannelActions: (ref) => _FakeChannelActions(
+            ref,
+            onJoinChannel: (_) async => throw const MembershipRequestPending(
+              'Join requested. The membership authority will decide.',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final semantics = tester.ensureSemantics();
+      await tester.tap(find.byKey(const ValueKey('channel-join-button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Join requested. The membership authority will decide.'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('channel-join-button')), findsNothing);
+      expect(find.text('Message'), findsNothing);
+      // Join is gone, so a screen reader hears the result instead.
+      expect(
+        tester
+            .getSemantics(
+              find.bySemanticsLabel(
+                'Join requested. The membership authority will decide.',
+              ),
+            )
+            .flagsCollection
+            .isLiveRegion,
+        isTrue,
+      );
+      semantics.dispose();
+    });
+
     testWidgets('a guest-join channel reads as read-only with no Join', (
       tester,
     ) async {
@@ -7147,6 +7216,46 @@ void main() {
         find.byKey(const ValueKey('channel-header-settings-trigger')),
         findsNothing,
       );
+    });
+
+    testWidgets('a leave stored as a request keeps the conversation open', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'admin',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+          createChannelActions: (ref) => _FakeChannelActions(
+            ref,
+            onLeaveChannel: (_) async => throw const MembershipRequestPending(
+              'Leave requested. The membership authority will decide.',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      await _scrollDetailsTo(tester, find.text('Leave conversation'));
+      await tester.tap(find.text('Leave conversation').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Leave'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Leave requested. The membership authority will decide.'),
+        findsOneWidget,
+      );
+      expect(find.byType(ChannelDetailsPage), findsOneWidget);
     });
 
     testWidgets(

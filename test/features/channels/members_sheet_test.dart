@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:buzz/features/channels/agent_activity/working_bots_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_identity_names_provider.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/members_sheet.dart';
+import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/features/profile/user_status.dart';
 import 'package:buzz/features/profile/user_status_cache_provider.dart';
 import 'package:buzz/shared/identity_archives/identity_archives.dart';
@@ -12,9 +15,13 @@ import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
+import 'package:buzz/shared/widgets/modal_presentation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:hooks_riverpod/misc.dart' show Override;
+
+import '../../helpers/fake_relay.dart';
 
 class _Cache extends UserCacheNotifier {
   @override
@@ -39,6 +46,9 @@ Future<void> _pump(
   Set<String> archived = const {},
   Set<String> working = const {},
   String channelType = 'stream',
+  List<Override> relay = const [],
+  String? currentPubkey,
+  bool asModal = false,
   Map<String, String> owners = const {},
   VoidCallback? onNamesRead,
 }) async {
@@ -46,9 +56,24 @@ Future<void> _pump(
     members.map((m) => m.pubkey),
     fallbackNames: {for (final m in members) m.pubkey: m.displayName!},
   );
+  final sheet = MembersSheet(
+    channel: Channel(
+      id: 'channel',
+      name: 'Test',
+      channelType: channelType,
+      visibility: 'open',
+      description: '',
+      createdBy: _key(0),
+      createdAt: DateTime(2026),
+      memberCount: members.length,
+    ),
+    currentPubkey: currentPubkey ?? _key(0),
+    onMemberTap: (_, key) => onTap?.call(key),
+  );
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        ...relay,
         channelMembersProvider('channel').overrideWith((ref) async => members),
         channelIdentityNamesProvider('channel').overrideWith((ref) => names),
         userCacheProvider.overrideWith(_Cache.new),
@@ -63,27 +88,25 @@ Future<void> _pump(
       child: MaterialApp(
         theme: AppTheme.light(),
         home: Scaffold(
-          body: Align(
-            alignment: Alignment.bottomCenter,
-            child: MembersSheet(
-              channel: Channel(
-                id: 'channel',
-                name: 'Test',
-                channelType: channelType,
-                visibility: 'open',
-                description: '',
-                createdBy: _key(0),
-                createdAt: DateTime(2026),
-                memberCount: members.length,
-              ),
-              currentPubkey: _key(0),
-              onMemberTap: (_, key) => onTap?.call(key),
-            ),
-          ),
+          body: asModal
+              ? const SizedBox.shrink()
+              : Align(alignment: Alignment.bottomCenter, child: sheet),
         ),
       ),
     ),
   );
+  if (asModal) {
+    // As the app opens it, over the page and its snackbars.
+    unawaited(
+      showBuzzModalBottomSheet<void>(
+        context: tester.element(find.byType(Scaffold)),
+        title: 'Members',
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => sheet,
+      ),
+    );
+  }
   if (working.isEmpty) {
     await tester.pumpAndSettle();
   } else {
@@ -275,6 +298,99 @@ void main() {
       {'member'},
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a role change or removal stored as a request says so above '
+      'the open sheet, even after its row is gone', (tester) async {
+    // NIP-MA: the channel's membership authority decides.
+    final relay = FakeRelay()
+      ..storeAsRequests((event) => event.kind == 9000 || event.kind == 9001);
+    // Long enough that the lazy roster unmounts a row scrolled far away.
+    final roster = _roster(80, 0);
+    roster[0] = ChannelMember(
+      pubkey: relay.pubkey,
+      role: 'owner',
+      joinedAt: DateTime(2026),
+      displayName: 'Me',
+    );
+    final semantics = tester.ensureSemantics();
+    await _pump(
+      tester,
+      roster,
+      relay: relay.overrides,
+      currentPubkey: relay.pubkey,
+      asModal: true,
+    );
+    ProviderScope.containerOf(
+      tester.element(find.byType(MembersSheet)),
+    ).listen(relaySessionProvider, (_, _) {});
+    await tester.pump(const Duration(milliseconds: 50));
+    final list = find.byKey(const ValueKey('members-sheet-list'));
+
+    Future<void> openPerson() async {
+      final row = find.ancestor(
+        of: find.text('Person 1'),
+        matching: find.byType(ListTile),
+      );
+      await tester.tap(
+        find.descendant(of: row, matching: find.byIcon(BuzzIcons.ellipsis)),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    // The page's snackbar sits behind an open sheet, so a notice must come
+    // from above it: a screen reader only reaches what the sheet doesn't cover,
+    // and it is announced.
+    void expectNotice(String notice) {
+      expect(find.text(notice), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+      final label = find.bySemanticsLabel(notice);
+      expect(label, findsOneWidget);
+      expect(tester.getSemantics(label).flagsCollection.isLiveRegion, isTrue);
+    }
+
+    Future<void> dismissNotice() async {
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+    }
+
+    // The relay answers after the row that asked has been scrolled out of the
+    // lazy roster and unmounted.
+    var reply = relay.holdOk();
+    await openPerson();
+    await tester.tap(find.text('Admin'));
+    await tester.pumpAndSettle();
+    expect(relay.published.single.kind, 9000);
+    await tester.drag(list, const Offset(0, -6000));
+    await tester.pumpAndSettle();
+    expect(find.text('Person 1'), findsNothing, reason: 'the row unmounted');
+    expect(find.byType(MembersSheet), findsOneWidget);
+    reply.complete();
+    await tester.pumpAndSettle();
+    expectNotice(
+      'Role change requested. The membership authority will decide.',
+    );
+    await dismissNotice();
+
+    // Or after the Members sheet itself is closed.
+    await tester.drag(list, const Offset(0, 6000));
+    await tester.pumpAndSettle();
+    reply = relay.holdOk();
+    await openPerson();
+    await tester.tap(find.text('Remove from conversation'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(relay.published.last.kind, 9001);
+    Navigator.of(tester.element(find.byType(MembersSheet))).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(MembersSheet), findsNothing);
+    reply.complete();
+    await tester.pumpAndSettle();
+    expectNotice('Removal requested. The membership authority will decide.');
+    expect(tester.takeException(), isNull);
+    await dismissNotice();
+    semantics.dispose();
   });
 
   testWidgets('in a DM, a person may remove any verified agent but no person', (
