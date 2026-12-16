@@ -86,6 +86,13 @@ void main() {
     expect(unjoined, findsOneWidget);
 
     // Letters in order still find the member channel, like desktop.
+    await tester.enterText(find.byType(TextField), 'genr');
+    await tester.pump(const Duration(milliseconds: 300));
+    session.searches.removeAt(0).complete(const []);
+    actions.searches.removeAt(0).complete(const []);
+    await tester.pump();
+    final ranked = debugSearchChannelsRanked;
+    final matched = debugSearchChannelNamesMatched;
     await tester.enterText(find.byType(TextField), 'genral');
     await tester.pump(const Duration(milliseconds: 300));
     // The directory is already loaded for this community.
@@ -98,6 +105,11 @@ void main() {
     actions.searches.removeAt(0).complete(const []);
     await tester.pump();
     expect(spinner, findsNothing);
+    // The text was ranked once: the directory load it started ended with the
+    // same channel list, and ranked nothing. Typed on to "genr", it was
+    // matched against the one name "genr" matched, not the list's three.
+    expect(debugSearchChannelsRanked - ranked, 1);
+    expect(debugSearchChannelNamesMatched - matched, 1);
 
     // Nothing matches anywhere and people finish last: no endless spinner.
     await tester.enterText(find.byType(TextField), 'zzzz');

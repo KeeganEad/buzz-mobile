@@ -120,38 +120,151 @@ const searchPeopleShown = 8;
 /// rank first, an archived channel half a step behind a live one, then joined
 /// channels in list order before open ones by name. A bare "#" lists joined
 /// channels only, since desktop does not search open channels for it.
-List<Channel> rankSearchChannels(Iterable<Channel> channels, String query) {
-  final needle = _channelNeedle(query);
-  final ranked = <({Channel channel, double rank, int order})>[];
-  for (final channel in channels) {
-    if (channel.isDm) continue;
-    // An archived channel stays findable only by its members.
-    final visible = channel.isArchived || needle.isEmpty
-        ? channel.isMember
-        : channel.visibility == 'open' || channel.isMember;
-    if (!visible) continue;
-    final rank = matchRank(channel.name, needle);
-    if (rank == null) continue;
-    ranked.add((
-      channel: channel,
-      rank: rank + (channel.isArchived ? 0.5 : 0),
-      order: ranked.length,
-    ));
+///
+/// The query is prepared once ([MatchNeedle]), so the pass costs the query's
+/// length once and then each channel its name's length: a long paste is no
+/// dearer per channel than a short query.
+List<Channel> rankSearchChannels(Iterable<Channel> channels, String query) =>
+    rankChannelsByNeedle(channels, MatchNeedle(_channelNeedle(query)));
+
+/// [rankSearchChannels] for a query already prepared as [needle].
+@visibleForTesting
+List<Channel> rankChannelsByNeedle(
+  Iterable<Channel> channels,
+  MatchNeedle needle,
+) => RankedChannels.of(channels, needle).rows;
+
+/// How many times channels have been ranked for a search, so a test can pin
+/// that a settled query is ranked once while its channel list stays the same.
+@visibleForTesting
+int debugSearchChannelsRanked = 0;
+
+/// How many channel names those rankings have matched against a query, so a
+/// test can pin that text typed on matches only the names the text before it
+/// matched.
+@visibleForTesting
+int debugSearchChannelNamesMatched = 0;
+
+/// How many pairs of matching channels those rankings have compared, so a
+/// test can pin that the matches are not sorted.
+@visibleForTesting
+int debugSearchChannelComparisons = 0;
+
+typedef _RankedChannel = ({Channel channel, double rank, int order});
+
+/// Orders a matching channel, not yet a row, against the row [other]: below
+/// zero when it lists first.
+int _compareRanked(
+  Channel channel,
+  double rank,
+  int order,
+  _RankedChannel other,
+) {
+  debugSearchChannelComparisons++;
+  final byRank = rank.compareTo(other.rank);
+  if (byRank != 0) return byRank;
+  // Joined channels win ties and keep the list's order.
+  if (channel.isMember != other.channel.isMember) {
+    return channel.isMember ? -1 : 1;
   }
-  ranked.sort((a, b) {
-    final byRank = a.rank.compareTo(b.rank);
-    if (byRank != 0) return byRank;
-    // Joined channels win ties and keep the list's order.
-    if (a.channel.isMember != b.channel.isMember) {
-      return a.channel.isMember ? -1 : 1;
+  if (channel.isMember) return order.compareTo(other.order);
+  final byName = channel.name.compareTo(other.channel.name);
+  return byName != 0 ? byName : channel.id.compareTo(other.channel.id);
+}
+
+bool _isLeadSurrogate(int unit) => unit & 0xFC00 == 0xD800;
+
+/// The channels of one list that one query matches, and the rows it shows.
+@visibleForTesting
+class RankedChannels {
+  const RankedChannels._(this.list, this.needle, this.matched, this.rows);
+
+  /// Ranks [channels] for [needle]: one pass over the list, which matches
+  /// each visible channel's name.
+  ///
+  /// The pass is over [narrowing]'s matches alone when that ranked the same
+  /// list object for text this needle's text starts with. A name that
+  /// matches the longer text holds the shorter text's letters in order, so
+  /// it matched then too, and a channel list and its channels are replaced,
+  /// never changed in place. Empty text matches every name and narrows
+  /// nothing; it also lists joined channels only.
+  ///
+  /// The rows are the [searchChannelResultLimit] best matches, kept in order
+  /// as the pass goes: a match costs one comparison when it is not among
+  /// them and at most that limit when it is. The matches are never sorted.
+  ///
+  /// Once there are [searchChannelResultLimit] rows and each holds the text
+  /// as a part of its name, a name that holds only the text's letters cannot
+  /// be a row: it ranks [MatchRank.wordRuns] at best, behind all of them.
+  /// From then on such a name is matched without the word-run search, which
+  /// for text of whole BMP characters is a read of its UTF-16 units. It is
+  /// still one of [matched], and the rows only get better, so the search is
+  /// not wanted again in this pass.
+  factory RankedChannels.of(
+    Iterable<Channel> channels,
+    MatchNeedle needle, {
+    RankedChannels? narrowing,
+  }) {
+    debugSearchChannelsRanked++;
+    final narrowed =
+        narrowing != null &&
+        identical(narrowing.list, channels) &&
+        narrowing.needle.joined.isNotEmpty &&
+        needle.text.startsWith(narrowing.needle.text) &&
+        // Half a character that the new text completes was a letter of the
+        // old text and is not one of the new.
+        !_isLeadSurrogate(
+          narrowing.needle.joined.codeUnitAt(
+            narrowing.needle.joined.length - 1,
+          ),
+        );
+    final bare = needle.text.isEmpty;
+    final matched = <Channel>[];
+    final best = <_RankedChannel>[];
+    for (final channel in narrowed ? narrowing.matched : channels) {
+      if (channel.isDm) continue;
+      // An archived channel stays findable only by its members.
+      final visible = channel.isArchived || bare
+          ? channel.isMember
+          : channel.visibility == 'open' || channel.isMember;
+      if (!visible) continue;
+      debugSearchChannelNamesMatched++;
+      final match = matchNeedleRank(
+        channel.name,
+        needle,
+        wordRuns:
+            best.length < searchChannelResultLimit ||
+            best.last.rank >= MatchRank.wordRuns,
+      );
+      if (match == null) continue;
+      final order = matched.length;
+      matched.add(channel);
+      final rank = match + (channel.isArchived ? 0.5 : 0.0);
+      // From the worst row up. A match that ties a row lists after it.
+      var at = best.length;
+      while (at > 0 && _compareRanked(channel, rank, order, best[at - 1]) < 0) {
+        at--;
+      }
+      if (at == searchChannelResultLimit) continue;
+      best.insert(at, (channel: channel, rank: rank, order: order));
+      if (best.length > searchChannelResultLimit) best.removeLast();
     }
-    if (a.channel.isMember) return a.order.compareTo(b.order);
-    final byName = a.channel.name.compareTo(b.channel.name);
-    return byName != 0 ? byName : a.channel.id.compareTo(b.channel.id);
-  });
-  return [
-    for (final entry in ranked.take(searchChannelResultLimit)) entry.channel,
-  ];
+    return RankedChannels._(channels, needle, matched, [
+      for (final entry in best) entry.channel,
+    ]);
+  }
+
+  /// The channel list ranked, by identity.
+  final Iterable<Channel> list;
+
+  /// The text ranked for.
+  final MatchNeedle needle;
+
+  /// Every channel [needle] matched, in [list]'s order.
+  final List<Channel> matched;
+
+  /// The channel rows, best first.
+  final List<Channel> rows;
 }
 
 class SearchNotifier extends Notifier<SearchState> {
@@ -174,6 +287,12 @@ class SearchNotifier extends Notifier<SearchState> {
   // unloaded directory is not a failure to report.
   bool _directoryAttempted = false;
 
+  // The channel rows last ranked, with the text and the channel list they
+  // were ranked for and every channel that text matched. The list and its
+  // channels are replaced, never changed in place, so the same list and text
+  // rank to the same rows, and longer text matches among the same channels.
+  RankedChannels? _ranked;
+
   // Bumped by every new query, clear and rebuild. A lookup writes its result
   // only while its generation is current, so a late reply to an earlier query,
   // even one with the same text, cannot settle the current spinner.
@@ -189,6 +308,7 @@ class SearchNotifier extends Notifier<SearchState> {
     _usersPending = false;
     _directoryLoad = null;
     _directoryAttempted = false;
+    _forgetRankedChannels();
     // Channel rows are ranked once per query, so live channel events never
     // reorder rows under a finger: they only update the shown rows' content.
     // Rows are ranked again when the set of channels or their names change
@@ -423,16 +543,41 @@ class SearchNotifier extends Notifier<SearchState> {
     }
   }
 
+  /// The channel rows [query] lists, ranked as [rankSearchChannels] ranks
+  /// them. The rows last ranked are returned as they are while the text and
+  /// the channel list are the same, so a directory status change or a load
+  /// that installs nothing does not rank a settled query again. Text typed
+  /// on to the last text matches only the channels that text matched
+  /// ([RankedChannels.of]); any other text, and any text over a new channel
+  /// list, costs one pass over the list.
+  List<Channel> _rankedChannels(String query) {
+    // A reload keeps the previous community's list in AsyncLoading; only
+    // installed data belongs to this search's community.
+    final channels =
+        ref.read(channelsProvider).asData?.value ?? const <Channel>[];
+    final text = _channelNeedle(query);
+    final last = _ranked;
+    if (last != null &&
+        identical(channels, last.list) &&
+        text == last.needle.text) {
+      return last.rows;
+    }
+    final ranked = RankedChannels.of(
+      channels,
+      MatchNeedle(text),
+      narrowing: last,
+    );
+    _ranked = ranked;
+    return ranked.rows;
+  }
+
+  void _forgetRankedChannels() => _ranked = null;
+
   /// Publishes the channel rows and spinner for the current query.
   void _refreshChannels() {
     if (state.query.isEmpty) return;
     state = state.copyWith(
-      // A reload keeps the previous community's list in AsyncLoading; only
-      // installed data belongs to this search's community.
-      channelResults: rankSearchChannels(
-        ref.read(channelsProvider).asData?.value ?? const <Channel>[],
-        state.query,
-      ),
+      channelResults: _rankedChannels(state.query),
       // The notice clears when another caller loads the directory.
       channelSearchFailed: _directoryFailed,
       isLoading: _isLoading,
@@ -444,6 +589,7 @@ class SearchNotifier extends Notifier<SearchState> {
     _generation++;
     _messagesPending = false;
     _usersPending = false;
+    _forgetRankedChannels();
     state = const SearchState.initial();
   }
 }
