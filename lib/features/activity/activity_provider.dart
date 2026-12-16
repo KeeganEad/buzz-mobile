@@ -99,6 +99,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   // periodic one publishes only a feed that differs from the one shown.
   bool _refreshPublishes = false;
   int _subscriptionGeneration = 0;
+  // Reads are numbered as they start; one publishes only if no read that
+  // started after it has published, so a slow older answer never replaces
+  // what a newer one found.
+  int _feedReads = 0;
+  int _feedPublished = 0;
   // Per-hidden-channel resurface coalescing. Presence of a key means an attempt
   // is in flight; the entry records the owning subscription generation and
   // whether a follower event arrived while it was running, so a failed reopen
@@ -181,10 +186,19 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // The read can page, so live delivery replays from the start of the
     // read: nothing that arrives while it runs is missed.
     final liveSince = clock.now().millisecondsSinceEpoch ~/ 1000 - 5;
+    final read = ++_feedReads;
     final response = await _fetch();
     if (sessionState.status == SessionStatus.connected &&
         generation == _subscriptionGeneration) {
       unawaited(_subscribeLive(generation, liveSince));
+    }
+    // A refresh that began after this read may have published already.
+    if (generation == _subscriptionGeneration && read < _feedPublished) {
+      final newer = state.asData?.value;
+      if (newer != null) return newer;
+    }
+    if (generation == _subscriptionGeneration) {
+      _feedPublished = max(_feedPublished, read);
     }
     return response;
   }
@@ -715,11 +729,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         final publishes = _refreshPublishes;
         _refreshPublishes = false;
         try {
+          final read = ++_feedReads;
           final next = await _fetch();
           if (generation != _subscriptionGeneration) return;
           final shown = state.asData?.value;
           final kept = shown == null ? next : _keepFailed(shown, next);
-          if (publishes || shown == null || !_sameFeed(shown, kept)) {
+          if (read > _feedPublished &&
+              (publishes || shown == null || !_sameFeed(shown, kept))) {
+            _feedPublished = read;
             state = AsyncData(kept);
           }
         } catch (error) {
