@@ -447,6 +447,104 @@ void _unreadReadinessCases() {
       container.dispose();
     }
   });
+
+  // A list read someone waits for can be out when the retry comes due: here
+  // one for a link to a channel the list does not hold, begun after the
+  // failure. A read of the retry's own would retire it and leave the link
+  // to ask again. The retry waits for it instead, and is made after all if
+  // that read fails.
+  for (final outcome in ['succeeds', 'fails']) {
+    _testWithClock('the retry after a refresh fails an unread catch-up waits '
+        'for a newer list read, which $outcome', (clock) {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, 'me')],
+        metadata: [_meta(id: _channelA, name: 'Alpha')],
+        recentMessages: [
+          NostrEvent(
+            id: 'mention',
+            pubkey: 'alice',
+            createdAt: now - 5,
+            kind: 9,
+            tags: const [
+              ['h', _channelA],
+              ['p', 'me'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        ],
+      )..pauseNextUnreadCatchUpQuery();
+      final container = _buildContainer(session: session);
+      container.listen(channelsProvider, (_, _) {});
+      clock.flushMicrotasks();
+      final notifier = container.read(channelsProvider.notifier);
+      try {
+        // A refresh fails at 0 s with unread history out: the retry is due
+        // at 3.75 to 6.25 s.
+        final perRead = session.membershipRequestCount;
+        session.membershipFailures = 1;
+        unawaited(notifier.refresh());
+        clock.flushMicrotasks();
+        session.resumePausedUnreadCatchUpQuery();
+        clock.flushMicrotasks();
+        expect(session.membershipFailures, 0);
+        expect(container.read(unreadHistoryIncompleteProvider), isTrue);
+
+        // At 3 s a link asks for a fresh list. Its read is held at its
+        // metadata until 7 s, by when the retry has come due.
+        clock.elapse(const Duration(seconds: 3));
+        final reads = session.membershipRequestCount;
+        final gate = session.metadataGate = Completer<void>();
+        List<Channel>? fresh;
+        Object? refused;
+        notifier
+            .fetchFresh(fetchLastMessage: false)
+            .then<void>(
+              (channels) => fresh = channels,
+              onError: (Object error) => refused = error,
+            );
+        clock.flushMicrotasks();
+        expect(session.membershipRequestCount, reads + perRead);
+        clock.elapse(const Duration(seconds: 4));
+        expect(
+          session.membershipRequestCount,
+          reads + perRead,
+          reason: "a second list read retired the link's",
+        );
+        expect(refused, isNull);
+
+        if (outcome == 'fails') session.metadataError = Exception('down');
+        session.metadataGate = null;
+        gate.complete();
+        clock.flushMicrotasks();
+        session.metadataError = null;
+        if (outcome == 'succeeds') {
+          expect(fresh, hasLength(1));
+        } else {
+          expect(refused, isNot(isA<StaleChannelRefresh>()));
+          expect(container.read(unreadHistoryIncompleteProvider), isTrue);
+          // The retry that waited is made after another backoff: 7.5 to
+          // 12.5 s on.
+          clock.elapse(const Duration(seconds: 13));
+          expect(session.membershipRequestCount, reads + perRead * 2);
+        }
+        // Either way the list was read once more and unread history with it.
+        expect(container.read(unreadHistoryIncompleteProvider), isFalse);
+        expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, [
+          'mention',
+        ]);
+        final after = session.membershipRequestCount;
+        final queries = session.queryBatches.length;
+        clock.elapse(const Duration(minutes: 10));
+        expect(session.membershipRequestCount, after);
+        expect(session.queryBatches, hasLength(queries));
+      } finally {
+        container.dispose();
+      }
+    });
+  }
+
   for (final failure in ['deadline', 'exception', 'read-state unavailable']) {
     test('destination unread $failure permits degraded landing', () async {
       final session = _UnreadFailureSession(failure);

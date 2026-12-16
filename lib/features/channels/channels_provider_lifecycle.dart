@@ -289,6 +289,17 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     }
     if (_needsSnapshotRevalidation ||
         _channelListChanges != _channelListChangesRead) {
+      // A list read someone asked for is out, and it began after the last
+      // change, so it reads all this one would. Another would retire it and
+      // leave whoever waits for it to ask again. This one waits instead:
+      // [_listReadEnded] retries it if that read leaves anything unread.
+      // The reads made from here queue behind each other already.
+      if (!_needsSnapshotRevalidation &&
+          !_backgroundRefreshInFlight &&
+          _listReadOut?.changes == _channelListChanges) {
+        _listReadWaits = true;
+        return;
+      }
       _listReadGap?.cancel();
       _listReadGap = Timer(ChannelsNotifier._listReadMinGap, () {
         _listReadGap = null;
@@ -300,7 +311,25 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     }
   }
 
+  /// Notes that [read] ended. A read that came due while it was the newest
+  /// one out waited for it, and is retried after a backoff if it failed or
+  /// left a change unread. If it read everything, the backoff starts over.
+  void _listReadEnded(_ListReadOut read) {
+    if (!identical(_listReadOut, read)) return;
+    _listReadOut = null;
+    if (!_listReadWaits) return;
+    _listReadWaits = false;
+    if (!_lifecycleRef.mounted) return;
+    if (_needsSnapshotRevalidation ||
+        _channelListChanges != _channelListChangesRead) {
+      _listReadRetry.schedule(_readListIfChanged);
+    } else {
+      _listReadRetry.cancel();
+    }
+  }
+
   void _cancelListRead() {
+    _listReadWaits = false;
     _listReadQuietTimer?.cancel();
     _listReadQuietTimer = null;
     _listReadDeadline?.cancel();
@@ -576,6 +605,14 @@ class _LiveChunkSubscription {
   void Function()? unsubscribe;
   // Closed by the relay and being reopened by RelaySession itself.
   bool interrupted = false;
+}
+
+/// A list read that is out, and how many list changes had been counted when
+/// it began: it will have read those once it succeeds.
+class _ListReadOut {
+  _ListReadOut(this.changes);
+
+  final int changes;
 }
 
 /// Retries a failed subscription or read after a jittered backoff that starts

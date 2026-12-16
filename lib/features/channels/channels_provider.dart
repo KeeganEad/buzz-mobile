@@ -103,6 +103,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   Timer? _listReadGap;
   bool _listReadDueAfterGap = false;
   final _listReadRetry = _Backoff();
+  // The newest list read out, and whether a read that came due waits for it;
+  // see [_readListIfChanged].
+  _ListReadOut? _listReadOut;
+  bool _listReadWaits = false;
   // Its own backoff: the list read that retries a catch-up can succeed and
   // restart [_listReadRetry] while the catch-up keeps failing.
   final _unreadCatchUpRetry = _Backoff();
@@ -384,13 +388,18 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     bool fetchLastMessage = true,
     bool fetchDirectory = false,
   }) async {
-    final channels = await _fetchChannels(
-      subscribeLive: subscribeLive,
-      fetchLastMessage: fetchLastMessage,
-      fetchDirectory: fetchDirectory,
-    ).onError(_settleUnreadAfterFailedRead);
-    _hasLoaded = true;
-    return channels;
+    final read = _listReadOut = _ListReadOut(_channelListChanges);
+    try {
+      final channels = await _fetchChannels(
+        subscribeLive: subscribeLive,
+        fetchLastMessage: fetchLastMessage,
+        fetchDirectory: fetchDirectory,
+      ).onError(_settleUnreadAfterFailedRead);
+      _hasLoaded = true;
+      return channels;
+    } finally {
+      _listReadEnded(read);
+    }
   }
 
   Future<List<Channel>> _fetchChannels({

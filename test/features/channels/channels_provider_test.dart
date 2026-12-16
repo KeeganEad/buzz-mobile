@@ -5121,6 +5121,9 @@ class _FakeRelaySession extends RelaySessionNotifier {
 
   /// While set, member metadata reads wait for it to complete.
   Completer<void>? metadataGate;
+
+  /// While set, member metadata reads fail with it, after [metadataGate].
+  Object? metadataError;
   // Holds the next latest-message batch, which a list refresh awaits after it
   // has merged the directory.
   Completer<void>? latestBatchGate;
@@ -5427,6 +5430,7 @@ class _FakeRelaySession extends RelaySessionNotifier {
         }
       }
       await metadataGate?.future;
+      if (metadataError case final error?) throw error;
       return snapshot;
     }
     // Per-filter websocket fallback of a message batch.
