@@ -475,23 +475,42 @@ class AdaptiveConversationPane extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final routeObserver = useMemoized(appRouteObserver.createNestedObserver);
+    // The detail stack belongs to its controller. A normal pop keeps the
+    // old chat mounted during its reverse animation.
+    final stackKeys = [controller];
+    // Compact detail routes still mounted. A pop clears the selection as it
+    // starts, so the detail stays onstage until its reverse transition ends.
+    // Not disposed with the pane: a detail unmounting with the pane reports
+    // after the frame, once the pane is gone.
+    final mountedDetails = useMemoized(() => ValueNotifier(0), stackKeys);
+    final routeObserver = useMemoized(
+      appRouteObserver.createNestedObserver,
+      stackKeys,
+    );
     final screenObserver = useMemoized(
       ref.read(diagnosticScreenTrailProvider).observer,
+      stackKeys,
     );
     // Lives with the navigator and reports to the current controller.
-    final coverObserver = useMemoized(_DetailCoverObserver.new)
+    final coverObserver = useMemoized(_DetailCoverObserver.new, stackKeys)
       ..covered = controller.detailCovered;
+    useEffect(
+      () =>
+          () => coverObserver.covered = null,
+      [coverObserver],
+    );
     useEffect(() => screenObserver.dispose, [screenObserver]);
-    final navigator = useMemoized(() => GlobalKey<NavigatorState>());
+    final navigator = useMemoized(() => GlobalKey<NavigatorState>(), stackKeys);
     final ownerRoute = ModalRoute.of(context);
     useEffect(() {
       final panes = ownerRoute == null
           ? null
           : (_routePanes[ownerRoute] ??= {});
       panes?.add(controller);
+      return () => panes?.remove(controller);
+    }, [ownerRoute, controller]);
+    useEffect(() {
       return () {
-        panes?.remove(controller);
         if (controller._navigator == navigator) {
           controller
             .._navigator = null
@@ -499,15 +518,10 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             .._compactSelection = false;
         }
       };
-    }, [ownerRoute, controller]);
+    }, [controller, navigator]);
     // The compact detail route that fully covers the list. While a detail
     // pushes, pops or follows a back swipe, the list stays painted beneath it.
-    final coveringDetail = useValueNotifier<Route<Object?>?>(null);
-    // Compact detail routes still mounted. A pop clears the selection as it
-    // starts, so the detail stays onstage until its reverse transition ends.
-    // Not disposed with the pane: a detail unmounting with the pane reports
-    // after the frame, once the pane is gone.
-    final mountedDetails = useMemoized(() => ValueNotifier(0));
+    final coveringDetail = useValueNotifier<Route<Object?>?>(null, stackKeys);
     return ConversationPaneScope(
       controller: controller,
       active: active && (ModalRoute.isCurrentOf(context) ?? true),

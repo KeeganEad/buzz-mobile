@@ -375,26 +375,6 @@ Future<List<NostrEvent>> _fetchHuddleStarts(
   }
 }
 
-/// Counts distinct `p`-tagged members per channel from kind:39002 events.
-///
-/// Lives in this part file to keep `channels_provider.dart` under the
-/// repository-wide 1200-line ceiling enforced by `just file-size-check`.
-Map<String, int> _memberCountsByChannelId(Iterable<NostrEvent> memberEvents) {
-  final memberCounts = <String, int>{};
-  for (final event in memberEvents) {
-    final channelId = event.getTagValue('d');
-    if (channelId == null) continue;
-    final pTags = <String>{};
-    for (final tag in event.tags) {
-      if (tag.isNotEmpty && tag[0] == 'p' && tag.length > 1) {
-        pTags.add(tag[1].toLowerCase());
-      }
-    }
-    memberCounts[channelId] = pTags.length;
-  }
-  return memberCounts;
-}
-
 /// Loads the open-channel directory fenced to the scope that requested it.
 ///
 /// A community or identity switch changes the scope, and a newer request bumps

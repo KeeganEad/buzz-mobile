@@ -39,6 +39,7 @@ class ProfileAvatarEditor extends HookConsumerWidget {
     required this.transition,
     required this.onDraftChanged,
     required this.onImageCameraActiveChanged,
+    this.onBusyChanged,
     this.imageCaptureBuilder,
     this.previewKey,
     this.previewOpacity = 1,
@@ -75,6 +76,10 @@ class ProfileAvatarEditor extends HookConsumerWidget {
   /// Reports whether the inline still camera currently owns the image editor.
   final ValueChanged<bool> onImageCameraActiveChanged;
 
+  /// Reports while a picked photo is being prepared, so the host can hold
+  /// navigation until the editor is done pushing the crop page.
+  final ValueChanged<bool>? onBusyChanged;
+
   /// Overrides the still-image capture surface, primarily for tests.
   final ImageAvatarCaptureBuilder? imageCaptureBuilder;
 
@@ -103,6 +108,7 @@ class ProfileAvatarEditor extends HookConsumerWidget {
     Future<void> selectGalleryImage() async {
       if (isPickingImage.value) return;
       isPickingImage.value = true;
+      onBusyChanged?.call(true);
       error.value = null;
       try {
         final service = ref.read(mediaUploadServiceProvider);
@@ -126,7 +132,10 @@ class ProfileAvatarEditor extends HookConsumerWidget {
           error.value = "We couldn't prepare that photo. Try again.";
         }
       } finally {
-        if (context.mounted) isPickingImage.value = false;
+        if (context.mounted) {
+          isPickingImage.value = false;
+          onBusyChanged?.call(false);
+        }
       }
     }
 

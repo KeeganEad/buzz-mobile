@@ -43,17 +43,31 @@ class IdentityNameSources {
   }) {
     final key = pubkey.toLowerCase();
     if (!isHexPubkey(key)) return null;
+    return _knownFor(
+      key,
+      fallbackName: fallbackName,
+      fallbackOwner: fallbackOwner,
+      isAgent: isAgent,
+    ).identity(key);
+  }
+
+  /// What [factFor] knows of the valid lowercase [key] before it falls back
+  /// to the compact npub, which costs an encoding per key.
+  _Known _knownFor(
+    String key, {
+    String? fallbackName,
+    String? fallbackOwner,
+    bool isAgent = false,
+  }) {
     final profile = profiles[key];
     final owner = (profile?.ownerPubkey ?? agentOwners[key] ?? fallbackOwner)
         ?.toLowerCase();
-    return NamingIdentity(
-      pubkey: key,
+    return _Known(
       name:
           _nonBlank(verifiedNames[key]) ??
           _nonBlank(profile?.displayName) ??
           _nonBlank(agentDisplayNames[key]) ??
-          _nonBlank(fallbackName) ??
-          shortPubkey(key),
+          _nonBlank(fallbackName),
       isAgent: isAgent || owner != null || agentPubkeys.contains(key),
       ownerPubkey: owner != null && isHexPubkey(owner) ? owner : null,
     );
@@ -110,8 +124,15 @@ class IdentityNames {
   final Map<String, String> _fallbackNames;
   final Map<String, String> _ownerPubkeys;
   final Map<String, ResolvedIdentityName?> _outside = {};
-  final Map<String, NamingIdentity?> _facts = {};
-  late final Map<String, ResolvedIdentityName> _members = _resolve(_candidates);
+  final Map<String, _Known> _known = {};
+  final Map<String, NamingIdentity> _facts = {};
+  final Map<String, ResolvedIdentityName> _alone = {};
+  bool _resolved = false;
+  late final Map<String, ResolvedIdentityName> _members = () {
+    _resolved = true;
+    return _resolve(_candidates);
+  }();
+  final Map<String, Map<String, int>> _compact = {};
 
   IdentityNames._(
     this._sources,
@@ -142,54 +163,128 @@ class IdentityNames {
   /// Owner keys of the context (or of [keys] only) whose profile is not
   /// cached yet. Callers load them so readable owner prefixes can appear;
   /// none are invented meanwhile.
-  Set<String> missingOwnerProfiles([Iterable<String>? keys]) =>
-      (keys?.map((key) => key.toLowerCase()) ?? _candidates)
-          .map(_factFor)
-          .map((fact) => fact?.ownerPubkey)
-          .nonNulls
-          .where((owner) => !_sources.profiles.containsKey(owner))
-          .toSet();
+  Set<String> missingOwnerProfiles([Iterable<String>? keys]) => {
+    for (final key in keys?.map((key) => key.toLowerCase()) ?? _candidates)
+      // The context's own keys are valid already.
+      if (keys == null || isHexPubkey(key))
+        if (_knownFor(key).ownerPubkey case final owner?
+            when !_sources.profiles.containsKey(owner))
+          owner,
+  };
 
-  /// Facts are fixed for this scope's sources, so each key is derived once
-  /// even though owner loading and resolution both read the whole context.
-  NamingIdentity? _factFor(String key) => _facts.putIfAbsent(
+  /// What is known of the valid lowercase [key]. It is fixed for this
+  /// scope's sources, so each key is derived once even though owner loading
+  /// and resolution both read the whole context.
+  _Known _knownFor(String key) => _known[key] ??= _sources._knownFor(
     key,
-    () => _sources.factFor(
-      key,
-      fallbackName: _fallbackNames[key],
-      fallbackOwner: _ownerPubkeys[key],
-      isAgent: _agentPubkeys.contains(key),
-    ),
+    fallbackName: _fallbackNames[key],
+    fallbackOwner: _ownerPubkeys[key],
+    isAgent: _agentPubkeys.contains(key),
   );
+
+  /// The naming fact of the valid lowercase [key].
+  NamingIdentity _factFor(String key) =>
+      _facts[key] ??= _knownFor(key).identity(key);
+
+  /// Resolves every member at once, for a view about to label all of them
+  /// (the mention picker): each later member lookup then reads the result
+  /// instead of checking that member alone first.
+  void resolveAll() => _members;
 
   /// The resolved label and qualifier for [pubkey], or null for an invalid key.
   ResolvedIdentityName? resolve(String pubkey) {
     final key = pubkey.toLowerCase();
-    if (_candidates.contains(key)) return _members[key];
+    if (_candidates.contains(key)) {
+      // A row that asks for one member (a mention in a card) need not
+      // resolve the whole context, which costs a pass over every member and
+      // a compact npub for each one that has no name. Once the context is
+      // resolved anyway, its result is the answer.
+      return _resolved ? _members[key] : _alone[key] ??= _member(key);
+    }
     return _outside.putIfAbsent(key, () {
       if (!isHexPubkey(key)) return null;
-      // A name no member's label can ever take never collides, so it needs
-      // no qualifier and leaves the members' labels as they are: skip
-      // resolving the whole context again for each such outsider.
-      final name = trimIdentityName(_factFor(key)!.name);
-      if (!_mayCollide(name)) return ResolvedIdentityName(name, null);
-      return _resolve({..._candidates, key})[key];
+      return _unshared(key) ?? _resolve({..._candidates, key})[key];
     });
   }
 
-  /// Whether a context member's label could ever read [name]: it is a
-  /// member's name, or has the shape of a qualified label (an owner prefix,
-  /// an agent mark or a key suffix), which a member's label can grow into.
-  bool _mayCollide(String name) =>
-      _memberNames.contains(name) ||
-      name.contains('\u2019s ') ||
-      name.endsWith(' (agent)') ||
-      name.contains(' \u00b7 ');
+  ResolvedIdentityName _member(String key) {
+    final viewer = _sources.viewer;
+    // The whole context is checked when it is resolved; keep that for a
+    // viewer it would reject.
+    if (viewer == null || isHexPubkey(viewer)) {
+      if (_unshared(key) case final plain?) return plain;
+    }
+    return _members[key]!;
+  }
 
-  late final Set<String> _memberNames = {
-    for (final key in _candidates)
-      if (_factFor(key) case final fact?) trimIdentityName(fact.name),
-  };
+  /// The label of the valid [key] when it is its plain name whatever the
+  /// rest of the context holds: no other member is named the same, and no
+  /// member's label can grow into it, as a name with the shape of a
+  /// qualified label (an owner prefix, an agent mark or a key suffix) could.
+  /// Such a name never collides, so it needs no qualifier and leaves the
+  /// members' labels as they are. Null when the context has to be resolved.
+  ResolvedIdentityName? _unshared(String key) {
+    final named = _knownFor(key).name;
+    final name = named == null ? _factFor(key).name : trimIdentityName(named);
+    if (name.contains('\u2019s ') ||
+        name.endsWith(' (agent)') ||
+        name.contains(' \u00b7 ')) {
+      return null;
+    }
+    final index = _memberIndex;
+    final own = _candidates.contains(key) ? 1 : 0;
+    final bool shared;
+    if (named == null) {
+      // Only its own compact npub: a member named exactly that, or another
+      // unnamed member whose compact npub reads the same. A compact npub
+      // starts with the key's first 15 bits, so only keys that share three
+      // hex digits can read the same.
+      shared =
+          index.named.containsKey(name) ||
+          (_compactIn(key.substring(0, 3))[name] ?? 0) > own;
+    } else {
+      // A name written exactly like a compact npub is also compared with the
+      // unnamed members whose compact npub could read the same: those whose
+      // key starts with the hex digits the name encodes, whatever the named
+      // key's own digits.
+      final digits = _compactNpubDigits(name);
+      shared =
+          (index.named[name] ?? 0) > own ||
+          (digits != null && _compactIn(digits).containsKey(name));
+    }
+    return shared ? null : ResolvedIdentityName(name, null);
+  }
+
+  /// How many unnamed members carry each compact npub among those whose key
+  /// starts with the three hex [digits]. Counted once per context, through
+  /// [_factFor], so each key is encoded at most once even when the shared
+  /// npub cache is full.
+  Map<String, int> _compactIn(String digits) => _compact[digits] ??= () {
+    final counts = <String, int>{};
+    for (final key in _memberIndex.unnamed[digits] ?? const <String>[]) {
+      final name = _factFor(key).name;
+      counts[name] = (counts[name] ?? 0) + 1;
+    }
+    return counts;
+  }();
+
+  /// The context's members by what [_unshared] compares: how many carry each
+  /// given name, and the unnamed ones by their key's first three hex digits.
+  late final ({Map<String, int> named, Map<String, List<String>> unnamed})
+  _memberIndex = () {
+    final named = <String, int>{};
+    final unnamed = <String, List<String>>{};
+    for (final key in _candidates) {
+      final name = _knownFor(key).name;
+      if (name == null) {
+        (unnamed[key.substring(0, 3)] ??= []).add(key);
+      } else {
+        final trimmed = trimIdentityName(name);
+        named[trimmed] = (named[trimmed] ?? 0) + 1;
+      }
+    }
+    return (named: named, unnamed: unnamed);
+  }();
 
   /// The unambiguous display label for [pubkey], including any qualifier
   /// needed to distinguish identities with the same name and owner.
@@ -209,8 +304,10 @@ class IdentityNames {
 
   /// Whether [pubkey] is an agent here: a bot role, agent directory entry
   /// or owned profile.
-  bool isAgent(String pubkey) =>
-      _factFor(pubkey.toLowerCase())?.isAgent ?? false;
+  bool isAgent(String pubkey) {
+    final key = pubkey.toLowerCase();
+    return isHexPubkey(key) && _knownFor(key).isAgent;
+  }
 
   String _plainName(String key) =>
       _nonBlank(_sources.verifiedNames[key])?.trim() ??
@@ -224,7 +321,6 @@ class IdentityNames {
     final owners = <String>{};
     for (final key in candidates) {
       final fact = _factFor(key);
-      if (fact == null) continue;
       facts.add(fact);
       if (fact.ownerPubkey case final owner? when !candidates.contains(owner)) {
         owners.add(owner);
@@ -242,6 +338,47 @@ class IdentityNames {
     );
   }
 }
+
+/// A key's naming facts short of its compact npub: [name] is null when no
+/// source names it.
+class _Known {
+  const _Known({
+    required this.name,
+    required this.isAgent,
+    required this.ownerPubkey,
+  });
+  final String? name;
+  final bool isAgent;
+  final String? ownerPubkey;
+
+  NamingIdentity identity(String key) => NamingIdentity(
+    pubkey: key,
+    name: name ?? shortPubkey(key),
+    isAgent: isAgent,
+    ownerPubkey: ownerPubkey,
+  );
+}
+
+/// The first three hex digits of every key whose compact npub could be
+/// [name], or null when [name] is not shaped like one. [shortPubkey] gives a
+/// valid key `npub1`, three bech32 characters carrying the key's first 15
+/// bits, an ellipsis and four more characters.
+String? _compactNpubDigits(String name) {
+  if (name.length != 13 ||
+      !name.startsWith('npub1') ||
+      name.codeUnitAt(8) != 0x2026) {
+    return null;
+  }
+  var bits = 0;
+  for (var i = 5; i < 8; i++) {
+    final value = _bech32.indexOf(name[i]);
+    if (value < 0) return null;
+    bits = bits << 5 | value;
+  }
+  return (bits >> 3).toRadixString(16).padLeft(3, '0');
+}
+
+const _bech32 = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
 
 String? _nonBlank(String? value) {
   if (value == null) return null;

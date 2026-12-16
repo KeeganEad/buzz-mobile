@@ -435,6 +435,8 @@ List<MentionCandidate> _chooserCandidates(
     ref.watch(identityNameSourcesProvider),
     candidates,
   );
+  // Every candidate is labelled below, so resolve them together.
+  names.resolveAll();
   loadIdentityNameOwners(ref, names);
   final presence = ref.watch(presentedPresenceProvider);
   return rankMentionCandidates(

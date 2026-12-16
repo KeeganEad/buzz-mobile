@@ -5,6 +5,7 @@ import 'package:buzz/features/channels/mentions/mention_candidates.dart';
 import 'package:buzz/features/channels/mentions/mention_candidates_provider.dart';
 import 'package:buzz/features/channels/mentions/mention_ranking.dart';
 import 'package:buzz/shared/agents/owned_agent_directory.dart';
+import 'package:buzz/shared/identity_names/identity_name_policy.dart';
 import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
@@ -36,6 +37,28 @@ IdentityNameSources _sources() => IdentityNameSources(
     ),
   },
 );
+
+/// The contract's resolver over the whole [context]: what a view must label
+/// each key, however few of them it is asked for.
+Map<String, ResolvedIdentityName> _whole(
+  IdentityNameSources sources,
+  List<String> context,
+) {
+  final facts = [for (final key in context) sources.factFor(key)!];
+  return resolveIdentityNames(
+    [
+      // A non-member owner only lends its name, and only a real one.
+      for (final fact in facts)
+        if (fact.ownerPubkey case final owner? when !context.contains(owner))
+          if (sources.profiles[owner]?.displayName case final name?
+              when name.trim().isNotEmpty)
+            NamingIdentity(pubkey: owner, name: name),
+      ...facts,
+    ],
+    viewer: sources.viewer,
+    candidates: context,
+  );
+}
 
 void main() {
   for (final source in ['directory', 'channel role', 'profile owner']) {
@@ -120,8 +143,9 @@ void main() {
 
   test('a non-member labels as it would as a member, whatever its name', () {
     // Review of #9841: a non-member whose name no member's label can take
-    // skips re-resolving the roster, so it must label exactly as it would
-    // inside it, including names shaped like a qualified label.
+    // skips re-resolving the roster, so it must label exactly as the
+    // resolver labels it inside it, including names shaped like a qualified
+    // label.
     final members = [_logan, _human, _wesAgent];
     for (final name in [
       'Quinn',
@@ -146,13 +170,286 @@ void main() {
           },
         );
         expect(
-          sources.scope(members).labelFor(outsider),
-          sources.scope([...members, outsider]).labelFor(outsider),
+          sources.scope(members).resolve(outsider),
+          _whole(sources, [...members, outsider])[outsider],
           reason: '$name, owner $owner',
         );
       }
     }
   });
+
+  test('one label asked of a view is the label the whole view gives it', () {
+    // A row that shows one name (a mention in a Home card) asks a view for
+    // that key alone, and the view answers without resolving every member.
+    // Each key asked alone, and every key asked in turn of one view, must
+    // read as the contract's resolver labels it in the whole context.
+    final quinn = _key('3');
+    final twin = _key('4');
+    final unnamed = _key('5');
+    final other = _key('6');
+    final outsider = _key('e');
+    // Two keys whose compact npubs both read npub1uks…fph7, and one that
+    // starts with the same digits and reads differently.
+    const pair = [
+      'e5a17c1239acaea516633128b23f2984a2677a8f053d91b8d882e86dc2f07586',
+      'e5a17c3a5aeee2e611118e47411c63a5e51e30d770d2809d63df8745da6a3a28',
+    ];
+    const near =
+        'e5a1a4cd9fe8c7602b7fc1397a559029e5e80bdb720065c413910f08562ed486';
+    expect(shortPubkey(pair[0]), shortPubkey(pair[1]));
+    expect(shortPubkey(near), isNot(shortPubkey(pair[0])));
+    final suffix = fullNpub(_human)!.substring(59);
+    UserProfile named(String key, String name, [String? owner]) =>
+        UserProfile(pubkey: key, displayName: name, ownerPubkey: owner);
+
+    final rows =
+        <
+          ({
+            String reason,
+            List<UserProfile> profiles,
+            List<String> members,
+            List<String> outside,
+          })
+        >[
+          (
+            reason: 'names no one shares',
+            profiles: [named(quinn, 'Quinn'), named(outsider, 'Avery')],
+            members: [_logan, _wes, _human, quinn],
+            outside: [outsider, unnamed],
+          ),
+          (
+            reason: 'a name a person and two agents share',
+            profiles: [named(outsider, 'Honey')],
+            members: [_logan, _human, _mine, _wesAgent],
+            outside: [_wes, outsider, unnamed],
+          ),
+          (
+            reason: 'names written like an owner prefix and an agent mark',
+            profiles: [
+              // Agents, so that neither wins its name outright.
+              named(quinn, 'Wes’s Honey', _human),
+              named(twin, 'Honey (agent)', _logan),
+              named(outsider, 'Wes’s Honey'),
+            ],
+            members: [_human, _mine, _wesAgent, quinn, twin],
+            outside: [_wes, outsider],
+          ),
+          (
+            reason: 'a name written like a key suffix label',
+            profiles: [
+              named(twin, 'Honey'),
+              named(quinn, 'Honey · $suffix'),
+              named(outsider, 'Honey · $suffix'),
+            ],
+            members: [_human, twin, quinn, _logan],
+            outside: [outsider],
+          ),
+          (
+            reason: 'names padded with spaces',
+            profiles: [named(quinn, ' Logan '), named(outsider, 'Wes　')],
+            members: [_logan, _wes, quinn],
+            outside: [outsider],
+          ),
+          (
+            reason: 'a member named as an unnamed member’s compact npub',
+            profiles: [
+              named(quinn, shortPubkey(unnamed)),
+              named(twin, 'Wait… what'),
+              named(outsider, shortPubkey(other)),
+            ],
+            members: [unnamed, other, quinn, twin, _logan],
+            outside: [outsider, _key('7')],
+          ),
+          (
+            reason: 'names written nearly like a compact npub',
+            profiles: [
+              named(quinn, '${shortPubkey(unnamed)}\u3000'),
+              named(twin, shortPubkey(other).toUpperCase()),
+              named(_key('8'), shortPubkey(unnamed).replaceFirst('…', '...')),
+              named(outsider, shortPubkey(other).replaceFirst('…', '‥')),
+            ],
+            members: [unnamed, other, quinn, twin, _key('8'), _logan],
+            outside: [outsider],
+          ),
+          (
+            reason: 'two members given the same compact-looking name',
+            profiles: [
+              named(quinn, shortPubkey(_key('9'))),
+              named(twin, shortPubkey(_key('9'))),
+              named(outsider, shortPubkey(_key('9'))),
+            ],
+            members: [unnamed, quinn, twin, _logan],
+            outside: [outsider, _key('9')],
+          ),
+          (
+            reason: 'unnamed members whose compact npubs read the same',
+            profiles: [],
+            members: [...pair, near, unnamed, _logan],
+            outside: [outsider],
+          ),
+          (
+            reason: 'an unnamed non-member whose compact npub a member has',
+            profiles: [],
+            members: [pair[0], near, _logan],
+            outside: [pair[1], unnamed],
+          ),
+        ];
+
+    for (final row in rows) {
+      for (final viewer in [null, _logan]) {
+        final sources = IdentityNameSources(
+          viewer: viewer,
+          profiles: {
+            ..._sources().profiles,
+            for (final profile in row.profiles) profile.pubkey: profile,
+          },
+        );
+        final members = _whole(sources, row.members);
+        final inTurn = sources.scope(row.members);
+        for (final key in [...row.members, ...row.outside]) {
+          final reason = '${row.reason}: $key, viewer $viewer';
+          final expected =
+              members[key] ?? _whole(sources, [...row.members, key])[key];
+          expect(
+            sources.scope(row.members).resolve(key),
+            expected,
+            reason: reason,
+          );
+          expect(inTurn.resolve(key), expected, reason: reason);
+        }
+        // Every label once more, now that the view has answered for all.
+        for (final key in row.members) {
+          expect(inTurn.resolve(key), members[key], reason: row.reason);
+        }
+      }
+    }
+
+    // A viewer that is not a key is still refused, as the resolver does.
+    expect(
+      () => IdentityNameSources(
+        viewer: 'not-a-key',
+        profiles: _sources().profiles,
+      ).scope([_logan, _wes]).labelFor(_wes),
+      throwsArgumentError,
+    );
+  });
+
+  test('one label of a large roster encodes no other member’s npub', () {
+    // The compact npub costs a bech32 encoding, and most of a large roster
+    // has no name. Naming one member must not encode the rest.
+    String key(int i) => '${(0xd000 + i).toRadixString(16)}${'0' * 60}';
+    final outsider = 'ee${'1' * 62}';
+    final roster = [for (var i = 0; i < 300; i++) key(i), _logan, _wes];
+    final names = _sources().scope(roster);
+    final before = npubCacheSize;
+
+    expect(names.missingOwnerProfiles(), isEmpty);
+    expect(names.labelFor(_wes), 'Wes');
+    expect(names.labelFor(outsider), startsWith('npub1'));
+    expect(names.isAgent(key(7)), isFalse);
+    // Only the outside key's own.
+    expect(npubCacheSize, before + 1);
+
+    // A member with no name is compared with the members that share its
+    // first three digits: the 16 keys d000… to d00f…, among them itself.
+    expect(names.labelFor(key(3)), shortPubkey(key(3)));
+    expect(npubCacheSize, before + 1 + 16);
+  });
+
+  test('a name with an ellipsis encodes no member’s npub', () {
+    // Only a name of the compact npub's exact shape is compared with the
+    // unnamed members; any other name with an ellipsis is a plain name.
+    String key(int i) => '${(0x7000 + i).toRadixString(16)}${'2' * 60}';
+    final member = _key('3');
+    final outsider = _key('e');
+    final roster = [for (var i = 0; i < 300; i++) key(i), member, _logan];
+    final sources = IdentityNameSources(
+      viewer: _logan,
+      profiles: {
+        ..._sources().profiles,
+        member: UserProfile(pubkey: member, displayName: 'Wait… what'),
+        outsider: UserProfile(pubkey: outsider, displayName: 'Soon…'),
+      },
+    );
+    final names = sources.scope(roster);
+    final before = npubCacheSize;
+
+    final memberLabel = names.labelFor(member);
+    final outsiderLabel = names.labelFor(outsider);
+    expect(npubCacheSize, before);
+
+    expect(memberLabel, _whole(sources, roster)[member]!.name);
+    expect(
+      outsiderLabel,
+      _whole(sources, [...roster, outsider])[outsider]!.name,
+    );
+  });
+
+  test('a name shaped like a compact npub is compared with its own bucket', () {
+    // A compact npub carries its key's first three hex digits, so a name of
+    // that shape is compared with the unnamed members starting with those
+    // digits, not with the named key's own.
+    String key(String digits, int i) =>
+        '$digits${i.toRadixString(16)}${'3' * 60}';
+    final target = 'f1a${'9' * 61}';
+    final member = _key('4');
+    final roster = [
+      for (var i = 0; i < 16; i++) key('f1a', i),
+      for (var i = 0; i < 16; i++) key('f2b', i),
+      member,
+      _logan,
+    ];
+    final sources = IdentityNameSources(
+      viewer: _logan,
+      profiles: {
+        ..._sources().profiles,
+        member: UserProfile(pubkey: member, displayName: shortPubkey(target)),
+      },
+    );
+    final names = sources.scope(roster);
+    final before = npubCacheSize;
+
+    final label = names.labelFor(member);
+    // The 16 keys f1a0… to f1af…, and none of f2b0… to f2bf….
+    expect(npubCacheSize, before + 16);
+    expect(label, _whole(sources, roster)[member]!.name);
+  });
+
+  test(
+    'a name shaped like a compact npub finds its bucket for every prefix',
+    () {
+      // The bucket is read back from the name's three characters after
+      // `npub1`, which carry the key's first 15 bits. The fourth digit varies
+      // as well, so each of the 32 bech32 characters appears in each of the
+      // three places.
+      final member = _key('4');
+      final seen = [<String>{}, <String>{}, <String>{}];
+      for (var prefix = 0; prefix < 4096; prefix++) {
+        final unnamed =
+            '${prefix.toRadixString(16).padLeft(3, '0')}'
+            '${(prefix >> 4 & 15).toRadixString(16)}${'7' * 60}';
+        final compact = shortPubkey(unnamed);
+        for (var i = 0; i < 3; i++) {
+          seen[i].add(compact[5 + i]);
+        }
+        final sources = IdentityNameSources(
+          viewer: _logan,
+          profiles: {
+            ..._sources().profiles,
+            member: UserProfile(pubkey: member, displayName: compact),
+          },
+        );
+        final roster = [unnamed, member, _logan];
+        final whole = _whole(sources, roster)[member]!;
+
+        // Named as an unnamed member's compact npub, so the name alone is not
+        // enough to tell the two apart.
+        expect(whole.qualifier, isNotNull, reason: unnamed);
+        expect(sources.scope(roster).resolve(member), whole, reason: unnamed);
+      }
+      expect([for (final characters in seen) characters.length], [32, 32, 32]);
+    },
+  );
 
   test('profiles outside the context do not create collisions', () {
     final names = _sources().scope([_wesAgent]);
@@ -166,6 +463,8 @@ void main() {
     ).scope([_human, bot], agentPubkeys: {bot}, fallbackNames: {bot: 'Honey'});
     expect(names.labelFor(bot), 'Honey (agent)');
     expect(names.labelFor(_human), 'Honey');
+    expect(names.isAgent(bot.toUpperCase()), isTrue);
+    expect(names.isAgent(_human), isFalse);
   });
 
   test(
@@ -184,6 +483,17 @@ void main() {
       expect(names.labelFor('legacy'), 'Honey');
     },
   );
+
+  test('a malformed key is no agent and has no owner to load', () {
+    final names = const IdentityNameSources().scope(
+      [_human],
+      agentPubkeys: {'not-a-key'},
+      ownerPubkeys: {'not-a-key': _wes, _human: _logan},
+    );
+    expect(names.isAgent('not-a-key'), isFalse);
+    expect(names.missingOwnerProfiles(['not-a-key']), isEmpty);
+    expect(names.missingOwnerProfiles(['not-a-key', _human]), {_logan});
+  });
 
   test('reports owner profiles to load, without inventing owner names', () {
     final sources = IdentityNameSources(

@@ -86,6 +86,8 @@ void draftAttachmentTests() {
                   tags: tags,
                   implicitSoloAgent: null,
                   personal: false,
+                  dmPartners: null,
+                  mentions: null,
                 ), possiblySent: possiblySent);
                 queued = true;
               },

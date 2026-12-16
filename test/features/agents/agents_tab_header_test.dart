@@ -1,4 +1,5 @@
 import 'package:buzz/features/agents/agents_page.dart';
+import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -35,4 +36,20 @@ void main() {
       action: find.byKey(const ValueKey('tab-action')),
     );
   });
+
+  testWidgets('iOS Agents tab requests the native soft edge', (tester) async {
+    final h = await AgentsHarness.create();
+    await h.open(
+      tester,
+      directory: [fakeAgent],
+      home: AgentsPage(
+        controller: h.controller,
+        onClose: null,
+        onSelect: (_) {},
+        leading: const SizedBox.square(dimension: 44),
+      ),
+    );
+    final bar = tester.widget<IosNavigationBar>(find.byType(IosNavigationBar));
+    expect(bar.prefersSoftTopEdge, isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }

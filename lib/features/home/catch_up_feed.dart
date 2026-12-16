@@ -813,17 +813,19 @@ CatchUpEntry _unreadCard(
   required String source,
   bool broadcastInThread = false,
 }) {
+  bool addressed(FeedItem event) =>
+      isAddressedUnread(event, isDm: channel.isDm);
   // Preserve an unread opener even when a newer mention represents the inbox row.
   final event =
       group
           .where(
             (event) =>
-                event.category == 'mention' &&
+                addressed(event) &&
                 threadReferenceOf(event.tags).parentId == null,
           )
           .firstOrNull ??
       group.first;
-  final mention = event.category == 'mention';
+  final mention = addressed(event);
   final thread = threadReferenceOf(event.tags);
   final replies =
       [

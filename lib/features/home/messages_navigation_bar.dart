@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import '../../shared/widgets/agent_navigation_icon.dart';
 import '../../shared/widgets/buzz_navigation_metrics.dart';
@@ -14,7 +15,9 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/theme/buzz_icons.dart';
 
-bool _reduceShortcutMotion(BuildContext context) =>
+/// Whether motion should be reduced: Android's Remove animations, or iOS
+/// Reduce Motion, which Flutter reports only as an accessibility feature.
+bool reduceMotionOf(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ||
     (defaultTargetPlatform == TargetPlatform.iOS &&
         View.of(context).platformDispatcher.accessibilityFeatures.reduceMotion);
@@ -91,7 +94,7 @@ class MessagesNavigationBar extends StatelessWidget {
         child: icon,
       );
       final item = _PressSpring(
-        enabled: !_reduceShortcutMotion(context),
+        enabled: !reduceMotionOf(context),
         child: Semantics(
           label: label,
           selected: selected,
@@ -140,21 +143,24 @@ class MessagesNavigationBar extends StatelessWidget {
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       if (stretch) {
         return LayoutBuilder(
-          builder: (context, constraints) => SizedBox(
-            width: constraints.maxWidth,
-            height: 56,
-            child: OverflowBox(
-              alignment: Alignment.center,
-              // UIKit insets the glass capsule by 20 points on each side.
-              minWidth: constraints.maxWidth + 40,
-              maxWidth: constraints.maxWidth + 40,
-              child: _IosHomeTabs(
-                selected: selectedTab,
-                onSelect: selectTab,
-                activityUnread: activityUnread,
+          builder: (context, constraints) {
+            final width = math.min(constraints.maxWidth, iosTabBarMaxWidth);
+            return SizedBox(
+              width: width,
+              height: 56,
+              child: OverflowBox(
+                alignment: Alignment.center,
+                // UIKit insets the glass capsule by 20 points on each side.
+                minWidth: width + 40,
+                maxWidth: width + 40,
+                child: _IosHomeTabs(
+                  selected: selectedTab,
+                  onSelect: selectTab,
+                  activityUnread: activityUnread,
+                ),
               ),
-            ),
-          ),
+            );
+          },
         );
       }
       return SizedBox(
@@ -193,17 +199,24 @@ class MessagesNavigationBar extends StatelessWidget {
                           -1 + 2 * index / (_capsuleOrder.length - 1),
                           0,
                         ),
-                  duration: _reduceShortcutMotion(context)
+                  duration: reduceMotionOf(context)
                       ? Duration.zero
                       : BuzzMotion.selection,
                   curve: BuzzMotion.selectionCurve,
                   child: FractionallySizedBox(
                     widthFactor: vertical ? 1 : 1 / _capsuleOrder.length,
                     heightFactor: vertical ? 1 / _capsuleOrder.length : 1,
-                    child: DecoratedBox(
-                      decoration: ShapeDecoration(
-                        shape: const StadiumBorder(),
-                        color: context.buzz.affordanceFloatingSelected,
+                    child: Center(
+                      child: SizedBox(
+                        // Keep the old pill width inside the full tab target.
+                        width: vertical ? double.infinity : Grid.xxl,
+                        height: double.infinity,
+                        child: DecoratedBox(
+                          decoration: ShapeDecoration(
+                            shape: const StadiumBorder(),
+                            color: context.buzz.affordanceFloatingSelected,
+                          ),
+                        ),
                       ),
                     ),
                   ),

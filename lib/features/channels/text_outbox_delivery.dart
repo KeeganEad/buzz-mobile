@@ -73,13 +73,22 @@ final class TextOutboxDelivery {
         validateScope();
         final draft = message.draft;
         final saved = message.signedEvent;
-        // The recipients were settled when the text was queued. Passing no
-        // channel keeps a later member read from changing them, so a saved
-        // signature still matches the message it was made for.
+        // An unsigned DM row decides its tags now, before its first
+        // signature, from its typed mentions, its saved partners and the
+        // live send's rule. A saved one is republished exactly as signed:
+        // its own tags are the recipients, and passing no partners keeps the
+        // sender from deciding them again.
+        // The saved mentions include a 1:1 partner known to be an agent when
+        // queued. The saved recipients, which a rollback sends, aren't read
+        // here: a fallback tag in them is decided again at signing.
+        final recipients = saved == null
+            ? draft.mentions ?? draft.recipients
+            : readMentionTags(saved.tags).mentions;
         await sender.call(
           channelId: draft.channelId,
+          dmPartners: saved == null ? draft.dmPartners : null,
           content: draft.content,
-          mentionPubkeys: draft.recipients,
+          mentionPubkeys: recipients,
           parentEventId: draft.parentId,
           rootEventId: draft.rootId,
           mediaTags: [

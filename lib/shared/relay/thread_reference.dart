@@ -5,13 +5,19 @@
 /// root uses its parent as root.
 ///
 /// Timeline and thread-summary code reads this many times per event, so the
-/// result is kept per tag list. Event tags are never changed after an event is
+/// result is kept per tag list, except for a short list with no marker, which
+/// is quick to scan again. Event tags are never changed after an event is
 /// built.
 ({String? parentId, String? rootId}) parseThreadReference(
   List<List<String>> tags,
 ) {
-  // Most events carry no marker at all. Seeing that takes less than looking
-  // the tag list up, so only events that have one are kept.
+  // A longer list (a post that mentions many people) is looked up first, so
+  // reading it again never walks its tags.
+  if (tags.length > _maxUnkeptTags) {
+    return _threadReferences[tags] ??= _parseThreadReference(tags);
+  }
+  // Most events are short and carry no marker. Seeing that takes less than
+  // keeping the tag list on its first read, so only marked ones are kept.
   for (final tag in tags) {
     if (tag.length >= 4 && tag[0] == 'e') {
       return _threadReferences[tags] ??= _parseThreadReference(tags);
@@ -19,6 +25,10 @@
   }
   return const (parentId: null, rootId: null);
 }
+
+/// The longest tag list read without keeping its result. Ordinary top-level
+/// posts have fewer tags than this, and it bounds what a repeat read can cost.
+const _maxUnkeptTags = 12;
 
 final _threadReferences = Expando<({String? parentId, String? rootId})>();
 

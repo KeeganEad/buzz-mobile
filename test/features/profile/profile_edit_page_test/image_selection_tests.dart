@@ -487,6 +487,62 @@ void runProfileEditImageSelectionTests() {
     expect(uploadService.uploadCount, 1);
   });
 
+  testWidgets('holds Back and Save while a picked photo is prepared', (
+    tester,
+  ) async {
+    final uploadService = _FakeMediaUploadService();
+    addTearDown(uploadService.dispose);
+    await tester.pumpWidget(
+      WidgetHelpers.testable(
+        overrides: [
+          profileProvider.overrideWith(_FakeProfileNotifier.new),
+          mediaUploadServiceProvider.overrideWithValue(uploadService),
+        ],
+        child: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => unawaited(
+                Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        const ProfileEditPage(startInPhotoEditor: true),
+                  ),
+                ),
+              ),
+              child: const Text('Open profile photo'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open profile photo'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Photo Library'));
+    await _waitForAvatarCropToLoad(tester);
+    await tester.tap(find.byKey(const ValueKey('avatar-crop-use-photo')));
+    await _waitForAvatarCropToClose(tester);
+
+    final preparation = Completer<void>();
+    uploadService.preparationGate = preparation;
+    await tester.tap(find.text('Photo Library'));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('avatar-save')));
+    await tester.tap(find.byKey(const ValueKey('avatar-editor-back')));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    preparation.complete();
+    await _waitForAvatarCropToLoad(tester);
+    expect(find.text('Position Photo'), findsOneWidget);
+    expect(uploadService.uploadCount, 0);
+
+    await tester.tap(find.text('Back'));
+    await _waitForAvatarCropToClose(tester);
+    expect(find.text('Edit Photo'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('avatar-editor-back')));
+    await tester.pumpAndSettle();
+    expect(find.text('Open profile photo'), findsOneWidget);
+  });
+
   testWidgets('duplicate avatar Back taps pop only the editor route', (
     tester,
   ) async {
