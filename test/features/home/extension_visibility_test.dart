@@ -100,6 +100,10 @@ void main() {
     expect(find.text('Board page'), findsOneWidget);
     await openSettings();
     expect(find.bySemanticsIdentifier(draftsSwitch), findsNothing);
+    expect(
+      tester.getSemantics(find.byKey(const Key('settings-extensions'))),
+      isSemantics(label: 'Extensions', isButton: true, hasTapAction: true),
+    );
     await openExtensions();
     final section = find.bySemanticsIdentifier(draftsSwitch);
     await tester.ensureVisible(section);
@@ -156,8 +160,17 @@ void main() {
     await tester.ensureVisible(find.bySemanticsIdentifier(boardSwitch));
     expect(find.bySemanticsIdentifier(boardSwitch), findsOneWidget);
     expect(find.bySemanticsIdentifier(draftsSwitch), findsOneWidget);
-    await leaveExtensions();
+
+    // Widening the window with the page open keeps its Back, which returns to
+    // the split Settings.
+    tester.view.physicalSize = const Size(1000, 800);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close settings').hitTestable(), findsOneWidget);
     await closeSettings();
+    tester.view.physicalSize = const Size(402, 874);
+    await tester.pumpAndSettle();
 
     // The choices outlast the app.
     await tester.pumpWidget(const SizedBox.shrink());
