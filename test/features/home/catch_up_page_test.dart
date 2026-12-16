@@ -3451,9 +3451,22 @@ void main() {
     expect(position().pixels, 150);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  for (final mode in ['arrival', 'exit', 'expanded', 'reduced']) {
+  for (final mode in [
+    'arrival',
+    'exit',
+    'expanded',
+    'reduced',
+    'expanded reduced',
+    'expanded close',
+    'sections arrival',
+    'sections exit',
+    'ties arrival',
+    'ties exit',
+  ]) {
     testWidgets('Duo holds the visible card during $mode', (tester) async {
-      if (mode == 'reduced') {
+      final expanded = mode.startsWith('expanded');
+      final sections = mode.startsWith('sections');
+      if (mode.endsWith('reduced')) {
         tester.platformDispatcher.accessibilityFeaturesTestValue =
             const FakeAccessibilityFeatures(disableAnimations: true);
         addTearDown(
@@ -3467,29 +3480,58 @@ void main() {
       addTearDown(tester.view.reset);
       final pane = ConversationPaneController();
       addTearDown(pane.dispose);
-      FeedItem mention(int i) => FeedItem(
-        id: 'm$i',
-        kind: 9,
-        pubkey: author,
-        content: i == 0 && mode == 'expanded'
-            ? 'Long line\n' * 34
-            : 'Mention $i',
-        createdAt: 200 - i,
-        channelId: 'mobile',
-        channelName: 'mobile',
-        tags: const [],
-        category: 'mention',
-      );
-      final selected = mode == 'arrival' || mode == 'exit' ? 2 : 0;
-      List<InboxItem> rows(int start, {bool read = false}) => buildInboxItems([
+      final selected = mode.endsWith('arrival') || mode.endsWith('exit')
+          ? 2
+          : 0;
+      List<CatchUpEntry> entries(int start, {bool read = false}) => [
         for (var i = start; i < 18; i++)
-          if (!read || i != selected) mention(i),
-      ]);
-      final live = ValueNotifier(rows(0));
+          if (!read || i != selected)
+            (
+              id: 'm$i',
+              channel: Channel(
+                id: 'mobile',
+                name: 'mobile',
+                channelType: 'stream',
+                visibility: 'private',
+                description: '',
+                createdBy: author,
+                createdAt: DateTime(2026),
+                memberCount: 2,
+                isMember: true,
+              ),
+              messageId: 'm$i',
+              messageKind: 9,
+              threadId: null,
+              replyHeadId: 'm$i',
+              replyRootId: 'm$i',
+              section: sections
+                  ? (i < 1
+                        ? 'DMs'
+                        : i == 1
+                        ? 'Mentions'
+                        : 'Thread replies')
+                  : 'Mentions',
+              source: 'mobile',
+              title: 'Mention',
+              channelMessages: const <NostrEvent>[],
+              message: i == 0 && expanded ? 'Long line\n' * 34 : 'Mention $i',
+              tags: const <List<String>>[],
+              author: author,
+              kind: 'mention',
+              at: mode.startsWith('ties') && i == 2 ? 199 : 200 - i,
+              marks: {'m$i': 200 - i},
+              mentionIds: {'m$i'},
+            ),
+      ];
+      final live = ValueNotifier(entries(sections ? 1 : 0));
+      final count = ValueNotifier(live.value.length);
+      live.addListener(() => count.value = live.value.length);
+      addTearDown(count.dispose);
       addTearDown(live.dispose);
       await _openHome(
         tester,
-        liveInbox: live,
+        liveFeed: live,
+        liveCount: count,
         timeline: const [],
         page: AdaptiveConversationDestination(
           controller: pane,
@@ -3499,7 +3541,9 @@ void main() {
         ),
       );
       Finder card(int i) => find.byKey(ValueKey('m$i'));
-      final scroll = Scrollable.of(tester.element(card(0))).position;
+      final scroll = Scrollable.of(
+        tester.element(card(sections ? 1 : 0)),
+      ).position;
       double y(int i) => tester.getTopLeft(card(i)).dy;
       void place(int i, double top) =>
           scroll.jumpTo(scroll.pixels + y(i) - top);
@@ -3510,33 +3554,43 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(pane.selectedId, 'm$selected');
-      live.value = rows(0, read: true);
+      live.value = entries(sections ? 1 : 0, read: true);
       await tester.pumpAndSettle();
-      if (mode == 'expanded') {
+      if (expanded) {
         await tester.tap(find.text('See more'));
         await tester.pumpAndSettle();
         expect(tester.getSize(card(0)).height, greaterThan(700));
-      }
-      if (mode == 'expanded') {
         scroll.jumpTo(scroll.pixels + tester.getBottomLeft(card(0)).dy - 280);
       } else {
         place(1, -15);
       }
       await tester.pumpAndSettle();
       final before = y(1);
-      if (mode != 'arrival') {
+      if (mode.endsWith('close')) {
+        pane.clear();
+        await tester.pump();
+      } else if (!mode.endsWith('arrival')) {
         await tester.tapAt(tester.getTopLeft(card(1)) + const Offset(140, 108));
         await tester.pump();
         expect(pane.selectedId, 'm1');
-        expect(y(1), closeTo(before, 1), reason: 'first selection frame');
+        if (mode != 'expanded reduced') {
+          expect(y(1), closeTo(before, 1), reason: 'first selection frame');
+        }
+      }
+      if (mode == 'expanded reduced' || mode == 'expanded close') {
+        expect(y(1), inInclusiveRange(0.0, before + 1));
+        expect(card(0), findsNothing);
       }
       if (selected == 2) {
-        live.value = rows(-1, read: true);
+        live.value = entries(sections ? 0 : -1, read: true);
         await tester.pump();
         expect(y(1), closeTo(before, 1), reason: 'first arrival frame');
       }
       await tester.pumpAndSettle();
-      if (mode != 'expanded') expect(y(1), closeTo(before, 1));
+      if (!expanded) expect(y(1), closeTo(before, 1));
+      if (mode == 'expanded reduced' || mode == 'expanded close') {
+        expect(y(1), inInclusiveRange(0.0, before + 1));
+      }
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
   Future<void> tapDuoUpdate(WidgetTester tester, String text) async {

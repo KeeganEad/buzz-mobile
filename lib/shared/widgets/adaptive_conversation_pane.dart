@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -966,7 +967,19 @@ class _CoveringDetail extends HookWidget {
         }
       }
 
-      void syncStatus(AnimationStatus _) => sync();
+      void syncStatus(AnimationStatus _) {
+        // An immediate pane pop can notify while Navigator builds. Its
+        // covering listener is an ancestor, so update after that frame.
+        final binding = WidgetsBinding.instance;
+        if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+          binding.addPostFrameCallback((_) {
+            if (context.mounted) sync();
+          });
+        } else {
+          sync();
+        }
+      }
+
       route.animation?.addStatusListener(syncStatus);
       navigator.userGestureInProgressNotifier.addListener(sync);
       // An immediate route can settle before these listeners attach.

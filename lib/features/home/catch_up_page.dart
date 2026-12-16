@@ -217,13 +217,13 @@ class CatchUpPage extends HookConsumerWidget {
       if (held == null) preview.value = null;
       return null;
     }, [held, preview]);
+    final order = useRef<List<_FeedRow>>(const []);
     final insert = held != null && !rows.any((row) => row.id == held.entry.id);
     final digest = insert
-        ? (List.of(rows)..insert(_previewIndex(rows, held.entry, held.index), (
-            id: held.entry.id,
-            section: held.entry.section,
-            at: held.entry.at,
-          )))
+        ? (List.of(rows)..insert(
+            _previewIndex(rows, held.entry, held.index, order.value),
+            (id: held.entry.id, section: held.entry.section, at: held.entry.at),
+          ))
         : rows;
     final total = insert && count != null ? count + 1 : count;
     final settledScope = useRef<(String?, String)?>(null);
@@ -235,7 +235,6 @@ class CatchUpPage extends HookConsumerWidget {
         !cached &&
         (settledScope.value != scope || digest.isEmpty);
     final reducedMotion = reduceMotionOf(context);
-    final order = useRef<List<_FeedRow>>(const []);
     final departure =
         useValueNotifier<
           ({CatchUpEntry entry, int index, double? swipedHeight})?
@@ -339,11 +338,14 @@ class CatchUpPage extends HookConsumerWidget {
     }
     final ordered = sections.values.expand((rows) => rows).toList();
     if (leaving != null) {
-      ordered.insert(_previewIndex(ordered, leaving.entry, leaving.index), (
-        id: leaving.entry.id,
-        section: leaving.entry.section,
-        at: leaving.entry.at,
-      ));
+      ordered.insert(
+        _previewIndex(ordered, leaving.entry, leaving.index, order.value),
+        (
+          id: leaving.entry.id,
+          section: leaving.entry.section,
+          at: leaving.entry.at,
+        ),
+      );
     }
     order.value = ordered;
     final ids = digest.map((item) => item.id).toSet();
@@ -813,6 +815,7 @@ class CatchUpPage extends HookConsumerWidget {
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.half),
           sliver: _HeldFeedPosition(
+            containsId: (id) => ordered.any((row) => row.id == id),
             rowAt: (index) => ordered.elementAtOrNull(index + start),
             sliver: SliverList.builder(
               itemCount: ordered.length - start,
