@@ -283,12 +283,18 @@ class ProfileData {
   final String? about;
   final String? nip05;
 
+  /// The profile declares itself an agent (`is_agent` or `isAgent` true in
+  /// its content), as desktop reads it. Unverified: it decides only whether a
+  /// DM wakes this identity, never permission to act for it.
+  final bool declaresAgent;
+
   const ProfileData({
     required this.pubkey,
     this.displayName,
     this.avatarUrl,
     this.about,
     this.nip05,
+    this.declaresAgent = false,
   });
 
   factory ProfileData.fromEvent(NostrEvent event) {
@@ -304,6 +310,7 @@ class ProfileData {
       avatarUrl: meta['picture'] as String?,
       about: meta['about'] as String?,
       nip05: meta['nip05'] as String?,
+      declaresAgent: meta['is_agent'] == true || meta['isAgent'] == true,
     );
   }
 }

@@ -25,6 +25,16 @@ class UserProfile {
 
   bool get isAgent => ownerPubkey != null;
 
+  /// The profile's content declares it an agent (`is_agent` or `isAgent`),
+  /// with or without an owner attestation. Desktop wakes such an identity in a
+  /// DM, so mobile tags it too; it grants nothing else. Null means not yet
+  /// known: restored from a snapshot entry written without it, until this
+  /// identity's own profile is read again.
+  final bool? declaresAgent;
+
+  /// Whether a DM message should wake this identity with a `p` tag.
+  bool get wakesInDm => isAgent || declaresAgent == true;
+
   const UserProfile({
     required this.pubkey,
     this.displayName,
@@ -33,6 +43,7 @@ class UserProfile {
     this.nip05Handle,
     this.ownerPubkey,
     this.ownerEvidence,
+    this.declaresAgent = false,
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(

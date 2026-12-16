@@ -136,7 +136,7 @@ import 'sticky_date_header.dart';
 import 'date_header_scroll_activity.dart';
 import 'thread_detail_page.dart';
 import 'thread_replies_provider.dart';
-import 'open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'reading_marks.dart';
 import 'message_row_cache.dart';
 import 'timeline_message.dart';

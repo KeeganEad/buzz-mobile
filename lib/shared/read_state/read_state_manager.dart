@@ -518,6 +518,27 @@ class ReadStateManager {
     seedContextsRead({contextId: unixTimestamp});
   }
 
+  /// Explicit message reads from one action share one save and notification.
+  /// Returns whether the manager notified its listener.
+  bool markMessagesRead(Map<String, int> messages) {
+    if (_disposed || !_ownsJournal) return false;
+    var changed = false;
+    for (final entry in messages.entries) {
+      if (_advanceContext(
+        msgContextKey(entry.key),
+        entry.value,
+        publishable: true,
+      )) {
+        changed = true;
+      }
+    }
+    if (!changed) return false;
+    _persistLocalState();
+    _onChanged();
+    _schedulePublish();
+    return true;
+  }
+
   /// Advance local-only seeds together, saving and notifying once per batch.
   void seedContextsRead(Map<String, int> contexts) {
     var changed = false;

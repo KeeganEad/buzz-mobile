@@ -647,6 +647,9 @@ class _VideoLoadingPoster extends StatelessWidget {
           if (posterUrl != null)
             MediaImage(
               url: posterUrl!,
+              // The copy the timeline most likely saved; a placeholder
+              // behind a spinner needs no more.
+              variant: MediaVariant.medium,
               fit: BoxFit.cover,
               errorBuilder: (_, _, _) => _videoPlaceholder(context),
             )

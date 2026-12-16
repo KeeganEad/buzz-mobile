@@ -127,19 +127,11 @@ class _EmptySurface extends StatelessWidget {
 
 class _EmptyFilterState extends StatelessWidget {
   final InboxFilter filter;
-  final bool unreadOnly;
 
-  const _EmptyFilterState({required this.filter, required this.unreadOnly});
+  const _EmptyFilterState({required this.filter});
 
   @override
   Widget build(BuildContext context) {
-    if (unreadOnly) {
-      return const _EmptySurface(
-        icon: BuzzIcons.mailOpen,
-        message: 'No unread messages',
-        detail: 'Turn off the unread filter to see read messages.',
-      );
-    }
     final (icon, message) = switch (filter) {
       InboxFilter.dm => (BuzzIcons.messageSquare, 'No direct messages yet'),
       InboxFilter.mention => (BuzzIcons.atSign, 'No mentions yet'),

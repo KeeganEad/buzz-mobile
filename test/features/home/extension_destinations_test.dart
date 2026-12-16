@@ -146,15 +146,15 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.padding = const FakeViewPadding(top: 24, bottom: 24);
     addTearDown(tester.view.reset);
-    for (final width in [360.0, 375.0, 390.0, 412.0]) {
+    for (final width in [335.0, 336.0, 360.0, 375.0, 390.0, 412.0]) {
       tester.view.physicalSize = Size(width, 800);
       await tester.pumpWidget(await extensionHome(const [_CounterExtension()]));
       await tester.pumpAndSettle();
-      // Beside a button, the tabs of a bar narrower than about 384 points
+      // Beside a button, the tabs of a bar narrower than about 336 points
       // would shrink below a touch target, so Counter has none there.
       expect(
         find.byType(ExtensionDestinationButton),
-        width < 384 ? findsNothing : findsOneWidget,
+        width < 336 ? findsNothing : findsOneWidget,
         reason: '$width',
       );
       _expectFullTabs(tester);
@@ -193,12 +193,11 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
 
     // On an open Duo, a chat's three toolbar actions start below the rail's
-    // buttons. In a 669-point window, an extension button would push them
-    // under the tabs, so the rail has none and Home's community menu lists
-    // both destinations. A taller window has room for both buttons.
+    // buttons. The three-tab rail fits one extension at 669 points and
+    // both at 800 points. Both remain in the community menu.
     tester.view.viewPadding = const FakeViewPadding(right: 76);
     tester.view.padding = tester.view.viewPadding;
-    for (final (height, buttons) in [(669.0, 0), (800.0, 2)]) {
+    for (final (height, buttons) in [(669.0, 1), (800.0, 2)]) {
       tester.view.physicalSize = Size(951, height);
       await tester.pumpWidget(await extensionHome(const [_ManyExtension(2)]));
       await tester.pumpAndSettle();
@@ -807,7 +806,7 @@ Future<void> _openFromCommunityMenu(WidgetTester tester, String label) async {
 /// Expects each Material tab in the bar to keep a full touch target.
 void _expectFullTabs(WidgetTester tester) {
   final bar = find.byType(MessagesNavigationBar).first;
-  for (final label in ['Home', 'Activity', 'Messages', 'Agents']) {
+  for (final label in ['Activity', 'Messages', 'Search']) {
     final tab = find.descendant(
       of: bar,
       matching: find.bySemanticsLabel(label),

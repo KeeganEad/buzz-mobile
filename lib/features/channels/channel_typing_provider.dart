@@ -94,6 +94,8 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
   Timer? _healthyTimer;
   Timer? _detachTimer;
   bool _detached = false;
+  // Stopped retrying after a run of refusals; see [resubscribeIfGaveUp].
+  bool _gaveUp = false;
   int _generation = 0;
   final _activity = <(String, String?), _TypingActivity>{};
 
@@ -104,6 +106,7 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
     final sessionState = ref.watch(relaySessionProvider);
     final generation = ++_generation;
     _activity.clear();
+    _gaveUp = false;
     // Riverpod defers rebuilding a provider nobody is listening to until it
     // is listened to or read again, and then skips onResume. So a build
     // always means the channel is wanted.
@@ -139,6 +142,12 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
     }
 
     return [];
+  }
+
+  /// Subscribes again if retries ran out, as when a refused reader is added
+  /// back. A subscription that is live, retrying or opening is left alone.
+  void resubscribeIfGaveUp() {
+    if (_gaveUp) ref.invalidateSelf();
   }
 
   void _stop() {
@@ -180,6 +189,8 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
               unawaited(_subscribeLive(generation, failures + 1));
             }
           });
+        } else {
+          _gaveUp = true;
         }
       });
     }

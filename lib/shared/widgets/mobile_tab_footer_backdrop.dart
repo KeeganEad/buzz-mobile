@@ -6,8 +6,8 @@ import '../theme/theme.dart';
 /// Height of the floating mobile tab bar, excluding its bottom clearance.
 const mobileTabBarHeight = 56.0;
 
-/// Width of the four-tab capsule before UIKit adds its outer margins.
-const iosTabBarMaxWidth = 298.0;
+/// Width of the three-tab capsule before UIKit adds its outer margins.
+const iosTabBarMaxWidth = 274.0;
 
 /// The tab capsule, gap and circular New button share a centered row.
 const iosTabGroupMaxWidth = iosTabBarMaxWidth + Grid.xs + mobileTabBarHeight;

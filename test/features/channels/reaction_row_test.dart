@@ -176,6 +176,23 @@ class _FailingReactionActions implements ChannelActions {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// Sends [method] from the native reactions sheet to Flutter, as Swift does.
+Future<Object?> _sendSheetCall(
+  WidgetTester tester,
+  String method, [
+  Object? arguments,
+]) async {
+  const channel = NativeMessagePresentation.channel;
+  final response = Completer<ByteData?>();
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    channel.name,
+    channel.codec.encodeMethodCall(MethodCall(method, arguments)),
+    response.complete,
+  );
+  final envelope = await response.future;
+  return envelope == null ? null : channel.codec.decodeEnvelope(envelope);
+}
+
 void main() {
   combinedReactionTests();
   shortcodeReactionTests();
@@ -558,10 +575,9 @@ void main() {
       expect(avatar['headers'], {
         'Nostr-Federated-Identity': 'Bearer $_aliceAvatarUrl',
       });
+      // Only avatars fetch natively; Dart loads emoji and sends their bytes.
       final reaction = (calls.first['reactions'] as List).single as Map;
-      expect(reaction['headers'], {
-        'Nostr-Federated-Identity': 'Bearer $_customEmojiUrl',
-      });
+      expect(reaction.containsKey('headers'), isFalse);
       // Directory/roster changes must propagate without a user-cache event.
       directoryName = 'Helper';
       container.invalidate(channelIdentityNamesProvider('channel'));
@@ -744,13 +760,14 @@ void main() {
       issuerGate.complete();
       await tester.pumpAndSettle();
       expect(issued, issuedBeforeSheet + 1);
-      expect(
-        authOf(reactionUpdates.last.single),
-        'Bearer ${testAssertion('token-$issued')}',
-      );
+      // Only avatars fetch natively, so only profiles are resent.
       expect(
         authOf(profileUpdates.last[_alice]),
         'Bearer ${testAssertion('token-$issued')}',
+      );
+      expect(
+        reactionUpdates.expand((rows) => rows).map(authOf),
+        everyElement(isNull),
       );
       completion.complete(<String, Object?>{});
       await tester.pumpAndSettle();
@@ -764,7 +781,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(payloads, hasLength(2));
       expect(
-        authOf((payloads.last['reactions'] as List).single),
+        authOf((payloads.last['profiles'] as Map)[_alice]),
         'Bearer ${testAssertion('token-$issued')}',
       );
       expect(reactionUpdates, isEmpty);
@@ -1083,8 +1100,112 @@ void main() {
       await tester.pumpAndSettle();
 
       final reaction = (payload!['reactions'] as List).single as Map;
-      expect(reaction['url'], 'https://relay.example/media/party.png');
-      expect(reaction['bytes'], png);
+      expect(reaction['imageKey'], 'https://relay.example/media/party.png');
+      expect(reaction.containsKey('bytes'), isFalse);
+      // Swift asks Flutter for the bytes, which come from memory.
+      final bytes = await _sendSheetCall(tester, 'mediaBytes', {
+        'id': 1,
+        'url': 'https://relay.example/media/party.png',
+      });
+      expect(bytes, png);
+      expect(fetches, 1);
+      completion.complete(<String, Object?>{});
+      await tester.pumpAndSettle();
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'native sheet loads an emoji it has no bytes for, waiting out a 503',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final retryDelay = MediaImageProvider.debugVariantRetryDelay;
+      MediaImageProvider.debugVariantRetryDelay = Duration.zero;
+      addTearDown(() => MediaImageProvider.debugVariantRetryDelay = retryDelay);
+      // The media loads reach the app's connectivity listener.
+      const connectivity = MethodChannel(
+        'dev.fluttercommunity.plus/connectivity_status',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(connectivity, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(connectivity, null));
+      const shortcode = ':bee:';
+      final url = 'https://relay.example/media/${'be' * 32}.png';
+      final variantUrl = url.replaceFirst('.png', '.emoji.webp');
+      final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+      );
+      final requests = <String>[];
+      Map<Object?, Object?>? payload;
+      final completion = Completer<Map<String, Object?>>();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        NativeMessagePresentation.channel,
+        (call) async {
+          if (call.method == 'reactions') {
+            payload = call.arguments as Map<Object?, Object?>;
+            return completion.future;
+          }
+          return <String, Object?>{};
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          NativeMessagePresentation.channel,
+          null,
+        ),
+      );
+      await tester.pumpWidget(
+        WidgetHelpers.testable(
+          overrides: [
+            emojiDatasetOrEmptyProvider.overrideWithValue(_dataset),
+            mediaGetAuthServiceProvider.overrideWithValue(
+              MediaGetAuthService(baseUrl: 'https://relay.example', nsec: null),
+            ),
+            mediaHttpClientProvider.overrideWithValue(
+              MockClient((request) async {
+                requests.add(request.url.toString());
+                // The relay is still building the emoji copy at first.
+                return requests.length == 1
+                    ? http.Response('', 503, headers: {'retry-after': '0'})
+                    : http.Response.bytes(png, 200);
+              }),
+            ),
+          ],
+          child: ReactionRow(
+            messageId: _messageId,
+            channelId: 'channel',
+            reactions: [
+              TimelineReaction(
+                emoji: shortcode,
+                count: 1,
+                reactedByCurrentUser: false,
+                userPubkeys: const [_alice],
+                emojiUrl: url,
+              ),
+            ],
+            onToggle: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.longPress(
+        find.byKey(const ValueKey('reaction-pill-$shortcode')),
+      );
+      await tester.pump();
+
+      // The row has no URL for Swift to fetch; the sheet asks Flutter, which
+      // waits out the 503.
+      final reaction = (payload!['reactions'] as List).single as Map;
+      expect(reaction.containsKey('url'), isFalse);
+      expect(reaction['imageKey'], url);
+      expect(reaction['isShortcode'], isTrue);
+      final bytes = await tester.runAsync(
+        () => _sendSheetCall(tester, 'mediaBytes', {'id': 1, 'url': url}),
+      );
+      expect(bytes, png);
+      // The pill loads the same copy; nothing asks for the original.
+      expect(requests, everyElement(variantUrl));
       completion.complete(<String, Object?>{});
       await tester.pumpAndSettle();
       debugDefaultTargetPlatformOverride = null;

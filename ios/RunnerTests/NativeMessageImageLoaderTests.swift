@@ -221,6 +221,52 @@ final class NativeReactionDetailsTests: XCTestCase {
     XCTAssertNotNil(glyph.subviews.compactMap { $0 as? UIImageView }.first?.image)
   }
 
+  @MainActor func testSheetRequestsEachEmojiOnceAndRebuildsReuseIt() throws {
+    // Requested as spelled, not percent-encoded, so Flutter's caches match.
+    let party = "https://relay.example/media/fête.png"
+    let broken = "https://relay.example/media/broken.png"
+    let reactions: [[String: Any]] = [
+      ["emoji": ":party:", "imageKey": party, "isShortcode": true, "count": 1, "users": ["person"]],
+      ["emoji": ":broken:", "imageKey": broken, "isShortcode": true, "count": 1, "users": ["person"]],
+    ]
+    let controller = NativeReactionDetailsViewController(data: [
+      "reactions": reactions, "profiles": ["person": ["name": "Kenny"]],
+    ])
+    let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { context in
+      UIColor.red.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+    }
+    var requested: [String] = []
+    controller.loadEmoji = { url in
+      requested.append(url)
+      guard url == party else { throw CancellationError() }
+      return png
+    }
+    controller.loadViewIfNeeded()
+    let table = UITableView()
+    func emojiView(_ row: Int) -> UIImageView? {
+      let cell = controller.tableView(table, cellForRowAt: IndexPath(row: row, section: 0))
+      let stack = cell.contentView.subviews.compactMap { $0 as? UIStackView }.first
+      return stack?.arrangedSubviews[2].subviews.compactMap { $0 as? UIImageView }.first
+    }
+    // A waiting glyph is blank until its bytes arrive and decode.
+    let waiting = try XCTUnwrap(emojiView(0))
+    XCTAssertNil(waiting.image)
+    func bothLoaded() -> Bool { waiting.image != nil && emojiView(1)?.image != nil }
+    let deadline = Date().addingTimeInterval(5)
+    while !bothLoaded() && Date() < deadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    }
+    XCTAssertNotNil(waiting.image)
+    // Rebuilt rows reuse the decoded image at once, a failed one shows the
+    // fallback, and neither is requested again.
+    controller.updateReactions(reactions)
+    XCTAssertNotNil(emojiView(0)?.image)
+    XCTAssertEqual(emojiView(1)?.contentMode, .center)
+    XCTAssertNotNil(emojiView(1)?.image)
+    XCTAssertEqual(requested.sorted(), [broken, party])
+  }
+
   @MainActor func testTogglesListEveryReactorAndRelabelUpdatedProfiles() {
     let controller = NativeReactionDetailsViewController(data: [
       "reactions": [

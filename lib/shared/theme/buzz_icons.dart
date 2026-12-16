@@ -158,6 +158,9 @@ abstract final class BuzzIcons {
   /// Tabler `file-pencil`.
   static const filePen = IconData(0xf039, fontFamily: 'BuzzTabler');
 
+  /// Tabler `file-text-spark`.
+  static const fileTextSpark = IconData(0xffb8, fontFamily: 'BuzzTabler');
+
   /// Tabler `file-text`.
   static const fileText = IconData(0xeaa2, fontFamily: 'BuzzTabler');
 

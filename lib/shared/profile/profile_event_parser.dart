@@ -47,6 +47,7 @@ ParsedProfileEvent parseProfileEvent(NostrEvent event) {
       nip05Handle: data.nip05,
       ownerPubkey: verifiedOaOwnerPubkey(event.tags, event.pubkey),
       ownerEvidence: carriesOwnerAttestation(event) ? event : null,
+      declaresAgent: data.declaresAgent,
     ),
     createdAt: event.createdAt,
     eventId: event.id,

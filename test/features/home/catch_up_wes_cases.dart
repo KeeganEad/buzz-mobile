@@ -117,34 +117,34 @@ void _wesRegressionTests() {
       );
     });
   }
-  testWidgets(
-    'summary jump reaches Solo after twelve variable-height mentions',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(390, 844));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await _openHome(
-        tester,
-        inbox: buildInboxItems([
-          for (var i = 0; i < 12; i++)
-            feedMessage(
-              'mention-$i',
-              List.filled(i % 4 * 5 + 1, 'mention $i').join('\n'),
-            ),
-        ]),
-      );
-      await tester.tap(find.text('1 Solo update'));
-      await tester.pumpAndSettle();
-      expect(
-        find.text('Update in Walkthrough prep').hitTestable(),
-        findsOneWidget,
-      );
-    },
-  );
+  testWidgets('Solo card follows twelve variable-height mentions', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _openHome(
+      tester,
+      inbox: buildInboxItems([
+        for (var i = 0; i < 12; i++)
+          feedMessage(
+            'mention-$i',
+            List.filled(i % 4 * 5 + 1, 'mention $i').join('\n'),
+          ),
+      ]),
+    );
+    await _scrollToCard(tester, 'Solo');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Update in Walkthrough prep').hitTestable(),
+      findsOneWidget,
+    );
+  });
   testWidgets('group DM shows the participant cluster and each sender byline', (
     tester,
   ) async {
-    await tester.binding.setSurfaceSize(const Size(320, 960));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 960);
+    addTearDown(tester.view.reset);
     tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final reactions = _Reactions();
@@ -199,18 +199,13 @@ void _wesRegressionTests() {
       findsOneWidget,
     );
     expect(find.text('Previous'), findsNothing);
-    await tester.scrollUntilVisible(
-      find.descendant(of: card, matching: find.byTooltip('React with emoji')),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    final react = find.descendant(
-      of: card,
-      matching: find.byTooltip('React with emoji'),
-    );
-    await Scrollable.ensureVisible(tester.element(react), alignment: .5);
+    expect(find.byTooltip('React with emoji'), findsNothing);
+    final target = find.text('Update in DM');
+    await Scrollable.ensureVisible(tester.element(target), alignment: .5);
     await tester.pumpAndSettle();
-    await tester.tap(react);
+    await tester.longPress(target);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('quick-reaction-more')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     tester
@@ -349,7 +344,7 @@ void _wesRegressionTests() {
     addTearDown(inbox.dispose);
     final relay = _ReactionRelay(serveThreadWindow: true);
     await _openHome(tester, liveInbox: inbox, relay: relay);
-    await tester.tap(find.text('1 thread reply'));
+    await _scrollToCard(tester, 'Thread replies');
     await tester.pumpAndSettle();
     expect(find.text('3 more replies'), findsOneWidget);
     final refresh = Completer<int>();
@@ -554,7 +549,7 @@ void _wesRegressionTests() {
     (tester) async {
       final pane = ConversationPaneController();
       await _openHome(tester, pane: pane);
-      await tester.tap(find.text('1 thread reply'));
+      await _scrollToCard(tester, 'Thread replies');
       await tester.pumpAndSettle();
       final id = CustomSemanticsAction.getIdentifier(
         const CustomSemanticsAction(label: 'Message actions'),

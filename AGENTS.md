@@ -27,7 +27,7 @@ This repository (`block/buzz-mobile`) holds the Buzz iOS and Android app. Buzz's
 | [block/buzz-mobile](https://github.com/block/buzz-mobile) | iOS and Android app |
 | [block/buzz-plugins](https://github.com/block/buzz-plugins) | Directory of publicly installable Buzz plugins |
 
-Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its specs. File issues in the repo that holds the code; mobile issues go to [block/buzz issues](https://github.com/block/buzz/issues), since this repo doesn't take issues yet.
+Protocol changes (event kinds, NIPs) start in block/buzz; the apps follow its specs. Every NIP spec lives in block/buzz `docs/nips/`, and its formal models in `docs/formal/nip-<name>/`; never in block/buzz-app or block/buzz-mobile. File issues in the repo that holds the code; mobile issues go to [block/buzz issues](https://github.com/block/buzz/issues), since this repo doesn't take issues yet.
 
 ## Mobile app
 

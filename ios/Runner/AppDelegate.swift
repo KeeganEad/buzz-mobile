@@ -17,6 +17,7 @@ import os.log
   private var flutterEngine: FlutterEngine?
   private var nativeMessagePresentationCoordinator: NativeMessagePresentationCoordinator?
   private var mediaUploadChannel: FlutterMethodChannel?
+  private let imageConversionQueue = ImageConversionQueue()
   private var pushChannel: FlutterMethodChannel?
   private let apnsRegistrationBuffer = APNsRegistrationBuffer()
   private let pushNavigationBuffer = BuzzPushNavigationBuffer()
@@ -60,6 +61,7 @@ import os.log
   private var nativeAttachmentPopoverCoordinator: NativeAttachmentPopoverCoordinator?
   private var nativeEmojiPickerCoordinator: NativeEmojiPickerCoordinator?
   private var nativeCreateChannelSheetCoordinator: NativeCreateChannelSheetCoordinator?
+  private var activityFiltersChannel: FlutterMethodChannel?
   private var nativeChannelActionsSheetCoordinator: NativeChannelActionsSheetCoordinator?
   private var nativeAddMembersSheetCoordinator: NativeAddMembersSheetCoordinator?
   private var nativeConfirmationDialogCoordinator: NativeConfirmationDialogCoordinator?
@@ -171,6 +173,9 @@ import os.log
     }
     engine.registrar(forPlugin: "BuzzToastLayer")?.register(
       ToastLayerFactory(), withId: "buzz/toast_layer")
+    if let registrar = engine.registrar(forPlugin: "BuzzSwitch") {
+      registrar.register(BuzzSwitchFactory(messenger: registrar.messenger()), withId: "buzz/switch")
+    }
     if let registrar = engine.registrar(forPlugin: "ActiveDaysWheel") {
       registrar.register(ActiveDaysWheelFactory(messenger: registrar.messenger()), withId: "buzz/active_days_wheel")
     }
@@ -455,6 +460,7 @@ import os.log
       messenger: messenger, parentViewController: controller)
     nativeCreateChannelSheetCoordinator = NativeCreateChannelSheetCoordinator(
       messenger: messenger, parentViewController: controller)
+    activityFiltersChannel = NativeActivityFilters.register(messenger: messenger, parent: controller)
     nativeChannelActionsSheetCoordinator = NativeChannelActionsSheetCoordinator(
       messenger: messenger, parentViewController: controller)
     nativeAddMembersSheetCoordinator = NativeAddMembersSheetCoordinator(
@@ -471,6 +477,8 @@ import os.log
     nativeAttachmentPopoverCoordinator = nil
     nativeEmojiPickerCoordinator = nil
     nativeCreateChannelSheetCoordinator = nil
+    activityFiltersChannel?.setMethodCallHandler(nil)
+    activityFiltersChannel = nil
     nativeChannelActionsSheetCoordinator = nil
     nativeAddMembersSheetCoordinator = nil
     nativeConfirmationDialogCoordinator = nil
@@ -964,38 +972,29 @@ import os.log
         return
       }
 
-      guard let image = UIImage(data: typedData.data) else {
-        result(
-          FlutterError(
+      imageConversionQueue.run({ () -> Any? in
+        guard let image = UIImage(data: typedData.data) else {
+          return FlutterError(
             code: "sanitize_failed",
             message: "Unable to decode picked image.",
             details: nil
           )
-        )
-        return
-      }
-
-      do {
-        guard let sanitizedData = try MediaSanitizer.sanitizeImage(image, mimeType: mimeType) else {
-          result(
-            FlutterError(
-              code: "sanitize_failed",
-              message: "Unable to sanitize picked image.",
-              details: mimeType
-            )
-          )
-          return
         }
-        result(FlutterStandardTypedData(bytes: sanitizedData))
-      } catch {
-        result(
-          FlutterError(
-            code: "sanitize_failed",
-            message: "Unable to sanitize picked image.",
-            details: mimeType
-          )
+        let sanitizeFailure = FlutterError(
+          code: "sanitize_failed",
+          message: "Unable to sanitize picked image.",
+          details: mimeType
         )
-      }
+        do {
+          guard let sanitizedData = try MediaSanitizer.sanitizeImage(image, mimeType: mimeType)
+          else {
+            return sanitizeFailure
+          }
+          return FlutterStandardTypedData(bytes: sanitizedData)
+        } catch {
+          return sanitizeFailure
+        }
+      }, completion: result)
     case "transcodeImageToJpeg":
       guard let typedData = call.arguments as? FlutterStandardTypedData else {
         result(
@@ -1008,38 +1007,24 @@ import os.log
         return
       }
 
-      guard let image = UIImage(data: typedData.data) else {
-        result(
-          FlutterError(
-            code: "transcode_failed",
-            message: "Unable to convert picked image to JPEG.",
-            details: nil
-          )
+      imageConversionQueue.run({ () -> Any? in
+        let transcodeFailure = FlutterError(
+          code: "transcode_failed",
+          message: "Unable to convert picked image to JPEG.",
+          details: nil
         )
-        return
-      }
-
-      do {
-        guard let jpegData = try MediaSanitizer.encodeJpeg(image) else {
-          result(
-            FlutterError(
-              code: "transcode_failed",
-              message: "Unable to convert picked image to JPEG.",
-              details: nil
-            )
-          )
-          return
+        guard let image = UIImage(data: typedData.data) else {
+          return transcodeFailure
         }
-        result(FlutterStandardTypedData(bytes: jpegData))
-      } catch {
-        result(
-          FlutterError(
-            code: "transcode_failed",
-            message: "Unable to convert picked image to JPEG.",
-            details: nil
-          )
-        )
-      }
+        do {
+          guard let jpegData = try MediaSanitizer.encodeJpeg(image) else {
+            return transcodeFailure
+          }
+          return FlutterStandardTypedData(bytes: jpegData)
+        } catch {
+          return transcodeFailure
+        }
+      }, completion: result)
     case "transcodeVideoToMp4":
       guard let sourcePath = call.arguments as? String else {
         result(

@@ -4,6 +4,40 @@ import UIKit
 
 private struct NativeEmojiMediaBytesError: Error {}
 
+/// Encoded image bytes from Flutter for a native view that decodes them
+/// itself. Flutter serves them from the media disk cache that chat surfaces
+/// share, or downloads them once, handling relay variants and auth.
+/// Cancelling the task cancels the request. Pass a URL exactly as Flutter
+/// spelled it: a `URL` round trip percent-encodes non-ASCII characters, and
+/// Flutter's caches match the exact string.
+enum NativeMediaBytes {
+  @MainActor private static var nextRequestID = 0
+
+  @MainActor
+  static func load(_ url: String, over channel: FlutterMethodChannel) async throws -> Data {
+    nextRequestID += 1
+    let id = nextRequestID
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        channel.invokeMethod(
+          "mediaBytes",
+          arguments: ["id": id, "url": url]
+        ) { result in
+          guard let bytes = result as? FlutterStandardTypedData else {
+            continuation.resume(throwing: NativeEmojiMediaBytesError())
+            return
+          }
+          continuation.resume(returning: bytes.data)
+        }
+      }
+    } onCancel: {
+      Task { @MainActor in
+        channel.invokeMethod("cancelMediaBytes", arguments: id)
+      }
+    }
+  }
+}
+
 final class NativeEmojiPickerCoordinator: NSObject,
   UIAdaptivePresentationControllerDelegate
 {
@@ -32,34 +66,14 @@ final class NativeEmojiPickerCoordinator: NSObject,
 
   @MainActor private static var nextMediaRequestID = 0
 
-  /// [url]'s encoded bytes from Flutter, which serves them from the shared
-  /// media disk cache or downloads them once. Cancelling the task cancels the
+  /// [url]'s encoded bytes from Flutter. Cancelling the task cancels the
   /// download when no other surface needs it.
   @MainActor
   static func mediaBytes(for url: URL) async throws -> Data {
     guard let channel = activeCoordinator?.channel else {
       throw NativeEmojiMediaBytesError()
     }
-    nextMediaRequestID += 1
-    let id = nextMediaRequestID
-    return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { continuation in
-        channel.invokeMethod(
-          "mediaBytes",
-          arguments: ["id": id, "url": url.absoluteString]
-        ) { result in
-          guard let bytes = result as? FlutterStandardTypedData else {
-            continuation.resume(throwing: NativeEmojiMediaBytesError())
-            return
-          }
-          continuation.resume(returning: bytes.data)
-        }
-      }
-    } onCancel: {
-      Task { @MainActor in
-        channel.invokeMethod("cancelMediaBytes", arguments: id)
-      }
-    }
+    return try await NativeMediaBytes.load(url.absoluteString, over: channel)
   }
 
   @MainActor

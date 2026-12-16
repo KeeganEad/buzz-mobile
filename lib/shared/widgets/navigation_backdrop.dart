@@ -13,14 +13,16 @@ import 'duo_toolbar.dart';
 /// iOS uses the same native soft edge as [IosNavigationBar]. Other platforms
 /// use Home's translucent Flutter blur. The child remains interactive and
 /// supplies its own safe-area padding.
-class NavigationBackdrop extends StatelessWidget {
+class NavigationBackdrop extends StatefulWidget {
   const NavigationBackdrop({
     super.key,
     required this.child,
     this.active = true,
+    this.prefersSoftTopEdge = false,
     this.suppressNativeView = false,
     this.fade = false,
     this.fadeFrom,
+    this.nativeBarKey,
   });
 
   /// Lets content scroll under the whole header with no surface: the page
@@ -38,32 +40,74 @@ class NavigationBackdrop extends StatelessWidget {
   /// Activates the Flutter blur; UIKit owns native scroll-edge visibility.
   final bool active;
 
+  /// Use the top-level navigation edge without an always-on material tint.
+  final bool prefersSoftTopEdge;
+
   /// Flutter backdrop transitions cannot composite over a native platform view.
   final bool suppressNativeView;
 
+  /// Keeps the native edge when its header moves, such as when a page that
+  /// keys its state by community rebuilds for another one.
+  final GlobalKey? nativeBarKey;
+
+  @override
+  State<NavigationBackdrop> createState() => _NavigationBackdropState();
+}
+
+class _NavigationBackdropState extends State<NavigationBackdrop> {
+  /// Whether the native edge has been created. It's created once the edge
+  /// first shows, so a backdrop that's always suppressed has none.
+  var _nativeCreated = false;
+
   @override
   Widget build(BuildContext context) {
-    if (defaultTargetPlatform == TargetPlatform.iOS && !suppressNativeView) {
-      return Stack(
-        children: [
+    final child = widget.child;
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      return _flutterBackdrop(context, child);
+    }
+    final suppressed = widget.suppressNativeView;
+    if (!suppressed) _nativeCreated = true;
+    // While suppressed, the native edge goes offstage rather than away, and
+    // the child keeps its place: re-creating native views as the cover
+    // lifts can empty iOS's accessibility tree.
+    return Stack(
+      children: [
+        if (_nativeCreated)
           Positioned.fill(
-            child: IgnorePointer(
-              child: ExcludeSemantics(
-                child: IosNavigationBar(
-                  title: '',
-                  centerTitleInPane:
-                      DuoToolbarScope.maybeOf(context)?.strip != null,
-                  backdropOnly: true,
-                  alwaysFrosted: true,
+            key: const ValueKey('native-edge'),
+            child: Offstage(
+              offstage: suppressed,
+              child: IgnorePointer(
+                child: ExcludeSemantics(
+                  child: IosNavigationBar(
+                    key: widget.nativeBarKey,
+                    title: '',
+                    centerTitleInPane:
+                        DuoToolbarScope.maybeOf(context)?.strip != null,
+                    backdropOnly: true,
+                    prefersSoftTopEdge: widget.prefersSoftTopEdge,
+                    alwaysFrosted: !widget.prefersSoftTopEdge,
+                  ),
                 ),
               ),
             ),
           ),
-          child,
-        ],
-      );
-    }
-    if (fade) {
+        if (suppressed)
+          Positioned.fill(
+            key: const ValueKey('flutter-edge'),
+            child: IgnorePointer(
+              child: _flutterBackdrop(context, const SizedBox.expand()),
+            ),
+          ),
+        KeyedSubtree(key: const ValueKey('content'), child: child),
+      ],
+    );
+  }
+
+  Widget _flutterBackdrop(BuildContext context, Widget child) {
+    final active = widget.active;
+    final fadeFrom = widget.fadeFrom;
+    if (widget.fade) {
       if (!active) return child;
       // Top-level pages sit on the surface color. A nearer Scaffold can be
       // another page's, in another theme, so don't read it.
