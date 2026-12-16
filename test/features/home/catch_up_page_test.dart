@@ -2772,6 +2772,28 @@ void main() {
     expect(position().pixels, 150);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  Future<void> tapDuoUpdate(WidgetTester tester, String text) async {
+    final message = find.text(text);
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    final card = find.ancestor(of: message, matching: find.byType(Card));
+    expect(card, findsOneWidget);
+    expect(
+      find.descendant(of: card, matching: find.text('Reply')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.byTooltip('React with emoji')),
+      findsNothing,
+    );
+    await tester.tap(message);
+  }
+
   for (final (text, id) in [
     ('Update in Walkthrough prep', 'Walkthrough prep'),
     ('Keep the wide shot.', 'reply'),
@@ -2794,22 +2816,11 @@ void main() {
         ),
         timeline: const [],
       );
-      final card = find.ancestor(
-        of: find.text(text),
-        matching: find.byType(Card),
-      );
-      final reply = find.descendant(of: card, matching: find.text('Reply'));
-      await tester.scrollUntilVisible(
-        reply,
-        260,
-        scrollable: find.byType(Scrollable).first,
-      );
-      await Scrollable.ensureVisible(tester.element(reply), alignment: .5);
-      await tester.pumpAndSettle();
-      await tester.tap(reply);
+      await tapDuoUpdate(tester, text);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(pane.selectedId, id);
+      expect(tester.testTextInput.isVisible, isFalse);
       final list = tester.getRect(find.byType(CatchUpPage));
       expect(list.width, 375);
       expect(
@@ -3096,7 +3107,7 @@ void main() {
       } else {
         final other = find.descendant(
           of: threadCard,
-          matching: find.text('Reply'),
+          matching: find.text('Keep the wide shot.'),
         );
         await tester.scrollUntilVisible(
           other,
@@ -3170,26 +3181,7 @@ void main() {
       timeline: const [],
     );
     final feed = tester.getRect(find.byType(CustomScrollView).first);
-    final card = find.ancestor(
-      of: find.text('Update in Walkthrough prep'),
-      matching: find.byType(Card),
-    );
-    final reply = find.descendant(of: card, matching: find.text('Reply'));
-    await tester.scrollUntilVisible(
-      reply,
-      260,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await Scrollable.ensureVisible(tester.element(reply), alignment: .5);
-    await tester.pumpAndSettle();
-    final button = tester.widget<TextButton>(
-      find.ancestor(of: reply, matching: find.byType(TextButton)).first,
-    );
-    expect(
-      button.style!.backgroundColor!.resolve({}),
-      AppTheme.light().colorScheme.surfaceContainerHighest,
-    );
-    await tester.tap(reply);
+    await tapDuoUpdate(tester, 'Update in Walkthrough prep');
     await tester.pump();
     final fade = find.byKey(const ValueKey('conversation-backdrop-fade'));
     double opacity() => tester.widget<Opacity>(fade).opacity;
@@ -3267,13 +3259,7 @@ void main() {
 
     // A thread whose root loads late opens only once nothing covers the chat,
     // and replaces the chat so Back returns straight to Home.
-    final threadReply = find.descendant(
-      of: find.ancestor(
-        of: find.text('Keep the wide shot.'),
-        matching: find.byType(Card),
-      ),
-      matching: find.text('Reply'),
-    );
+    final threadReply = find.text('Keep the wide shot.');
     await tester.scrollUntilVisible(
       threadReply,
       260,
@@ -3281,7 +3267,9 @@ void main() {
     );
     await Scrollable.ensureVisible(tester.element(threadReply), alignment: .5);
     await tester.pumpAndSettle();
-    await tester.tap(threadReply);
+    await tester.longPress(threadReply);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply').hitTestable().last);
     await tester.pumpAndSettle();
     final app = Navigator.of(tester.element(chatPage), rootNavigator: true);
     app.push(
@@ -3405,12 +3393,15 @@ void main() {
       260,
       scrollable: find.byType(Scrollable).first,
     );
-    final reply = tester.getRect(
-      find.descendant(
-        of: card,
-        matching: find.widgetWithText(TextButton, 'Reply'),
-      ),
+    final button = find.descendant(
+      of: card,
+      matching: find.widgetWithText(TextButton, 'Reply'),
     );
+    expect(
+      tester.widget<TextButton>(button).style!.backgroundColor!.resolve({}),
+      AppTheme.light().colorScheme.surfaceContainerHighest,
+    );
+    final reply = tester.getRect(button);
     final emoji = tester.getRect(
       find.descendant(of: card, matching: find.byTooltip('React with emoji')),
     );
@@ -3425,10 +3416,6 @@ void main() {
       card,
       250,
       scrollable: find.byType(Scrollable).first,
-    );
-    final button = find.descendant(
-      of: card,
-      matching: find.widgetWithText(TextButton, 'Reply'),
     );
     final label = find.descendant(of: button, matching: find.text('Reply'));
     expect(tester.getSize(button).height, greaterThan(reply.height));

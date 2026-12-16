@@ -118,6 +118,9 @@ class _FeedCard extends HookConsumerWidget {
           View.of(context).physicalSize / View.of(context).devicePixelRatio,
     );
     final replyOnTap = phone && !openOnStack;
+    // Duo opens the conversation for reading without focusing its composer.
+    // Keep the explicit actions on tablets and the separate channel unreads page.
+    final showReplyFooter = openOnStack || !(phone || splitDuo || duoRoute);
     void openMessage(
       CatchUpEntry item, {
       bool focusComposer = false,
@@ -501,7 +504,7 @@ class _FeedCard extends HookConsumerWidget {
           item: item,
           avatar: senderAvatar,
           reactionBubble: reactionBubble,
-          footer: !replyOnTap || (hasMore && !threadCard)
+          footer: showReplyFooter || (hasMore && !threadCard)
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -511,7 +514,7 @@ class _FeedCard extends HookConsumerWidget {
                             openMessage(item, selectedId: allMessages.first.id),
                         child: const Text('View full conversation'),
                       ),
-                    if (!replyOnTap)
+                    if (showReplyFooter)
                       _ReplyFooter(
                         onReact: reactTo(
                           item.channel.id,
