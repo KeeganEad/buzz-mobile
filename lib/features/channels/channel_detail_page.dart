@@ -176,6 +176,7 @@ part 'channel_detail_page/composer_dock.dart';
 part 'channel_detail_page/dm_identity.dart';
 part 'channel_detail_page/deep_link_targets.dart';
 part 'channel_detail_page/unread_coverage.dart';
+part 'channel_detail_page/timeline_days.dart';
 
 /// Fetch channel members and preload their profiles into the user cache.
 /// One-to-one DMs additionally refresh participant profiles for identity gates.

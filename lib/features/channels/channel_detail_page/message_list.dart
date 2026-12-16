@@ -164,9 +164,13 @@ class _MessageList extends HookConsumerWidget {
     final unreadBoundaryReachedOldestCount = useState(0);
     final hasUnreadDeepLink =
         initialMessageId != null || initialThreadRootId != null;
-    final dayTimestampByReversedIndex = <int, int>{};
-    final dayStartByReversedIndex = <int, int>{};
-    final dayHeaderTimestampByReversedIndex = <int, int>{};
+    final (
+      :dayTimestampByReversedIndex,
+      :dayStartByReversedIndex,
+      :dayHeaderTimestampByReversedIndex,
+    ) = _timelineDays(
+      displayEntries,
+    );
     // Added in the frame the keyboard changes it, so the timeline's bottom
     // stays on the dock while the Scaffold resizes.
     final safeBottom = clearsBottomSafeArea
@@ -188,37 +192,6 @@ class _MessageList extends HookConsumerWidget {
         );
     // A landscape keyboard can hide the header, leaving only the status bar.
     final headerYielded = FrostedScaffold.headerYieldedOf(context);
-    var currentDayTimestamp =
-        displayEntries.firstOrNull?.first.message.createdAt;
-    var currentDayStartIndex = displayEntries.isEmpty
-        ? -1
-        : displayEntries.length - 1;
-    for (
-      var chronologicalIndex = 0;
-      chronologicalIndex < displayEntries.length;
-      chronologicalIndex += 1
-    ) {
-      final message = displayEntries[chronologicalIndex].first.message;
-      // A membership group can span days; it sits under its first change's
-      // day, so the next row compares against that same change.
-      final previousMessage = chronologicalIndex > 0
-          ? displayEntries[chronologicalIndex - 1].first.message
-          : null;
-      final startsDay =
-          previousMessage == null ||
-          !isSameDay(previousMessage.createdAt, message.createdAt);
-      final reversedIndex = displayEntries.length - 1 - chronologicalIndex;
-      if (startsDay) {
-        currentDayTimestamp = message.createdAt;
-        currentDayStartIndex = reversedIndex;
-        dayHeaderTimestampByReversedIndex[reversedIndex] = message.createdAt;
-      }
-      final dayTimestamp = currentDayTimestamp;
-      if (dayTimestamp != null) {
-        dayTimestampByReversedIndex[reversedIndex] = dayTimestamp;
-        dayStartByReversedIndex[reversedIndex] = currentDayStartIndex;
-      }
-    }
     useEffect(
       () {
         if (!relayHistoryReady ||
