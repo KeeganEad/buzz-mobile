@@ -6740,6 +6740,15 @@ void main() {
           final store = TextOutboxStore(directory: () async => root);
           addTearDown(store.close);
           final scope = (communityId: 'one', pubkey: keychain.public);
+          final storage = _ActiveIdStorage();
+          final community = Community(
+            id: 'one',
+            name: 'One',
+            relayUrl: 'https://relay.example',
+            nsec: keychain.nsec,
+            pubkey: keychain.public,
+            addedAt: DateTime(2026),
+          );
           final relay = _MediaRelay();
           final sender = SendMessage(
             signedEventRelay: SignedEventRelay(
@@ -6805,11 +6814,18 @@ void main() {
           await tester.pumpWidget(
             _buildComposeBar(
               uploadService: uploadService,
+              relayConfig: () => _SwitchableRelayConfigNotifier(
+                RelayConfig(baseUrl: community.relayUrl, nsec: keychain.nsec),
+              ),
               soloFollowUps: true,
               currentPubkey: scope.pubkey,
               overrides: [
                 relaySessionProvider.overrideWith(() => relay),
-                textOutboxScopeProvider.overrideWithValue(scope),
+                communityStorageProvider.overrideWithValue(storage),
+                communityListProvider.overrideWith(
+                  () => _RefreshingCommunities(community),
+                ),
+                myPubkeyProvider.overrideWithValue(keychain.public),
                 textOutboxStoreProvider.overrideWithValue(store),
               ],
               onQueueText:
@@ -6869,6 +6885,30 @@ void main() {
             findsOneWidget,
           );
 
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(ComposeBar)),
+            listen: false,
+          );
+          await container.read(activeCommunityProvider.future);
+          expect(container.read(textOutboxScopeProvider), scope);
+          storage.pending = Completer<String?>();
+          (container.read(communityListProvider.notifier)
+                  as _RefreshingCommunities)
+              .refresh();
+          await tester.pump();
+          expect(container.read(textOutboxScopeProvider), isNull);
+          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          await tester.pump();
+          expect(
+            find.textContaining('Couldn’t check earlier messages'),
+            findsOneWidget,
+          );
+          expect(uploadedBytes, isNull);
+          expect(relay.published, isEmpty);
+          expect(find.byTooltip('Remove attachment'), findsOneWidget);
+          storage.pending!.complete('one');
+          await tester.pumpAndSettle();
+          expect(container.read(textOutboxScopeProvider), scope);
           await tester.tap(find.byIcon(BuzzIcons.arrowUp));
           await _pumpUntilUpload(
             tester,
@@ -10012,6 +10052,21 @@ class _CountingCustomEmojiList extends ListBase<CustomEmoji> {
     iterations += 1;
     return super.iterator;
   }
+}
+
+class _RefreshingCommunities extends CommunityListNotifier {
+  _RefreshingCommunities(this.community);
+  final Community community;
+  @override
+  Future<List<Community>> build() async => [community];
+  void refresh() => state = AsyncData([community]);
+}
+
+class _ActiveIdStorage extends Fake implements CommunityStorage {
+  Completer<String?>? pending;
+  @override
+  Future<String?> loadActiveId() async =>
+      pending == null ? 'one' : await pending!.future;
 }
 
 class _MediaRelay extends _ConnectedRelay {

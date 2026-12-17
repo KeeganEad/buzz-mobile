@@ -441,10 +441,10 @@ _ComposerOutbox _useComposeDraftLifecycle({
     claim: (text, prefix) => claimOutboxSend.value(text, prefix),
     behindRecovery: () async {
       final scope = ref.read(textOutboxScopeProvider);
-      return scope != null &&
-          await ref
-              .read(textOutboxStoreProvider)
-              .hasOrderedSend(scope, channelId);
+      // A same-community refresh can leave the relay connected while
+      // the active ID reloads. Unknown ordering must preserve the draft.
+      if (scope == null) throw StateError('Outbox unavailable.');
+      return ref.read(textOutboxStoreProvider).hasOrderedSend(scope, channelId);
     },
     hasRow: () async {
       final id = ref
