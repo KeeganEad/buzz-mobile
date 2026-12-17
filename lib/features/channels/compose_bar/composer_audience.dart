@@ -254,6 +254,7 @@ Future<List<_ComposerMention>?> _removeAudienceTags(
   final remaining = <_ComposerMention>[];
   final live = {for (final tag in tags) tag.start};
   final bound = {for (final tag in controller.bindings) tag.start};
+  final cuts = <TextRange>[];
   var shift = 0;
   for (final m in [
     ...controller.bindings,
@@ -275,6 +276,7 @@ Future<List<_ComposerMention>?> _removeAudienceTags(
     }
     // The tag and one space after it.
     final cut = end < text.length && text[end] == ' ' ? end + 1 : end;
+    cuts.add(TextRange(start: m.start, end: cut + shift));
     text = text.replaceRange(start, cut, '');
     final removed = cut - start;
     if (caret >= cut) {
@@ -291,6 +293,7 @@ Future<List<_ComposerMention>?> _removeAudienceTags(
       selection: TextSelection.collapsed(offset: caret.clamp(0, text.length)),
     ),
     mentions: kept,
+    cuts: cuts,
   )) {
     return null;
   }
@@ -809,6 +812,7 @@ Future<bool> _replaceAudienceDraft(
   _MarkdownEditingController controller,
   TextEditingValue value, {
   required List<_ComposerMention> mentions,
+  List<TextRange> cuts = const [],
 }) async {
   final before = controller.value;
   final bindings = controller.bindings;
@@ -823,11 +827,16 @@ Future<bool> _replaceAudienceDraft(
       return false;
     }
   }
-  controller.replaceDraft(
-    value,
-    mentions: mentions,
-    sameDraft: true,
-    validated: live,
-  );
+  controller.queueCuts = cuts;
+  try {
+    controller.replaceDraft(
+      value,
+      mentions: mentions,
+      sameDraft: true,
+      validated: live,
+    );
+  } finally {
+    controller.queueCuts = const [];
+  }
   return true;
 }

@@ -134,19 +134,18 @@ extension on _ResolvedChannelDetailPage {
     final roster = personalChat
         ? ref.watch(channelMembersProvider(channel.id)).value
         : null;
+    final labels = [
+      for (final a in inventory ?? const <AgentDirectoryEntry>[])
+        (a.pubkey, a.displayName ?? ''),
+      for (final m in roster ?? const <ChannelMember>[])
+        (m.pubkey, m.displayName ?? ''),
+      for (final a in audience?.agents ?? const <ComposerAudienceAgent>[])
+        (a.pubkey, a.label),
+    ];
+    final loadingNames = inventory == null || roster == null || roster.isEmpty;
     final queueNames = useMemoized(
-      () => !personalChat
-          ? null
-          : QueueNames([
-              for (final a in inventory ?? const <AgentDirectoryEntry>[])
-                (a.pubkey, a.displayName ?? ''),
-              for (final m in roster ?? const <ChannelMember>[])
-                (m.pubkey, m.displayName ?? ''),
-              for (final a
-                  in audience?.agents ?? const <ComposerAudienceAgent>[])
-                (a.pubkey, a.label),
-            ], loading: inventory == null || roster == null || roster.isEmpty),
-      [inventory, roster, audience?.agents, personalChat],
+      () => personalChat ? QueueNames(labels, loading: loadingNames) : null,
+      [personalChat, loadingNames, ...labels],
     );
     final queueScope =
         '${ref.watch(relayConfigProvider).baseUrl}/$currentPubkey/${channel.id}';
@@ -210,10 +209,11 @@ extension on _ResolvedChannelDetailPage {
           }
           final previous = (row['reserved'] as List?)?.cast<String>();
           final old = queueMentions(row);
+          final ends = {for (final t in typed) t.start: t.end};
           final ranges = <QueueMention>[
             for (final m in old)
               if (unresolved.contains(m.start) ||
-                  typed.any((t) => t.start == m.start && t.end < m.end))
+                  (ends[m.start] ?? m.end) < m.end)
                 m,
             for (final m in typed)
               (start: m.start, end: m.end, pubkey: m.pubkey),
@@ -228,9 +228,12 @@ extension on _ResolvedChannelDetailPage {
               );
           final located = {for (final m in ranges) m.pubkey};
           final missing = [
-            if (unresolved.isNotEmpty)
-              for (final key in unknown)
-                if (!located.contains(key)) key,
+            for (final key in unknown)
+              if (!located.contains(key) &&
+                  (unresolved.isNotEmpty ||
+                      (typed.isNotEmpty &&
+                          !(queueNames?.known.contains(key) ?? false))))
+                key,
           ];
           final namesChanged =
               !listEquals(old, ranges) ||
@@ -289,10 +292,10 @@ extension on _ResolvedChannelDetailPage {
           : null,
       onQueuedEditChanged: onEditChanged == null
           ? null
-          : (value) {
+          : (value, before, after, cuts) {
               final row = ref.read(soloQueueStore(queueScope)).editing;
               if (row != null && row['text'] != value && audience != null) {
-                moveQueueMentions(row, value);
+                moveQueueMentions(row, value, before, after, cuts);
                 row['resolving'] = true;
               }
               onEditChanged(value);

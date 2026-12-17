@@ -62,9 +62,32 @@ typedef _BurstCase = ({
   void Function(WidgetTester tester)? verifyVisible,
 });
 
+class _History extends ListBase<ObserverFrame> {
+  int visits = 0;
+  @override
+  int get length => 800;
+  @override
+  set length(int value) => throw UnsupportedError('immutable');
+  @override
+  ObserverFrame operator [](int index) {
+    visits++;
+    return ObserverFrame(
+      seq: index,
+      timestamp: '2026-01-01T00:00:00Z',
+      kind: 'turn_started',
+      channelId: 'other',
+    );
+  }
+
+  @override
+  void operator []=(int index, ObserverFrame value) =>
+      throw UnsupportedError('immutable');
+}
+
 class _Frames extends MapView<String, List<ObserverFrame>> {
-  _Frames(int seq)
+  _Frames(int seq, _History history)
     : super({
+        for (final key in ['a', 'b', 'c']) key: history,
         'elsewhere': [
           ObserverFrame(
             seq: seq,
@@ -138,12 +161,14 @@ void main() {
       );
       await tester.pumpAndSettle();
       final baseline = builds;
+      final history = _History();
       for (var seq = 0; seq < 20; seq++) {
-        final frames = _Frames(seq);
+        final frames = _Frames(seq, history);
         activity.publish(frames);
         await tester.pump();
         expect(frames.reads, 3);
       }
+      expect(history.visits, lessThanOrEqualTo(2400));
       expect(builds, baseline);
     },
   );

@@ -29,18 +29,37 @@ void saveQueueMentions(QueueRow row, List<QueueMention> ranges) {
   ];
 }
 
-void moveQueueMentions(QueueRow row, String text) {
+void moveQueueMentions(
+  QueueRow row,
+  String text,
+  TextSelection before,
+  TextSelection after,
+  List<TextRange> cuts,
+) {
   final old = row['text'] as String;
   final ranges = queueMentions(row);
   if (ranges.isEmpty) return;
-  const unknown = TextSelection.collapsed(offset: -1);
+  if (cuts.isNotEmpty) {
+    var i = 0, shift = 0;
+    final kept = <QueueMention>[];
+    for (final m in ranges) {
+      while (i < cuts.length && cuts[i].end <= m.start) {
+        shift += cuts[i].end - cuts[i].start;
+        i++;
+      }
+      if (i < cuts.length && cuts[i].start < m.end) continue;
+      kept.add((start: m.start - shift, end: m.end - shift, pubkey: m.pubkey));
+    }
+    saveQueueMentions(row, kept);
+    return;
+  }
   final moved = remapMentionRanges(
     [for (final m in ranges) (start: m.start, end: m.end)],
     replaced: editReplacedRange(
       old,
       text,
-      oldSelection: unknown,
-      newSelection: unknown,
+      oldSelection: before,
+      newSelection: after,
     ),
     oldLength: old.length,
     newText: text,
@@ -311,9 +330,25 @@ _QueueData _load(
       final original = slots.isNotEmpty && slots.first.length > 2
           ? slots.first[2] as List
           : null;
-      final surviving = <Object?, int>{};
-      for (final id in ids) {
-        surviving[id] = (surviving[id] ?? 0) + 1;
+      // Older writers drain predecessors and append new entries. Match
+      // surviving occurrences from the right, preserving relative order.
+      final surviving = <int>{};
+      if (original != null) {
+        final positions = <Object?, List<int>>{};
+        for (final (i, id) in original.indexed) {
+          (positions[id] ??= []).add(i);
+        }
+        var limit = original.length;
+        for (final id in ids.reversed) {
+          final candidates = positions[id];
+          if (candidates == null) continue;
+          while (candidates.isNotEmpty && candidates.last >= limit) {
+            candidates.removeLast();
+          }
+          if (candidates.isEmpty) continue;
+          limit = candidates.removeLast();
+          surviving.add(limit);
+        }
       }
       var cursor = 0;
       var removed = 0;
@@ -322,13 +357,7 @@ _QueueData _load(
         while (original != null &&
             cursor < position - index &&
             cursor < original.length) {
-          final id = original[cursor++];
-          final count = surviving[id] ?? 0;
-          if (count == 0) {
-            removed++;
-          } else {
-            surviving[id] = count - 1;
-          }
+          if (!surviving.contains(cursor++)) removed++;
         }
         ids.insert((position - removed).clamp(0, ids.length), slot[1]);
       }
@@ -352,7 +381,13 @@ _QueueData _load(
         }
         final replacing = editing != null;
         editing = entry['row'] as QueueRow;
-        if (replacing) editing['position'] = rows.length;
+        if (!editing.containsKey('position')) {
+          // Main appends the editor without a slot. Keep it before any
+          // possible successor, after the recovered leading holds.
+          editing['position'] = rows.takeWhile((r) => r['held'] == true).length;
+        } else if (replacing) {
+          editing['position'] = rows.length;
+        }
         if (editing.containsKey('position') && editing['position'] is int) {
           editing['position'] = (editing['position'] as int).clamp(
             0,

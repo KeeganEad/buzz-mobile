@@ -151,7 +151,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
   required String? queuedEditText,
   required List<dynamic> queuedBindings,
   required ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged,
-  required ValueChanged<String>? onQueuedEditChanged,
+  required QueueEditChanged? onQueuedEditChanged,
   required FocusNode focusNode,
   required BuildContext context,
   required ObjectRef<_ComposerVoiceNote> voiceNote,
@@ -429,6 +429,8 @@ String _composeEditorKey(
   return queuedEditText == null ? key : 'queue-edit:$key';
 }
 
+typedef QueueEditChanged =
+    void Function(String, TextSelection, TextSelection, List<TextRange>);
 void _useQueuedEdit(
   BuildContext context,
   _MarkdownEditingController controller,
@@ -436,7 +438,7 @@ void _useQueuedEdit(
   String? queuedEditText,
   List<dynamic> queuedBindings,
   ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged,
-  ValueChanged<String>? onQueuedEditChanged,
+  QueueEditChanged? onQueuedEditChanged,
 ) {
   useEffect(() {
     final text = queuedEditText;
@@ -455,11 +457,19 @@ void _useQueuedEdit(
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (context.mounted) focusNode.requestFocus();
       });
+      var previous = controller.selection;
       void recordEdit() {
+        final before = previous;
+        previous = controller.selection;
         onQueuedBindingsChanged?.call([
           for (final m in controller.bindings) m.toDraft().toJson(),
         ]);
-        onQueuedEditChanged?.call(controller.text);
+        onQueuedEditChanged?.call(
+          controller.text,
+          before,
+          previous,
+          controller.queueCuts,
+        );
       }
 
       controller.addListener(recordEdit);

@@ -67,9 +67,29 @@ void main() {
       row['text'] =
           'Example `ping @Sam now` and [ask @Sam now](https://example.org)';
       expect(names.forRow(row), isEmpty);
+      row['text'] = 'ask @Helper @Carol today';
+      saveQueueMentions(row, [
+        (start: 4, end: 11, pubkey: 'helper'),
+        (start: 12, end: 18, pubkey: 'carol'),
+      ]);
+      moveQueueMentions(
+        row,
+        'ask @Carol today',
+        const TextSelection(baseOffset: 4, extentOffset: 12),
+        const TextSelection.collapsed(offset: 4),
+        const [],
+      );
+      expect(queueMentions(row), [(start: 4, end: 10, pubkey: 'carol')]);
+      final partial = QueueNames([
+        ('helper', 'Helper'),
+        ('carol', ''),
+      ], loading: false);
+      expect(partial.forRow({'text': 'ask @Carol'}), contains('carol'));
+      expect(partial.forRow({'text': 'dev@example.org'}), isEmpty);
       final ready = Completer<void>();
       row['text'] = '`ping @Sam now` ' * 100 + 'ask @Bo Smith';
       expect(names.forRow(row, onReady: ready.complete), isNull);
+      expect(names.forRow(row), isNull);
       await ready.future;
       expect(names.forRow(row), {'long'});
     },
@@ -188,7 +208,69 @@ void main() {
       expect(recovered.rows.single['held'], true);
       expect(recovered.editing!['position'], 1);
       expect(db.select('SELECT ids FROM queue_order').single['ids'], '[]');
+      // The previous build moves an unpositioned edit to the end.
+      recovered.rows
+        ..clear()
+        ..add({...legacy, 'text': 'B1'})
+        ..add({...legacy, 'text': 'B2'});
+      recovered.editing = {...legacy, 'text': 'A revised', 'position': 0};
+      await recovered.save();
       recovered.dispose();
+      final oldIds =
+          jsonDecode(db.select('SELECT ids FROM queue_order').single['ids'])
+              as List;
+      final b1 = jsonEncode({
+        'edit': true,
+        'row': {...legacy, 'text': 'B1 revised'},
+      });
+      db.execute('UPDATE queue_records SET chunks=? WHERE scope=? AND id=?', [
+        jsonEncode([nip44Encrypt(key, base64Encode(utf8.encode(b1)))]),
+        scope,
+        oldIds.first,
+      ]);
+      db.execute('UPDATE queue_order SET ids=? WHERE scope=?', [
+        jsonEncode(oldIds.reversed.toList()),
+        scope,
+      ]);
+      final resumed = SoloQueueStore(scope, prefs, () => key, db);
+      expect(resumed.rows.first['text'], 'A revised');
+      expect(
+        resumed.editing!['position'],
+        lessThanOrEqualTo(resumed.rows.indexWhere((r) => r['text'] == 'B2')),
+      );
+      resumed.dispose();
+    },
+  );
+  test(
+    'Solo downgrade matches duplicate survivors around holds and open edits',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final db = container.read(queueDatabase);
+      SoloQueueStore reopen() =>
+          SoloQueueStore('duplicate', prefs, () => Uint8List(32), db);
+      final store = reopen();
+      store.rows.addAll([
+        {'text': 'B'},
+        {'text': 'A1', 'held': true},
+        {'text': 'A2'},
+        {'text': 'B'},
+      ]);
+      store.editing = {'text': 'A draft', 'position': 1};
+      await store.save();
+      final ids =
+          jsonDecode(db.select('SELECT ids FROM queue_order').single['ids'])
+              as List;
+      db.execute('UPDATE queue_order SET ids=?', [
+        jsonEncode(ids.skip(1).toList()),
+      ]);
+      final restored = reopen();
+      expect(restored.rows.first['text'], 'A1');
+      expect(restored.editing!['position'], 0);
+      restored.dispose();
+      store.dispose();
     },
   );
   testWidgets(
@@ -341,6 +423,24 @@ void main() {
       store.changed();
       await tester.pumpAndSettle();
       expect(sent.last, 'revised second');
+      // Once Helper's profile is available, a legacy unlocated key only
+      // counts when the remaining draft still names that agent.
+      store.rows.first.addAll({
+        'text': 'ask @unknown',
+        'reserved': ['scout', 'idle'],
+        'reservedUnknown': ['idle'],
+        'implicit': ['scout'],
+      });
+      store.rows.add({
+        'text': 'after refresh',
+        'mentions': ['idle'],
+        'agent': 'idle',
+        'media': [],
+      });
+      store.changed();
+      await tester.pump(const Duration(seconds: 9));
+      await tester.pumpAndSettle();
+      expect(sent.last, 'after refresh');
     },
   );
 

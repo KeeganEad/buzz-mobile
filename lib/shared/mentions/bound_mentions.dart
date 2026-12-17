@@ -10,7 +10,7 @@ import 'mention_bindings.dart';
 /// namesakes can both read `@Sam` and still notify two different people.
 typedef MentionRange = ({int start, int end});
 
-final _nameContinues = RegExp('^$mentionNameContinuation', unicode: true);
+final _nameContinues = RegExp(mentionNameContinuation, unicode: true);
 
 /// Whether a mention ending at [end] in [text] still ends at a name
 /// boundary. A letter, mark or digit typed directly against it continues
@@ -22,7 +22,7 @@ final _nameContinues = RegExp('^$mentionNameContinuation', unicode: true);
 /// close emphasis end the name (`_@Bob_`) and only underscores leading to a
 /// name character continue it (`@Bob_smith`).
 bool mentionEndsAtBoundary(String text, int end) =>
-    end >= text.length || !_nameContinues.hasMatch(text.substring(end));
+    end >= text.length || _nameContinues.matchAsPrefix(text, end) == null;
 
 /// The range of [oldText] an edit replaced to produce [newText].
 ///

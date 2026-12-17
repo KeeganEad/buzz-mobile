@@ -17,6 +17,8 @@ class _MarkdownRule {
 class _MarkdownEditingController extends TextEditingController {
   bool audienceDisposed = false;
   bool changingAudience = false;
+  bool get audienceSettled => !changingAudience && pendingPreview == null;
+  List<TextRange> queueCuts = const [];
   @override
   void dispose() {
     audienceDisposed = true;

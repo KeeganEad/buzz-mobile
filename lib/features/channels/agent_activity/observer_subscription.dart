@@ -230,6 +230,7 @@ class ObserverRelayNotifier extends Notifier<ObserverRelayState> {
     // Re-sorting the whole buffer per frame cost milliseconds per frame on a
     // full buffer, for every working agent.
     final index = _insertionIndex(frames, times, time, frame.seq);
+    _snapshots.remove(normalizedAgent);
     frames.insert(index, frame);
     times.insert(index, time);
 
@@ -290,10 +291,14 @@ class ObserverRelayNotifier extends Notifier<ObserverRelayState> {
     );
   }
 
+  final _snapshots = <String, List<ObserverFrame>>{};
   Map<String, List<ObserverFrame>> _snapshotFrames() {
     return Map<String, List<ObserverFrame>>.unmodifiable({
       for (final entry in _framesByAgent.entries)
-        entry.key: List<ObserverFrame>.unmodifiable(entry.value),
+        entry.key: _snapshots.putIfAbsent(
+          entry.key,
+          () => List<ObserverFrame>.unmodifiable(entry.value),
+        ),
     });
   }
 
@@ -305,6 +310,7 @@ class ObserverRelayNotifier extends Notifier<ObserverRelayState> {
     _privHex = null;
     _ownerPubkey = null;
     _errorMessage = null;
+    _snapshots.clear();
     _framesByAgent.clear();
     _dedupeKeysByAgent.clear();
     _frameTimesByAgent.clear();

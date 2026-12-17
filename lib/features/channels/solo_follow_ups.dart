@@ -97,6 +97,7 @@ class _QueueView {
   bool inserted = false;
   bool get sending => store.delivering != null;
   final leases = <String, Timer>{};
+  final _history = <String, (String, List<ObserverFrame>, (int, int))>{};
   final activityByAgent = <String, (int, int)>{};
   static const heartbeatGrace = Duration(seconds: 25);
   static const typingGrace = Duration(seconds: 8);
@@ -156,6 +157,13 @@ class _QueueView {
       },
     );
     if (extra == null) return null;
+    // Legacy rows have no span for some saved names. Once the directory
+    // can identify them, reserve only those still present in the text.
+    final toolbar = row['implicit'] as List? ?? const [];
+    final unknown = row['reservedUnknown'] as List? ?? const [];
+    for (final key in unknown) {
+      if (names.known.contains(key) && !toolbar.contains(key)) keys.remove(key);
+    }
     return keys..addAll(extra);
   }
 
@@ -450,6 +458,7 @@ class _QueueView {
         timer.cancel();
       }
       leases.clear();
+      _history.clear();
       activityByAgent.clear();
     } else {
       final watched = {
@@ -457,6 +466,7 @@ class _QueueView {
         ...widget.agents,
         ...rows.expand(targets),
       };
+      _history.removeWhere((key, _) => !watched.contains(key));
       // Records compare by value, so unrelated streaming frames do not
       // rebuild the queue or its composer.
       for (final key in watched) {
@@ -465,6 +475,12 @@ class _QueueView {
             var started = 0, finished = 0;
             // The observer stores frames in chronological order.
             final frames = state.framesByAgent[key] ?? const <ObserverFrame>[];
+            final previous = _history[key];
+            if (previous != null &&
+                previous.$1 == widget.channelId &&
+                identical(previous.$2, frames)) {
+              return previous.$3;
+            }
             for (final frame in frames.reversed) {
               if (frame.channelId != widget.channelId ||
                   (frame.kind != 'turn_started' &&
@@ -487,6 +503,7 @@ class _QueueView {
               }
               if (started != 0 && finished != 0) break;
             }
+            _history[key] = (widget.channelId, frames, (started, finished));
             return (started, finished);
           }),
         );
@@ -662,10 +679,20 @@ class _QueueView {
 class QueueNames {
   QueueNames(Iterable<(String, String)> names, {required this.loading}) {
     for (final (key, label) in names) {
-      if (label.trim().isEmpty) continue;
+      if (label.trim().isEmpty ||
+          label == key ||
+          (key.length > 12 &&
+              label ==
+                  '${key.substring(0, 8)}…${key.substring(key.length - 4)}')) {
+        missing.add(key);
+        continue;
+      }
+      known.add(key);
       (byName[foldMentionLabel(label.trim())] ??= {}).add(key);
     }
   }
+  final known = <String>{};
+  final missing = <String>{};
   final bool loading;
   final byName = <String, Set<String>>{};
   late final index = MentionLabelIndex(byName.keys);
@@ -692,13 +719,26 @@ class QueueNames {
     _pending[row] = parse;
     Set<String> keys(Set<String> labels) => {
       for (final label in labels) ...byName[label]!,
+      if (missing.isNotEmpty &&
+          '@'
+              .allMatches(text)
+              .any(
+                (m) =>
+                    !ends.containsKey(m.start) && opensMentionAt(text, m.start),
+              ))
+        ...missing.difference(known),
     };
     if (text.length <= 1024) {
       return parse.keys = keys(queueProseNames(text, index, ends));
     }
-    compute(_parseQueueNames, (text, byName.keys.toList(), ends)).then((
-      labels,
-    ) {
+    // Coalesce rapid edits before starting work and ignore superseded runs.
+    Timer(const Duration(milliseconds: 50), () async {
+      if (!identical(_pending[row], parse)) return;
+      final labels = await compute(_parseQueueNames, (
+        text,
+        byName.keys.toList(),
+        ends,
+      ));
       if (!identical(_pending[row], parse)) return;
       parse.keys = keys(labels);
       onReady?.call();

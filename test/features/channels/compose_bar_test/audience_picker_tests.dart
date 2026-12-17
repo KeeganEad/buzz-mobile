@@ -246,6 +246,7 @@ void audiencePickerTests() {
     final ada = 'a' * 64;
     final audience = ValueNotifier<ComposerAudience?>(null);
     addTearDown(audience.dispose);
+    var kept = 0;
     List<String>? reserved;
     List<String>? sent;
     void pick(List<String> keys) => audience.value = ComposerAudience(
@@ -262,6 +263,7 @@ void audiencePickerTests() {
       _buildComposeBar(
         channels: [_makeCurrentChannel()],
         audience: audience,
+        aboveComposer: KeepQueuedButton(onPressed: () => kept++),
         members: [
           ChannelMember(
             pubkey: ada,
@@ -345,7 +347,11 @@ void audiencePickerTests() {
       await tester.tap(find.byKey(const ValueKey('composer-audience')));
       await tester.pumpAndSettle();
     }
+    final keep = find.widgetWithText(TextButton, 'Keep queued');
+    final press = tester.widget<TextButton>(keep).onPressed!;
     await tester.tap(find.byKey(ValueKey('audience-row-$bo')));
+    press();
+    expect(kept, 0);
     await _pumpUntilUpload(
       tester,
       () => !tester
@@ -358,6 +364,9 @@ void audiencePickerTests() {
     await tester.pump(const Duration(milliseconds: 100));
     await _pumpUntilUpload(tester, () => reserved?.length == 1);
     expect(reserved, [ada]);
+    await tester.pumpAndSettle();
+    tester.widget<TextButton>(keep).onPressed!();
+    expect(kept, 1);
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(sent, [ada]);

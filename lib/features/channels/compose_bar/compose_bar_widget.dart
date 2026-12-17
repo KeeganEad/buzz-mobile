@@ -6,7 +6,7 @@ class ComposeBar extends HookConsumerWidget {
   final String? queuedEditText;
   final List<dynamic> queuedBindings;
   final ValueChanged<List<Map<String, dynamic>>>? onQueuedBindingsChanged;
-  final ValueChanged<String>? onQueuedEditChanged;
+  final QueueEditChanged? onQueuedEditChanged;
   final String channelId;
   final String channelName;
   final String? hintText;
@@ -15,7 +15,6 @@ class ComposeBar extends HookConsumerWidget {
   final String? soloDestination;
   final Future<void> Function()? onMissingRecipient;
 
-  /// Show the Solo recipients while expanded or whenever Send is visible.
   final ComposerAudience? audience;
 
   /// Temporarily freezes composition while its destination is being changed.
@@ -1069,6 +1068,7 @@ class ComposeBar extends HookConsumerWidget {
       ),
     );
     bool canLeave() =>
+        controller.audienceSettled &&
         attachments.current &&
         !lockedNow.value &&
         !isSending.value &&
