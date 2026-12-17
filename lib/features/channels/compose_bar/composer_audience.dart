@@ -110,7 +110,12 @@ _Preview _previewAudience(_PreviewInput input) {
         }
       },
     );
-    final starts = {for (final tag in result.placed) tag.start};
+    // Send records matched names before excluding code, links and invalid
+    // boundaries. Those known literals must not revive a saved reservation.
+    final starts = {
+      ...result.nameEnds.keys,
+      for (final chip in chips) chip.start,
+    };
     return (
       unresolved: _unresolvedOpeners(text, starts),
       result: result,

@@ -19195,8 +19195,15 @@ void main() {
       tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['other']);
       await tester.pumpAndSettle();
       expect(store.editing!['reserved'], ['other']);
-      for (final viaPicker in [true, false]) {
-        await tester.enterText(field, 'Please ask @Helper about @unknown');
+      for (final action in ['picker', 'delete', 'code']) {
+        final code = action == 'code';
+        final edited = code
+            ? '`ping @Helper now`'
+            : 'Please ask about @unknown';
+        await tester.enterText(
+          field,
+          code ? 'ping @Helper now' : 'Please ask @Helper about @unknown',
+        );
         await tester.pumpAndSettle();
         expect(store.editing!['reserved'], contains('agent'));
         store.rows.add({
@@ -19209,16 +19216,22 @@ void main() {
         await tester.pump(const Duration(seconds: 9));
         await tester.pumpAndSettle();
         expect(solo.recipients, isEmpty);
-        if (viaPicker) {
+        if (code) {
+          await tester.enterText(field, '`ping @Helper now');
+          await tester.pumpAndSettle();
+          expect(store.editing!['reserved'], contains('agent'));
+          await tester.enterText(field, edited);
+        } else if (action == 'picker') {
           await tester.tap(find.byKey(const ValueKey('composer-audience')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const ValueKey('audience-row-agent')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const ValueKey('composer-audience')));
         } else {
-          await tester.enterText(field, 'Please ask about @unknown');
+          await tester.enterText(field, edited);
         }
         await tester.pumpAndSettle();
+        expect(store.editing!['reserved'], ['other']);
         await tester.tap(find.text('Keep queued'));
         await tester.pumpAndSettle();
         await store.pending;
@@ -19237,7 +19250,7 @@ void main() {
         ]);
         solo.recipients.clear();
         owned.clear();
-        await tester.tap(find.text('Please ask about @unknown'));
+        await tester.tap(find.text(edited));
         await tester.pumpAndSettle();
       }
       await submit(original);
