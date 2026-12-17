@@ -257,13 +257,24 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
         event.id.compareTo(beforeId) <= 0) {
       return false;
     }
+    // Like the relay, a workflow message's owner attribution matches no
+    // `#p`.
+    final workflow = event.tags.any(
+      (tag) => tag.length == 2 && tag[0] == 'buzz:workflow' && tag[1] == 'true',
+    );
     for (final entry in filter.tags.entries) {
       final tagName = entry.key.startsWith('#')
           ? entry.key.substring(1)
           : entry.key;
       final matchesTag = event.tags.any(
         (tag) =>
-            tag.length > 1 && tag[0] == tagName && entry.value.contains(tag[1]),
+            tag.length > 1 &&
+            tag[0] == tagName &&
+            !(workflow &&
+                tagName == 'p' &&
+                tag.length > 3 &&
+                tag[3] == 'owner') &&
+            entry.value.contains(tag[1]),
       );
       if (!matchesTag) return false;
     }
@@ -1564,7 +1575,10 @@ void main() {
           myPubkeyProvider.overrideWithValue('me_pk'),
           relaySessionProvider.overrideWith(() => session),
           channelsProvider.overrideWith(
-            () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
+            () => _FixedChannelsNotifier([
+              _dmChannel('dm-1'),
+              _dmChannel('dm-2'),
+            ]),
           ),
         ],
       );
@@ -1704,6 +1718,76 @@ void main() {
       final feed = await refresh(container);
       expect(feed.complete, isFalse);
       expect(feed.mentions.map((item) => item.id), ['note', 'dm-fresh']);
+    });
+
+    NostrEvent workflowDm(String id, int at, {String channel = 'dm-1'}) =>
+        NostrEvent(
+          id: id,
+          pubkey: 'relay_pk',
+          createdAt: 1_700_000_000 + at,
+          kind: 9,
+          tags: [
+            ['p', 'me_pk', '', 'owner'],
+            ['buzz:workflow', 'true'],
+            ['h', channel],
+          ],
+          content: 'workflow',
+          sig: '',
+        );
+
+    test('a workflow DM is kept as activity when the DM read fails', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('note', 200, channel: 'channel-1'))
+        ..seed(workflowDm('workflow', 100));
+      final container = await watch(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions.map((item) => item.id), ['note']);
+      expect(feed.activity.map((item) => item.id), ['workflow']);
+
+      session.failDmHistory = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), ['note']);
+      expect(feed.activity.map((item) => item.id), ['workflow']);
+    });
+
+    test('a workflow DM never counts toward the mention window', () async {
+      // 49 channel mentions and an older DM mention, alone in its DM. The DM
+      // window holds a workflow DM in another DM, whose owner attribution the
+      // mention read never returns, and 29 agents-only DMs there, so the DM
+      // read pages to the DM mention.
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-gone', 100, channel: 'dm-1'))
+        ..seed(workflowDm('workflow', 300, channel: 'dm-2'));
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('new-$i', 900 + i, channel: 'channel-1'));
+      }
+      for (var i = 0; i < 29; i++) {
+        session.seed(
+          message(
+            'dm-quiet-$i',
+            200 + i,
+            channel: 'dm-2',
+            mention: false,
+            quiet: true,
+          ),
+        );
+      }
+      final container = await watch(session);
+      var feed = container.read(activityProvider).requireValue;
+      expect(feed.mentions, hasLength(50));
+      expect(feed.mentions.last.id, 'dm-gone');
+
+      // The DM mention is deleted, and only the DM read's next page fails.
+      // The mention read's short window replaces its rows.
+      session
+        ..unseed('dm-gone')
+        ..failPages = true;
+      feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions, hasLength(49));
+      expect(feed.mentions.map((item) => item.id), isNot(contains('dm-gone')));
+      expect(feed.activity.map((item) => item.id), ['workflow']);
     });
 
     test('a DM-only event never moves the mention cursor', () async {

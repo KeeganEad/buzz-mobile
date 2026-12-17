@@ -906,12 +906,23 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         return time != 0 ? time : a.id.compareTo(b.id);
       });
 
+  /// Whether the relay's filter matches [event]: an exact tag match, where a
+  /// workflow message's owner attribution, `["p", <owner>, "", "owner"]`
+  /// beside `["buzz:workflow", "true"]`, matches no `#p` (see
+  /// [tagsAddress]).
   static bool _matchesFilter(NostrFilter filter, NostrEvent event) {
     if (!filter.kinds.contains(event.kind)) return false;
+    final workflow = event.tags.any(
+      (tag) => tag.length == 2 && tag[0] == 'buzz:workflow' && tag[1] == 'true',
+    );
     for (final MapEntry(:key, :value) in filter.tags.entries) {
       final name = key.startsWith('#') ? key.substring(1) : key;
       if (!event.tags.any(
-        (tag) => tag.length > 1 && tag[0] == name && value.contains(tag[1]),
+        (tag) =>
+            tag.length > 1 &&
+            tag[0] == name &&
+            !(workflow && name == 'p' && tag.length > 3 && tag[3] == 'owner') &&
+            value.contains(tag[1]),
       )) {
         return false;
       }
