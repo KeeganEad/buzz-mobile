@@ -364,11 +364,21 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       _newest(all.where((marker) => !_isBaseline(marker)));
 
   static Future<void> _delete(File file) async {
+    await _deleted(file);
+  }
+
+  /// Deletes [file], and says whether it is gone (deleted now, or already).
+  static Future<bool> _deleted(File file) async {
+    if (debugDeleteFails?.call(file) ?? false) return false;
     try {
       await file.delete();
+      return true;
+    } on PathNotFoundException {
+      return true;
     } on Object {
-      // Pruned first by another claim, or undeletable. Bookkeeping only: the
-      // next prune tries again, and one stuck file holds up no other.
+      // Undeletable. Bookkeeping only: the next prune tries again, and one
+      // stuck file holds up no other.
+      return false;
     }
   }
 
@@ -404,9 +414,23 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       for (final marker in all)
         if (marker.kind == 'o') marker.id,
     };
-    for (final marker in all) {
+    // An `o` marker goes only once its claim is gone: never while the claim
+    // might still exist, which would then count as ordinary. So claims
+    // first, and the `o` markers of those still here are kept.
+    final claimed = {
+      for (final marker in all)
+        if (marker.kind == 'c') marker.id,
+    };
+    final ordered = [
+      for (final marker in all)
+        if (marker.kind != 'o') marker,
+      for (final marker in all)
+        if (marker.kind == 'o') marker,
+    ];
+    for (final marker in ordered) {
       final left = _pruneBudget[community] ?? maxPrunedPerWake;
       if (left <= 0) return;
+      if (marker.kind == 'o' && claimed.contains(marker.id)) continue;
       final below = switch (marker.kind) {
         'f' => 0,
         'g' => groupCutoff,
@@ -418,7 +442,9 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       };
       if (marker.seconds < below) {
         _pruneBudget[community] = left - 1;
-        await _delete(marker.file);
+        if (await _deleted(marker.file) && marker.kind == 'c') {
+          claimed.remove(marker.id);
+        }
       }
     }
   }
@@ -558,21 +584,21 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       // group reads' start has already bounded its age.
       // A group-only claim's `o` marker first, so the claim is never
       // visible unclassified: no trim of the app's records counts it as
-      // ordinary. One left by a claim that lost is removed.
+      // ordinary. One left by a claim that lost stays: another writer that
+      // saw it may have won, relying on it, and a bare `o` counts for
+      // nothing and goes with age.
       final only = groupOnly ? _file(directory, 'o', created, eventId) : null;
-      var marked = false;
       if (only != null) {
         try {
           await only.create(exclusive: true);
-          marked = true;
         } on PathExistsException {
           // Already classified.
         }
       }
       try {
+        await debugBetweenGroupMarkers?.call();
         await _file(directory, 'c', created, eventId).create(exclusive: true);
       } on PathExistsException {
-        if (marked) await _delete(only!);
         return false;
       }
       // Won: the caller learns it now, before the bookkeeping, which can't
@@ -715,6 +741,15 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     }
   }
 
+  /// Whether deleting a file fails, in tests.
+  @visibleForTesting
+  static bool Function(File file)? debugDeleteFails;
+
+  /// Runs between a group-only claim's `o` marker and its claim marker, in
+  /// tests.
+  @visibleForTesting
+  static Future<void> Function()? debugBetweenGroupMarkers;
+
   /// Runs before a won group claim's bookkeeping, in tests.
   @visibleForTesting
   static Future<void> Function()? debugBeforeGroupBookkeeping;
@@ -791,11 +826,9 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     final only = groupOnly
         ? _file(directory, 'o', _seconds(createdAt), eventId)
         : null;
-    var marked = false;
     if (only != null) {
       try {
         await only.create(exclusive: true);
-        marked = true;
       } on PathExistsException {
         // Already a group-only claim.
       }
@@ -808,8 +841,8 @@ class DirectoryShownMessageStore implements ShownMessageStore {
         eventId,
       ).create(exclusive: true);
     } on PathExistsException {
-      // A wake claimed it first, and its claim says what kind it is.
-      if (marked) await _delete(only!);
+      // A wake claimed it first. A group-only marker written here stays:
+      // the claim may rely on it, and a bare one counts for nothing.
     }
     final since = _sinceTrim[community];
     if (since != null && since < maxPrunedPerWake - 1) {
@@ -856,7 +889,9 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       final all = claims(group: group);
       for (final marker in all.take((all.length - kept).clamp(0, left))) {
         left--;
-        await _delete(marker.file);
+        // Its `o` marker only once the claim is gone, so a claim that
+        // couldn't be deleted stays group-only.
+        if (!await _deleted(marker.file)) continue;
         for (final sidecar in sidecars[marker.id] ?? const <File>[]) {
           await _delete(sidecar);
         }

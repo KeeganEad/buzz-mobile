@@ -600,6 +600,139 @@ void main() {
       expect(count('o'), kept);
     });
 
+    // The ordinary records one short of their cap, the oldest a DM from ten
+    // minutes ago, all others newer.
+    Future<DateTime> ordinaryAtCap(ShownMessageStore store) async {
+      const kept = DirectoryShownMessageStore.maxRecorded;
+      final dm = now.subtract(const Duration(minutes: 10));
+      await store.recordShown('community', _id(1), dm);
+      for (var n = 2; n < kept; n++) {
+        await store.recordShown(
+          'community',
+          _id(n),
+          now.subtract(Duration(milliseconds: (kept - n) * 200)),
+        );
+      }
+      return dm;
+    }
+
+    test('a group-only claim whose deletion fails stays group-only, and the '
+        'old DM stays recorded', () async {
+      const groupCap = DirectoryShownMessageStore.maxGroupOnlyRecorded;
+      final store = open();
+      final dm = await ordinaryAtCap(store);
+      // One group-only record over their cap, the oldest of which can't be
+      // deleted.
+      for (var n = 0; n <= groupCap; n++) {
+        await store.recordShown(
+          'community',
+          _id(100000 + n),
+          // The first, the one that can't be deleted, distinctly the oldest.
+          n == 0
+              ? now.subtract(const Duration(minutes: 6))
+              : now.subtract(Duration(minutes: 5, milliseconds: n * 10)),
+          groupOnly: true,
+        );
+      }
+      DirectoryShownMessageStore.debugDeleteFails = (file) =>
+          file.uri.pathSegments.last.startsWith('c-') &&
+          file.path.endsWith(_id(100000));
+      addTearDown(() => DirectoryShownMessageStore.debugDeleteFails = null);
+      final trimmer = DirectoryShownMessageStore(directory, now: () => now);
+      await trimmer.trimRecorded('community');
+      // One more message seen in the app brings the ordinary ones to the cap.
+      await store.recordShown('community', _id(9999), now);
+      await trimmer.trimRecorded('community');
+
+      expect(await store.isShown('community', _id(1), dm), isTrue);
+    });
+
+    test('a wake\'s cleanup keeps a group-only marker while its claim is '
+        'still there', () async {
+      final old = now.subtract(const Duration(hours: 3));
+      expect(
+        await open().claim(
+          'community',
+          _id(7000),
+          old,
+          groupMention: true,
+          groupOnly: true,
+        ),
+        isTrue,
+      );
+      DirectoryShownMessageStore.debugDeleteFails = (file) =>
+          file.uri.pathSegments.last.startsWith('c-') &&
+          file.path.endsWith(_id(7000));
+      addTearDown(() => DirectoryShownMessageStore.debugDeleteFails = null);
+      final markers = Directory(
+        '${directory.path}/${sha256.convert('community'.codeUnits)}',
+      );
+      bool has(String kind) => markers.listSync().any(
+        (e) =>
+            e.uri.pathSegments.last.startsWith('$kind-') &&
+            e.path.endsWith(_id(7000)),
+      );
+
+      // A wake's cleanup: both are past every read's reach.
+      await open().newestShown('community');
+      expect(has('c'), isTrue);
+      expect(has('o'), isTrue);
+
+      // Once the claim goes, so does the marker.
+      DirectoryShownMessageStore.debugDeleteFails = null;
+      await open().newestShown('community');
+      await open().newestShown('community');
+      expect(has('c'), isFalse);
+      expect(has('o'), isFalse);
+    });
+
+    test('a group-only claim that loses never strips the marker the winner '
+        'relies on', () async {
+      final store = open();
+      final dm = await ordinaryAtCap(store);
+      final at = now.subtract(const Duration(minutes: 1));
+      // A writes its `o` marker and stalls; B, seeing it, wins the claim.
+      final stalled = Completer<void>();
+      final resume = Completer<void>();
+      DirectoryShownMessageStore.debugBetweenGroupMarkers = () async {
+        DirectoryShownMessageStore.debugBetweenGroupMarkers = null;
+        stalled.complete();
+        await resume.future;
+      };
+      addTearDown(
+        () => DirectoryShownMessageStore.debugBetweenGroupMarkers = null,
+      );
+      final a = store.claim(
+        'community',
+        _id(5000),
+        at,
+        groupMention: true,
+        groupOnly: true,
+      );
+      await stalled.future;
+      expect(
+        await DirectoryShownMessageStore(directory, now: () => now).claim(
+          'community',
+          _id(5000),
+          at,
+          groupMention: true,
+          groupOnly: true,
+        ),
+        isTrue,
+      );
+      resume.complete();
+      expect(await a, isFalse);
+      // One more message seen in the app; the trim still counts B's claim as
+      // group-only.
+      await store.recordShown('community', _id(9999), now);
+      await DirectoryShownMessageStore(
+        directory,
+        now: () => now,
+      ).trimRecorded('community');
+
+      expect(await store.isShown('community', _id(1), dm), isTrue);
+    });
+
     test('group-only claims never take an ordinary record\'s place', () async {
       const kept = DirectoryShownMessageStore.maxRecorded;
       final store = open();
