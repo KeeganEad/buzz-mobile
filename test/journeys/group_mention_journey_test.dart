@@ -4789,6 +4789,123 @@ void main() {
     await app.quit();
   });
 
+  // At the relay's live limit, a group turned on takes the slot. Its REQ
+  // replays only from then, so a mention sent during the read that found it
+  // on is read at once, not at the periodic recovery.
+  testWidgets('Activity reads a group turned on at the live limit, with the '
+      'mention sent while its metadata was read', (tester) async {
+    final relayKeys = nostr.Keys.generate();
+    final avery = nostr.Keys.generate();
+    var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    late AppJourney app;
+    NostrEvent group(String id, String handle, {required bool on, int? at}) =>
+        app.relay.sign(
+          kind: 39000,
+          author: relayKeys,
+          createdAt: at ?? clock - 100,
+          tags: [
+            ['d', id],
+            ['name', handle],
+            ['t', 'group'],
+            if (on) ['t', 'mentionable'],
+            ['handle', handle],
+            if (on) ['mentionable'],
+          ],
+        );
+    NostrEvent joined(String id, int at) => app.relay.sign(
+      kind: EventKind.memberAddedNotification,
+      createdAt: at,
+      author: relayKeys,
+      tags: [
+        ['p', app.relay.pubkey],
+        ['h', id],
+        ['t', 'group'],
+      ],
+    );
+    app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: [
+        relayDocumentOverride(
+          () => Future.value(
+            RelayInformation(
+              self: relayKeys.public,
+              extensions: const {
+                'buzz-mentionable-groups',
+                'buzz-live-mentions',
+              },
+              liveMentionsMaxGroups: 1,
+              liveMentionsMaxSubscriptions: 1,
+            ),
+          ),
+        ),
+      ],
+      beforeLaunch: (launching) {
+        app = launching;
+        app.relay.seed([
+          group(_eng, 'eng', on: false),
+          group(_ops, 'ops', on: false),
+          for (final id in [_eng, _ops]) ...[
+            joined(id, clock - 1000),
+            app.relay.sign(
+              kind: 39002,
+              author: relayKeys,
+              tags: [
+                ['d', id],
+                ['t', 'group'],
+                ['p', app.relay.pubkey],
+                ['p', avery.public],
+              ],
+            ),
+          ],
+          app.relay.sign(
+            kind: 39000,
+            createdAt: clock - 1000,
+            tags: [
+              ['d', _launch],
+              ['name', 'launch'],
+            ],
+          ),
+        ]);
+      },
+    );
+    await app.openTab('Messages');
+    await app.settle(const Duration(seconds: 12));
+    await tester.tap(find.bySemanticsLabel(RegExp('^Activity')).first);
+    await app.settle();
+    await app.tapText('All Activity');
+
+    // Ops is turned on; the read of its metadata is held while a mention of
+    // it is sent.
+    final held = app.relay.delayQuery(
+      (f) =>
+          (f['kinds'] as List?)?.contains(39000) == true &&
+          ((f['#d'] as List?) ?? const []).contains(_ops),
+    );
+    final now = fake_time.clock.now().millisecondsSinceEpoch ~/ 1000;
+    app.relay.seed([group(_ops, 'ops', on: true, at: now)]);
+    app.relay.deliver(joined(_ops, now));
+    await app.settle(const Duration(milliseconds: 500));
+    app.relay.deliver(
+      app.relay.sign(
+        kind: EventKind.streamMessage,
+        content: '@ops the pager rotation changed',
+        createdAt: fake_time.clock.now().millisecondsSinceEpoch ~/ 1000,
+        author: avery,
+        tags: [
+          ['h', _launch],
+          ['g', _ops],
+        ],
+      ),
+    );
+    // Held past the live REQ's replay window, short of the query's timeout.
+    await app.settle(const Duration(milliseconds: 6500));
+    held.complete();
+    await app.settle(const Duration(seconds: 3));
+    app.expectSees(['the pager rotation changed']);
+    await app.quit();
+  });
+
   // The Inbox's Summary keeps what it showed of a channel until that
   // channel's unread state changes. A muted DM is always high priority, so
   // leaving the group changes what counts of its message without changing the

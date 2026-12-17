@@ -168,10 +168,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       _syncGroupSubscriptions();
       _scheduleLiveRefresh(generation);
     });
-    // A group turned on or off changes which are followed live first.
+    // A group turned on or off changes which are followed live first. One
+    // that takes a live slot is read too: its REQ replays only from now, and
+    // a mention may have come during the read that found it on.
+    var liveSelection = _liveGroupIds();
     ref.listen(channelGroupsProvider, (_, _) {
       if (generation != _subscriptionGeneration) return;
       _syncGroupSubscriptions();
+      final selection = _liveGroupIds();
+      if (listEquals(selection, liveSelection)) return;
+      liveSelection = selection;
+      _scheduleLiveRefresh(generation);
     });
     // A group REQ whose retry came due in the background opens on return.
     ref.listen(appForegroundProvider, (_, foreground) {
