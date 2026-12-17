@@ -1291,6 +1291,44 @@ void main() {
   });
 
   test(
+    'a wake that stalls never replaces a later save in the same second',
+    () async {
+      final relay = fixture.addCommunity();
+      relay.groupMentions = true;
+      // An older wake, before the viewer joined, whose first save stalls.
+      final writing = Completer<void>();
+      final release = Completer<void>();
+      final held = _HeldGroupMemoryWrite(
+        fixture.openStore(),
+        writing: writing,
+        release: release.future,
+      );
+      final older = fixture.groupStage(store: held)(
+        const Duration(seconds: 5),
+        null,
+      );
+      await writing.future;
+
+      // The viewer joins, and a wake in the same second saves the join.
+      final eng = relay.group(
+        'eng',
+        joinedAt: pushWakeClock.subtract(const Duration(minutes: 1)),
+      );
+      await fixture.wake();
+      release.complete();
+      await older;
+
+      final kept = PushWakeGroupMemory.read(
+        await fixture.openStore().readGroupMemory(relay.communityId),
+        viewer: relay.me.pubkey,
+        key: relay.relayKey.public,
+        now: pushWakeClock.millisecondsSinceEpoch ~/ 1000,
+      );
+      expect(kept.joined.keys, [eng]);
+    },
+  );
+
+  test(
     'a scan that finishes late never replaces a newer wake\'s memory',
     () async {
       final relay = fixture.addCommunity();

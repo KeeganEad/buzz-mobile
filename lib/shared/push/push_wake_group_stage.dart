@@ -366,24 +366,26 @@ Future<void> _groupCommunity(
     now: nowSeconds,
   );
   // Saved after each step that succeeds, so a later step that fails keeps
-  // the progress, and never over a newer record another wake wrote: the
-  // store compares under its write lock, and by the clock now, since a wake
-  // that started later may have written one dated after this one began.
-  Future<void> remember() => store
-      .writeGroupMemory(
-        community.id,
-        memory.toJson(nowSeconds),
-        replaces: (raw) {
-          final current = PushWakeGroupMemory.read(
-            raw,
-            viewer: mine,
-            key: key,
-            now: seconds(stage.now()),
-          );
-          return (current.asOf ?? 0) <= (memory.asOf ?? 0);
-        },
-      )
-      .catchError((Object _) {});
+  // the progress, and never over a record another wake wrote since: each
+  // save writes the next revision, only over the exact revision this wake
+  // last read or wrote, compared under the store's write lock. A timestamp
+  // can't tell two saves in one second apart; a revision can.
+  var revision = pushWakeGroupMemoryRevision(rememberedRaw);
+  var saving = Future<void>.value();
+  Future<void> remember() => saving = saving.then((_) async {
+    final next = revision + 1;
+    var replaced = false;
+    await store
+        .writeGroupMemory(
+          community.id,
+          memory.toJson(nowSeconds, revision: next),
+          replaces: (raw) =>
+              replaced = pushWakeGroupMemoryRevision(raw) == revision,
+        )
+        .catchError((Object _) {});
+    // Once another wake's save lands, this one's are all refused.
+    if (replaced) revision = next;
+  });
 
   // One rule for where group reads start: at the oldest message not yet
   // resolved, which the scan's progress holds (less the reorder window), and

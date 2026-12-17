@@ -172,7 +172,7 @@ class PushWakeGroupMemory {
   /// The memory to write at [now], keeping only what can still matter, and
   /// at most [pushWakeGroupMemoryMaxEntries] of each kind: the newest joins,
   /// and the judgements that last longest.
-  String toJson(int now) {
+  String toJson(int now, {int revision = 0}) {
     Map<String, int> newest(Iterable<MapEntry<String, int>> entries) => {
       for (final entry
           in (entries.toList()..sort((a, b) => b.value.compareTo(a.value)))
@@ -180,6 +180,7 @@ class PushWakeGroupMemory {
         entry.key: entry.value,
     };
     return jsonEncode({
+      'revision': revision,
       'viewer': viewer,
       'key': key,
       'asOf': ?asOf,
@@ -205,6 +206,19 @@ class PushWakeGroupMemory {
     quiet: quiet ?? this.quiet,
     unknown: unknown ?? this.unknown,
   );
+}
+
+/// The revision of group memory [raw] (see [PushWakeGroupMemory.toJson]),
+/// whoever and whenever it was written for, 0 for none or one written before
+/// revisions. Each save writes the next, only over the revision its wake
+/// last read or wrote.
+int pushWakeGroupMemoryRevision(String? raw) {
+  if (raw == null || raw.length > pushWakeGroupMemoryMaxBytes) return 0;
+  try {
+    return ((jsonDecode(raw) as Map<String, dynamic>)['revision'] as int?) ?? 0;
+  } on Object {
+    return 0;
+  }
 }
 
 /// Who group state must come from: the relay's [key], and a valid
