@@ -385,6 +385,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           }.max()
       let now = Int(now().timeIntervalSince1970)
       for (index, candidate) in candidates.enumerated() {
+        // Past the deadline the whole scan ends, so the lock ordinary claims
+        // need isn't held for the rest.
+        if let deadline, DispatchTime.now() >= deadline { return nil }
         let watermark = min(candidate.event.createdAt, now)
         switch presented(candidate.scope) {
         case .failure(BuzzNotificationCacheError.revoked):
