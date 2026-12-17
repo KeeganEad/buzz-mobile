@@ -266,7 +266,11 @@ extension on _ResolvedChannelDetailPage {
             if (unresolved.isNotEmpty || typed.isNotEmpty)
               ...?queueNames?.missing,
           ];
+          final incomplete =
+              queueNames?.loading == true &&
+              (row['text'] as String).contains('@');
           final namesChanged =
+              (row['incompleteRoster'] == true) != incomplete ||
               !listEquals(
                 (row['possibleNames'] as List?)?.cast<String>(),
                 possible,
@@ -280,6 +284,7 @@ extension on _ResolvedChannelDetailPage {
             saveQueueMentions(row, ranges);
             row['reservedUnknown'] = missing;
             row['possibleNames'] = possible;
+            row['incompleteRoster'] = incomplete;
             row.remove('reservedTyped');
           }
           resolved = <String>{...resolved, ...located, ...missing}.toList();

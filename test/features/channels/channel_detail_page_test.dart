@@ -19297,6 +19297,7 @@ void main() {
         'reference',
         'multi',
         'added',
+        'emptyRoster',
         'alias',
         'aliasOnly',
         'toolbar',
@@ -19321,7 +19322,11 @@ void main() {
         final aliasOnly = action == 'aliasOnly';
         final outside = action == 'alias' || aliasOnly;
         final added =
-            action == 'added' || action == 'plus' || toolbarOnly || outside;
+            action == 'emptyRoster' ||
+            action == 'added' ||
+            action == 'plus' ||
+            toolbarOnly ||
+            outside;
         final fullName = action == 'plus' ? 'Bo++' : 'Bo Smith';
         if (added) {
           saved.rows.add({
@@ -19350,19 +19355,21 @@ void main() {
             'media': [],
           };
         }
-        saved.rows.add({
-          'text': added && !toolbarOnly
-              ? '@$fullName second'
-              : 'Second for Helper',
-          if (toolbarOnly) ...{
-            'implicit': ['agent'],
-            'reservedRanges': [],
-            'agents': ['agent'],
-          },
-          'agent': 'agent',
-          'mentions': ['agent'],
-          'media': [],
-        });
+        if (action != 'emptyRoster') {
+          saved.rows.add({
+            'text': added && !toolbarOnly
+                ? '@$fullName second'
+                : 'Second for Helper',
+            if (toolbarOnly) ...{
+              'implicit': ['agent'],
+              'reservedRanges': [],
+              'agents': ['agent'],
+            },
+            'agent': 'agent',
+            'mentions': ['agent'],
+            'media': [],
+          });
+        }
         if (toolbarOnly) {
           saved.rows.add({
             'text': 'Independent',
@@ -19431,6 +19438,35 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();
+        if (action == 'emptyRoster') {
+          await tester.tap(find.text('Plain draft'));
+          while (restored.preparingEdit) {
+            await tester.runAsync(() => Future<void>(() {}));
+            await tester.pump();
+          }
+          await tester.pumpAndSettle();
+          await tester.enterText(field, 'Consult @Bo Smith tomorrow');
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Keep queued'));
+          await tester.pumpAndSettle();
+          expect(restored.rows.first['held'], isTrue);
+          await tester.pumpWidget(const SizedBox.shrink());
+          final closed = reopen();
+          addTearDown(closed.dispose);
+          expect(closed.rows.first['text'], 'Consult @Bo Smith tomorrow');
+          expect(closed.rows, hasLength(1));
+          final roster = QueueNames([
+            ('agent', 'Bo Smith'),
+            ('carol', 'Carol'),
+          ], loading: false);
+          addTearDown(roster.dispose);
+          Future<bool> free(QueueRow row, Set<String> keys) async =>
+              !roster.forRow(row)!.any(keys.contains);
+          expect(await closed.readyForOrderedOutbox({'agent'}, free), isFalse);
+          expect(await closed.readyForOrderedOutbox({'carol'}, free), isTrue);
+          loading.complete([]);
+          continue;
+        }
         if (added) {
           loading.complete([
             for (final (key, label) in [

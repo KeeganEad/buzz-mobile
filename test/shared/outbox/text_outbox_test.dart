@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';
+import 'package:buzz/features/channels/solo_follow_ups.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -243,6 +244,44 @@ void main() {
         isTrue,
       );
       restored.dispose();
+      queue.editing = {
+        'text': 'ask @Bo Smith today',
+        'resolving': true,
+        'position': 0,
+        'implicit': ['scout'],
+        'reserved': ['stale'],
+        'mentions': ['stale'],
+        'media': [],
+        'reservedRanges': [],
+      };
+      await queue.save();
+      final interrupted = SoloQueueStore(
+        'chat',
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        container.read(queueDatabase),
+      );
+      final roster = QueueNames([
+        ('stale', 'Carol'),
+        ('smith', 'Bo Smith'),
+      ], loading: false);
+      addTearDown(roster.dispose);
+      Future<bool> unrelated(QueueRow row, Set<String> keys) async =>
+          !roster.forRow(row)!.any(keys.contains);
+      expect(
+        await interrupted.readyForOrderedOutbox({'stale'}, unrelated),
+        isTrue,
+      );
+      expect(
+        await interrupted.readyForOrderedOutbox({'smith'}, unrelated),
+        isFalse,
+      );
+      expect(
+        await interrupted.readyForOrderedOutbox({'scout'}, unrelated),
+        isFalse,
+      );
+      interrupted.dispose();
+      queue.editing = null;
       final gate = Completer<void>();
       queue.pending = gate.future;
       final saving = queue.save();

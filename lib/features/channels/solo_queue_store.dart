@@ -198,6 +198,7 @@ final soloQueueStore = Provider.family<SoloQueueStore, String>((ref, scope) {
 abstract interface class SoloQueueView {
   bool holds(Set<String> keys);
   void restored();
+  void retryNames();
 }
 
 class SoloQueueStore extends ChangeNotifier {
@@ -225,6 +226,12 @@ class SoloQueueStore extends ChangeNotifier {
     }
   }
 
+  void retryNames() {
+    for (final view in views.toList()) {
+      view.retryNames();
+    }
+  }
+
   Future<bool> readyForOrderedOutbox([
     Set<String> keys = const {},
     Future<bool> Function(QueueRow, Set<String>)? unrelated,
@@ -233,32 +240,45 @@ class SoloQueueStore extends ChangeNotifier {
     if (keys.isEmpty) return rows.isEmpty && editing == null;
     if (views.isNotEmpty) return !views.any((view) => view.holds(keys));
     for (final row in [...rows, ?editing]) {
-      if (row['resolving'] == true) return false;
+      // A preview can be interrupted after the new text or toolbar is
+      // durable but before its derived recipient list has been replaced.
+      final interrupted = row['resolving'] == true;
       final current = row['reserved'] as List?;
-      final targets =
-          current?.cast<String>().toSet() ??
-          <String>{
-            for (final field in ['agents', 'mentions', 'implicit', 'reserved'])
-              ...(row[field] as List? ?? const []).whereType<String>(),
-            ?row['agent'] as String?,
-            for (final range in queueMentions(row)) range.pubkey,
-          };
-      if (targets.isEmpty || targets.any(keys.contains)) return false;
-      final possible = (row['possibleNames'] as List? ?? const [])
-          .whereType<String>()
-          .toSet()
-          .intersection(keys);
+      final targets = interrupted
+          ? <String>{
+              ...(row['implicit'] as List? ?? [row['agent']])
+                  .whereType<String>(),
+              for (final binding in row['bindings'] as List? ?? const [])
+                binding['pubkey'] as String,
+              for (final range in queueMentions(row)) range.pubkey,
+            }
+          : current?.cast<String>().toSet() ??
+                <String>{
+                  for (final field in ['agents', 'mentions', 'implicit'])
+                    ...(row[field] as List? ?? const []).whereType<String>(),
+                  ?row['agent'] as String?,
+                  for (final range in queueMentions(row)) range.pubkey,
+                };
+      if ((!interrupted && targets.isEmpty) || targets.any(keys.contains)) {
+        return false;
+      }
+      final incomplete =
+          interrupted ||
+          row['incompleteRoster'] == true ||
+          ((identical(row, editing) || row['held'] == true) &&
+              row['possibleNames'] == null);
+      final possible = incomplete && (row['text'] as String).contains('@')
+          ? keys
+          : (row['possibleNames'] as List? ?? const [])
+                .whereType<String>()
+                .toSet()
+                .intersection(keys);
       if (possible.isNotEmpty &&
           (unrelated == null ||
               !await unrelated(row, possible) ||
               writing ||
               _restoreFailed ||
               views.isNotEmpty)) {
-        return false;
-      }
-      if ((identical(row, editing) || row['held'] == true) &&
-          (row['text'] as String).contains('@') &&
-          row['reservedRanges'] == null) {
         return false;
       }
     }

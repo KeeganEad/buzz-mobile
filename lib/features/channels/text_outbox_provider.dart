@@ -414,6 +414,9 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   };
   ref.listen(_retryOrderedText, (_, _) {
     resetChecks();
+    for (final queue in waiting.toList()) {
+      queue.retryNames();
+    }
     wake();
   });
   final subscription = store.changes.listen((_) => wake());

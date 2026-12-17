@@ -157,6 +157,13 @@ class _QueueView implements SoloQueueView {
   final _checked = <String>{};
   final _attempted = <String>{};
   int _generation = 0;
+  @override
+  void retryNames() {
+    _generation++;
+    _attempted.retainAll(_checked);
+    if (mounted) store.changed();
+  }
+
   void checkAliases(Set<String> keys) {
     if (!widget.connected || keys.isEmpty) return;
     final batch = keys.difference(_attempted);
@@ -271,6 +278,7 @@ class _QueueView implements SoloQueueView {
       scheduleMicrotask(store.wakeOutbox);
     }
     if (oldWidget.queueNames != next.queueNames) {
+      scheduleMicrotask(store.wakeOutbox);
       final known = next.queueNames?.known ?? const <String>{};
       _checked.removeAll(known);
       _attempted.removeAll(known);
@@ -557,7 +565,11 @@ class _QueueView implements SoloQueueView {
     if (store.submitting.contains(row)) return;
     if (!identical(editing, row) || row['resolving'] == true) return;
 
-    final held = {...row, 'held': true}..remove('editText');
+    final held = {
+      ...row,
+      'held': true,
+      if (widget.queueNames?.loading == true) 'incompleteRoster': true,
+    }..remove('editText');
     final index = (held.remove('position') as int? ?? 0).clamp(0, rows.length);
     await replaceEditor(row, held, index);
   }

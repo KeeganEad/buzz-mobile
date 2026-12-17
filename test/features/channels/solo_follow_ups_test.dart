@@ -23,7 +23,7 @@ const compactKey = '1234567890abcdef';
 
 class _Profiles extends UserCacheNotifier {
   int checks = 0;
-  final verified = Completer<bool>();
+  var verified = Completer<bool>();
   @override
   Map<String, UserProfile> build() => const {
     'smith': UserProfile(pubkey: 'smith', displayName: 'Bo Smith'),
@@ -863,10 +863,22 @@ void main() {
       }
       expect(profiles.checks, 1);
       expect(await store.readyForOrderedOutbox({compactKey}), isFalse);
+      profiles.verified.complete(false);
+      await tester.pumpAndSettle();
+      expect(await store.readyForOrderedOutbox({compactKey}), isFalse);
+      profiles.verified = Completer<bool>();
+      store.retryNames();
+      await tester.pumpAndSettle();
+      expect(profiles.checks, 2);
+      var wakes = 0;
+      void released() => wakes++;
+      store.releaseListeners.add(released);
       profiles.verified.complete(true);
       await tester.pumpAndSettle();
       expect(await store.readyForOrderedOutbox({compactKey}), isTrue);
-      expect(profiles.checks, 1);
+      expect(profiles.checks, 2);
+      expect(wakes, greaterThan(0));
+      store.releaseListeners.remove(released);
       final settled = builds;
       for (var i = 0; i < 12; i++) {
         await tester.pump();
