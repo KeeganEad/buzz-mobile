@@ -499,11 +499,9 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     //
     // Unlike a prune, this delete must succeed, so a failure reaches Settings,
     // which reports it and lets the user retry.
-    final groups = _groups(directory);
-    await groups.create(recursive: true);
     if (restart) {
-      for (final marker in [...existing, ...await _groupMarkers(groups)]) {
-        if (!_isBaseline(marker) && marker.kind != 'f') continue;
+      for (final marker in existing) {
+        if (!_isBaseline(marker)) continue;
         try {
           await marker.file.delete();
         } on PathNotFoundException {
@@ -513,12 +511,32 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     }
     final seconds = _seconds(at);
     final now = _seconds(_now());
-    final capped = seconds < now ? seconds : now;
-    // The floor first, in the group mentions' record: a baseline without one
-    // would let group reads reach back before it once a shown message passes
-    // it.
-    await _file(groups, 'f', capped, _baselineId).create();
-    await _file(_watermarks(directory), 'w', capped, _baselineId).create();
+    await _file(
+      _watermarks(directory),
+      'w',
+      seconds < now ? seconds : now,
+      _baselineId,
+    ).create();
+    // Then the floor, in the group mentions' record, after the ordinary
+    // baseline and never at its cost: a failure here is logged and leaves
+    // group reads starting at the baseline instead (see [groupProgress]).
+    try {
+      final groups = _groups(directory);
+      await groups.create(recursive: true);
+      if (restart) {
+        for (final marker in await _groupMarkers(groups)) {
+          if (marker.kind == 'f') await _delete(marker.file);
+        }
+      }
+      await _file(
+        groups,
+        'f',
+        seconds < now ? seconds : now,
+        _baselineId,
+      ).create();
+    } on Object catch (error) {
+      debugPrint('Group mention floor not recorded: $error');
+    }
   }
 
   @override
@@ -825,23 +843,16 @@ class DirectoryShownMessageStore implements ShownMessageStore {
   @override
   Future<ShownGroupProgress> groupProgress(String community) async {
     final directory = _directory(community);
-    final floors = [
+    // The newest floor or baseline: a floor outlives its baseline, and a
+    // baseline whose floor couldn't be written, or whose restart couldn't
+    // retire an older floor, still bounds the group reads while it lasts.
+    final starts = [
       for (final marker in await _groupMarkers(_groups(directory)))
         if (marker.kind == 'f') marker.seconds,
+      for (final marker in await _listed(directory, everything: true))
+        if (_isBaseline(marker)) marker.seconds,
     ];
-    // A record from before floors were written has none; its baseline, while
-    // it lasts, is the floor.
-    final baselines = floors.isNotEmpty
-        ? const <int>[]
-        : [
-            for (final marker in await _listed(directory, everything: true))
-              if (_isBaseline(marker)) marker.seconds,
-          ];
-    final floor = floors.isNotEmpty
-        ? floors.reduce(_max)
-        : baselines.isEmpty
-        ? null
-        : baselines.reduce(_max);
+    final floor = starts.isEmpty ? null : starts.reduce(_max);
     // The group stage starts here, so its record is kept in bounds.
     await pruneGroupMentions(community);
     return (

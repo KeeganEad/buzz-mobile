@@ -1078,6 +1078,42 @@ void main() {
       expect(result.notifications.map((n) => n.eventId), [fresh.id]);
       expect(overrides.reads, 0);
     });
+
+    test('a group record that can\'t be written never costs the ordinary '
+        'baseline', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      // Something in the group record's place, so it can't be created.
+      final record = Directory(
+        '${directory.path}/${sha256.convert(relay.communityId.codeUnits)}',
+      )..createSync(recursive: true);
+      File('${record.path}/groups').writeAsStringSync('in the way');
+
+      // Push turned back on 40 minutes ago, as main records it.
+      final enrolled = pushWakeClock.subtract(const Duration(minutes: 40));
+      await recordAndroidPushBaseline(
+        () async => fixture.openStore(at: enrolled),
+        relay.communityId,
+        restart: true,
+        now: () => enrolled,
+      );
+      final missed = relay.message(
+        dm,
+        friend,
+        'while unreachable',
+        age: const Duration(minutes: 35),
+      );
+
+      expect((await fixture.wake()).notifications.map((n) => n.eventId), [
+        missed.id,
+      ]);
+      // And the group reads start at the baseline.
+      expect(
+        (await fixture.openStore().groupProgress(relay.communityId)).floor,
+        enrolled,
+      );
+    });
   });
 
   test('turning push back on starts group mentions there too', () async {
