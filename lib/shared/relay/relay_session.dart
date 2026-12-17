@@ -183,9 +183,13 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       onAppPaused();
     }
 
+    // An iOS launch without a scene can be a read-only refresh. Defer
+    // live delivery until the first resume or an explicit send. A rebuild
+    // in the foreground must clear the pause from the previous identity.
+    _paused = defaultTargetPlatform == TargetPlatform.iOS && backgrounded;
     // Auto-connect when authenticated and we have a signing key (NIP-42 AUTH).
     final isAuthenticated = auth.status == AuthStatus.authenticated;
-    if (!_ageRestricted && isAuthenticated && config.nsec != null) {
+    if (!_paused && !_ageRestricted && isAuthenticated && config.nsec != null) {
       // Schedule connection after build completes.
       Future.microtask(() => _connect(config));
     }

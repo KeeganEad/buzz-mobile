@@ -8,7 +8,7 @@ When iOS wakes the mobile app in the background, for example for a [quick send](
 
 When iOS resumes a suspended app for a refresh, the app reads memberships, metadata, DM visibility and names, Huddle starts, latest messages and unread history through signed HTTP queries. Each grant checks its own deadline, expiry and foreground transition before issuing more work. A foreground list read supersedes it. The grant neither starts nor extends a live connection.
 
-A cold launch for a `BGAppRefreshTask` reaches Dart the same way, but the refresh skips it: it refreshes only an app that has been opened since launch and has its channel list loaded. So background refresh covers only an app iOS resumes from suspension; refreshing on a cold launch is future work. Until then, a cold launch still costs what any background launch does: once sign-in settles, startup connects the relay session and reads the channel list once, and the grace period closes the socket. The cold-launch work either removes that or uses it for the refresh. A task that arrives after the scene's engine stopped completes as failed at once rather than start a new engine.
+A cold background launch uses the same HTTP refresh when the current account has a saved list. An iOS session built while paused or detached waits for a foreground resume or an explicit send before connecting. A notification reply requests that connection before waiting for the channel list, since the first load without a snapshot needs it. A grant waits up to five seconds for sign-in and leaves a first load to the foreground. A task delivered after the scene engine stopped still fails promptly.
 
 ## Considered options
 

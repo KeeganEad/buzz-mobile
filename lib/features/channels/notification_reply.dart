@@ -228,6 +228,11 @@ Future<void> _send(
   // Taken before any wait: its delivery check then refuses to publish if the
   // selected community changes.
   final send = ref.read(sendMessageProvider);
+  // A cold launch without a snapshot needs a connection for its first list.
+  final connected = await ref
+      .read(relaySessionProvider.notifier)
+      .connectForBackgroundWork(timeout: connectTimeout);
+  if (!connected) throw StateError('Relay not reachable');
   final channels = await ref.read(channelsProvider.future);
   final channel = channels
       .where((channel) => channel.id == link.channelId)
@@ -235,10 +240,6 @@ Future<void> _send(
   if (channel == null || !channel.isMember) {
     throw StateError('Not a member of the reply channel');
   }
-  final connected = await ref
-      .read(relaySessionProvider.notifier)
-      .connectForBackgroundWork(timeout: connectTimeout);
-  if (!connected) throw StateError('Relay not reachable');
   final current = ref.read(activeCommunityProvider).value;
   if (current?.id != link.communityId || !_isReplyAccount(reply, current!)) {
     throw StateError('Selected community changed');

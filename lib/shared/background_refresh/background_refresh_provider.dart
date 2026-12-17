@@ -6,6 +6,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../features/age_gate/age_signal_provider.dart';
 import '../../features/channels/channels_provider.dart';
 import '../auth/auth.dart';
+import '../channels/channel_list_snapshot.dart';
 import '../relay/relay.dart';
 import 'background_refresh.dart';
 
@@ -13,7 +14,7 @@ import 'background_refresh.dart';
 /// iOS may launch the app in the background just for a refresh, and no later
 /// frame may come to rebuild the widget that listens.
 ///
-/// A grant refreshes the loaded list over HTTP while the app is suspended.
+/// A grant refreshes the loaded or saved list over HTTP, including on a cold launch.
 final backgroundRefreshProvider = Provider<void>((ref) {
   if (defaultTargetPlatform != TargetPlatform.iOS) return;
   final refresh = ref.read(backgroundRefreshRunProvider);
@@ -26,24 +27,40 @@ final backgroundRefreshProvider = Provider<void>((ref) {
 final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
   final run = BackgroundRefresh(
     prepare: () async {
-      // Only an app that has been opened and has its list loaded refreshes.
-      // A launch in the background can load the list without opening, as the
-      // icon badge does. Checked before the sign-in reads, which such a launch
-      // may find failing or locked.
-      if (!ref.exists(appLifecycleProvider) ||
-          !ref.read(appLifecycleProvider.notifier).beenInForeground ||
-          !ref.exists(channelsProvider) ||
-          !ref.read(channelsProvider.notifier).hasLoaded) {
+      // A locked keychain can leave sign-in pending for the whole grant.
+      final AuthState auth;
+      try {
+        final pair = await (
+          ref.read(authProvider.future),
+          ref.read(activeCommunityProvider.future),
+        ).wait.timeout(const Duration(seconds: 5));
+        auth = pair.$1;
+      } on TimeoutException {
         return false;
       }
-      final auth = await ref.read(authProvider.future);
-      await ref.read(activeCommunityProvider.future);
-      if (auth.status != AuthStatus.authenticated) return false;
-      // The app never connects an age-restricted session.
-      return ref.read(ageSignalProvider) != AgeSignalState.restricted;
+      if (!ref.mounted ||
+          auth.status != AuthStatus.authenticated ||
+          ref.read(ageSignalProvider) == AgeSignalState.restricted) {
+        return false;
+      }
+      if (ref.exists(channelsProvider)) {
+        return ref.read(channelsProvider.notifier).hasLoaded;
+      }
+      // Leave the very first load to the foreground. Reading storage here
+      // avoids building a list that would wait for a live connection.
+      final pubkey = ref.read(myPubkeyProvider)?.toLowerCase();
+      if (pubkey == null) return false;
+      return ref
+              .read(channelListSnapshotStorageProvider)
+              ?.read(pubkey, ref.read(relayConfigProvider).baseUrl) !=
+          null;
     },
-    refresh: (stopped) =>
-        ref.read(channelsProvider.notifier).refreshForBackgroundRun(stopped),
+    refresh: (stopped) async {
+      final channels = ref.read(channelsProvider.notifier);
+      if (!channels.hasLoaded) return false;
+      await ref.read(channelsProvider.future);
+      return !stopped() && await channels.refreshForBackgroundRun(stopped);
+    },
   );
   // Opening the app ends a run: the refresh the app does on open takes over.
   ref.onDispose(run.expire);
