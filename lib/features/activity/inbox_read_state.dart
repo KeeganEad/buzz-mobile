@@ -66,8 +66,8 @@ bool isInboxEventRead(
     }
   }
   // Older journals cannot distinguish a peer channel read from a seed.
-  // Use the ordinary row plan only within that existing boundary. A
-  // newer dwell receipt must never advance it over an unseen reply.
+  // Count ambiguous receipts against the exact-write budget. The caller
+  // must skip timestamp planning while this boundary is present.
   if (legacyChannelThrough != null) {
     individual.removeWhere((id, at) {
       if (at > legacyChannelThrough) return false;

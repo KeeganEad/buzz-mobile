@@ -604,6 +604,11 @@ void main() {
     ('people', 900, 999),
     ('refresh', 1, 0),
     ('dm gap', 1, 0),
+    ('dm manual all', 18, 0),
+    ('dm manual', 18, 0),
+    ('dm manual', 17, 0),
+    ('legacy dm', 2, 0),
+    ('legacy mixed', 2, 0),
     ('people', 900, 984),
     ('attention', 17, 0),
     ('broadcasts', 17, 0),
@@ -637,7 +642,7 @@ void main() {
       final pane = ConversationPaneController();
       addTearDown(pane.dispose);
       final reads = _Reads();
-      final dmGap = selection == 'dm gap';
+      final dmGap = selection.contains('dm');
       FeedItem reply(int at) => FeedItem(
         id: 'r$at',
         kind: 9,
@@ -647,13 +652,19 @@ void main() {
         channelId: dmGap ? manualDm.id : 'mobile',
         channelName: 'mobile',
         tags: [
-          if (!dmGap || at != 999) const ['e', nestedParentId, '', 'reply'],
-          if (selection == 'broadcasts' || (legacy && (!mixed || at != 1000)))
+          if (!(selection == 'dm gap' && at == 999) &&
+              !(selection == 'dm manual all' && at == 998))
+            const ['e', nestedParentId, '', 'reply'],
+          if (selection == 'broadcasts' ||
+              (legacy && !dmGap && (!mixed || at != 1000)))
             const ['broadcast', '1'],
         ],
         category:
             selection == 'legacy mixed mentions' ||
-                (legacy && (!mixed || at != 1000) && !(ownMark && at == 998)) ||
+                (legacy &&
+                    !dmGap &&
+                    (!mixed || at != 1000) &&
+                    !(ownMark && at == 998)) ||
                 at == 999 && selection == 'refresh'
             ? 'mention'
             : 'activity',
@@ -667,6 +678,7 @@ void main() {
           alreadyRead
               ? [reply(1001)]
               : [...shown, if (selection == 'refresh') reply(999)],
+          isDmChannel: (_) => selection == 'dm manual all',
         ),
       );
       addTearDown(inbox.dispose);
@@ -679,7 +691,7 @@ void main() {
       final filter = ValueNotifier(
         selection.endsWith('mentions')
             ? InboxFilter.mention
-            : dmGap ||
+            : (dmGap && selection != 'dm manual all') ||
                   selection == 'retained pending threads' ||
                   selection == 'startup' ||
                   selection == 'threads' ||
@@ -772,7 +784,7 @@ void main() {
         tester.element(row),
         listen: false,
       );
-      if (dmGap || selection == 'refresh') {
+      if (selection == 'dm gap' || selection == 'refresh') {
         final drag = await tester.startGesture(tester.getCenter(row));
         await drag.moveBy(const Offset(-40, 0));
         await tester.pump();
@@ -854,9 +866,20 @@ void main() {
           reads.markContextRead(msgContextKey(e.id), e.createdAt);
         }
       }
+      if (selection.startsWith('dm manual')) {
+        reads.apply(
+          ReadStateState(
+            isReady: true,
+            pubkey: 'reader',
+            contexts: {'msg:r1000': 1000},
+            version: 2,
+            forcedUnreadContexts: {'msg:hidden': manualDm.id},
+          ),
+        );
+      }
       if (legacy) {
         reads.legacyReplayPending = true;
-        reads.markContextRead('mobile', 999);
+        reads.markContextRead(dmGap ? manualDm.id : 'mobile', 999);
         if (!unreadReply) reads.markContextRead(msgContextKey('r1000'), 1000);
         reads.writes.clear();
       }
@@ -875,16 +898,26 @@ void main() {
       swipe.onAction();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
-      if (legacy) {
+      if (legacy || selection.startsWith('dm manual')) {
+        final refused = count > 17;
+        expect(reads.writes, isEmpty);
         expect(reads.explicitMessages, {
-          if (!unreadReply) 'r1000': 1000,
-          if (ownMark) 'r998': 998,
-          if (filteredMixed) 'r999': 999,
+          if (!refused)
+            for (final e in shown) e.id: e.createdAt,
         });
-        expect(reads.writes, {
-          if (!filteredMixed) 'mobile': 999,
-          if (unreadReply) threadContextKey(nestedParentId): 1000,
-        });
+        if (refused) {
+          expect(row, findsOneWidget);
+          expect(
+            find.textContaining('Open the conversation to mark it read'),
+            findsWidgets,
+          );
+        }
+        if (!legacy) {
+          expect(
+            scope.read(readStateProvider).forcedUnreadContexts,
+            contains('msg:hidden'),
+          );
+        }
         return;
       }
       if (alreadyRead) {

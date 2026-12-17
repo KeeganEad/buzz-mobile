@@ -377,6 +377,23 @@ class ActivityPage extends HookConsumerWidget {
           : item.item.channelId;
     }
 
+    bool usesThreadScope(InboxItem item, String id) {
+      final root = item.threadRootId;
+      final dm = isDm(id);
+      // Partial DM reads advance the conversation even for a single thread.
+      return !(dm &&
+              !attentionRows.contains(item) &&
+              keepInUnread(item) &&
+              rowsArePartial) &&
+          root != null &&
+          (!dm ||
+              item.groupItems.every(
+                (e) =>
+                    isThreadReply(e.tags) &&
+                    threadReferenceOf(e.tags).rootId == root,
+              ));
+    }
+
     // Recheck the window on release for manual unreads and late replies.
     (String, int, bool)? readFrontier(
       InboxItem item,
@@ -430,16 +447,7 @@ class ActivityPage extends HookConsumerWidget {
       // its own mark. Never advance a channel timestamp for that row.
       final root = item.threadRootId;
       final dm = isDm(id);
-      // Partial DM reads advance the conversation even for a single thread.
-      final threadOnly =
-          !(dm && history && rowsArePartial) &&
-          root != null &&
-          (!dm ||
-              item.groupItems.every(
-                (e) =>
-                    isThreadReply(e.tags) &&
-                    threadReferenceOf(e.tags).rootId == root,
-              ));
+      final threadOnly = usesThreadScope(item, id);
       if (!threadOnly && !dm) return null;
       bool hidden(FeedItem e) =>
           e.channelId == id &&
@@ -457,7 +465,7 @@ class ActivityPage extends HookConsumerWidget {
         }
       }
       final reads = ref.read(readStateProvider);
-      final frontier = threadOnly ? threadContextKey(root) : id;
+      final frontier = threadOnly ? threadContextKey(root!) : id;
       if (notifier.coversUndisplayedMark(id, frontier, displayed)) return null;
       // Refresh can remove a mention between drag and confirmation.
       final live = ref.read(inboxItemsProvider);
@@ -513,25 +521,6 @@ class ActivityPage extends HookConsumerWidget {
           publishableMarkerOf: notifier.publishableTimestamp,
           legacyChannelThrough: legacyThrough,
         );
-        // A filtered thread reads broadcasts individually. Publishing a
-        // channel seed here would clear unrelated posts on other devices.
-        int? channelAt;
-        if (id != null &&
-            legacyThrough != null &&
-            (!rowsArePartial || item.threadRootId == null) &&
-            !isDm(id) &&
-            !notifier.coversUndisplayedMark(id, id, displayed)) {
-          for (final event in item.groupItems) {
-            if (event.channelId == id &&
-                event.createdAt <= legacyThrough &&
-                isChannelSentReply(event.tags) &&
-                !readsByOwnMark(event) &&
-                marks.remove(event.id) != null) {
-              channelAt = max(channelAt ?? event.createdAt, event.createdAt);
-            }
-          }
-        }
-
         // Bound only the extra writes needed to protect a gap. Ordinary
         // message marks (broadcasts, mentions and dwell) survive a refresh,
         // so asking the user to retry those can never make progress.
@@ -548,13 +537,12 @@ class ActivityPage extends HookConsumerWidget {
           if (held) openedUnread.value = null;
           inbox.clearUnread(displayed.keys);
           notifier.clearCovered(displayed: displayed.keys);
-          if (channelAt != null && id != null) {
-            notifier.markContextRead(id, channelAt);
-          }
           return true;
         }
 
-        if (id != null && marks.isNotEmpty) {
+        // A legacy channel boundary may be a local seed. Neither a
+        // channel nor a thread timestamp is safe until replay completes.
+        if (legacyThrough == null && id != null && marks.isNotEmpty) {
           if (readFrontier(item, id, marks, displayed) case (
             final frontier,
             final through,
@@ -596,16 +584,20 @@ class ActivityPage extends HookConsumerWidget {
         // An incomplete attention window needs precise message marks,
         // just as it did before the row was selected. Only a known hidden
         // override turns these into extra writes to protect an unread.
-        final root = item.threadRootId;
-        final gapCount =
+        final hiddenOverride =
             id != null &&
-                (root != null || isDm(id)) &&
-                notifier.coversUndisplayedMark(
-                  id,
-                  root == null ? id : threadContextKey(root),
-                  displayed,
-                )
-            ? marks.length
+            (item.threadRootId != null || isDm(id)) &&
+            notifier.coversUndisplayedMark(
+              id,
+              usesThreadScope(item, id)
+                  ? threadContextKey(item.threadRootId!)
+                  : id,
+              displayed,
+            );
+        final gapCount = legacyThrough != null || hiddenOverride
+            ? item.groupItems
+                  .where((e) => marks.containsKey(e.id) && !readsByOwnMark(e))
+                  .length
             : 0;
         marks.addAll(individual);
         if (acceptRead(gapCount) && marks.isNotEmpty) {
