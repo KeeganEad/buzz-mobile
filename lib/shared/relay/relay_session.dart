@@ -489,7 +489,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     bool connected() => _isActiveConnection(generation) && _socketConnected;
     if (!connected()) throw RelayNotConnectedError();
     if ((mayPublish != null && !await mayPublish()) || !connected()) {
-      throw StateError('Event no longer wanted');
+      throw RelayPublishCancelled();
     }
     final completer = Completer<NostrEvent>();
     final timer = Timer(timeout, () {

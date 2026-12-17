@@ -32,6 +32,11 @@ class ActiveCommunityChangedError extends StateError {
   ActiveCommunityChangedError(super.message);
 }
 
+/// The socket rejected the publish before any bytes could be sent.
+class RelayPublishCancelled extends StateError {
+  RelayPublishCancelled() : super('Event no longer wanted');
+}
+
 /// A publish was attempted while the relay socket is not connected.
 class RelayNotConnectedError extends StateError {
   RelayNotConnectedError() : super('Relay session is not connected');

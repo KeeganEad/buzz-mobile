@@ -394,6 +394,28 @@ void main() {
   );
 
   test(
+    'a linked name joining a failed queue check gets a live retry',
+    () async {
+      final first = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [first.future, Future.value([])],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      final check = cache.verifyQueueNames(['a']);
+      await session.firstRequest.future;
+      cache.requestLinked(['a']);
+      first.completeError(TimeoutException('socket'));
+      expect(await check, isFalse);
+      await session.secondRequest.future.timeout(const Duration(seconds: 3));
+      expect(session.requestedFilter?.authors, ['a']);
+    },
+  );
+
+  test(
     'Retry refreshes an absent queue name and shares in-flight work',
     () async {
       final session = _RecordingProfileSession(

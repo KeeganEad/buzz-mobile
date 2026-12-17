@@ -422,7 +422,29 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       }
       _answered(normalized);
       return true;
-    } catch (_) {
+    } catch (error) {
+      if (_isCurrent(generation) &&
+          (error is! RelayClosedException ||
+              classifyRelayClosed(error.message) !=
+                  RelayClosedClass.terminal)) {
+        for (final key in normalized) {
+          final check = _checks[key];
+          if (check == null || !_linkedUnanswered.contains(key)) continue;
+          unawaited(
+            check.then((ok) {
+              if (!ok &&
+                  _isCurrent(generation) &&
+                  !_hasCheck(key) &&
+                  _linkedUnanswered.contains(key) &&
+                  ref.read(relaySessionProvider).status ==
+                      SessionStatus.connected &&
+                  _retriedLive.add(key)) {
+                _scheduleFetch(key);
+              }
+            }),
+          );
+        }
+      }
       return false;
     }
   }

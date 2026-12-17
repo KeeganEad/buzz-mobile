@@ -204,7 +204,7 @@ class _RecoveryDirectory {
       scheduleMicrotask(wake);
     }
 
-    roster = ref.listen(channelMembersProvider(channel), (before, after) {
+    roster = ref.listen(recoveryMembersProvider(channel), (before, after) {
       if (before?.value != after.value ||
           before?.isLoading != after.isLoading) {
         changed();
@@ -449,7 +449,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                     directory.version == version;
                 try {
                   final members = await ref.read(
-                    channelMembersProvider(channel).future,
+                    recoveryMembersProvider(channel).future,
                   );
                   if (!valid()) return;
                   final cache = ref.read(userCacheProvider);
@@ -596,6 +596,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   }
 
   void resetChecks() {
+    receipts.dispose();
     receipts = OutboxReceipts();
     detach();
     for (final directory in directories.values) {
@@ -631,9 +632,13 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   ref.listen(_retryOrderedText, (_, target) {
     if (target == null) return;
     final (channel, queue) = target;
+    receipts.retry(channel);
     attempted.remove(queue);
     final directory = directories[channel];
     if (directory != null) {
+      if (directory.roster.read().hasError) {
+        ref.invalidate(recoveryMembersProvider(channel));
+      }
       directory.version = Object();
       ref.read(userCacheProvider.notifier).retryMissingNames(directory.missing);
     }
@@ -668,6 +673,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   });
   ref.onDispose(() {
     disposed = true;
+    receipts.dispose();
     for (final directory in directories.values) {
       directory.dispose();
     }

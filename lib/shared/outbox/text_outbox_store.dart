@@ -609,6 +609,7 @@ Future<T> _runOnDisk<T>(
   if (create) File(path).parent.createSync(recursive: true);
   // A deletion cannot introduce a predecessor. Preserve the last known
   // empty state if startup cleanup encounters an unreadable database.
+  final possible = File('$path.ordered-sends-possible');
   final legacy = File('$path.no-ordered-sends');
   final empty = account == null
       ? null
@@ -625,6 +626,11 @@ Future<T> _runOnDisk<T>(
         'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
       );
       if (mayAddOrder) {
+        // Main never creates ordered rows. Establish positive evidence
+        // before the first transaction that could create one.
+        if (!possible.existsSync()) {
+          possible.writeAsStringSync('1', flush: true);
+        }
         if (legacy.existsSync()) legacy.deleteSync();
         if (empty != null && empty.existsSync()) empty.deleteSync();
       }
@@ -650,7 +656,10 @@ Future<T> _runOnDisk<T>(
       db.close();
     }
   } on SqliteException {
-    if (orderingRead && (empty?.existsSync() == true || legacy.existsSync())) {
+    if (orderingRead &&
+        (!possible.existsSync() ||
+            empty?.existsSync() == true ||
+            legacy.existsSync())) {
       return operation(null);
     }
     rethrow;

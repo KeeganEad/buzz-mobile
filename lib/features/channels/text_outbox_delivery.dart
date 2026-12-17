@@ -15,13 +15,64 @@ class _BusyRecipient implements Exception {
 /// Shared by successive drains of one active account. Never keep the drain
 /// waiting on HTTP when a new socket send or a cancellation arrives.
 final class OutboxReceipts {
+  OutboxReceipts({Timer Function(Duration, VoidCallback)? schedule})
+    : _schedule = schedule ?? Timer.new;
+  final Timer Function(Duration, VoidCallback) _schedule;
+
   final _pending = <String, Future<void>>{};
   final _answers = <String, bool>{};
 
-  void retain(Set<String> ids) =>
-      _answers.removeWhere((id, _) => !ids.contains(id));
+  final _failed = <String, String>{};
+  final _timers = <String, Timer>{};
+  final _seconds = <String, int>{};
+  bool _disposed = false;
 
-  bool? check(NostrEvent event, SendMessage sender, VoidCallback? wake) {
+  void retry(String channel) {
+    _failed.removeWhere((id, chat) {
+      if (channel != chat) return false;
+      _answers.remove(id);
+      return true;
+    });
+  }
+
+  bool waiting(String id) => _timers.containsKey(id);
+
+  void defer(String id, VoidCallback wake) {
+    if (_disposed || waiting(id)) return;
+    final seconds = _seconds[id] ?? 2;
+    _seconds[id] = (seconds * 2).clamp(2, 60);
+    _timers[id] = _schedule(Duration(seconds: seconds), () {
+      _timers.remove(id);
+      wake();
+    });
+  }
+
+  void dispose() {
+    _disposed = true;
+    for (final timer in _timers.values) {
+      timer.cancel();
+    }
+  }
+
+  void retainRows(Set<String> rows) {
+    _seconds.removeWhere((id, _) {
+      if (rows.contains(id)) return false;
+      _timers.remove(id)?.cancel();
+      return true;
+    });
+  }
+
+  void retain(Set<String> ids) {
+    _failed.removeWhere((id, _) => !ids.contains(id));
+    _answers.removeWhere((id, _) => !ids.contains(id));
+  }
+
+  bool? check(
+    String channel,
+    NostrEvent event,
+    SendMessage sender,
+    VoidCallback? wake,
+  ) {
     final id = event.id;
     if (_answers.containsKey(id)) return _answers[id];
     if (_pending.length < 4) {
@@ -30,6 +81,7 @@ final class OutboxReceipts {
           _answers[id] = await sender.wasAccepted(event);
         } catch (_) {
           // A failed read, like a miss, cannot authorize fresh signing.
+          _failed[id] = channel;
           _answers[id] = false;
         } finally {
           _pending.remove(id);
@@ -107,6 +159,10 @@ final class TextOutboxDelivery {
       final rows = await store.list(scope);
       final withheld = _withheld[store] ??= {};
       var retryClear = false;
+      checks.retainRows({
+        for (final row in rows)
+          if (row.status == TextOutboxStatus.pending) row.id,
+      });
       checks.retain({
         for (final row in rows)
           if (row.signedEvent case final event?) event.id,
@@ -137,7 +193,7 @@ final class TextOutboxDelivery {
           ...message.draft.implicitSoloAgents,
         };
         final event = message.signedEvent;
-        if (!isCurrent()) {
+        if (!isCurrent() || checks.waiting(message.id)) {
           hold(channel, keys);
           continue;
         }
@@ -160,7 +216,7 @@ final class TextOutboxDelivery {
               hold(channel, keys);
               continue;
             }
-            final accepted = checks.check(event, sender, wake);
+            final accepted = checks.check(channel, event, sender, wake);
             if (accepted == null) {
               awaitingReceipt = true;
               hold(channel, keys);
@@ -183,13 +239,21 @@ final class TextOutboxDelivery {
             continue;
           }
         }
-        if (event != null) checks._answers.remove(event.id);
-        final retry = await _send(scope, message, isCurrent);
+        final retry = await _send(scope, message, isCurrent, () {
+          if (event != null) {
+            checks._answers.remove(event.id);
+            checks._failed.remove(event.id);
+          }
+        });
         if (!isCurrent() || retry == null) {
           hold(channel, keys);
           continue;
         }
-        if (retry) return true;
+        if (retry) {
+          if (wake == null || receipts == null) return true;
+          checks.defer(message.id, wake!);
+          hold(channel, keys);
+        }
       }
       // Standalone callers await reconciliation. The app runner is woken
       // by completion and remains available for newly enqueued messages.
@@ -205,6 +269,7 @@ final class TextOutboxDelivery {
     TextOutboxScope scope,
     TextOutboxMessage message,
     bool Function() isCurrent,
+    VoidCallback publishing,
   ) async {
     void validateScope() {
       if (!isCurrent() || store.isRetiring(scope.communityId)) {
@@ -278,9 +343,14 @@ final class TextOutboxDelivery {
                 !allowedPublish) {
               await store.saveSignature(scope, message.id, signed!);
               persisted = true;
+              // A disconnect or cancellation can win during the commit.
+              // Remember this exact event before either fence can throw.
+              (_withheld[store] ??= {})[signed!.id] = message;
               validateScope();
               if (busy()) throw const _BusyRecipient();
+              _withheld[store]?.remove(signed!.id);
             }
+            publishing();
             allowedPublish = true;
             return true;
           },
@@ -290,6 +360,11 @@ final class TextOutboxDelivery {
       showAccepted(message, signed);
       await store.remove(scope, message.id);
       return false;
+    } on RelayPublishCancelled {
+      if (persisted) {
+        (_withheld[store] ??= {})[signed!.id] = message;
+      }
+      return isCurrent();
     } on _BusyRecipient {
       if (message.signedEvent == null &&
           persisted &&

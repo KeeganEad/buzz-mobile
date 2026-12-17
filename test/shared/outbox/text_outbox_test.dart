@@ -98,6 +98,8 @@ class _Relay extends RelaySessionNotifier {
   final stored = <NostrEvent>[];
 
   /// Holds each publish where the session waits on the relay's rate limit.
+  bool cancelAtSocket = false;
+  bool failLookup = false;
   Future<void>? lookup;
   Future<void>? gate;
 
@@ -126,6 +128,7 @@ class _Relay extends RelaySessionNotifier {
     } finally {
       if (!checked.isCompleted) checked.complete();
     }
+    if (cancelAtSocket) throw RelayPublishCancelled();
     published.add(event);
     await onPublish?.call(event);
     final outcome = outcomes.isEmpty ? null : outcomes.removeAt(0);
@@ -141,6 +144,7 @@ class _Relay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queries.add(filters);
+    if (failLookup) throw TimeoutException('lookup');
     await lookup;
     // Like the relay, a deleted event no longer reads.
     return [
@@ -206,6 +210,8 @@ void main() {
 
   TextOutboxDelivery delivery(
     _Relay relay, {
+    OutboxReceipts? receipts,
+    VoidCallback? wake,
     List<NostrEvent>? accepted,
     Future<bool> Function(TextOutboxMessage)? soloReady,
     bool Function(TextOutboxMessage)? idle,
@@ -215,6 +221,8 @@ void main() {
     Map<String, UserProfile> profiles = const {},
   }) => TextOutboxDelivery(
     store: store,
+    receipts: receipts,
+    wake: wake,
     releaseDraft: (_) async => true,
     soloReady: soloReady,
     idle: idle,
@@ -465,7 +473,7 @@ void main() {
           textOutboxStoreProvider.overrideWithValue(store),
           soloQueueStore(key).overrideWithValue(queue),
           userCacheProvider.overrideWith(() => cache),
-          channelMembersProvider('channel').overrideWith((_) async => members),
+          recoveryMembersProvider('channel').overrideWith((_) async => members),
           channelTypingProvider('channel').overrideWith(_Idle.new),
           observerRelayProvider.overrideWith(_Observer.new),
           composeDraftsProvider.overrideWith(_Drafts.new),
@@ -495,6 +503,166 @@ void main() {
       await sent.future.timeout(const Duration(seconds: 8));
       expect(relay.published.single.content, 'later');
       await store.changes.first.timeout(const Duration(seconds: 8));
+    },
+  );
+
+  testWidgets('independent retry timers preserve 2, 4, 8 seconds', (
+    tester,
+  ) async {
+    final clock = Zone.current;
+    final checks = OutboxReceipts(schedule: clock.createTimer);
+    addTearDown(checks.dispose);
+    final relay = _Relay(
+      List.generate(
+        8,
+        (_) => RelayEventRejectedException('error: temporarily unavailable'),
+      ),
+    );
+    final runner = delivery(
+      relay,
+      receipts: checks,
+      wake: () {},
+      soloReady: (_) async => true,
+    );
+    Future<void> pass() async {
+      await tester.runAsync(() async {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+      });
+    }
+
+    await tester.runAsync(() async {
+      for (final chat in ['a', 'b']) {
+        await store.enqueue(
+          _scope,
+          'ordered-$chat',
+          _draft(chat, channelId: chat),
+        );
+      }
+    });
+    await pass();
+    var attempts = 2;
+    for (final delay in [2, 4, 8]) {
+      expect(relay.published, hasLength(attempts));
+      await tester.pump(Duration(seconds: delay - 1));
+      await pass();
+      expect(relay.queries, hasLength(attempts - 2));
+      expect(relay.published, hasLength(attempts));
+      await tester.pump(const Duration(seconds: 1));
+      await pass();
+      await pass();
+      expect(relay.queries, hasLength(attempts));
+      attempts += 2;
+    }
+    expect(relay.published, hasLength(8));
+    checks.dispose();
+  });
+
+  test('a background roster stops on a terminal refusal', () {
+    expect(
+      recoveryRosterRetry(
+        0,
+        RelayClosedException(
+          RelayCall.history,
+          'restricted: membership required',
+        ),
+      ),
+      isNull,
+    );
+    expect(recoveryRosterRetry(0, TimeoutException('socket')), isNotNull);
+  });
+
+  test('unreadable legacy outbox cannot have ordered predecessors', () async {
+    await store.enqueue(_scope, 'ordinary', _draft('legacy'));
+    reopen();
+    await File(
+      p.join(directory.path, 'outbox.sqlite'),
+    ).writeAsString('damaged');
+    expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+  });
+
+  test('Retry reconciles a failed receipt while still busy', () async {
+    final relay = _Relay([TimeoutException('ack')]);
+    relay.onPublish = relay.stored.add;
+    await store.enqueue(_scope, 'ordered-ack', _draft('ack'));
+    await delivery(
+      relay,
+      soloReady: (_) async => true,
+    ).drain(_scope, () => true);
+    final checks = OutboxReceipts();
+    final runner = delivery(
+      relay,
+      receipts: checks,
+      soloReady: (_) async => false,
+    );
+    relay.failLookup = true;
+    await runner.drain(_scope, () => true);
+    relay.failLookup = false;
+    checks.retry('channel');
+    await runner.drain(_scope, () => true);
+    expect(await store.list(_scope), isEmpty);
+    expect(relay.published, hasLength(1));
+    expect(relay.queries, hasLength(2));
+  });
+
+  test(
+    'a socket cancellation after authorization still requires a fresh check',
+    () async {
+      final relay = _Relay()..cancelAtSocket = true;
+      var count = 0;
+      await store.enqueue(_scope, 'ordered-cancel', _draft('cancel'));
+      final runner = delivery(
+        relay,
+        soloReady: (_) async => true,
+        prepare: (_) async {
+          count++;
+        },
+      );
+      await runner.drain(_scope, () => true);
+      relay.cancelAtSocket = false;
+      await runner.drain(_scope, () => true);
+      await runner.drain(_scope, () => true);
+      expect(count, 2);
+      expect(relay.queries, isEmpty);
+      expect(relay.published, hasLength(1));
+    },
+  );
+
+  test(
+    'disconnect during first signature forces ownership preparation again',
+    () async {
+      store.close();
+      var saving = false;
+      var connected = true;
+      store = TextOutboxStore(
+        directory: () async {
+          if (saving) {
+            connected = false;
+            saving = false;
+          }
+          return directory;
+        },
+      );
+      await store.enqueue(_scope, 'ordered-cut', _draft('cut'));
+      final relay = _Relay();
+      var prepared = 0;
+      final runner = delivery(
+        relay,
+        soloReady: (_) async => true,
+        prepare: (_) async {
+          if (++prepared == 1) {
+            saving = true;
+          } else {
+            throw StateError('ownership revoked');
+          }
+        },
+      );
+      await runner.drain(_scope, () => connected);
+      connected = true;
+      await runner.drain(_scope, () => connected);
+      await runner.drain(_scope, () => connected);
+      expect(prepared, 2);
+      expect(relay.published, isEmpty);
+      expect(relay.queries, isEmpty);
     },
   );
 
