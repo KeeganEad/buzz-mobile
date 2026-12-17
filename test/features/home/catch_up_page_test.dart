@@ -27,6 +27,7 @@ import 'package:buzz/features/channels/message_footer_layout.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/shared/emoji/emoji_picker.dart';
+import 'package:buzz/shared/theme/profile_contrast.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
@@ -602,6 +603,7 @@ void main() {
     ('startup all', 899, 0),
     ('people', 900, 999),
     ('refresh', 1, 0),
+    ('dm gap', 1, 0),
     ('people', 900, 984),
     ('attention', 17, 0),
     ('broadcasts', 17, 0),
@@ -635,16 +637,17 @@ void main() {
       final pane = ConversationPaneController();
       addTearDown(pane.dispose);
       final reads = _Reads();
+      final dmGap = selection == 'dm gap';
       FeedItem reply(int at) => FeedItem(
         id: 'r$at',
         kind: 9,
         pubkey: at == 999 && selection == 'refresh' ? 'hidden-agent' : author,
         content: 'Reply $at',
         createdAt: at,
-        channelId: 'mobile',
+        channelId: dmGap ? manualDm.id : 'mobile',
         channelName: 'mobile',
         tags: [
-          const ['e', nestedParentId, '', 'reply'],
+          if (!dmGap || at != 999) const ['e', nestedParentId, '', 'reply'],
           if (selection == 'broadcasts' || (legacy && (!mixed || at != 1000)))
             const ['broadcast', '1'],
         ],
@@ -676,7 +679,8 @@ void main() {
       final filter = ValueNotifier(
         selection.endsWith('mentions')
             ? InboxFilter.mention
-            : selection == 'retained pending threads' ||
+            : dmGap ||
+                  selection == 'retained pending threads' ||
                   selection == 'startup' ||
                   selection == 'threads' ||
                   selection == 'attention'
@@ -687,6 +691,7 @@ void main() {
       await _openHome(
         tester,
         liveInbox: inbox,
+        viewer: dmGap ? root : 'reader',
         cachedEntries: startup
             ? [
                 (
@@ -750,25 +755,36 @@ void main() {
       final row = find.byKey(
         ValueKey(alreadyRead ? 'inbox-row-r1001' : 'inbox-row-r1000'),
       );
+      if (dmGap) {
+        final container = ProviderScope.containerOf(
+          tester.element(row),
+          listen: false,
+        );
+        (container.read(channelsProvider.notifier) as _Channels).loaded([
+          ...container.read(channelsProvider).requireValue,
+          manualDm,
+        ]);
+        await tester.pumpAndSettle();
+      }
       await tester.tap(row);
       await tester.pumpAndSettle();
       final scope = ProviderScope.containerOf(
         tester.element(row),
         listen: false,
       );
-      if (selection == 'refresh') {
+      if (dmGap || selection == 'refresh') {
         final drag = await tester.startGesture(tester.getCenter(row));
         await drag.moveBy(const Offset(-40, 0));
         await tester.pump();
         await drag.moveBy(const Offset(-260, 0));
         await tester.pump();
-        inbox.value = buildInboxItems(shown);
+        inbox.value = buildInboxItems([...shown, if (dmGap) reply(999)]);
         await tester.pump();
         await drag.up();
         await tester.pumpAndSettle();
         final marks = scope.read(readStateProvider).contexts;
         expect(marks, {
-          threadContextKey(nestedParentId): 998,
+          (dmGap ? manualDm.id : threadContextKey(nestedParentId)): 998,
           msgContextKey('r1000'): 1000,
         });
         expect(
@@ -3941,6 +3957,33 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
+  testWidgets('Duo drops a read mention only on explicit access denial', (
+    tester,
+  ) async {
+    final relay = _ReactionRelay();
+    final reads = _Reads();
+    final inbox = ValueNotifier(inboxRows('Which frame?'));
+    addTearDown(inbox.dispose);
+    await _openDuoSummary(tester, relay: relay, reads: reads, inbox: inbox);
+    final card = find.text('Which frame?');
+    final scope = ProviderScope.containerOf(
+      tester.element(card),
+      listen: false,
+    );
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    reads.markContextRead('msg:mention', 99);
+    inbox.value = inbox.value.where((row) => row.id != 'mention').toList();
+    await tester.pumpAndSettle();
+    relay.setStatus(SessionStatus.disconnected);
+    await tester.pumpAndSettle();
+    expect(card, findsOneWidget);
+    scope.read(channelTimelineSnapshotProvider('mobile')).value = null;
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    expect(find.byKey(const ValueKey('mention')), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   for (final readFirst in [false, true]) {
     testWidgets(
       'Duo removes deleted selected mention (read first: $readFirst)',
@@ -4129,6 +4172,7 @@ void main() {
       addTearDown(pane.dispose);
       await _openHome(
         tester,
+        dark: swipe,
         liveFeed: feed,
         liveCount: count,
         page: AdaptiveConversationDestination(
@@ -4149,9 +4193,7 @@ void main() {
 
       final selectedStroke = BorderSide(
         width: 2,
-        color: Theme.of(
-          tester.element(card),
-        ).colorScheme.onSurface.withValues(alpha: .12),
+        color: Theme.of(tester.element(card)).colorScheme.onSurface,
       );
       expect(outline(card), BorderSide.none);
       final before = tester.getRect(card);
@@ -4172,6 +4214,13 @@ void main() {
           CatchUpPage.displayedCountOf(tester.element(threadCard));
       expect(displayedCount(), 2);
       expect(outline(card), selectedStroke);
+      final fill = tester
+          .widget<Card>(find.descendant(of: card, matching: find.byType(Card)))
+          .color!;
+      expect(
+        profileContrast(Color.alphaBlend(outline(card).color, fill), fill),
+        greaterThanOrEqualTo(3),
+      );
       expect(outline(threadCard), BorderSide.none);
       ui.Tristate selected(String id) => tester
           .getSemantics(find.byKey(ValueKey(('card-body', id))))

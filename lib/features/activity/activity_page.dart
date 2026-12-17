@@ -443,7 +443,9 @@ class ActivityPage extends HookConsumerWidget {
       // its own mark. Never advance a channel timestamp for that row.
       final root = item.threadRootId;
       final dm = isDm(id);
+      // Partial DM reads advance the conversation even for a single thread.
       final threadOnly =
+          !(dm && history && rowsArePartial) &&
           root != null &&
           (!dm ||
               item.groupItems.every(

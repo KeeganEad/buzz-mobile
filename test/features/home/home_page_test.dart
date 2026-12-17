@@ -56,6 +56,7 @@ import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/ios_message_create_button.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/features/search/search_page.dart';
+import 'package:buzz/shared/theme/profile_contrast.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -134,6 +135,7 @@ void main() {
     );
   });
   Future<Widget> buildHome({
+    bool dark = false,
     WidgetBuilder? appearance,
     bool longSolo = false,
     bool pinGeneral = false,
@@ -200,7 +202,9 @@ void main() {
       ],
       child: MaterialApp(
         theme: () {
-          final theme = AppTheme.light(topSectionGradient: topSectionGradient);
+          final theme = dark
+              ? AppTheme.dark()
+              : AppTheme.light(topSectionGradient: topSectionGradient);
           return fontFamily == null
               ? theme
               : theme.copyWith(
@@ -4895,8 +4899,12 @@ void main() {
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  for (final size in [const Size(466, 678), const Size(951, 669)]) {
-    testWidgets('Duo slides Inbox beside the selected Activity row at $size', (
+  for (final (size, dark) in [
+    (const Size(466, 678), false),
+    (const Size(951, 669), false),
+    (const Size(951, 669), true),
+  ]) {
+    testWidgets('Duo slides Inbox beside Activity at $size (dark $dark)', (
       tester,
     ) async {
       await loadInboxFont(tester);
@@ -4905,7 +4913,7 @@ void main() {
       tester.view.padding = tester.view.viewPadding;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(await buildHome());
+      await tester.pumpWidget(await buildHome(dark: dark));
       await tester.pumpAndSettle();
       await tester.tap(find.text('All Activity'));
       await tester.pumpAndSettle();
@@ -4967,6 +4975,12 @@ void main() {
         expect(
           ink.color,
           Theme.of(tester.element(row)).colorScheme.primaryContainer,
+        );
+        final edge = (ink.border! as Border).top.color;
+        final fill = ink.color!;
+        expect(
+          profileContrast(Color.alphaBlend(edge, fill), fill),
+          greaterThanOrEqualTo(3),
         );
         expect(ink.borderRadius, isNotNull);
         activityPane(

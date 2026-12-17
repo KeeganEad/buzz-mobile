@@ -150,6 +150,10 @@ class _InboxRow extends HookConsumerWidget {
                     key: ValueKey('activity-selection-${item.id}'),
                     decoration: BoxDecoration(
                       color: context.colors.primaryContainer,
+                      border: Border.all(
+                        color: context.colors.onSurface,
+                        width: 2,
+                      ),
                       borderRadius: radius,
                     ),
                   ),

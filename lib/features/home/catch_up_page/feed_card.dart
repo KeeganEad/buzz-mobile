@@ -417,10 +417,7 @@ class _FeedCard extends HookConsumerWidget {
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(40),
       side: splitDuo && isSelected
-          ? BorderSide(
-              color: context.colors.onSurface.withValues(alpha: .12),
-              width: 2,
-            )
+          ? BorderSide(color: context.colors.onSurface, width: 2)
           : BorderSide.none,
     );
 
@@ -605,6 +602,13 @@ bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
     ),
   );
   if (!accessible) return true;
+  if (ref.watch(
+    channelThreadPreviewSnapshotProvider(
+      entry.channel.id,
+    ).select((snapshot) => snapshot.denied),
+  )) {
+    return true;
+  }
   final ids = {
     entry.messageId,
     ...entry.channelMessages.reversed.take(_previewLimit).map((e) => e.id),
