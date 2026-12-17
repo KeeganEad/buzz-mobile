@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../shared/activity/thread_participation.dart';
@@ -47,6 +48,7 @@ part 'channels_provider_lifecycle.dart';
 part 'channel_list_changes.dart';
 part 'channels_provider_joins.dart';
 part 'channel_thread_follows.dart';
+part 'channel_home_thread_roots.dart';
 part 'channel_latest_activity.dart';
 part 'channel_quiet_agents.dart';
 
@@ -153,6 +155,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _hasLoaded = false;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
+  int _ordinaryListReads = 0;
+  bool _deferredQuietSenders = false;
   bool _backgroundRefreshInFlight = false;
   bool _backgroundRefreshQueued = false;
   int _buildGeneration = 0;
@@ -288,6 +292,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ref.read(_openedAheadProvider.notifier).dropListed(listed);
     });
     _listenQuietAgentMessages();
+    ref.listen(appLifecycleProvider, (_, next) {
+      if (next != AppLifecycleState.resumed || !_deferredQuietSenders) return;
+      _deferredQuietSenders = false;
+      _requiet(_quietAgents);
+    });
     _saveSnapshot = pubkey == null
         ? null
         : _captureSnapshotWriter(pubkey, relayBaseUrl);
@@ -392,13 +401,18 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     bool fetchLastMessage = true,
     bool fetchDirectory = false,
   }) async {
-    final channels = await _fetchChannels(
-      subscribeLive: subscribeLive,
-      fetchLastMessage: fetchLastMessage,
-      fetchDirectory: fetchDirectory,
-    );
-    _hasLoaded = true;
-    return channels;
+    _ordinaryListReads++;
+    try {
+      final channels = await _fetchChannels(
+        subscribeLive: subscribeLive,
+        fetchLastMessage: fetchLastMessage,
+        fetchDirectory: fetchDirectory,
+      );
+      _hasLoaded = true;
+      return channels;
+    } finally {
+      _ordinaryListReads--;
+    }
   }
 
   Future<List<Channel>> _fetchChannels({
@@ -561,6 +575,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     }());
     // Name resolution may return without a fenced read; check before writing.
     fence.ensureCurrent();
+    // Publishing a new row without its latest window would make the next
+    // targeted read skip it. Leave the previous list intact for a retry.
+    if (background != null && latestEvents == null) {
+      throw const _LatestWindowUnavailable();
+    }
     _memberSnapshotsByChannelId = Map.unmodifiable(rosters.members);
     _hasAuthoritativeMemberships = true;
     // Without the hidden-DM response, keep the DMs hidden before. The read is
@@ -714,9 +733,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
           channel.visibility == 'private' &&
           _verifiedHuddleIds.contains(channel.id),
     );
-    saveSnapshot?.call(channels, _hiddenDmIds);
-    // Publish the list before optional immutable receipt reconciliation.
+    // Grants persist once catch-up has updated the displayed timestamps.
     if (background != null) return channels;
+    saveSnapshot?.call(channels, _hiddenDmIds);
     final generation = _buildGeneration;
     unawaited(
       Future(
@@ -797,12 +816,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         debugPrint('[ChannelsNotifier] batched $operation hit the deadline');
         return null;
       }
+      if (fence.forBackgroundRun && results.contains(null)) return null;
       for (final (index, result) in results.indexed) {
         result == null ? fallback.addAll(wave[index]) : events.addAll(result);
       }
     }
     if (fallback.isEmpty) return events;
-    if (optional || fence.forBackgroundRun) return null;
+    if (optional) return null;
 
     // Fallback starts once every request has settled, so the batch never has
     // more than the request concurrency in flight.

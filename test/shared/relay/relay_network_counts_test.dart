@@ -460,5 +460,6 @@ class _ProtectedAuth extends HostedRelayAuth {
     RelayConfig config, {
     bool background = false,
     bool fresh = false,
+    bool Function()? canSend,
   }) async => {'Nostr-Federated-Identity': 'assertion'};
 }

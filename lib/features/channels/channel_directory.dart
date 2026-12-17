@@ -175,16 +175,21 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   ]);
   final bool Function()? stopped;
   bool historyComplete = false;
+  bool _throttled = false;
   bool get forBackgroundRun => stopped != null;
 
   Future<List<NostrEvent>> query(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
-  ) {
+  ) async {
     ensureCurrent();
-    return forBackgroundRun
-        ? session.queryInBackground(filters, () => isCurrent)
-        : session.queryRelay(filters);
+    if (!forBackgroundRun) return session.queryRelay(filters);
+    try {
+      return await session.queryInBackground(filters, () => isCurrent);
+    } on RelayQueryException catch (error) {
+      if (error.statusCode == 429) _throttled = true;
+      rethrow;
+    }
   }
 
   Future<List<NostrEvent>> history(
@@ -196,6 +201,7 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
 
   /// Whether the refresh still owns the active scope and generation.
   bool get isCurrent =>
+      !_throttled &&
       !(stopped?.call() ?? false) &&
       _coordinator.isMounted() &&
       _generation == _coordinator.generation &&
@@ -204,6 +210,7 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   /// [isCurrent] without the scope, which is read from providers: whether no
   /// newer refresh has started. Enough to stop work early, not to write.
   bool get isNewest =>
+      !_throttled &&
       !(stopped?.call() ?? false) &&
       _coordinator.isMounted() &&
       _generation == _coordinator.generation;

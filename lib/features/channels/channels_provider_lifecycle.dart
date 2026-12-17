@@ -604,11 +604,18 @@ class _Backoff {
   }
 }
 
+class _LatestWindowUnavailable implements Exception {
+  const _LatestWindowUnavailable();
+}
+
 extension BackgroundChannelRead on ChannelsNotifier {
   /// The foreground owns the generation. A grant only borrows its current
   /// value, so a later foreground read always wins, even during expiry.
   Future<bool> refreshForBackgroundRun(bool Function() stopped) async {
-    if (stopped()) return false;
+    // Ordinary reads can publish after a grant borrowing their generation.
+    if (stopped() || _ordinaryListReads != 0 || _backgroundRefreshInFlight) {
+      return false;
+    }
     final coordinator = _refreshCoordinator;
     final fence = _ChannelRefreshFence(
       coordinator,
@@ -617,15 +624,22 @@ extension BackgroundChannelRead on ChannelsNotifier {
       stopped,
     );
     try {
-      final channels = await _fetchChannels(background: fence);
+      final save = _saveSnapshot;
+      final channels = await _fetchChannels(
+        background: fence,
+        fetchLastMessage: _needsSnapshotRevalidation,
+      );
       fence.ensureCurrent();
       _hasLoaded = true;
       _listState = AsyncData(channels);
       await _catchUpUnreadEvents(channels, fence, _subscriptionVersion);
-      return fence.isCurrent &&
-          _channelListChangesRead >= _channelListChanges &&
+      fence.ensureCurrent();
+      save?.call(_listState.requireValue, _hiddenDmIds);
+      return _channelListChangesRead >= _channelListChanges &&
           !_needsSnapshotRevalidation &&
           fence.historyComplete;
+    } on _LatestWindowUnavailable {
+      return false;
     } on StaleChannelRefresh {
       return false;
     }

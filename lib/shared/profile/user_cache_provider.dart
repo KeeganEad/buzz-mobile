@@ -379,13 +379,19 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           ? session.fetchHistory(filter)
           : read(session, filter));
       ensureCurrent?.call();
-      if (!await _verifyAndMerge(events, generation)) {
+      if (!await _verifyAndMerge(
+        events,
+        generation,
+        background: read != null,
+        ensureCurrent: ensureCurrent,
+      )) {
         throw StateError('Profile request belongs to a retired cache');
       }
     }
     if (!_isCurrent(generation)) {
       throw StateError('Profile request belongs to a retired cache');
     }
+    ensureCurrent?.call();
     _unrevalidated.removeAll(toFetch);
     return {for (final pubkey in requested) pubkey: ?state[pubkey]};
   }
@@ -705,6 +711,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     List<NostrEvent> events,
     int generation, {
     bool background = false,
+    void Function()? ensureCurrent,
     Set<String>? malformed,
   }) {
     // Both refresh and preload share one worker slot. Keep this queue across
@@ -716,6 +723,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         ? _backgroundVerificationQueue
         : _verificationQueue;
     final result = queue.then((_) async {
+      ensureCurrent?.call();
       if (!_isCurrent(generation)) return false;
       // Match live-cache admission before parsing. In particular, a malformed
       // stale profile must not fail a refresh that previously ignored it.
@@ -736,7 +744,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       try {
         profiles = await parse(pending);
       } catch (_) {
-        if (!background) rethrow;
+        if (!background || ensureCurrent != null) rethrow;
         // A lookup nobody waits on keeps the peers of a malformed profile:
         // the batch is parsed again in one call that leaves out what fails.
         if (!_isCurrent(generation)) return false;
@@ -749,6 +757,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         );
       }
       if (!_isCurrent(generation)) return false;
+      ensureCurrent?.call();
       _mergeParsedProfiles(profiles);
       return true;
     });

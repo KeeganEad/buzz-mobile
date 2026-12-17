@@ -49,12 +49,14 @@ void main() {
     late String Function(String relayUrl) tokenFor;
 
     BuilderlabAccountClient organizationClient({
+      Future<void> Function()? onIdentity,
       Future<void> Function(String?)? onSessionChanged,
     }) => BuilderlabAccountClient(
       accountOrigin: organization,
       onSessionChanged: onSessionChanged,
       httpClient: MockClient((request) async {
         requests.add(request);
+        if (request.url.path.endsWith('/current')) await onIdentity?.call();
         expect(request.url.origin, organization.origin);
         expect(request.headers['X-BB-Session-Credential'], 'org-secret');
         return switch (request.url.path) {
@@ -149,6 +151,52 @@ void main() {
         );
       },
     );
+
+    for (final shared in [false, true]) {
+      test(
+        'expiry during identity lookup preserves only active callers (shared $shared)',
+        () async {
+          await saveSession();
+          final entered = Completer<void>();
+          final release = Completer<void>();
+          final auth = relayAuth(
+            organizationClient(
+              onIdentity: () {
+                if (!entered.isCompleted) entered.complete();
+                return release.future;
+              },
+            ),
+          );
+          var active = true;
+          final client = HostedRelayHttpClient(
+            auth,
+            relay,
+            canSend: () => active,
+            inner: MockClient(
+              (_) async => fail('expired request reached relay'),
+            ),
+          );
+          final expired = expectLater(
+            client.get(Uri.parse(relay.baseUrl)),
+            throwsStateError,
+          );
+          await entered.future;
+          final foreground = shared ? auth.headers(relay) : null;
+          active = false;
+          release.complete();
+          await expired;
+          if (foreground != null) expect(await foreground, isNotEmpty);
+          expect(
+            requests.where((r) => r.url.path.endsWith('/assertions')),
+            hasLength(shared ? 1 : 0),
+          );
+          expect(
+            requests.where((r) => r.url.path.endsWith('/current')),
+            hasLength(1),
+          );
+        },
+      );
+    }
 
     test('the issuer chooses the lifetime of an unexpired assertion', () async {
       await saveSession();

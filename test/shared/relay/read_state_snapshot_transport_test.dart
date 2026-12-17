@@ -597,6 +597,7 @@ class _SnapshotAuth extends HostedRelayAuth {
     RelayConfig config, {
     bool background = false,
     bool fresh = false,
+    bool Function()? canSend,
   }) async {
     await beforeHeaders?.call();
     return {'Nostr-Federated-Identity': 'assertion'};

@@ -684,6 +684,7 @@ class _AssertingRelayAuth extends HostedRelayAuth {
     RelayConfig config, {
     bool background = false,
     bool fresh = false,
+    bool Function()? canSend,
   }) async {
     configs.add(config);
     backgrounds.add(background);

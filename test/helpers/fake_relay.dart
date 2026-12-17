@@ -64,7 +64,9 @@ class FakeRelay {
       <({bool Function(Map<String, dynamic>) match, String message})>[];
   final _stalls = <({bool Function(Map<String, dynamic>) match, int after})>[];
   final _queryFailures =
-      <({bool Function(Map<String, dynamic>) match, String body})>[];
+      <
+        ({bool Function(Map<String, dynamic>) match, String body, int status})
+      >[];
   Completer<void>? _okHold;
   Completer<void>? _echoHold;
   Completer<void>? _reqHold;
@@ -144,12 +146,13 @@ class FakeRelay {
     }
   }
 
-  /// Fails the next HTTP query with a filter [match] accepts, answering 503
+  /// Fails the next HTTP query with a filter [match] accepts, answering [status]
   /// with [body].
   void failQuery(
     bool Function(Map<String, dynamic> filter) match, {
     String body = 'unavailable',
-  }) => _queryFailures.add((match: match, body: body));
+    int status = 503,
+  }) => _queryFailures.add((match: match, body: body, status: status));
 
   void seed(Iterable<NostrEvent> events) => stored.addAll(events);
 
@@ -440,7 +443,8 @@ class FakeRelay {
     }
     final failure = _queryFailures.indexWhere((f) => filters.any(f.match));
     if (failure >= 0) {
-      return http.Response(_queryFailures.removeAt(failure).body, 503);
+      final answer = _queryFailures.removeAt(failure);
+      return http.Response(answer.body, answer.status);
     }
     if (filters.length == 1 && filters.single['read_state_snapshot'] == 1) {
       // Recorded, not `expect`ed: this runs inside a `pump`, where the test
