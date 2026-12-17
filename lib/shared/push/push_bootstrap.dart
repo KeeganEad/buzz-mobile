@@ -134,8 +134,8 @@ String buzzPushPublicationAttemptKey({
   descriptor.executorKeyId,
   descriptor.executorPubkey,
   // On Android a rotated metadata key, or group mentions turned on or off,
-  // is recorded by enrolling again. iOS picks up a rotated key from the
-  // community refresh instead.
+  // is recorded by enrolling again. iOS picks them up from the community
+  // refresh instead.
   if (defaultTargetPlatform == TargetPlatform.android) ...[
     descriptor.relayMetadataPubkey ?? '',
     if (descriptor.mentionableGroups) 'groups',
@@ -620,11 +620,21 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     // would create authority nothing revokes. Asked again before each step.
     bool stillWanted() => (ref.read(communityListProvider).value ?? const [])
         .any((c) => c.id == community.id && c.pushNotificationsEnabled);
+    if (!stillWanted()) return null;
+    // Before the lease is published, so no wake can come before the record
+    // it starts from, and before enrollment, whose snapshot refresh exports
+    // its floor to the iOS extension. Enrolling again leaves the first one in
+    // place.
+    await recordPushBaseline(
+      ref.read(shownMessageStoreOpenerProvider),
+      community.id,
+    );
     final grant = await enrollBuzzPush(
       config.wsUrl,
       Env.pushGatewayUrl,
       communitiesForSnapshotRefresh:
           ref.read(communityListProvider).value ?? [community],
+      openShownStore: ref.read(shownMessageStoreOpenerProvider),
       relayPubkey: descriptor.executorPubkey,
       relayMetadataPubkey: descriptor.relayMetadataPubkey,
       relayMentionableGroups: descriptor.mentionableGroups,
@@ -638,12 +648,6 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
       ),
     );
     if (grant == null || !stillWanted()) return null;
-    // Before the lease is published, so no wake can come before the record
-    // it starts from. Enrolling again leaves the first one in place.
-    await recordAndroidPushBaseline(
-      ref.read(shownMessageStoreOpenerProvider),
-      community.id,
-    );
     // Relay lease replacement and gateway delegation are independent state
     // machines. Subscription changes advance only the kind-30350 generation;
     // the opaque grant remains reusable until its own authority changes.
