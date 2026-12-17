@@ -107,6 +107,28 @@ struct BuzzNotificationCacheTests {
     #expect(try cache.claimFirstUnpresented([(message, scope)], scopes: [scope]) == nil)
   }
 
+  @Test("A group mention shown while the clock ran fast doesn't move group reads into the future")
+  func futureGroupWatermarkIsIgnored() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let now = 1_700_000_000
+    let ahead = now + 3600
+    let mention = try signedEvent(privateKey: key, createdAt: ahead, kind: 9, content: "@eng")
+    // Shown while the clock ran an hour fast.
+    let fast = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(ahead)) },
+      isCurrent: { $0 == scope })
+    #expect(try fast.claimFirstUnpresented([(mention, scope)], scopes: [scope], groupMentions: true) == 0)
+
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now)) },
+      isCurrent: { $0 == scope })
+    let read = cache.groupRead(scope: scope, key: "relay", enabledAt: now - 600)
+    #expect(read.start == now - 600)
+    #expect(read.presented.contains(mention.id))
+  }
+
   @Test("The viewer's groups are remembered per sign-in and relay key")
   func groupMemoryBelongsToOneSignInAndKey() throws {
     let root = try directory()

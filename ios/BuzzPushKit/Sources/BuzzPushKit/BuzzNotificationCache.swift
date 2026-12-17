@@ -445,7 +445,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     // candidate, which the group claim, under the lock, checks again.
     let shown = presentedWithoutLock(scope).map { presented in
       (
-        newest: presented.filter(\.isGroup).map(\.watermark).max(),
+        // One written while the clock ran fast counts for nothing here; its
+        // id still dedupes.
+        newest: presented.filter { $0.isGroup && $0.watermark <= now }.map(\.watermark).max(),
         ids: Set(presented.map(\.id))
       )
     }
