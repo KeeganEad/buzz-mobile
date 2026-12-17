@@ -5,12 +5,16 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/widgets.dart' show TargetPlatform;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../community/community.dart';
 import '../community/community_provider.dart';
 import '../diagnostics/diagnostic_reporter.dart';
 import '../relay/nostr_models.dart';
 import '../relay/app_lifecycle_provider.dart';
 import '../relay/relay_provider.dart';
 import '../relay/relay_session.dart';
+import 'android_push_authority.dart'
+    show SecureAndroidPushStateStore, readAndroidPushMentionableGroupOrigins;
+import 'push_lease_revocation_outbox.dart' show canonicalBuzzPushRelayOrigin;
 import 'push_relay_capability_provider.dart';
 import 'push_subscription.dart';
 import 'push_wake_eligibility.dart';
@@ -50,7 +54,7 @@ class ForegroundShownRecorder {
     required bool Function() isForeground,
     required Future<ShownMessageStore> Function() openStore,
     required this.reporter,
-    this.groupMentions = false,
+    this.groupMentions,
   }) : _isForeground = isForeground,
        _openStore = openStore;
 
@@ -59,10 +63,11 @@ class ForegroundShownRecorder {
   final List<BuzzPushSubscription> subscriptions;
   final DiagnosticReporter reporter;
 
-  /// Whether the relay offers group mentions. Only then does a wake look for
-  /// them, so only then is a group mention recorded; otherwise this records
-  /// exactly what it did before group mentions.
-  final bool groupMentions;
+  /// Whether the relay offers group mentions, asked when a message only the
+  /// group rule selects arrives. Only then does a wake look for them, so only
+  /// then is a group mention recorded; null records exactly what was recorded
+  /// before group mentions.
+  final Future<bool> Function()? groupMentions;
   final bool Function() _isForeground;
   final Future<ShownMessageStore> Function() _openStore;
 
@@ -102,7 +107,8 @@ class ForegroundShownRecorder {
     // A message only the group rule selects is recorded as group-only, so it
     // counts against the group-only cap and never takes an ordinary record's
     // place.
-    final groupOnly = !ordinary && groupMentions && _groupMention(event);
+    final groupOnly =
+        !ordinary && groupMentions != null && _groupMention(event);
     if (!ordinary && !groupOnly) return;
     final id = event.id;
     if (!_eventId.hasMatch(id)) return;
@@ -113,11 +119,11 @@ class ForegroundShownRecorder {
       isUtc: true,
     );
     late final Future<void> recording;
-    recording = _record(
-      id,
-      createdAt,
-      groupOnly: groupOnly,
-    ).whenComplete(() => _pending.remove(recording));
+    recording =
+        (groupOnly
+                ? _recordGroupOnly(id, createdAt)
+                : _record(id, createdAt, groupOnly: false))
+            .whenComplete(() => _pending.remove(recording));
     _pending.add(recording);
   }
 
@@ -128,6 +134,24 @@ class ForegroundShownRecorder {
           pushWakeIsMentionLease(s, mine) &&
           pushWakeGroupLeaseSelects(s, event),
     );
+  }
+
+  /// Records a message only the group rule selects, once the relay is known
+  /// to offer group mentions.
+  Future<void> _recordGroupOnly(String id, DateTime createdAt) async {
+    final bool offered;
+    try {
+      offered = await groupMentions!();
+    } on Object {
+      _handled.remove(id);
+      return;
+    }
+    if (!offered) {
+      // A later delivery asks again.
+      _handled.remove(id);
+      return;
+    }
+    await _record(id, createdAt, groupOnly: true);
   }
 
   Future<void> _record(
@@ -158,6 +182,25 @@ class ForegroundShownRecorder {
   }
 }
 
+/// Whether the app's push enrollment for [Community]'s relay recorded that
+/// it offers group mentions: what the background wake reads. Tests replace it.
+final enrolledGroupMentionsProvider =
+    Provider<Future<bool> Function(Community community)>(
+      (ref) => (community) async {
+        final String origin;
+        try {
+          origin = canonicalBuzzPushRelayOrigin(community.relayUrl);
+        } on FormatException {
+          return false;
+        }
+        final offered = await readAndroidPushMentionableGroupOrigins(
+          SecureAndroidPushStateStore.readOnly(),
+          gatewayUrl: Uri.parse(Env.pushGatewayUrl),
+        );
+        return offered.contains(origin);
+      },
+    );
+
 /// How the app opens the record it shares with background wakes. Tests
 /// replace it.
 final shownMessageStoreOpenerProvider =
@@ -182,6 +225,8 @@ final foregroundShownRecorderProvider = Provider.autoDispose<void>((ref) {
   }
   final subscriptions = community.pushSubscriptionState.authoritative;
   if (subscriptions.isEmpty) return;
+  // Kept alive, without rebuilding the recorder, so its answer is current.
+  final descriptors = ref.listen(currentRelayPushDescriptorProvider, (_, _) {});
   final recorder = ForegroundShownRecorder(
     communityId: community.id,
     myPubkey: myPubkey,
@@ -189,11 +234,14 @@ final foregroundShownRecorderProvider = Provider.autoDispose<void>((ref) {
     // Read at each delivery: the provider outlives the foreground by turns.
     isForeground: () => ref.read(appForegroundProvider),
     openStore: ref.watch(shownMessageStoreOpenerProvider),
-    groupMentions: ref.watch(
-      currentRelayPushDescriptorProvider.select(
-        (descriptor) => descriptor.value?.mentionableGroups ?? false,
-      ),
-    ),
+    // What the relay advertised; while that is still being discovered, or
+    // couldn't be, what it advertised when the app last enrolled for it, as
+    // the background wake reads it.
+    groupMentions: () async {
+      final descriptor = descriptors.read();
+      if (descriptor.value case final known?) return known.mentionableGroups;
+      return ref.read(enrolledGroupMentionsProvider)(community);
+    },
     reporter: SignerDiagnosticReporter(
       ref.read(diagnosticReporterProvider),
       signer: myPubkey,

@@ -1,3 +1,7 @@
+import 'package:hooks_riverpod/misc.dart' show Override;
+import 'package:buzz/shared/push/push_relay_capability_provider.dart';
+import 'package:buzz/shared/push/dev_push_lease.dart';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:buzz/shared/community/community.dart';
@@ -259,7 +263,7 @@ void main() {
         Future<void> Function(NostrEvent) deliver,
       })
     >
-    install(Community active) async {
+    install(Community active, {List<Override> overrides = const []}) async {
       // The app's foreground state follows the binding's lifecycle.
       TestWidgetsFlutterBinding.ensureInitialized();
       final claims = <String>[];
@@ -275,6 +279,7 @@ void main() {
           shownMessageStoreOpenerProvider.overrideWithValue(
             () async => _CommunityStore(claims),
           ),
+          ...overrides,
         ],
       );
       addTearDown(container.dispose);
@@ -337,6 +342,50 @@ void main() {
         '${other.communityId} ${second.id}',
       ]);
     });
+
+    for (final discovered in [false, true]) {
+      test(
+        'a group mention seen ${discovered ? 'once discovery said no' : ''
+                  'while the relay\'s capability is still being discovered'} '
+        '${discovered ? 'is not recorded' : 'is recorded by its enrollment'}',
+        () async {
+          debugDefaultTargetPlatformOverride = TargetPlatform.android;
+          relay.groupMentions = true;
+          final eng = relay.group(
+            'eng',
+            joinedAt: DateTime.now().subtract(const Duration(hours: 1)),
+          );
+          final app = await install(
+            relay.community,
+            overrides: [
+              // Discovery: still pending, or done, saying no group mentions.
+              currentRelayPushDescriptorProvider.overrideWith(
+                (ref) => discovered
+                    ? Future.value(_descriptor(mentionableGroups: false))
+                    : Completer<BuzzPushLeaseDescriptor?>().future,
+              ),
+              // What the app enrolled with: group mentions offered.
+              enrolledGroupMentionsProvider.overrideWithValue(
+                (community) async => community.id == relay.communityId,
+              ),
+            ],
+          );
+          final mention = relay.message(
+            room,
+            friend,
+            '@eng ship it',
+            extraTags: [
+              ['g', eng],
+            ],
+          );
+          await app.deliver(mention);
+
+          expect(app.claims, [
+            if (!discovered) '${relay.communityId} ${mention.id}',
+          ]);
+        },
+      );
+    }
 
     test('records nothing on iOS', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
@@ -493,3 +542,17 @@ class _CommunityStore implements ShownMessageStore {
     bool groupOnly = false,
   }) async => claims.add('$community $eventId');
 }
+
+BuzzPushLeaseDescriptor _descriptor({required bool mentionableGroups}) =>
+    BuzzPushLeaseDescriptor(
+      origin: 'wss://relay.example',
+      executorKeyId: 'relay-v1',
+      executorPubkey: nostr.Keys('2' * 64).public,
+      transport: 'fcm',
+      maxLeaseTtlSeconds: 3600,
+      maxContentLength: 4096,
+      maxPlaintextLength: 4096,
+      maxEndpointLength: 2048,
+      maxStringLength: 512,
+      mentionableGroups: mentionableGroups,
+    );

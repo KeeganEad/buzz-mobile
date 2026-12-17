@@ -98,7 +98,7 @@ void main() {
         isForeground: () => foreground,
         openStore: () async => fixture.openStore(),
         reporter: const NoopDiagnosticReporter(),
-        groupMentions: true,
+        groupMentions: () async => true,
       )..observe(mention);
       await recording.idle;
       foreground = false;
@@ -152,7 +152,7 @@ void main() {
             isForeground: () => true,
             openStore: () async => fixture.openStore(),
             reporter: const NoopDiagnosticReporter(),
-            groupMentions: groupMentions,
+            groupMentions: () async => groupMentions,
           );
           final mentions = [
             for (var i = 0; i < 20; i++)
