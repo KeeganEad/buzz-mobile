@@ -267,6 +267,42 @@ void main() {
     );
   }
 
+  test('a large newer list on a handed channel is scanned in slices, '
+      'like the roster read', () async {
+    final slice = debugRosterSlice;
+    final pause = debugRosterPause;
+    addTearDown(() {
+      debugRosterSlice = slice;
+      debugRosterPause = pause;
+    });
+    final crowd = [
+      for (var i = 0; i < 60; i++) i.toRadixString(16).padLeft(64, 'a'),
+    ];
+    await start(
+      () => [
+        list(nostr.Keys.generate(), 400, [teammates[0]]),
+        list(authorityA, 200, [teammates[0]], authority: 'b' * 64),
+      ],
+    );
+    expect((await listed())?.isMember, isTrue);
+
+    // B's first list is large and leaves the viewer out: the whole list is
+    // scanned to learn that, and the scan yields every slice.
+    debugRosterSlice = 10;
+    var pauses = 0;
+    debugRosterPause = () async {
+      pauses++;
+      await Future<void>.delayed(Duration.zero);
+    };
+    relay.seed([list(nostr.Keys.generate(), 100, crowd, withMe: false)]);
+    await container.read(channelsProvider.notifier).refresh();
+
+    expect((await listed())?.isMember ?? false, isFalse);
+    // The replica pass and the writer pass each scan the 60-tag list (plus
+    // its `d` tag): six pauses apiece. No roster is left to parse after.
+    expect(pauses, greaterThanOrEqualTo(12));
+  });
+
   test(
     'a handoff list that no newer list replaces keeps the channel',
     () async {

@@ -111,11 +111,29 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         fence,
         _fetchMemberLists(session, handed, strong: strong),
       );
-      return [
-        for (final list in pickMemberLists([...named, ...all]))
-          if (membersFromEvent(list).any((member) => member.pubkey == pubkey))
-            list,
-      ];
+      // Only the channels read again can have a newer list that leaves the
+      // user out; every other pick came from the `#p` read and names them.
+      // Those lists are scanned for the user without parsing them, pausing
+      // like the roster read every [debugRosterSlice] tags, so an authority
+      // channel with a large roster doesn't hold the UI isolate.
+      var scanned = 0;
+      final kept = <NostrEvent>[];
+      for (final list in pickMemberLists([...named, ...all])) {
+        if (!handed.contains(list.getTagValue('d'))) {
+          kept.add(list);
+          continue;
+        }
+        for (final tag in list.tags) {
+          if (++scanned % debugRosterSlice == 0) {
+            await _fenced(fence, debugRosterPause());
+          }
+          if (tag.length >= 2 && tag[0] == 'p' && tag[1] == pubkey) {
+            kept.add(list);
+            break;
+          }
+        }
+      }
+      return kept;
     }
 
     Set<String> ids(List<NostrEvent> rosters) => rosters
