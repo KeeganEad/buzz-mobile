@@ -156,6 +156,7 @@ void main() {
     _Relay relay, {
     List<NostrEvent>? accepted,
     Future<bool> Function(TextOutboxMessage)? soloReady,
+    bool Function(TextOutboxMessage)? idle,
     List<ChannelMember> members = const [],
     Future<void> Function(TextOutboxMessage)? prepare,
     Future<List<ChannelMember>> Function(String)? fetchMembers,
@@ -164,6 +165,7 @@ void main() {
     store: store,
     releaseDraft: (_) async => true,
     soloReady: soloReady,
+    idle: idle,
     sender: SendMessage(
       signedEventRelay: SignedEventRelay(session: relay, nsec: _keys.nsec),
       fetchMembers: fetchMembers ?? (_) async => members,
@@ -216,11 +218,31 @@ void main() {
       addTearDown(queue.dispose);
       queue.rows.add({
         'held': true,
-        'text': 'A',
-        'mentions': [_reference],
+        'text': 'Consult @Bo Smith tomorrow',
+        'mentions': ['old'],
+        'reserved': ['bo'],
+        'reservedRanges': [
+          [8, 11, 'bo'],
+        ],
+        'possibleNames': [_reference],
         'media': [],
       });
       await queue.save();
+      final restored = SoloQueueStore(
+        'chat',
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        container.read(queueDatabase),
+      );
+      expect(await restored.readyForOrderedOutbox({_reference}), isFalse);
+      expect(await restored.readyForOrderedOutbox({'old'}), isTrue);
+      expect(
+        await restored.readyForOrderedOutbox({
+          _reference,
+        }, (row, possible) async => true),
+        isTrue,
+      );
+      restored.dispose();
       final gate = Completer<void>();
       queue.pending = gate.future;
       final saving = queue.save();
@@ -259,8 +281,13 @@ void main() {
       await store.enqueue(_scope, 'third', _draft('third', channelId: 'other'));
       reopen();
       final relay = _Relay([]);
+      var typing = false;
       final runner = delivery(
         relay,
+        prepare: (message) async {
+          if (message.id == 'ordered-B') typing = true;
+        },
+        idle: (message) => message.id != 'ordered-B' || !typing,
         soloReady: (row) =>
             queue.readyForOrderedOutbox(row.draft.recipients.toSet()),
         members: [
@@ -279,7 +306,22 @@ void main() {
       expect(remaining.last.ordered, isTrue);
       queue.rows.clear();
       await queue.save();
-      expect(await runner.drain(_scope, () => true), isFalse);
+      expect(await runner.drain(_scope, () => true), isTrue);
+      expect(relay.published.map((m) => m.content), ['independent', 'third']);
+      expect(
+        await delivery(
+          relay,
+          soloReady: (_) async => true,
+          members: [
+            ChannelMember(
+              pubkey: _reference,
+              role: 'bot',
+              joinedAt: DateTime(2026),
+            ),
+          ],
+        ).drain(_scope, () => true),
+        isFalse,
+      );
       expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
       expect(relay.published.map((m) => m.content), [
         'independent',

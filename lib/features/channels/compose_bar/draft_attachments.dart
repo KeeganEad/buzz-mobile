@@ -44,6 +44,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   final ValueNotifier<int> preparing;
   final ValueNotifier<String?> error;
   final bool queuedEdit;
+  bool editLocked = false;
   final BuildContext context;
   final String key;
   bool active = true;
@@ -85,6 +86,7 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   }
 
   bool accepts(int count, {bool replace = false}) {
+    if (editLocked) return false;
     if (drafts.cameraOpen(key)) {
       error.value = 'Finish taking the photo first.';
       return false;

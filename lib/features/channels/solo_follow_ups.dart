@@ -168,7 +168,7 @@ class _QueueView implements SoloQueueView {
       try {
         if (await ref
                 .read(userCacheProvider.notifier)
-                .refresh(batch.toList()) &&
+                .verifyQueueNames(batch.toList()) &&
             generation == _generation &&
             mounted &&
             widget.connected) {
@@ -247,6 +247,7 @@ class _QueueView implements SoloQueueView {
 
   void dispose() {
     store.views.remove(this);
+    scheduleMicrotask(store.wakeOutbox);
     if (store.views.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (store.views.isNotEmpty) store.changed();
@@ -390,7 +391,12 @@ class _QueueView implements SoloQueueView {
         }
         if (alreadyQueued()) throw StateError('Queue save still pending.');
       }
-      if (ComposerSendOrigin.behindRecovery) {
+      final uncertain = scheduled.any(
+        (row) =>
+            (row['possibleNames'] as List? ?? const []).any(keys.contains) &&
+            !targets(row).any(keys.contains),
+      );
+      if (ComposerSendOrigin.behindRecovery || uncertain) {
         await reserve!('ordered-');
         return ComposerSendOrigin.ordered(offline);
       }
@@ -550,7 +556,7 @@ class _QueueView implements SoloQueueView {
   Future<void> keepQueued(_Row row) async {
     if (store.submitting.contains(row)) return;
     if (!identical(editing, row) || row['resolving'] == true) return;
-    if (error == _keepError) error = null;
+
     final held = {...row, 'held': true}..remove('editText');
     final index = (held.remove('position') as int? ?? 0).clamp(0, rows.length);
     await replaceEditor(row, held, index);
@@ -570,12 +576,13 @@ class _QueueView implements SoloQueueView {
     try {
       store.changed();
       await store.save(submission: replacement);
+      store.finishEdit(row);
     } catch (_) {
       row['position'] = rows.indexOf(replacement).clamp(0, rows.length);
       rows.remove(replacement);
       editing ??= row;
       if (replacement['held'] != true) rethrow;
-      error = _keepError;
+      store.failEdit(row, _keepError);
     } finally {
       store.submitting.remove(replacement);
       store.replacements.remove(replacement);
@@ -689,6 +696,7 @@ class _QueueView implements SoloQueueView {
           holdForActivity(heartbeatGrace, [key]);
         } else {
           leases.remove(key)?.cancel();
+          scheduleMicrotask(store.wakeOutbox);
         }
       }
     }
@@ -868,9 +876,10 @@ class _QueueView implements SoloQueueView {
                   row['text'] = value;
                   unawaited(
                     save().catchError((Object _) {
-                      store.error =
-                          'Couldn’t save this edit. Keep this chat open and retry.';
-                      store.changed();
+                      store.failEdit(
+                        row,
+                        'Couldn’t save this edit. Keep this chat open and retry.',
+                      );
                     }),
                   );
                 }

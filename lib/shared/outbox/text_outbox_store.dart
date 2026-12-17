@@ -128,7 +128,7 @@ final class TextOutboxStore {
   final Future<Directory?> Function() _directory;
   final _changes = StreamController<int>.broadcast();
   int _revision = 0;
-  int _writeGeneration = 0;
+
   Future<void> _tail = Future.value();
   final _retiring = <String, int>{};
 
@@ -214,38 +214,45 @@ final class TextOutboxStore {
     create: true,
     write: true,
     scope: scope,
+    changedId: id,
   );
 
-  // The outbox runner and conversation rows populate this index. Invalidate
-  // on writes so the first lookup after a mutation joins the serial reader.
-  final _orders = <TextOutboxScope, Map<String, Set<String>>>{};
+  // The first lookup loads only ordering metadata. Subsequent writes
+  // update the changed entry before releasing the serial reader.
+  final _orders = <TextOutboxScope, Map<String, _Order>>{};
+  final _unavailable = <TextOutboxScope, DateTime>{};
+
   Future<bool> hasOrderedSend(
     TextOutboxScope scope,
     String channelId, [
     List<String> recipients = const [],
   ]) async {
-    final pending = _orders[scope] ?? _index(await list(scope));
-    final keys = pending[channelId];
-    return keys != null &&
-        (keys.isEmpty || recipients.isEmpty || recipients.any(keys.contains));
-  }
-
-  static Map<String, Set<String>> _index(List<TextOutboxMessage> rows) {
-    final result = <String, Set<String>>{};
-    for (final row in rows) {
-      if (!row.ordered || row.status != TextOutboxStatus.pending) continue;
-      final draft = row.draft;
-      (result[draft.channelId] ??= {}).addAll([
-        ...draft.recipients,
-        ...draft.implicitSoloAgents,
-      ]);
+    await _tail;
+    if (_unavailable[scope]?.isAfter(DateTime.now()) ?? false) {
+      throw StateError('Pending recipients unavailable.');
     }
-    return result;
+    try {
+      final pending =
+          _orders[scope] ??
+          await _run<Map<String, _Order>>(
+            (db) => _readOrders(db, scope),
+            load: scope,
+          );
+      return pending.values.any(
+        (entry) =>
+            entry.channel == channelId &&
+            (entry.keys.isEmpty ||
+                recipients.isEmpty ||
+                recipients.any(entry.keys.contains)),
+      );
+    } catch (_) {
+      _unavailable[scope] = DateTime.now().add(const Duration(seconds: 5));
+      rethrow;
+    }
   }
 
   /// Reads the scope in original commit order.
   Future<List<TextOutboxMessage>> list(TextOutboxScope scope) async {
-    final revision = _writeGeneration;
     final rows = await _run<List<TextOutboxMessage>>(
       (db) => [
         for (final row
@@ -259,7 +266,6 @@ final class TextOutboxStore {
       ],
     );
 
-    if (_writeGeneration == revision) _orders[scope] = _index(rows);
     return rows;
   }
 
@@ -279,6 +285,7 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
 
   /// Waits for Send again, which signs again: the relay can't take the saved
@@ -295,6 +302,7 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
 
   /// Persists a pending or failed status.
@@ -308,6 +316,7 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
 
   /// Requeues a failed or unconfirmed row. A saved signature is republished
@@ -322,6 +331,7 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
 
   /// Deletes a recoverable row if the user still sees a terminal status.
@@ -335,6 +345,7 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
 
   /// Whether a removal confirmation should warn about saved sends.
@@ -368,6 +379,7 @@ final class TextOutboxStore {
     },
     write: true,
     scope: scope,
+    changedId: id,
   );
 
   /// Removes every send for a community whose local membership was removed.
@@ -399,23 +411,16 @@ final class TextOutboxStore {
         ]);
       }
     });
-  });
+  }, write: true);
 
   Future<T> _run<T>(
     T Function(Database?) operation, {
     bool create = false,
     bool write = false,
     TextOutboxScope? scope,
+    String? changedId,
+    TextOutboxScope? load,
   }) {
-    if (write) {
-      _writeGeneration++;
-      if (scope == null) {
-        _orders.clear();
-      } else {
-        _orders.remove(scope);
-      }
-    }
-    final revision = _writeGeneration;
     final result = _tail.then((_) async {
       if (scope != null && isRetiring(scope.communityId)) {
         throw StateError('The community is being removed.');
@@ -429,10 +434,28 @@ final class TextOutboxStore {
           : await _runOnDisk(
               path,
               create,
-              _withOrders(operation, write ? scope : null),
+              _withOrders(
+                operation,
+                scope,
+                _orders.containsKey(scope) ? changedId : null,
+              ),
             );
+      if (load != null) {
+        _orders[load] = result as Map<String, _Order>;
+        _unavailable.remove(load);
+      }
       if (write) {
-        if (scope != null && orders != null && revision == _writeGeneration) {
+        _unavailable.remove(scope);
+        if (scope == null) {
+          _orders.clear();
+          _unavailable.clear();
+        } else if (orders == null) {
+          _orders.remove(scope);
+        } else if (_orders.containsKey(scope) && changedId != null) {
+          _orders[scope]!
+            ..remove(changedId)
+            ..addAll(orders);
+        } else {
           _orders[scope] = orders;
         }
         _changes.add(++_revision);
@@ -444,32 +467,46 @@ final class TextOutboxStore {
   }
 }
 
-// Run on the same SQLite connection as the write. Only recovery rows
-// participate, and the index never retains message bodies.
-(T, Map<String, Set<String>>?) Function(Database?) _withOrders<T>(
+typedef _Order = ({String channel, Set<String> keys});
+const _orderedPredicate =
+    "status = 'pending' AND (solo_order = '1' OR id GLOB 'ordered-*')";
+
+Map<String, _Order> _readOrders(
+  Database? db,
+  TextOutboxScope scope, [
+  String? id,
+]) {
+  if (db == null) return {};
+  final filter = id == null ? '' : ' AND id = ?';
+  return {
+    for (final row in db.select(
+      'SELECT id, channel_id, recipients, solo_agent FROM outbox '
+      'WHERE community_id = ? AND pubkey = ? AND $_orderedPredicate$filter',
+      [scope.communityId, scope.pubkey, ?id],
+    ))
+      row['id'] as String: (
+        channel: row['channel_id'] as String,
+        keys: <String>{
+          ...(jsonDecode(row['recipients'] as String) as List).cast<String>(),
+          ...?(row['solo_agent'] as String?)?.split(','),
+        },
+      ),
+  };
+}
+
+(T, Map<String, _Order>?) Function(Database?) _withOrders<T>(
   T Function(Database?) operation,
   TextOutboxScope? scope,
+  String? id,
 ) => (db) {
   final result = operation(db);
   if (scope == null || db == null) return (result, null);
-  final index = <String, Set<String>>{};
   try {
-    for (final row in db.select(
-      'SELECT channel_id, recipients, solo_agent FROM outbox '
-      'WHERE community_id = ? AND pubkey = ? '
-      "AND status = 'pending' AND (solo_order = '1' OR id GLOB 'ordered-*')",
-      [scope.communityId, scope.pubkey],
-    )) {
-      (index[row['channel_id'] as String] ??= {}).addAll([
-        ...(jsonDecode(row['recipients'] as String) as List).cast<String>(),
-        ...?(row['solo_agent'] as String?)?.split(','),
-      ]);
-    }
+    return (result, _readOrders(db, scope, id));
   } catch (_) {
-    // The write already committed. Leave the index cold for a full read.
+    // Never turn an already committed write into a failed submission.
     return (result, null);
   }
-  return (result, index);
 };
 
 void _update(
@@ -501,6 +538,9 @@ Future<T> _runOnDisk<T>(
     db.execute('PRAGMA synchronous = FULL');
     db.execute('PRAGMA secure_delete = ON');
     _migrate(db);
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
+    );
     return operation(db);
   } finally {
     db.close();

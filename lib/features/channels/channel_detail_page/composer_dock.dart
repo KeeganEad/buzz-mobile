@@ -192,9 +192,10 @@ extension on _ResolvedChannelDetailPage {
         store.changed();
         unawaited(
           store.save().catchError((Object _) {
-            store.error =
-                'Couldn’t save recipients. Check the selection and retry.';
-            store.changed();
+            store.failEdit(
+              row,
+              'Couldn’t save recipients. Check the selection and retry.',
+            );
           }),
         );
       }
@@ -261,7 +262,15 @@ extension on _ResolvedChannelDetailPage {
                           !(queueNames?.known.contains(key) ?? false))))
                 key,
           ];
+          final possible = [
+            if (unresolved.isNotEmpty || typed.isNotEmpty)
+              ...?queueNames?.missing,
+          ];
           final namesChanged =
+              !listEquals(
+                (row['possibleNames'] as List?)?.cast<String>(),
+                possible,
+              ) ||
               !listEquals(old, ranges) ||
               !listEquals(
                 (row['reservedUnknown'] as List?)?.cast<String>(),
@@ -270,6 +279,7 @@ extension on _ResolvedChannelDetailPage {
           if (namesChanged) {
             saveQueueMentions(row, ranges);
             row['reservedUnknown'] = missing;
+            row['possibleNames'] = possible;
             row.remove('reservedTyped');
           }
           resolved = <String>{...resolved, ...located, ...missing}.toList();
@@ -328,6 +338,9 @@ extension on _ResolvedChannelDetailPage {
               onEditChanged(value);
             },
       removeEmptyEdit: removeEmptyEdit,
+      interactionLocked:
+          editText != null &&
+          ref.read(soloQueueStore(queueScope)).removing != null,
       queuedEditText: editText,
       queuedBindings: editText == null
           ? const []

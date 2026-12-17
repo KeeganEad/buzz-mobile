@@ -225,18 +225,37 @@ class SoloQueueStore extends ChangeNotifier {
     }
   }
 
-  Future<bool> readyForOrderedOutbox([Set<String> keys = const {}]) async {
+  Future<bool> readyForOrderedOutbox([
+    Set<String> keys = const {},
+    Future<bool> Function(QueueRow, Set<String>)? unrelated,
+  ]) async {
     if (writing || _restoreFailed) return false;
     if (keys.isEmpty) return rows.isEmpty && editing == null;
     if (views.isNotEmpty) return !views.any((view) => view.holds(keys));
     for (final row in [...rows, ?editing]) {
-      final targets = <String>{
-        for (final field in ['agents', 'mentions', 'implicit', 'reserved'])
-          ...(row[field] as List? ?? const []).whereType<String>(),
-        ?row['agent'] as String?,
-        for (final range in queueMentions(row)) range.pubkey,
-      };
+      if (row['resolving'] == true) return false;
+      final current = row['reserved'] as List?;
+      final targets =
+          current?.cast<String>().toSet() ??
+          <String>{
+            for (final field in ['agents', 'mentions', 'implicit', 'reserved'])
+              ...(row[field] as List? ?? const []).whereType<String>(),
+            ?row['agent'] as String?,
+            for (final range in queueMentions(row)) range.pubkey,
+          };
       if (targets.isEmpty || targets.any(keys.contains)) return false;
+      final possible = (row['possibleNames'] as List? ?? const [])
+          .whereType<String>()
+          .toSet()
+          .intersection(keys);
+      if (possible.isNotEmpty &&
+          (unrelated == null ||
+              !await unrelated(row, possible) ||
+              writing ||
+              _restoreFailed ||
+              views.isNotEmpty)) {
+        return false;
+      }
       if ((identical(row, editing) || row['held'] == true) &&
           (row['text'] as String).contains('@') &&
           row['reservedRanges'] == null) {
@@ -315,6 +334,23 @@ class SoloQueueStore extends ChangeNotifier {
   final views = <SoloQueueView>[];
   QueueRow? editing, delivering;
   String? error;
+  QueueRow? _failedEdit;
+  String? _editMessage;
+
+  void failEdit(QueueRow row, String message) {
+    if (!identical(editing, row)) return;
+    _failedEdit = row;
+    error = _editMessage = message;
+    changed();
+  }
+
+  void finishEdit(QueueRow row) {
+    if (!identical(_failedEdit, row)) return;
+    if (error == _editMessage) error = null;
+    _failedEdit = null;
+    _editMessage = null;
+  }
+
   final records = <String, String>{};
   Future<void> pending = Future.value();
   void changed() {
@@ -340,6 +376,7 @@ class SoloQueueStore extends ChangeNotifier {
     changed();
     try {
       await operation;
+      finishEdit(row);
       // The editor can receive more input during the index write. Its
       // deferred save must still see the new text after the barrier opens.
       if (identical(row, editing) && (row['text'] as String).trim().isEmpty) {
@@ -352,7 +389,12 @@ class SoloQueueStore extends ChangeNotifier {
         rows.removeAt(index);
       }
     } catch (_) {
-      error = 'Couldn’t remove queued message. Try again.';
+      const message = 'Couldn’t remove queued message. Try again.';
+      if (identical(row, editing)) {
+        failEdit(row, message);
+      } else {
+        error = message;
+      }
     } finally {
       submitting.remove(row);
       removing = null;

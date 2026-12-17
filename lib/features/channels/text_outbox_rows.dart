@@ -145,6 +145,20 @@ class _QueuedMessageRow extends ConsumerWidget {
           children: [
             Text(row.draft.text, maxLines: 4, overflow: TextOverflow.ellipsis),
             Text(label, style: context.textTheme.labelSmall),
+            if (row.status == TextOutboxStatus.pending && row.ordered)
+              Wrap(
+                children: [
+                  action('Retry', () {
+                    if (ref.read(textOutboxScopeProvider) == scope) {
+                      retryOrderedText(ref);
+                    }
+                  }),
+                  action(
+                    'Copy text',
+                    () => copyToClipboard(context, row.draft.text),
+                  ),
+                ],
+              ),
             if (row.status != TextOutboxStatus.pending)
               Wrap(
                 alignment: WrapAlignment.end,

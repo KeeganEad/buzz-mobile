@@ -6,6 +6,10 @@ import '../../shared/relay/relay.dart';
 import 'queued_event_journal.dart';
 import 'send_message_provider.dart';
 
+class _BusyRecipient implements Exception {
+  const _BusyRecipient();
+}
+
 /// Delivers a scope's queued messages in order through the normal sender.
 ///
 /// Each send runs inside a [QueuedEventJournal], so the sender saves a new
@@ -19,12 +23,14 @@ final class TextOutboxDelivery {
     required this.sender,
     this.prepare,
     this.soloReady,
+    this.idle,
     required this.showAccepted,
   });
 
   final TextOutboxStore store;
   final Future<bool> Function(TextOutboxMessage) releaseDraft;
   final SendMessage sender;
+  final bool Function(TextOutboxMessage)? idle;
   final Future<bool> Function(TextOutboxMessage)? soloReady;
 
   /// Checks a row that has never been signed before its first signature.
@@ -35,7 +41,11 @@ final class TextOutboxDelivery {
 
   /// Delivers pending messages in commit order. Returns true when a temporary
   /// failure needs a scheduled retry.
-  Future<bool> drain(TextOutboxScope scope, bool Function() isCurrent) async {
+  Future<bool> drain(
+    TextOutboxScope scope,
+    bool Function() isCurrent, {
+    bool retryDeferred = true,
+  }) async {
     // Startup first removes sends for memberships no longer saved.
     await store.reconciled;
     final deferred = <String, Set<String>>{};
@@ -63,12 +73,16 @@ final class TextOutboxDelivery {
         if (!isCurrent()) return false;
       }
       final retry = await _send(scope, message, isCurrent);
+      if (retry == null) {
+        (deferred[channel] ??= {}).addAll(keys);
+        continue;
+      }
       if (retry) return true;
     }
-    return deferred.isNotEmpty;
+    return retryDeferred && deferred.isNotEmpty;
   }
 
-  Future<bool> _send(
+  Future<bool?> _send(
     TextOutboxScope scope,
     TextOutboxMessage message,
     bool Function() isCurrent,
@@ -79,6 +93,7 @@ final class TextOutboxDelivery {
       }
     }
 
+    bool busy() => message.ordered && !(idle?.call(message) ?? true);
     var signed = message.signedEvent;
     final journal = QueuedEventJournal(signed, (event) async {
       validateScope();
@@ -94,6 +109,7 @@ final class TextOutboxDelivery {
       await journal.run(() async {
         if (message.signedEvent == null) await prepare?.call(message);
         validateScope();
+        if (busy()) throw const _BusyRecipient();
         final draft = message.draft;
         final saved = message.signedEvent;
         // An unsigned DM row decides its tags now, before its first
@@ -124,15 +140,23 @@ final class TextOutboxDelivery {
           validateDelivery: validateScope,
           // Sign-out can begin while the publish waits on the relay's rate
           // limit, so the fence is checked again right before the socket.
-          mayPublish: () async =>
-              isCurrent() && !store.isRetiring(scope.communityId),
+          mayPublish: () async {
+            if (!isCurrent() || store.isRetiring(scope.communityId)) {
+              return false;
+            }
+            if (busy()) throw const _BusyRecipient();
+            return true;
+          },
         );
       });
       validateScope();
       showAccepted(message, signed);
       await store.remove(scope, message.id);
       return false;
+    } on _BusyRecipient {
+      return null;
     } on ActiveCommunityChangedError {
+      if (isCurrent() && busy()) return null;
       return false;
     } on QueuedDeliveryUnconfirmed {
       // Those bytes can't be delivered now, and the relay may have deleted

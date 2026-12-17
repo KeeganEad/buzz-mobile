@@ -141,8 +141,10 @@ class ComposeBar extends HookConsumerWidget {
     );
     final lockedNow = useRef(interactionLocked);
     lockedNow.value = interactionLocked;
+    attachments.editLocked = interactionLocked && queuedEditText != null;
     bool rejectsAttachment() =>
         !attachments.current ||
+        attachments.editLocked ||
         draftMembers != null &&
             (isSending.value || uploadingCount.value > 0 || lockedNow.value);
     Future<T> prepare<T>(Future<T> Function() action) =>

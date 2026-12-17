@@ -74,6 +74,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _unrevalidated.clear();
     _legacyProfiles.clear();
     _inFlight.clear();
+    _checks.clear();
     _absentSince.clear();
     _linkedUnanswered.clear();
     _retryAfterFlight = false;
@@ -290,6 +291,45 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       flight.future,
       completer.future,
     ]).then((results) => results.every((succeeded) => succeeded));
+  }
+
+  final _checks = <String, Future<bool>>{};
+  Future<bool> verifyQueueNames(List<String> keys) async {
+    final fresh = keys
+        .where(
+          (k) =>
+              !_checks.containsKey(k) &&
+              !_pending.contains(k) &&
+              !_inFlight.contains(k),
+        )
+        .toList();
+    if (fresh.isNotEmpty) {
+      final batch = refresh(fresh);
+      for (final key in fresh) {
+        _checks[key] = batch;
+      }
+      try {
+        return await _joinChecks(keys);
+      } finally {
+        for (final key in fresh) {
+          if (identical(_checks[key], batch)) _checks.remove(key);
+        }
+      }
+    }
+    return _joinChecks(keys);
+  }
+
+  Future<bool> _joinChecks(List<String> keys) async {
+    final waits = <Future<bool>>{
+      for (final key in keys)
+        if (_checks[key] case final check?)
+          check
+        else if (_pending.contains(key))
+          _batchCompleter!.future
+        else if (_inFlight.contains(key))
+          _flightCompleter!.future,
+    };
+    return (await Future.wait(waits)).every((ok) => ok);
   }
 
   /// Force-refresh profiles for identity-sensitive gates.

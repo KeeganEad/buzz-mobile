@@ -446,53 +446,15 @@ _ComposerOutbox _useComposeDraftLifecycle({
     cleanup: () => attachments.drafts.cleanupAfterSend(draftKey),
     claim: (text, prefix) => claimOutboxSend.value(text, prefix),
     behindRecovery: (keys) async {
-      var scope = ref.read(textOutboxScopeProvider);
-      if (scope == null) {
-        final active = ref.read(activeCommunityProvider);
-        final previous = active.value;
-        final signer = ref.read(myPubkeyProvider);
-        if (!active.isLoading || previous == null || signer == null) {
-          throw StateError('Outbox unavailable.');
-        }
-        final next = await ref.read(activeCommunityProvider.future);
-        if (!context.mounted ||
-            next?.id != previous.id ||
-            next?.nsec != previous.nsec ||
-            next?.relayUrl != previous.relayUrl) {
-          throw ActiveCommunityChangedError('Community changed.');
-        }
-        scope = ref.read(textOutboxScopeProvider);
-        if (scope == null ||
-            scope.communityId != previous.id ||
-            scope.pubkey != signer) {
-          throw ActiveCommunityChangedError('Community changed.');
-        }
+      final scope = ref.read(textOutboxScopeProvider);
+      if (scope == null) throw StateError('Outbox unavailable.');
+      final result = await ref
+          .read(textOutboxStoreProvider)
+          .hasOrderedSend(scope, channelId, keys);
+      if (!context.mounted || ref.read(textOutboxScopeProvider) != scope) {
+        throw ActiveCommunityChangedError('Community changed.');
       }
-      final store = ref.read(textOutboxStoreProvider);
-      final immediate =
-          !ref.read(followUpBehavior) &&
-          ref.read(relaySessionProvider).status == SessionStatus.connected &&
-          ref
-                  .read(composeDraftsProvider.notifier)
-                  .draftFor(draftKey)
-                  ?.outboxId ==
-              null;
-      try {
-        final result = await store.hasOrderedSend(scope, channelId, keys);
-        if (!context.mounted || ref.read(textOutboxScopeProvider) != scope) {
-          throw ActiveCommunityChangedError('Community changed.');
-        }
-        return result;
-      } on ActiveCommunityChangedError {
-        rethrow;
-      } catch (_) {
-        if (immediate &&
-            context.mounted &&
-            ref.read(textOutboxScopeProvider) == scope) {
-          return false;
-        }
-        rethrow;
-      }
+      return result;
     },
     hasRow: () async {
       final id = ref

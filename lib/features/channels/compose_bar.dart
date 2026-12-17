@@ -6,8 +6,6 @@ import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
 import 'package:buzz/shared/utils/stylus_handwriting.dart';
 
-import '../../shared/community/community_provider.dart';
-import '../../shared/settings/follow_up_behavior.dart';
 import '../../shared/outbox/text_outbox_store.dart';
 import 'text_outbox_provider.dart';
 import 'composer_send_origin.dart';

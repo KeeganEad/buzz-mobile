@@ -165,6 +165,13 @@ void main() {
         }),
         isEmpty,
       );
+      final reference = <String, dynamic>{
+        'text': '[ping @Bo Smith]\n\n[ping @Bo smith]: https://example.org',
+      };
+      expect({
+        ...incomplete.forRow(reference)!,
+        ...incomplete.unlocated(reference),
+      }, contains('smith'));
       final withAlias = QueueNames(
         [('bo', 'Bo')],
         loading: false,
@@ -1084,7 +1091,9 @@ void main() {
         await tester.pump();
       }
       await tester.pumpAndSettle();
+      store.failEdit(store.editing!, 'Failed Keep');
       await submitMessage('revised second', ['idle']);
+      expect(store.error, isNull);
       await tester.pumpAndSettle();
       expect(sent, isNot(contains('revised second')));
       store.rows.first['text'] = 'Example `ping @Helper now`';
@@ -1370,6 +1379,16 @@ void main() {
       await tester.pumpAndSettle();
       final removingStore = container.read(soloQueueStore('identity/chat'));
       final gate = Completer<void>();
+      final db = container.read(queueDatabase);
+      db.execute(
+        "CREATE TEMP TRIGGER reject_remove BEFORE INSERT ON queue_order BEGIN SELECT RAISE(ABORT, 'reject'); END",
+      );
+      await tester.tap(find.text('Remove queued message'));
+      await tester.pumpAndSettle();
+      db.execute('DROP TRIGGER reject_remove');
+      expect(removingStore.editing, isNotNull);
+      expect(removingStore.error, contains('remove queued message'));
+      removingStore.failEdit(removingStore.editing!, 'Failed Keep');
       removingStore.pending = gate.future;
       await tester.tap(find.text('Remove queued message'));
       await tester.pump();
@@ -1377,6 +1396,7 @@ void main() {
       gate.complete();
       await tester.pumpAndSettle();
       await removingStore.pending;
+      expect(removingStore.error, isNull);
       final reopened = SoloQueueStore(
         'identity/chat',
         prefs,

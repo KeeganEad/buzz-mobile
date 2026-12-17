@@ -244,6 +244,7 @@ late SharedPreferences _testPrefs;
 Widget _buildComposeBar({
   Widget? aboveComposer,
   String? queuedEditText,
+  bool interactionLocked = false,
   VoidCallback? removeEmptyEdit,
   String? hintText,
   required MediaUploadService uploadService,
@@ -295,6 +296,7 @@ Widget _buildComposeBar({
               audience: solo,
               soloDestination: solo?.toolbar.join(','),
               queuedEditText: queuedEditText,
+              interactionLocked: interactionLocked,
               removeEmptyEdit: removeEmptyEdit,
               aboveComposer: aboveComposer,
               hintText: hintText,
@@ -988,6 +990,28 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(remove);
       expect(removed, isTrue);
+      final paste = tester
+          .widget<TextField>(find.byType(TextField))
+          .contentInsertionConfiguration!;
+      await tester.pumpWidget(
+        _buildComposeBar(
+          queuedEditText: '',
+          interactionLocked: true,
+          uploadService: _testUploadService(nostr.Keys.generate().nsec),
+          onSend: (text, mentions, {mediaTags = const []}) async {},
+        ),
+      );
+      await tester.pump();
+      expect(tester.widget<TextField>(find.byType(TextField)).readOnly, isTrue);
+      paste.onContentInserted(
+        KeyboardInsertedContent(
+          mimeType: 'image/png',
+          uri: 'content://clipboard/pasted.png',
+          data: _pngBytes,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Remove attachment'), findsNothing);
     });
 
     testWidgets(
@@ -6896,7 +6920,7 @@ void main() {
                   as _RefreshingCommunities)
               .refresh();
           await tester.pump();
-          expect(container.read(textOutboxScopeProvider), isNull);
+          expect(container.read(textOutboxScopeProvider), scope);
           await tester.tap(find.byIcon(BuzzIcons.arrowUp));
           await tester.pump();
           expect(
