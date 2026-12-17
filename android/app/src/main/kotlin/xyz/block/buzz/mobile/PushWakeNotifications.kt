@@ -115,6 +115,7 @@ internal class WakeNotifier(private val context: Context) {
         private const val GENERIC_ID = 2
         private const val GENERIC_TAG = "generic"
         private const val EVENT_ID_EXTRA = "eventId"
+        private const val TARGET_EXTRA = "xyz.block.buzz.mobile.target"
         private const val LOST_EXTRA = "xyz.block.buzz.mobile.lost"
 
         /** Side of the avatars the app saves (`pushAvatarThumbnailSize` in Dart). */
@@ -192,17 +193,40 @@ internal class WakeNotifier(private val context: Context) {
             // DMs are one to one, whether or not a name arrived.
             style.conversationTitle = newest.conversationTitle ?: existing?.conversationTitle
             style.isGroupConversation = newest.category == WakeCategory.MENTION
-            val retained = existing?.messages.orEmpty()
-            val shown = retained.mapNotNull { it.extras.getString(EVENT_ID_EXTRA) }.toSet()
-            val added = oldestFirst.filter { it.eventId !in shown }.map { message ->
-                NotificationCompat.MessagingStyle.Message(message.body, message.createdAtMillis, sender(message))
-                    .also { it.extras.putString(EVENT_ID_EXTRA, message.eventId) }
+            val retained = existing?.messages.orEmpty().map { message ->
+                CardMessage(
+                    eventId = message.extras.getString(EVENT_ID_EXTRA),
+                    atMillis = message.timestamp,
+                    target = message.extras.getBundle(TARGET_EXTRA)?.let { bundle ->
+                        bundle.keySet().associateWith { key -> bundle.getString(key).orEmpty() }
+                    },
+                    message = message,
+                )
             }
-            for (message in withRunIcons(retained + added, ::icon)) style.addMessage(message)
+            val incoming = oldestFirst.map { message ->
+                CardMessage(
+                    eventId = message.eventId,
+                    atMillis = message.createdAtMillis,
+                    target = message.target,
+                    message = NotificationCompat.MessagingStyle.Message(
+                        message.body,
+                        message.createdAtMillis,
+                        sender(message),
+                    ).also {
+                        it.extras.putString(EVENT_ID_EXTRA, message.eventId)
+                        it.extras.putBundle(
+                            TARGET_EXTRA,
+                            Bundle().apply { message.target.forEach { (key, value) -> putString(key, value) } },
+                        )
+                    },
+                )
+            }
+            val card = mergeCard(retained, incoming)
+            for (message in withRunIcons(card.messages.map { it.message }, ::icon)) style.addMessage(message)
             val tap = PendingIntent.getActivity(
                 context,
                 0,
-                NotificationOpen.intent(context, tag, newest.target),
+                NotificationOpen.intent(context, tag, card.target ?: newest.target),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val notification = NotificationCompat.Builder(context, newest.category.channelId)
@@ -210,7 +234,7 @@ internal class WakeNotifier(private val context: Context) {
                 .setStyle(style)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setGroup(GROUP_KEY)
-                .setWhen(newest.createdAtMillis)
+                .setWhen(card.atMillis ?: newest.createdAtMillis)
                 .setAutoCancel(true)
                 .setContentIntent(tap)
                 // Only a group's summary alerts, and conversations here have
@@ -323,4 +347,36 @@ internal class WakeNotifier(private val context: Context) {
             .firstOrNull { it.tag == tag && it.id == CONVERSATION_ID }
             ?.notification
             ?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
+}
+
+/** A message on a conversation's card: [target] is where tapping it opens, when known. */
+internal data class CardMessage<M>(
+    val eventId: String?,
+    val atMillis: Long,
+    val target: Map<String, String>?,
+    val message: M,
+)
+
+/** A conversation card's messages, oldest first, with its time and tap target. */
+internal data class Card<M>(val messages: List<CardMessage<M>>, val atMillis: Long?, val target: Map<String, String>?)
+
+/**
+ * The card for [retained] messages, already shown, and [incoming] ones, those
+ * not shown yet added: all of them in the order they were sent, so a message
+ * that arrives late, such as an older group mention, takes its place among
+ * them. The card's time and tap follow the newest message across both, so it
+ * never opens an older thread than the newest it shows. A retained message
+ * posted before targets were kept has none; the newest that has one is used.
+ */
+internal fun <M> mergeCard(retained: List<CardMessage<M>>, incoming: List<CardMessage<M>>): Card<M> {
+    val shown = retained.mapNotNull { it.eventId }.toSet()
+    val messages = (retained + incoming.filter { it.eventId !in shown })
+        .withIndex()
+        .sortedWith(compareBy({ it.value.atMillis }, { it.value.eventId ?: "" }, { it.index }))
+        .map { it.value }
+    return Card(
+        messages = messages,
+        atMillis = messages.lastOrNull()?.atMillis,
+        target = messages.lastOrNull { it.target != null }?.target,
+    )
 }
