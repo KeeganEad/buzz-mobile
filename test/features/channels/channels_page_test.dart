@@ -6869,17 +6869,6 @@ class _FakeReadStateNotifier extends ReadStateNotifier {
   }
 
   @override
-  void markMessagesRead(Map<String, int> messages) {
-    var next = state;
-    for (final entry in messages.entries) {
-      final key = msgContextKey(entry.key);
-      markedContexts[key] = entry.value;
-      next = next.copyWithContext(key, entry.value);
-    }
-    state = next;
-  }
-
-  @override
   void markContextRead(
     String contextId,
     int unixTimestamp, {

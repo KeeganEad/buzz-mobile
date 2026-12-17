@@ -14,29 +14,25 @@ const _inboxRowPadding = EdgeInsets.symmetric(
 
 class _InboxRow extends HookConsumerWidget {
   final InboxItem item;
-  final String swipeId;
-  final VoidCallback Function() onDragStart;
   final DateTime today;
   final Channel? channel;
   final String? currentPubkey;
   final bool isDone;
   final bool? selected;
   final VoidCallback onTap;
-  final VoidCallback Function() captureRead;
+  final VoidCallback onMarkRead;
   final VoidCallback onMarkUnread;
 
   const _InboxRow({
     super.key,
     required this.item,
-    required this.swipeId,
-    required this.onDragStart,
     required this.today,
     required this.channel,
     required this.currentPubkey,
     required this.isDone,
     required this.selected,
     required this.onTap,
-    required this.captureRead,
+    required this.onMarkRead,
     required this.onMarkUnread,
   });
 
@@ -133,11 +129,9 @@ class _InboxRow extends HookConsumerWidget {
     final splitDuo = selected != null;
     final radius = BorderRadius.circular(Radii.container);
     final row = InboxReadSwipe(
-      id: 'inbox-swipe-read-$swipeId',
+      id: 'inbox-swipe-read-${item.id}',
       isRead: isDone,
-      onAction: isDone ? onMarkUnread : () => captureRead()(),
-      captureAction: isDone ? null : captureRead,
-      onDragStart: isDone ? null : onDragStart,
+      onAction: isDone ? onMarkUnread : onMarkRead,
       backgroundKey: ValueKey('inbox-swipe-background-${item.id}'),
       child: Material(
         color: context.colors.surface,
@@ -350,7 +344,7 @@ class _InboxRow extends HookConsumerWidget {
                     title: Text(isDone ? 'Mark unread' : 'Mark as read'),
                     onTap: () {
                       Navigator.of(sheetContext).pop();
-                      isDone ? onMarkUnread() : captureRead()();
+                      isDone ? onMarkUnread() : onMarkRead();
                     },
                   ),
                   if (followRootId != null)

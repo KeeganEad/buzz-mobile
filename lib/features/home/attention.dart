@@ -64,7 +64,7 @@ final attentionGroupsProvider = Provider.autoDispose<List<AttentionGroup>?>((
   return [
     for (final dm in dms ?? const <_DmGroup>[])
       (
-        soloMessages: const <NostrEvent>[],
+        soloMarks: const <String, int>{},
         events: [
           for (final event in dm.messages)
             original[event.id] ??
@@ -83,9 +83,9 @@ final attentionGroupsProvider = Provider.autoDispose<List<AttentionGroup>?>((
       ),
     for (final entry in entries)
       (
-        soloMessages: entry.section == 'Solo'
-            ? entry.channelMessages
-            : const <NostrEvent>[],
+        soloMarks: entry.section == 'Solo'
+            ? entry.marks
+            : const <String, int>{},
         events: [
           for (final event in {
             entry.messageId: FeedItem(

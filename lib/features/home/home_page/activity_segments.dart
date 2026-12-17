@@ -20,9 +20,7 @@ class _ActivitySegments extends HookConsumerWidget {
             fontSize: 16,
           );
     final selected = useValueListenable(selectedTab);
-    final count =
-        CatchUpPage.displayedCountOf(context) ??
-        ref.watch(catchUpCountProvider);
+    final count = ref.watch(catchUpCountProvider);
     const labels = ['Updates', 'All Activity'];
     final suffix = count != null && count > 0 ? '· $count' : null;
     final direction = Directionality.of(context);

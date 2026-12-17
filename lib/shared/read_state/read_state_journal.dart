@@ -5,51 +5,6 @@ const _viewportReadByteLimit = 32 * 1024;
 
 /// The local journal: this installation's durable read-state copy.
 extension ReadStateJournal on ReadStateManager {
-  /// Only device-only advances need extra provenance. Remember the
-  /// shared timestamp underneath a seed or passive receipt (zero if none).
-  int? publishableTimestamp(String key) {
-    final before = _deviceOnly[key];
-    if (before == null) return _effectiveState[key];
-    return before == 0 ? null : before;
-  }
-
-  void _recordSharedRead(String key, int timestamp) {
-    final before = _deviceOnly[key];
-    if (before == null) return;
-    if (timestamp >= (_effectiveState[key] ?? 0)) {
-      _deviceOnly.remove(key);
-    } else if (timestamp > before) {
-      _deviceOnly[key] = timestamp;
-    }
-  }
-
-  _ApplyRemoteContextResult _applyRemoteContextTimestamp({
-    required String contextId,
-    required int timestamp,
-  }) {
-    // An offline swipe can queue receipts before the first relay replay
-    // identifies peer reads. Drop only covered, still-unplaced messages.
-    // Keep owned slots intact and never infer a wider thread read.
-    final queued = _localContexts[contextId];
-    if (queued != null &&
-        timestamp >= queued &&
-        contextId.startsWith(msgContextPrefix) &&
-        !_placement.any((slot) => slot.containsKey(contextId))) {
-      _localContexts.remove(contextId);
-    }
-    _recordSharedRead(contextId, timestamp);
-    final current = _effectiveState[contextId] ?? 0;
-    final next = max(current, timestamp);
-    final result = next == current
-        ? _ApplyRemoteContextResult.unchanged
-        : _ApplyRemoteContextResult.advanced;
-
-    if (result == _ApplyRemoteContextResult.advanced) {
-      _effectiveState[contextId] = next;
-    }
-    return result;
-  }
-
   /// Baseline the first channel-list landing once per identity/community.
   /// The journal persists even an empty scope: later channels remain unread
   /// after process death, rather than becoming a new "first" snapshot.
@@ -90,34 +45,8 @@ extension ReadStateJournal on ReadStateManager {
       _initialSeedComplete = seedPending != true && seedPending is! Map;
       if (seedPending is Map) _seedBaseline = contexts(seedPending);
       _clientId = journal['clientId'] as String;
-      // Preserve the upgrade boundary across offline restarts.
-      _legacyReplay =
-          journal['deviceOnly'] == null || journal['legacyReplay'] == true;
       _effectiveState.addAll(contexts(journal['observed']));
       _localContexts.addAll(contexts(journal['local']));
-      if (journal['deviceOnly'] case final List indexes) {
-        final keys = _effectiveState.keys.toList(growable: false);
-        for (final entry in indexes) {
-          if (entry is int) {
-            _deviceOnly[keys[entry]] = 0;
-          } else if (entry case [final int index, final int shared]) {
-            _deviceOnly[keys[index]] = shared;
-          }
-        }
-      } else if (journal['deviceOnly'] case final Map deviceOnly) {
-        _deviceOnly.addAll(contexts(deviceOnly));
-      } else {
-        // Before deviceOnly, an observation could be a local seed or a
-        // passive receipt. Trust only known writes until relay replay.
-        final confirmed = journal['confirmed'] as Map?;
-        for (final MapEntry(:key, :value) in _effectiveState.entries) {
-          final shared = max(
-            _localContexts[key] ?? 0,
-            confirmed?[key] as int? ?? 0,
-          );
-          if (shared < value) _deviceOnly[key] = shared;
-        }
-      }
       _expiryWatermark = _savedExpiryWatermark =
           (journal['expiryWatermark'] as int?) ?? 0;
       // Overrides from before the unread record are not v2 intent (no
@@ -307,7 +236,6 @@ extension ReadStateJournal on ReadStateManager {
         _effectiveState,
         nowUnixSeconds: _now(),
       );
-      _deviceOnly.removeWhere((key, _) => !observed.containsKey(key));
       // Every retained register keeps its frontier, an explicit 0 included.
       for (final channelId in {
         ..._overrides.keys,
@@ -322,15 +250,6 @@ extension ReadStateJournal on ReadStateManager {
         'clientId': _clientId,
         'observed': observed,
         'local': _localContexts,
-        if (_legacyReplay) 'legacyReplay': true,
-        // JSON preserves the observed map’s insertion order. Store the
-        // observed index, plus a lower shared timestamp if one exists.
-        'deviceOnly': [
-          if (_deviceOnly.isNotEmpty)
-            for (final (index, key) in observed.keys.indexed)
-              if (_deviceOnly[key] case final shared?)
-                shared == 0 ? index : [index, shared],
-        ],
         'overrides': canonicalOverrideEntries(
           _overrides,
           _frontierOf,

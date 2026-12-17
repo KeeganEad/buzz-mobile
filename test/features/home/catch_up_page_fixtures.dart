@@ -290,13 +290,12 @@ class _Channels extends ChannelsNotifier {
   int _revision = 0;
   int dmWindowReads = 0;
   int soloWindowReads = 0;
-  bool observed = true;
   void reload() => state = const AsyncLoading<List<Channel>>();
   void loaded(List<Channel> channels) => state = AsyncData(channels);
   @override
   Map<String, Map<String, ObservedUnreadEvent>>
   get observedUnreadEventsByChannel => ObservedUnreadSnapshot(
-    observed ? _records : const {},
+    _records,
     (_) => _revision,
     admit: (id, events) {
       if (id == 'DM') dmWindowReads++;
@@ -358,9 +357,6 @@ class _Channels extends ChannelsNotifier {
 }
 
 class _Reads extends ReadStateNotifier {
-  @override
-  bool legacyReplayPending = false;
-  final writes = <String, int>{};
   _Reads({this.initial});
   final ReadStateState? initial;
 
@@ -376,34 +372,11 @@ class _Reads extends ReadStateNotifier {
 
   void apply(ReadStateState next) => state = next;
 
-  bool hiddenOverride = false;
-  @override
-  bool coversUndisplayedMark(
-    String channelId,
-    String frontier,
-    Map<String, int> displayed,
-  ) =>
-      hiddenOverride ||
-      super.coversUndisplayedMark(channelId, frontier, displayed);
-
-  final explicitMessages = <String, int>{};
   @override
   void markMessagesRead(Map<String, int> messages) {
-    explicitMessages.addAll(messages);
-    final contexts = Map.of(state.contexts);
-    final forced = Map.of(state.forcedUnreadContexts);
     for (final mark in messages.entries) {
-      final key = msgContextKey(mark.key);
-      forced.remove(key);
-      if (mark.value > (contexts[key] ?? 0)) contexts[key] = mark.value;
+      markContextRead('msg:${mark.key}', mark.value, explicit: true);
     }
-    state = ReadStateState(
-      isReady: state.isReady,
-      pubkey: state.pubkey,
-      contexts: contexts,
-      forcedUnreadContexts: forced,
-      version: state.version + 1,
-    );
   }
 
   @override
@@ -414,7 +387,6 @@ class _Reads extends ReadStateNotifier {
     bool explicit = false,
     bool fromReadingDwell = false,
   }) {
-    writes[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
   }
 }

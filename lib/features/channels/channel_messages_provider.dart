@@ -268,26 +268,25 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     ..._overflowFloors,
   };
 
-  ChannelTimelineSnapshot? _previewSnapshot;
+  ValueNotifier<List<NostrEvent>?>? _previewSnapshot;
 
   @override
   void runBuild() {
-    final source = flatTimeline
-        ? soloAccessSnapshotProvider
-        : channelTimelineSnapshotProvider;
-    final snapshot = ref.watch(source(channelId));
-    if (_previewSnapshot != null && _previewSnapshot != snapshot) {
-      _clearRetainedHistory();
-      _accessDenial = null;
-    }
-    _previewSnapshot = snapshot;
-    listenSelf((_, next) {
-      if (isAccessDenied) {
-        snapshot.value = null;
-      } else if (next.asData case final data?) {
-        snapshot.value = flatTimeline ? const [] : data.value;
+    if (!flatTimeline) {
+      final snapshot = ref.watch(channelTimelineSnapshotProvider(channelId));
+      if (_previewSnapshot != null && _previewSnapshot != snapshot) {
+        _clearRetainedHistory();
+        _accessDenial = null;
       }
-    });
+      _previewSnapshot = snapshot;
+      listenSelf((_, next) {
+        if (isAccessDenied) {
+          snapshot.value = null;
+        } else if (next.asData case final data?) {
+          snapshot.value = data.value;
+        }
+      });
+    }
     super.runBuild();
   }
 
@@ -457,7 +456,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
             ? null
             : _nextCursor(history, null, 'Channel history');
       }
-      if (!_usingChannelWindow) _previewSnapshot?._recordHistory(history);
       _confirmLocalMessages(history.map((event) => event.id));
 
       final existing = state.value ?? const <NostrEvent>[];
@@ -806,7 +804,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
                 )
                 .toSet()
           : targets;
-      _previewSnapshot?.recordRemoved(affectedTargets);
       final reconciled = affectedTargets.intersection(reconciledTargetIds);
       _retireDeferredDeletionTargets(reconciled);
       _rememberDeletionTargets(reconciled);
@@ -815,9 +812,10 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       _refreshDeletedSummaries(affectedTargets, before);
       _confirmIndexedLocalReplies(affectedTargets);
     }
-    events ??= state.value ?? _lastKnownMessages ?? const <NostrEvent>[];
-    _lastKnownMessages = events;
-    state = AsyncData(events);
+    final updated =
+        events ?? state.value ?? _lastKnownMessages ?? const <NostrEvent>[];
+    _lastKnownMessages = updated;
+    state = AsyncData(updated);
     _notifySummaryListeners();
   }
 
@@ -902,7 +900,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       ..removeAll(_localReplyRoots.keys)
       ..removeAll(provisionalReplyIds);
     _rememberDeletionTargets(missing);
-    _previewSnapshot?.recordRemoved(missing);
     _retireDeferredDeletionTargets(missing);
     _updateWindowStore(
       (store) => ChannelWindowStore(

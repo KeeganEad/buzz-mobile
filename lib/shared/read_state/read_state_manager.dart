@@ -268,9 +268,6 @@ class ReadStateManager {
 
   final Map<String, int> _effectiveState = {};
   final Map<String, int> _localContexts = {};
-  final Map<String, int> _deviceOnly = {};
-  bool _legacyReplay = false;
-  bool get legacyReplayPending => _legacyReplay && loadPending;
   final List<String> _slots = [];
   List<Map<String, int>> _placement = [];
   final Map<String, Map<String, int>> _published = {};
@@ -650,11 +647,6 @@ class ReadStateManager {
     final local = _localContexts[contextId] ?? 0;
     final localAdvanced = publishable && unixTimestamp > local;
     if (unixTimestamp <= current && !localAdvanced) return false;
-    if (publishable) {
-      _recordSharedRead(contextId, unixTimestamp);
-    } else {
-      _deviceOnly.putIfAbsent(contextId, () => current);
-    }
     _effectiveState[contextId] = max(current, unixTimestamp);
     if (localAdvanced) _localContexts[contextId] = unixTimestamp;
     return true;
@@ -672,7 +664,6 @@ class ReadStateManager {
       _mergeEvents(events, decrypt: decrypt);
       if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
       _followsLoaded = true;
-      _legacyReplay = false;
       _applySeedBaseline();
       _retryRefusedReadingClears();
       await _persistLocalState();
@@ -854,6 +845,22 @@ class ReadStateManager {
     if (_hasFullState && _hasUnpublishedState()) _schedulePublish();
   }
 
+  _ApplyRemoteContextResult _applyRemoteContextTimestamp({
+    required String contextId,
+    required int timestamp,
+  }) {
+    final current = _effectiveState[contextId] ?? 0;
+    final next = max(current, timestamp);
+    final result = next == current
+        ? _ApplyRemoteContextResult.unchanged
+        : _ApplyRemoteContextResult.advanced;
+
+    if (result == _ApplyRemoteContextResult.advanced) {
+      _effectiveState[contextId] = next;
+    }
+    return result;
+  }
+
   void _schedulePublish() {
     if (!_remoteEnabled || _remoteUnsupported || _disposed) return;
 
@@ -971,7 +978,6 @@ class ReadStateManager {
         _mergeEvents(events, decrypt: decrypt);
         if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
         _followsLoaded = recovered = true;
-        _legacyReplay = false;
         _applySeedBaseline();
         _retryRefusedReadingClears();
         // Unchanged slots publish nothing, so no echo would announce marks

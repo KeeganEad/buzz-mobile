@@ -1,4 +1,4 @@
-import 'dart:async';
+import 'package:buzz/shared/widgets/reduce_motion.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -11,14 +11,11 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
 import 'adaptive_conversation_pane.dart';
-import 'reduce_motion.dart';
 
 class InboxReadSwipe extends HookWidget {
   const InboxReadSwipe({
     required this.id,
     required this.onAction,
-    this.captureAction,
-    this.onDragStart,
     this.isRead = false,
     this.backgroundKey,
     super.key,
@@ -26,12 +23,6 @@ class InboxReadSwipe extends HookWidget {
   });
   final String id;
   final VoidCallback onAction;
-
-  /// Capture state from non-reactive sources when the drag begins.
-  final VoidCallback Function()? captureAction;
-
-  /// Keep the moving row mounted until the drag settles or is disposed.
-  final VoidCallback Function()? onDragStart;
   final bool isRead;
   final Key? backgroundKey;
   final Widget child;
@@ -39,27 +30,7 @@ class InboxReadSwipe extends HookWidget {
   @override
   Widget build(BuildContext context) {
     const threshold = .58;
-    final gesture =
-        useRef<({VoidCallback read, VoidCallback? release, bool isRead})?>(
-          null,
-        );
-    final pointers = useMemoized(() => <int>{});
-    final released = useRef(false);
-    final retry = useRef(false);
-    void release(PointerEvent event) {
-      if (pointers.remove(event.pointer) && pointers.isEmpty) {
-        released.value = gesture.value != null;
-      }
-    }
-
-    void reset() {
-      gesture.value?.release?.call();
-      gesture.value = null;
-      released.value = false;
-      retry.value = false;
-    }
-
-    useEffect(() => reset, const []);
+    final gestureRead = useRef<VoidCallback?>(null);
     final progress = useValueNotifier(0.0);
     final pulse = useAnimationController(
       duration: const Duration(milliseconds: 180),
@@ -68,11 +39,9 @@ class InboxReadSwipe extends HookWidget {
     final accent = context.appColors.success;
     final android = defaultTargetPlatform == TargetPlatform.android;
     final gestures = MediaQuery.gestureSettingsOf(context);
-    String label(bool read) => read ? 'Mark unread' : 'Mark read';
+    final label = isRead ? 'Mark unread' : 'Mark read';
     final swipe = Semantics(
-      customSemanticsActions: {
-        CustomSemanticsAction(label: label(isRead)): onAction,
-      },
+      customSemanticsActions: {CustomSemanticsAction(label: label): onAction},
       child: Dismissible(
         dragStartBehavior: android
             ? DragStartBehavior.down
@@ -81,24 +50,17 @@ class InboxReadSwipe extends HookWidget {
         direction: DismissDirection.endToStart,
         dismissThresholds: const {DismissDirection.endToStart: threshold},
         confirmDismiss: (_) async {
-          final read = gesture.value?.read ?? onAction;
-          reset();
-          read();
+          (gestureRead.value ?? onAction)();
+          gestureRead.value = null;
           return false;
         },
         onUpdate: (details) {
-          if (retry.value) reset();
           if (details.progress == 0) {
-            reset();
-          } else if (details.progress > progress.value) {
-            // Returning to rest after confirmation is not a second drag.
-            gesture.value ??= (
-              read: captureAction?.call() ?? onAction,
-              release: onDragStart?.call(),
-              isRead: isRead,
-            );
+            gestureRead.value = null;
+          } else {
+            gestureRead.value ??= onAction;
           }
-          progress.value = details.progress;
+          progress.value = (details.progress / threshold).clamp(0.0, 1.0);
           if (details.reached == details.previousReached) return;
           if (details.reached) {
             HapticFeedback.mediumImpact();
@@ -108,6 +70,7 @@ class InboxReadSwipe extends HookWidget {
           }
         },
         background: Padding(
+          key: backgroundKey,
           padding: const EdgeInsetsDirectional.only(end: Grid.sm),
           child: Align(
             alignment: AlignmentDirectional.centerEnd,
@@ -115,13 +78,8 @@ class InboxReadSwipe extends HookWidget {
               child: AnimatedBuilder(
                 animation: Listenable.merge([progress, pulse]),
                 builder: (context, _) {
-                  // A viewport read can move this row into history mid-swipe.
-                  final markingUnread = gesture.value?.isRead ?? isRead;
-                  final amount = (progress.value / threshold).clamp(0.0, 1.0);
-                  // Dismissible can keep its background mounted at rest.
-                  if (amount == 0) return const SizedBox.shrink();
+                  final amount = progress.value;
                   return Opacity(
-                    key: backgroundKey,
                     opacity: amount,
                     child: Transform.scale(
                       scale: reducedMotion
@@ -154,9 +112,7 @@ class InboxReadSwipe extends HookWidget {
                                     backgroundColor: Colors.transparent,
                                   ),
                                   Icon(
-                                    markingUnread
-                                        ? BuzzIcons.mail
-                                        : BuzzIcons.check,
+                                    isRead ? BuzzIcons.mail : BuzzIcons.check,
                                     size: 22,
                                     color: amount == 1
                                         ? Colors.white
@@ -168,7 +124,7 @@ class InboxReadSwipe extends HookWidget {
                             ...[
                               const SizedBox(height: Grid.quarter),
                               Text(
-                                label(markingUnread),
+                                label,
                                 style: context.textTheme.labelSmall?.copyWith(
                                   color: context.colors.onSurfaceVariant,
                                 ),
@@ -197,20 +153,7 @@ class InboxReadSwipe extends HookWidget {
         ),
       ),
     );
-    return Listener(
-      onPointerDown: (event) => pointers.add(event.pointer),
-      onPointerUp: release,
-      onPointerCancel: release,
-      // Dismissible can accept another drag before returning to zero.
-      // Only an update from this move starts a new swipe. A stray touch
-      // during the previous fling must leave its animation ticks alone.
-      onPointerMove: (_) {
-        if (!released.value) return;
-        retry.value = true;
-        scheduleMicrotask(() => retry.value = false);
-      },
-      child: inboxGestureSlop(context, swipe),
-    );
+    return inboxGestureSlop(context, swipe);
   }
 }
 

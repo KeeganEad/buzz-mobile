@@ -4,11 +4,7 @@ class _FeedCard extends HookConsumerWidget {
   const _FeedCard({
     required super.key,
     required this.item,
-    this.swipeId,
     this.openOnStack = false,
-    this.preview,
-    this.onRetire,
-    this.isSelected = false,
     this.onSwipedRead,
     required this.strokeColor,
     required this.cardColor,
@@ -17,18 +13,20 @@ class _FeedCard extends HookConsumerWidget {
   /// Held by the [_VisibleHomeValue] above while Home is hidden, so a post
   /// that arrives meanwhile neither rebuilds nor animates this card.
   final CatchUpEntry? item;
-  final String? swipeId;
   final Color strokeColor, cardColor;
   final bool openOnStack;
-  final bool isSelected;
-  final ValueNotifier<_SummaryPreview?>? preview;
-  final void Function(CatchUpEntry, {double? swipedHeight})? onRetire;
 
   /// A swipe marked this card read; the height is the slot it may vacate.
   final ValueChanged<double>? onSwipedRead;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final splitDuo = _splitDuo(context);
+    final splitDuo =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        DuoToolbarScope.maybeStripOf(context) != null &&
+        DuoToolbarScope.besideConversationOf(context);
+    final pane = splitDuo && _HomeVisibility.of(context)
+        ? ConversationPaneScope.maybeOf(context)
+        : null;
     final duoRoute =
         !splitDuo &&
         defaultTargetPlatform == TargetPlatform.iOS &&
@@ -43,12 +41,8 @@ class _FeedCard extends HookConsumerWidget {
     final cached = _HomeVisibility.cachedOf(context);
     final community = ref.watch(relayConfigProvider);
     final viewer = ref.watch(myPubkeyProvider);
-    const previewLimit = _previewLimit;
-    // A Solo recap retains every message's tags for the swipe, but only
-    // displays the primary message.
-    final allMessages = item.section == 'Solo'
-        ? [_recapEvent(item)]
-        : item.channelMessages;
+    const previewLimit = 3;
+    final allMessages = item.channelMessages;
     final hasMore = allMessages.length > previewLimit;
     final messages = hasMore
         ? allMessages.sublist(allMessages.length - previewLimit)
@@ -111,24 +105,79 @@ class _FeedCard extends HookConsumerWidget {
         },
       )();
     };
-    // The swipe captures its entry at drag start. The animation may be
-    // replaced before confirmation when Reduce Motion changes.
-    final retire = useRef(onRetire)..value = onRetire;
-    void markRead(
-      CatchUpEntry item, {
-      double height = 0,
-      bool localOnly = false,
-    }) {
+    void markRead(CatchUpEntry item) {
       if (!context.mounted ||
           ref.read(myPubkeyProvider) != viewer ||
           ref.read(relayConfigProvider).baseUrl != community.baseUrl) {
         return;
       }
-      if (height > 0) retire.value?.call(item, swipedHeight: height);
-      if (preview?.value case final selected?) {
-        if (_sameSummaryGroup(selected.entry, item)) preview!.value = null;
+      final hiddenMentions = item.mentionIds.difference({
+        for (final message in messages) message.id,
+        if (allMessages.isEmpty || item.messageId == item.replyRootId)
+          item.messageId,
+      });
+      final marks = hiddenMentions.isEmpty
+          ? item.marks
+          : (Map.of(item.marks)
+              ..removeWhere((id, _) => hiddenMentions.contains(id)));
+      ref.read(inboxLocalStateProvider.notifier).clearUnread([
+        if (hiddenMentions.isEmpty) item.id,
+        ...marks.keys,
+      ]);
+      final source = item.id == 'source:${item.channel.id}';
+      final ordinaryRecap = source && !item.channel.isDm;
+      String? frontier;
+      if (ordinaryRecap) {
+        final observed = ref
+            .read(channelsProvider.notifier)
+            .observedUnreadEventsByChannel[item.channel.id];
+        // This marker covers ordinary posts only. Broadcast replies require
+        // individual message marks even when shown in a channel recap.
+        if (item.marks.keys.every(
+          (id) => observed?[id]?.channelCatchUp == true,
+        )) {
+          frontier = activityContextKey(item.channel.id);
+        }
+      } else if (source) {
+        frontier = item.channel.id;
       }
-      if (!localOnly) _markSummaryRead(ref, item);
+      final current = ref.read(homeVisibleFeedProvider);
+      final overlapping = current
+          .where(
+            (entry) =>
+                entry.channel.id == item.channel.id &&
+                (ordinaryRecap
+                    ? entry.id == item.id
+                    : source ||
+                          entry.replyRootId == item.replyRootId ||
+                          entry.id == 'source:${entry.channel.id}'),
+          )
+          .expand((entry) => entry.marks.entries)
+          .any(
+            (mark) =>
+                mark.value <= item.at && !item.marks.containsKey(mark.key),
+          );
+      if (hiddenMentions.isEmpty &&
+          frontier != null &&
+          !overlapping &&
+          ref
+              .read(channelsProvider.notifier)
+              .hasCompleteUnreadWindow(item.channel.id) &&
+          ref.read(catchUpCountReadyProvider)) {
+        ref
+            .read(readStateProvider.notifier)
+            .markContextRead(frontier, item.at, explicit: true);
+        return;
+      }
+      for (final entry in marks.entries) {
+        ref
+            .read(readStateProvider.notifier)
+            .markContextRead(
+              msgContextKey(entry.key),
+              entry.value,
+              explicit: true,
+            );
+      }
     }
 
     // Home's column may be narrower than the window on tablets.
@@ -160,12 +209,6 @@ class _FeedCard extends HookConsumerWidget {
             windowSize: MediaQuery.sizeOf(context),
           );
       final forumReply = item.channel.isForum && focusComposer;
-      final pane = splitDuo
-          ? context
-                .getInheritedWidgetOfExactType<ConversationPaneScope>()
-                ?.notifier
-          : null;
-      final previousKey = pane?.selectionKey;
       final phoneThread = phone && thread != null && !item.channel.isForum;
       final preserveComposer =
           pane != null && pane.holdsWork && !pane.losesWorkWhenHidden;
@@ -179,38 +222,13 @@ class _FeedCard extends HookConsumerWidget {
           threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
         ),
         selectionId: messageId,
-        onOpened: forumReply && !splitDuo ? () => markRead(item) : null,
+        onOpened: forumReply ? () => markRead(item) : null,
         // A split Duo opens cards in the detail pane. Compact threads push.
         usePane: !(inCenteredRoute || openOnStack || compactThread),
         routeBuilder: inCenteredRoute
             ? (builder) => CenteredConversationRoute(builder: builder)
             : null,
       );
-      // A composer with unsent work can veto the open. Only move the
-      // preview once the pane actually accepted this message.
-      if (pane != null &&
-          pane.selectionKey != previousKey &&
-          pane.selectedId == messageId &&
-          preview != null) {
-        final previous = preview!.value;
-        final index = ref
-            .read(homeVisibleFeedProvider)
-            .indexWhere((e) => e.id == item.id);
-        if (previous != null &&
-            previous.key == previousKey &&
-            previous.entry.id != item.id) {
-          // Switching selections only releases the preview. The viewport
-          // and explicit swipes own reads, including unseen thread replies.
-          if (!ref.read(_feedIndexProvider).containsKey(previous.entry.id)) {
-            onRetire?.call(previous.entry);
-          }
-        }
-        preview!.value = (
-          entry: item,
-          index: index < 0 ? previous?.index ?? 0 : index,
-          key: pane.selectionKey,
-        );
-      }
     }
 
     final standaloneMention =
@@ -429,9 +447,13 @@ class _FeedCard extends HookConsumerWidget {
       );
     }
 
+    final active = pane?.selectedId;
+    final isSelected =
+        active != null &&
+        (item.messageId == active || item.marks.containsKey(active));
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(40),
-      side: splitDuo && isSelected
+      side: isSelected
           ? BorderSide(color: context.colors.onSurface, width: 2)
           : BorderSide.none,
     );
@@ -555,27 +577,6 @@ class _FeedCard extends HookConsumerWidget {
         ),
       ),
     );
-    VoidCallback captureSwipe() {
-      final localOnly = isSelected && _summaryAlreadyRead(ref, item);
-      return () {
-        // The last laid-out height; a card resizing right now still has one.
-        // A card already scrolled above the screen leaves no gap to close:
-        // the feed holds its position when that card goes.
-        final box = context.findRenderObject();
-        var height = 0.0;
-        if (box is RenderBox && box.hasSize && box.attached) {
-          final Object? viewport = RenderAbstractViewport.maybeOf(box);
-          final top = viewport is RenderBox
-              ? viewport.localToGlobal(Offset.zero).dy
-              : 0.0;
-          final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
-          if (bottom > top) height = box.size.height;
-        }
-        onSwipedRead?.call(height);
-        markRead(item, height: height, localOnly: localOnly);
-      };
-    }
-
     return Semantics(
       container: true,
       explicitChildNodes: true,
@@ -585,9 +586,24 @@ class _FeedCard extends HookConsumerWidget {
       child: Padding(
         padding: const EdgeInsets.only(bottom: Grid.half),
         child: InboxReadSwipe(
-          id: swipeId ?? item.id,
-          onAction: () => captureSwipe()(),
-          captureAction: captureSwipe,
+          id: item.id,
+          onAction: () {
+            // The last laid-out height; a card resizing right now still has one.
+            // A card already scrolled above the screen leaves no gap to close:
+            // the feed holds its position when that card goes.
+            final box = context.findRenderObject();
+            var height = 0.0;
+            if (box is RenderBox && box.hasSize && box.attached) {
+              final Object? viewport = RenderAbstractViewport.maybeOf(box);
+              final top = viewport is RenderBox
+                  ? viewport.localToGlobal(Offset.zero).dy
+                  : 0.0;
+              final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+              if (bottom > top) height = box.size.height;
+            }
+            onSwipedRead?.call(height);
+            markRead(item);
+          },
           child: Card(
             margin: EdgeInsets.zero,
             elevation: 0,
@@ -600,134 +616,6 @@ class _FeedCard extends HookConsumerWidget {
       ),
     );
   }
-}
-
-bool _splitDuo(BuildContext context) =>
-    defaultTargetPlatform == TargetPlatform.iOS &&
-    DuoToolbarScope.maybeStripOf(context) != null &&
-    DuoToolbarScope.besideConversationOf(context);
-
-typedef _SummaryPreview = ({CatchUpEntry entry, int index, LocalKey key});
-const _previewLimit = 3;
-
-// A thread's newest mention can replace the representative event ID.
-bool _sameSummaryGroup(CatchUpEntry a, CatchUpEntry b) =>
-    a.id == b.id ||
-    (a.channel.id == b.channel.id &&
-        a.replyRootId == b.replyRootId &&
-        (a.section == 'Mentions' || b.section == 'Mentions'));
-
-// Only the selected card can outlive its unread row. Observe deletion
-// evidence for its target and at most the three displayed replies.
-bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
-  final accessible = ref.watch(
-    channelsProvider.select(
-      (channels) =>
-          channels.value?.any(
-            (c) => c.id == entry.channel.id && c.isMember && !c.isArchived,
-          ) ??
-          false,
-    ),
-  );
-  if (!accessible) return true;
-  final ids = {
-    entry.messageId,
-    if (entry.section != 'Solo')
-      ...entry.channelMessages.reversed.take(_previewLimit).map((e) => e.id),
-  };
-  return ids.any(
-    (id) => ref.watch(
-      displayedMessageDeletedProvider((
-        channelId: entry.channel.id,
-        messageId: id,
-      )),
-    ),
-  );
-}
-
-bool _summaryAlreadyRead(WidgetRef ref, CatchUpEntry item) {
-  final reads = ref.read(readStateProvider);
-  final overrides = ref.read(inboxLocalStateProvider).unreadBaselines;
-  final channel = item.channel.id;
-  if (item.marks.isEmpty || overrides.containsKey(item.id)) return false;
-  final tagsById = {
-    item.messageId: item.tags,
-    for (final message in item.channelMessages) message.id: message.tags,
-  };
-  return item.marks.entries.every((mark) {
-    if (overrides.containsKey(mark.key)) return false;
-    return !isPreviewMessageUnread(
-      reads,
-      channelId: channel,
-      messageId: mark.key,
-      createdAt: mark.value,
-      tags: tagsById[mark.key],
-      solo: item.section == 'Solo',
-    );
-  });
-}
-
-void _markSummaryRead(WidgetRef ref, CatchUpEntry item) {
-  final allMessages = item.channelMessages;
-  final messages = allMessages.skip(
-    math.max(0, allMessages.length - _previewLimit),
-  );
-  final excluded = item.mentionIds.difference({
-    for (final message in messages) message.id,
-    if (allMessages.isEmpty || item.messageId == item.replyRootId)
-      item.messageId,
-  });
-  final marks = excluded.isEmpty
-      ? item.marks
-      : (Map.of(item.marks)..removeWhere((id, _) => excluded.contains(id)));
-  ref.read(inboxLocalStateProvider.notifier).clearUnread([
-    if (excluded.isEmpty) item.id,
-    ...marks.keys,
-  ]);
-  if (marks.isEmpty) return;
-  final source = item.id == 'source:${item.channel.id}';
-  final ordinaryRecap = source && !item.channel.isDm;
-  String? frontier;
-  if (ordinaryRecap) {
-    final observed = ref
-        .read(channelsProvider.notifier)
-        .observedUnreadEventsByChannel[item.channel.id];
-    // This marker covers ordinary posts only. Broadcast replies require
-    // individual message marks even when shown in a channel recap.
-    if (item.marks.keys.every((id) => observed?[id]?.channelCatchUp == true)) {
-      frontier = activityContextKey(item.channel.id);
-    }
-  } else if (source) {
-    frontier = item.channel.id;
-  }
-  final current = ref.read(homeVisibleFeedProvider);
-  final overlapping = current
-      .where(
-        (entry) =>
-            entry.channel.id == item.channel.id &&
-            (ordinaryRecap
-                ? entry.id == item.id
-                : source ||
-                      entry.replyRootId == item.replyRootId ||
-                      entry.id == 'source:${entry.channel.id}'),
-      )
-      .expand((entry) => entry.marks.entries)
-      .any(
-        (mark) => mark.value <= item.at && !item.marks.containsKey(mark.key),
-      );
-  if (excluded.isEmpty &&
-      frontier != null &&
-      !overlapping &&
-      ref
-          .read(channelsProvider.notifier)
-          .hasCompleteUnreadWindow(item.channel.id) &&
-      ref.read(catchUpCountReadyProvider)) {
-    ref
-        .read(readStateProvider.notifier)
-        .markContextRead(frontier, item.at, explicit: true);
-    return;
-  }
-  ref.read(readStateProvider.notifier).markMessagesRead(marks);
 }
 
 typedef _FeedRow = ({String id, String section, int at});

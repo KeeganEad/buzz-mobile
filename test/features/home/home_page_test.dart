@@ -1,5 +1,3 @@
-import '../channels/channel_live_work_budget_journey_test.dart'
-    show verifyActivityLiveBudget;
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
@@ -23,12 +21,9 @@ import 'package:buzz/features/channels/me/me_section.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/shared/activity/feed_item.dart';
-import 'package:buzz/shared/read_state/read_state_provider.dart';
-import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/bestie_conversation.dart';
 import 'package:buzz/features/channels/channel.dart';
-import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -37,13 +32,13 @@ import 'package:buzz/features/profile/profile_edit_page.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
-import 'package:buzz/shared/relay/relay.dart';
-import 'package:buzz/features/channels/me/me_messages_provider.dart';
+import 'package:buzz/shared/relay/relay_provider.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_groups.dart';
 import 'package:buzz/shared/me/me_sync.dart';
+import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/shortcuts/home_screen_shortcuts.dart';
@@ -4872,247 +4867,6 @@ void main() {
     }),
   );
 
-  Future<void> exerciseHeldActivity(
-    WidgetTester tester, {
-    required bool deny,
-    bool solo = false,
-    bool deleted = false,
-    bool liveDelete = false,
-  }) async {
-    tester.view.physicalSize = const Size(951, 669);
-    tester.view.viewPadding = const FakeViewPadding(right: 76);
-    tester.view.padding = tester.view.viewPadding;
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final reads = _DuoReads();
-    final relay = _SoloRelay();
-    final observers = <void Function(NostrEvent)>{};
-    final historyRequest = catchUpReactionHistoryProvider((
-      channelId: 'channel',
-      messageId: 'mention-0',
-    ));
-    final result = Completer<List<NostrEvent>>();
-    await tester.pumpWidget(
-      await buildHome(
-        updatesHidden: deny,
-        overrides: [
-          readStateProvider.overrideWith(() => reads),
-          if (deny)
-            homeAuxObserverProvider.overrideWithValue((observer) {
-              observers.add(observer);
-              return () => observers.remove(observer);
-            }),
-          if (deleted) historyRequest.overrideWith((ref) => result.future),
-          if (solo) relaySessionProvider.overrideWith(() => relay),
-        ],
-      ),
-    );
-    await tester.pumpAndSettle();
-    if (!deny) await tester.tap(find.text('All Activity'));
-    await tester.pumpAndSettle();
-    final scope = ProviderScope.containerOf(
-      tester.element(find.byType(HomePage)),
-    );
-    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    scope.read(activityProvider.notifier).state = AsyncData(
-      HomeFeedResponse(
-        mentions: [
-          for (final i in [0, 1])
-            FeedItem(
-              id: 'mention-$i',
-              kind: 9,
-              pubkey: 'f' * 64,
-              content: 'Mention $i',
-              createdAt: now - i,
-              channelId: 'channel',
-              channelName: 'General',
-              tags: const [],
-              category: 'mention',
-            ),
-        ],
-        needsAction: const [],
-        activity: const [],
-        agentActivity: const [],
-      ),
-    );
-    await tester.pumpAndSettle();
-    Finder row(int i) => find.byKey(ValueKey('inbox-row-mention-$i'));
-    Finder highlight(int i) =>
-        find.byKey(ValueKey('activity-selection-mention-$i'));
-    // Summary already requested the message's reactions before the switch.
-    if (deleted) {
-      final pending = scope.listen(historyRequest, (_, _) {});
-      addTearDown(pending.close);
-    }
-    final before = tester.getRect(row(0));
-    await tester.tap(row(0));
-    await tester.pumpAndSettle();
-    expect(highlight(0), findsOneWidget);
-    scope.read(readStateProvider.notifier).state = ReadStateState(
-      isReady: true,
-      pubkey: null,
-      contexts: {'msg:mention-0': now},
-      version: 1,
-    );
-    await tester.pumpAndSettle();
-    expect(tester.getRect(row(0)), before);
-    expect(highlight(0), findsOneWidget);
-    final swipe = find.ancestor(
-      of: row(0),
-      matching: find.byType(InboxReadSwipe),
-    );
-    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isFalse);
-    // The observed unread window may prune the event before history arrives.
-    final activity = scope.read(activityProvider.notifier);
-    final history = activity.state;
-    activity.state = AsyncData(
-      HomeFeedResponse(
-        mentions: history.requireValue.mentions.skip(1).toList(),
-        needsAction: const [],
-        activity: const [],
-        agentActivity: const [],
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(tester.getRect(row(0)), before);
-    expect(highlight(0), findsOneWidget);
-    if (deleted) {
-      result.complete([
-        NostrEvent(
-          id: 'delete-0',
-          kind: EventKind.deletion,
-          createdAt: now + 1,
-          pubkey: 'f' * 64,
-          tags: const [
-            ['h', 'channel'],
-            ['e', 'mention-0'],
-          ],
-          content: '',
-          sig: '',
-        ),
-      ]);
-      await tester.pumpAndSettle();
-      expect(row(0), findsNothing);
-      expect(row(1), findsOneWidget);
-      return;
-    }
-    expect(scope.exists(historyRequest), isFalse);
-    if (deny) {
-      await verifyActivityLiveBudget(tester, scope, observers);
-      if (liveDelete) {
-        observers.single(
-          NostrEvent(
-            id: 'direct',
-            kind: EventKind.deletion,
-            pubkey: 'f' * 64,
-            createdAt: now + 1,
-            tags: const [
-              ['h', 'channel'],
-              ['e', 'mention-0'],
-            ],
-            content: '',
-            sig: '',
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(row(0), findsNothing);
-        expect(row(1), findsOneWidget);
-        expect(observers, isEmpty);
-        await tester.tap(row(1));
-        await tester.pumpAndSettle();
-        expect(observers, hasLength(1));
-        tester
-            .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
-            .selectTab(MobileTab.messages);
-        await tester.pumpAndSettle();
-        expect(observers, isEmpty);
-        return;
-      }
-      final timeline = scope.read(channelMessagesProvider('channel').notifier);
-      timeline.state = AsyncError(
-        StateError('Disconnected'),
-        StackTrace.current,
-      );
-      await tester.pumpAndSettle();
-      expect(highlight(0), findsOneWidget);
-      final snapshot = scope.read(channelTimelineSnapshotProvider('channel'));
-      if (solo) {
-        relay.connect();
-        await tester.pumpAndSettle();
-        final personal = meMessagesProvider('channel');
-        final sub = scope.listen(personal, (_, _) {});
-        addTearDown(sub.close);
-        await tester.pumpAndSettle();
-        relay.closeLive('restricted: not a channel member');
-        await tester.pumpAndSettle();
-        expect(scope.read(personal.notifier).isAccessDenied, isTrue);
-      } else {
-        snapshot.value = null;
-      }
-      await tester.pumpAndSettle();
-      expect(row(0), findsNothing);
-      expect(row(1), findsOneWidget);
-      expect(observers, isEmpty);
-      snapshot.value = const [];
-      await tester.pumpAndSettle();
-      expect(row(0), findsNothing);
-      return;
-    }
-    activity.state = history;
-    await tester.pumpAndSettle();
-    await tester.tap(row(0));
-    await tester.pumpAndSettle();
-    expect(tester.getRect(row(0)), before);
-    reads.contexts.clear();
-    tester.widget<InboxReadSwipe>(swipe).onAction();
-    await tester.pumpAndSettle();
-    // The swipe began after dwell and only releases the selection.
-    expect(reads.messages, isEmpty);
-    expect(reads.contexts, isNot(contains('channel')));
-    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
-    expect(
-      tester
-          .widget<InboxReadSwipe>(
-            find.ancestor(of: row(1), matching: find.byType(InboxReadSwipe)),
-          )
-          .isRead,
-      isFalse,
-    );
-    await tester.tap(row(1));
-    await tester.pumpAndSettle();
-    expect(highlight(0), findsNothing);
-    expect(highlight(1), findsOneWidget);
-    expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
-    expect(
-      tester.getTopLeft(row(0)).dy,
-      greaterThan(tester.getTopLeft(row(1)).dy),
-    );
-  }
-
-  testWidgets(
-    'Duo keeps the opened unread highlighted as it becomes read',
-    (tester) => exerciseHeldActivity(tester, deny: false),
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-  );
-  testWidgets(
-    'Duo drops a held Activity row when Summary returns a deletion',
-    (tester) => exerciseHeldActivity(tester, deny: false, deleted: true),
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-  );
-  testWidgets(
-    'Duo drops the saved Activity row on Solo denial',
-    (tester) => exerciseHeldActivity(tester, deny: true, solo: true),
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-  );
-  for (final liveDelete in [false, true]) {
-    testWidgets(
-      'Duo drops the saved Activity row on access denial or live deletion ($liveDelete)',
-      (tester) =>
-          exerciseHeldActivity(tester, deny: true, liveDelete: liveDelete),
-      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-    );
-  }
-
   for (final (size, dark) in [
     (const Size(466, 678), false),
     (const Size(951, 669), false),
@@ -6677,44 +6431,4 @@ class _NonlinearTextScaler extends TextScaler {
 
   @override
   int get hashCode => factor.hashCode;
-}
-
-class _DuoReads extends ReadStateNotifier {
-  final messages = <String, int>{};
-  final contexts = <String>[];
-
-  @override
-  void markMessagesRead(Map<String, int> marks) => messages.addAll(marks);
-
-  @override
-  void markContextRead(
-    String contextId,
-    int unixTimestamp, {
-    bool clearForcedMessages = false,
-    bool explicit = false,
-    bool fromReadingDwell = false,
-  }) => contexts.add(contextId);
-}
-
-class _SoloRelay extends RelaySessionNotifier {
-  late void Function(String) closeLive;
-  @override
-  SessionState build() =>
-      const SessionState(status: SessionStatus.disconnected);
-  void connect() => state = const SessionState(status: SessionStatus.connected);
-  @override
-  Future<void Function()> subscribe(
-    NostrFilter filter,
-    void Function(NostrEvent) onEvent, {
-    void Function(String)? onClosed,
-  }) async {
-    if (onClosed != null) closeLive = onClosed;
-    return () {};
-  }
-
-  @override
-  Future<List<NostrEvent>> fetchHistory(
-    NostrFilter filter, {
-    Duration timeout = const Duration(seconds: 8),
-  }) async => [];
 }

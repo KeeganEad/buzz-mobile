@@ -369,46 +369,6 @@ void _reviewRegressionTests() {
     expect(relay.parents.single.ids, ['root']);
   });
 
-  test('aux history retains direct message deletions', () async {
-    final relay = _ReactionRelay()
-      ..auxHistory.add(
-        const NostrEvent(
-          id: 'delete',
-          pubkey: 'alice',
-          createdAt: 9,
-          kind: EventKind.deletion,
-          tags: [
-            ['h', 'room'],
-            ['e', 'message'],
-          ],
-          sig: '',
-          content: '',
-        ),
-      );
-    final container = ProviderContainer(
-      overrides: [
-        myPubkeyProvider.overrideWithValue('me'),
-        channelsProvider.overrideWith(() => _Channels()),
-        relaySessionProvider.overrideWith(() => relay),
-        homeAuxObserverProvider.overrideWithValue(relay.observe),
-      ],
-    );
-    addTearDown(container.dispose);
-    const target = (channelId: 'room', messageId: 'message');
-    final deleted = container.listen(
-      displayedMessageDeletedProvider(target),
-      (_, _) {},
-    );
-    expect(deleted.read(), isFalse);
-    expect(container.exists(catchUpReactionHistoryProvider(target)), isFalse);
-    final history = await container.read(
-      catchUpReactionHistoryProvider(target).future,
-    );
-    expect(history.map((e) => e.id), ['delete']);
-    await container.pump();
-    expect(deleted.read(), isTrue);
-  });
-
   test(
     'a paused Home listener resumes with the current reactions after unrelated traffic',
     () async {
@@ -635,11 +595,8 @@ void _reviewRegressionTests() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final shown = ValueNotifier(true);
     addTearDown(shown.dispose);
-    final inbox = ValueNotifier(inboxRows('Which frame?'));
-    addTearDown(inbox.dispose);
     await _openHome(
       tester,
-      liveInbox: inbox,
       page: ValueListenableBuilder(
         valueListenable: shown,
         builder: (_, visible, _) => IndexedStack(
@@ -655,11 +612,6 @@ void _reviewRegressionTests() {
       tester.element(find.byType(CatchUpPage)),
       listen: false,
     );
-    final nextParent = catchUpParentProvider((
-      channelId: 'mobile',
-      messageId: nestedParentId,
-    ));
-    expect(find.text('Which shot should we keep?'), findsOneWidget);
     shown.value = false;
     await tester.pumpAndSettle();
     final home = find.descendant(
@@ -671,24 +623,6 @@ void _reviewRegressionTests() {
     final previous = debugOnRebuildDirtyWidget;
     debugOnRebuildDirtyWidget = (element, _) => built.add(element);
     try {
-      inbox.value = [
-        ...buildInboxItems([
-          const FeedItem(
-            id: 'new-reply',
-            kind: 9,
-            pubkey: author,
-            content: 'New reply',
-            createdAt: 102,
-            channelId: 'mobile',
-            channelName: 'mobile',
-            tags: [
-              ['e', nestedParentId, '', 'reply'],
-            ],
-            category: 'activity',
-          ),
-        ]),
-        ...inbox.value,
-      ];
       (container.read(channelsProvider.notifier) as _Channels).deliver(
         ObservedUnreadEvent(
           id: 'next',
@@ -715,13 +649,8 @@ void _reviewRegressionTests() {
     }
     expect(built.intersection(hidden), isEmpty);
     expect(find.text('Next message', skipOffstage: false), findsNothing);
-    expect(container.exists(nextParent), isFalse);
     shown.value = true;
-    await tester.pump();
-    expect(find.text('Which shot should we keep?'), findsOneWidget);
     await tester.pumpAndSettle();
-    expect(container.exists(nextParent), isTrue);
-    expect(find.text('New reply'), findsOneWidget);
     expect(find.text('Next message'), findsOneWidget);
   });
   for (final (ready, complete) in [

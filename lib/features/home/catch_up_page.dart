@@ -1,5 +1,5 @@
-import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../../shared/widgets/reduce_motion.dart';
+import '../../shared/widgets/use_scroll_to_top_on.dart';
 
 import 'dart:async';
 
@@ -69,7 +69,6 @@ import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/profile/user_profile.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/profile/user_cache_provider.dart';
-import '../../shared/read_state/message_read_state.dart';
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
@@ -120,13 +119,6 @@ TextStyle? _catchUpEmptyBody(BuildContext context) => Theme.of(
 ).textTheme.bodyMedium?.copyWith(color: context.colors.onSurfaceVariant);
 
 class CatchUpPage extends HookConsumerWidget {
-  /// The open Duo preview still counts until the next selection or a swipe.
-  static int? displayedCountOf(BuildContext context) =>
-      InheritedModel.inheritFrom<_HomeVisibility>(
-        context,
-        aspect: _HomeAspect.count,
-      )?.count;
-
   const CatchUpPage({
     super.key,
     this.visible = true,
@@ -176,7 +168,7 @@ class CatchUpPage extends HookConsumerWidget {
     final viewer = ref.watch(myPubkeyProvider);
     // While hidden, hold what Home last showed instead of rebuilding for
     // each post that arrives, and catch up when it shows again.
-    final (rows, count, ready, incomplete, cached) = _useWhileVisible(
+    final (digest, total, ready, incomplete, cached) = _useWhileVisible(
       ref,
       visible,
       (get) {
@@ -196,50 +188,6 @@ class CatchUpPage extends HookConsumerWidget {
     // Hold the feed for the first load only. After that, a reconnect or
     // refresh keeps showing what Home already has.
     final scope = (viewer, ref.watch(relayConfigProvider).baseUrl);
-    // A conversation can advance its read markers as soon as it opens.
-    // Keep only the selected card in the local layout until the user moves
-    // on. The unread feed and its persisted snapshot remain authoritative.
-    final split = _splitDuo(context);
-    final pane = split
-        ? context
-              .getInheritedWidgetOfExactType<ConversationPaneScope>()
-              ?.notifier
-        : null;
-    final preview = useValueNotifier<_SummaryPreview?>(null, [scope, pane]);
-    final selection = useValueListenable(preview);
-    useListenable(selection == null ? null : pane);
-    final held =
-        visible &&
-            selection != null &&
-            selection.key == pane?.selectionKey &&
-            pane?.selectedId != null &&
-            !_previewDeleted(ref, selection.entry)
-        ? selection
-        : null;
-    useEffect(() {
-      if (held == null) preview.value = null;
-      return null;
-    }, [held, preview]);
-    final order = useRef<List<_FeedRow>>(const []);
-    String? liveId(CatchUpEntry entry) {
-      final index = ref.read(_feedIndexProvider);
-      if (index.containsKey(entry.id)) return entry.id;
-      return index.values
-          .where((e) => _sameSummaryGroup(entry, e))
-          .firstOrNull
-          ?.id;
-    }
-
-    final representative = held == null ? null : liveId(held.entry);
-    final selectedId = representative ?? held?.entry.id;
-    final insert = held != null && representative == null;
-    final digest = insert
-        ? (List.of(rows)..insert(
-            _previewIndex(rows, held.entry, held.index, order.value),
-            (id: held.entry.id, section: held.entry.section, at: held.entry.at),
-          ))
-        : rows;
-    final total = insert && count != null ? count + 1 : count;
     final settledScope = useRef<(String?, String)?>(null);
     if (ready || incomplete) settledScope.value = scope;
     final feedPending =
@@ -249,45 +197,6 @@ class CatchUpPage extends HookConsumerWidget {
         !cached &&
         (settledScope.value != scope || digest.isEmpty);
     final reducedMotion = reduceMotionOf(context);
-    final departure =
-        useValueNotifier<
-          ({CatchUpEntry entry, int index, double? swipedHeight})?
-        >(null, [preview, reducedMotion]);
-    final exit = useAnimationController(
-      duration: _feedRevealDuration,
-      keys: [departure],
-    );
-    useEffect(() {
-      if (!visible) {
-        exit.stop();
-        departure.value = null;
-      }
-      return null;
-    }, [visible, departure]);
-    void retire(CatchUpEntry entry, {double? swipedHeight}) {
-      final id = held != null && _sameSummaryGroup(held.entry, entry)
-          ? selectedId
-          : entry.id;
-      final index = order.value.indexWhere((row) => row.id == id);
-      if (index < 0) return;
-      departure.value = (
-        entry: entry,
-        index: index,
-        swipedHeight: swipedHeight,
-      );
-      exit.reverse(from: 1).then((_) => departure.value = null);
-    }
-
-    // Animate only an intentional dismissal. A live replacement, manual
-    // unread, or deletion wins immediately over any outgoing preview.
-    final pending = useValueListenable(departure);
-    final leaving =
-        pending != null &&
-            liveId(pending.entry) == null &&
-            pending.entry.id != selectedId &&
-            !_previewDeleted(ref, pending.entry)
-        ? pending
-        : null;
     final reveal = useAnimationController(
       duration: _feedRevealDuration,
       initialValue: feedPending ? 0 : 1,
@@ -343,7 +252,7 @@ class CatchUpPage extends HookConsumerWidget {
       });
       return timer.cancel;
     }, [feedPending, visible, waitingForConnection.value]);
-    final caughtUp = ready && total == 0 && digest.isEmpty && leaving == null;
+    final caughtUp = ready && total == 0 && digest.isEmpty;
     final hasShownCards = useRef(false);
     final displayed = feedPending ? const <_FeedRow>[] : digest;
     if (displayed.isNotEmpty) hasShownCards.value = true;
@@ -355,19 +264,6 @@ class CatchUpPage extends HookConsumerWidget {
       (sections[item.section] ??= []).add(item);
     }
     final ordered = sections.values.expand((rows) => rows).toList();
-    if (leaving != null) {
-      ordered.insert(
-        _previewIndex(ordered, leaving.entry, leaving.index, order.value),
-        (
-          id: leaving.entry.id,
-          section: leaving.entry.section,
-          at: leaving.entry.at,
-        ),
-      );
-    }
-    order.value = leaving == null
-        ? ordered
-        : ordered.where((row) => row.id != leaving.entry.id).toList();
     final ids = digest.map((item) => item.id).toSet();
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
@@ -405,8 +301,6 @@ class CatchUpPage extends HookConsumerWidget {
     );
     final cards = useMemoized(() => <String, Widget>{}, [
       viewer,
-      preview,
-      departure,
       theme,
       ref.watch(relayConfigProvider).baseUrl,
     ]);
@@ -421,9 +315,7 @@ class CatchUpPage extends HookConsumerWidget {
       duration: const Duration(milliseconds: 220),
       initialValue: 1,
     );
-    final rowIds = split
-        ? const <String>[]
-        : [for (final row in ordered) row.id];
+    final order = [for (final row in ordered) row.id];
     if (swiped.value case final left?) {
       swiped.value = null;
       final was = shownOrder.value;
@@ -433,8 +325,8 @@ class CatchUpPage extends HookConsumerWidget {
       if (at >= 0 &&
           at < was.length - 1 &&
           left.height > 0 &&
-          !reducedMotion &&
-          listEquals(rowIds, [...was]..removeAt(at))) {
+          !reduceMotionOf(context) &&
+          listEquals(order, [...was]..removeAt(at))) {
         final opened = _SwipeGap(below: was[at + 1], height: left.height);
         gap.value = opened;
         closing.value = 0;
@@ -443,86 +335,45 @@ class CatchUpPage extends HookConsumerWidget {
         });
       }
     }
-    shownOrder.value = rowIds;
-    final lastHeld = useRef<(_SummaryPreview?, String?)>((null, null));
-    if (lastHeld.value != (held, selectedId)) {
-      cards.remove(lastHeld.value.$2);
-      cards.remove(selectedId);
-      lastHeld.value = (held, selectedId);
-    }
-    // A read can replace the representative while a swipe is in progress.
-    // Keep the selected slot and its Dismissible alive across that change.
-    String slotId(String id) => id == selectedId ? held!.entry.id : id;
-    Widget buildCard(_FeedRow row) {
-      if (leaving?.entry.id == row.id) {
-        // A completed swipe already moved the card offscreen. Collapse its
-        // space without flashing the card back at its original position.
-        final height = leaving!.swipedHeight;
-        return _DepartingCard(
-          key: ValueKey(('card', row.id)),
-          animation: exit,
-          child: height != null
-              ? SizedBox(height: height)
-              : _FeedCard(
-                  key: ValueKey(('card-body', row.id)),
-                  item: leaving.entry,
-                  strokeColor: dark ? colors.card : context.colors.surface,
-                  cardColor: colors.card,
-                ),
-        );
-      }
-      return cards.putIfAbsent(row.id, () {
-        final fallback = selectedId == row.id ? held?.entry : null;
-        final id = slotId(row.id);
-        return _VisibleHomeValue<CatchUpEntry?>(
-          key: ValueKey(('card', id)),
-          initial: fallback,
-          read: (ref) => ref
-              .watch(
-                _feedIndexProvider.select(
-                  (index) => _SelectedEntry(index[row.id] ?? fallback),
-                ),
-              )
-              .entry,
-          equals: (a, b) => _SelectedEntry(a) == _SelectedEntry(b),
-          builder: (item) => _FeedCard(
-            key: ValueKey(('card-body', id)),
-            swipeId: id,
-            preview: split ? preview : null,
-            onRetire: split && !reducedMotion ? retire : null,
-            onSwipedRead: split
-                ? null
-                : (height) {
-                    // Good for the feed update this read causes, and no later one.
-                    final pending = _SwipedCard(id: row.id, height: height);
-                    swiped.value = pending;
-                    SchedulerBinding.instance
-                      ..addPostFrameCallback((_) {
-                        if (identical(swiped.value, pending)) {
-                          swiped.value = null;
-                        }
-                      })
-                      ..ensureVisualUpdate();
-                  },
-            isSelected: selectedId == row.id,
-            item: item,
-            strokeColor: theme.brightness == Brightness.dark
-                ? colors.card
-                : context.colors.surface,
-            cardColor: colors.card,
-          ),
-        );
-      });
-    }
-
-    Widget slot(_FeedRow row) => split
-        ? buildCard(row)
-        : _SwipeGapAbove(
-            key: ValueKey(('slot', row.id)),
-            gap: gap.value?.below == row.id ? gap.value : null,
-            closing: closing,
-            child: buildCard(row),
-          );
+    shownOrder.value = order;
+    Widget buildCard(_FeedRow row) => cards.putIfAbsent(row.id, () {
+      return _VisibleHomeValue<CatchUpEntry?>(
+        key: ValueKey(('card', row.id)),
+        initial: null,
+        read: (ref) => ref
+            .watch(
+              _feedIndexProvider.select(
+                (index) => _SelectedEntry(index[row.id]),
+              ),
+            )
+            .entry,
+        equals: (a, b) => _SelectedEntry(a) == _SelectedEntry(b),
+        builder: (item) => _FeedCard(
+          key: ValueKey(('card-body', row.id)),
+          item: item,
+          strokeColor: theme.brightness == Brightness.dark
+              ? colors.card
+              : context.colors.surface,
+          cardColor: colors.card,
+          onSwipedRead: (height) {
+            // Good for the feed update this read causes, and no later one.
+            final pending = _SwipedCard(id: row.id, height: height);
+            swiped.value = pending;
+            SchedulerBinding.instance
+              ..addPostFrameCallback((_) {
+                if (identical(swiped.value, pending)) swiped.value = null;
+              })
+              ..ensureVisualUpdate();
+          },
+        ),
+      );
+    });
+    Widget slot(_FeedRow row) => _SwipeGapAbove(
+      key: ValueKey(('slot', row.id)),
+      gap: gap.value?.below == row.id ? gap.value : null,
+      closing: closing,
+      child: buildCard(row),
+    );
     // Each card already contributes Grid.half below its painted edge.
     final feedBottomPadding = tabBarTopInset == null
         ? 190.0
@@ -701,7 +552,7 @@ class CatchUpPage extends HookConsumerWidget {
 
     final countInTabs =
         segmentControl != null &&
-        ((total ?? 0) > 0 || leaving != null) &&
+        (total ?? 0) > 0 &&
         !incomplete &&
         !showLoadingHeader.value;
     // Keep the full greeting in the layout until the cards have faded in.
@@ -802,8 +653,6 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       ),
     );
-    // Keep the first Duo card in the anchored list when a preview leaves.
-    final start = split ? 0 : 1;
     final cardSlivers = <Widget>[
       SliverLayoutBuilder(
         builder: (context, constraints) {
@@ -863,7 +712,7 @@ class CatchUpPage extends HookConsumerWidget {
                 ],
               ),
             );
-          } else if (!split && ordered.isNotEmpty) {
+          } else if (ordered.isNotEmpty) {
             firstCard = Padding(
               padding: const EdgeInsets.symmetric(horizontal: Grid.half),
               child: slot(ordered.first),
@@ -903,37 +752,31 @@ class CatchUpPage extends HookConsumerWidget {
           );
         },
       ),
-      if (ordered.length > start)
+      if (ordered.length > 1)
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.half),
           sliver: _HeldFeedPosition(
-            // During a switch the outgoing card still occupies space.
-            // Track its height until removal, then follow the new preview.
-            previewId: leaving?.entry.id ?? selectedId,
-            containsId: (id) => ordered.any((row) => row.id == id),
-            rowAt: (index) => ordered.elementAtOrNull(index + start),
+            rowAt: (index) => ordered.elementAtOrNull(index + 1),
             sliver: SliverList.builder(
-              itemCount: ordered.length - start,
+              itemCount: ordered.length - 1,
               findChildIndexCallback: (key) {
                 final index = ordered.indexWhere(
-                  (entry) =>
-                      ValueKey((split ? 'card' : 'slot', slotId(entry.id))) ==
-                      key,
+                  (entry) => ValueKey(('slot', entry.id)) == key,
                 );
-                return index < start ? null : index - start;
+                return index < 1 ? null : index - 1;
               },
-              itemBuilder: (_, index) => slot(ordered[index + start]),
+              itemBuilder: (_, index) => slot(ordered[index + 1]),
             ),
           ),
         ),
       if (ready &&
           total != null &&
-          total > digest.length &&
+          total > ordered.length &&
           showAllActivity != null)
         SliverToBoxAdapter(
           child: TextButton(
             onPressed: showAllActivity,
-            child: Text('View ${total - digest.length} more in All Activity'),
+            child: Text('View ${total - ordered.length} more in All Activity'),
           ),
         ),
       if (!feedPending && !caughtUp)
@@ -977,14 +820,13 @@ class CatchUpPage extends HookConsumerWidget {
           ),
       ],
     );
-    // Standalone feeds without the shared Inbox header keep the centered route.
+    // Standalone feeds keep the centered route.
     if (railOwnsHeader) {
       final themedFeed = dark
           ? feed
           : Theme(data: utilitySurfaceThemeData(theme), child: feed);
       return _HomeVisibility(
         visible: visible,
-        count: split ? total : null,
         cached: cached,
         child: ColoredBox(
           color: colors.background,
@@ -1001,7 +843,6 @@ class CatchUpPage extends HookConsumerWidget {
     }
     return _HomeVisibility(
       visible: visible,
-      count: split ? total : null,
       cached: cached,
       child: summaryScaffold(feed),
     );
@@ -1025,17 +866,15 @@ T _useWhileVisible<T>(
   return held.value!.$1;
 }
 
-enum _HomeAspect { visibility, cache, count }
+enum _HomeAspect { visibility, cache }
 
 class _HomeVisibility extends InheritedModel<_HomeAspect> {
   const _HomeVisibility({
     required this.visible,
-    this.count,
     this.cached = false,
     required super.child,
   });
   final bool visible;
-  final int? count;
   final bool cached;
   static bool of(BuildContext context) =>
       InheritedModel.inheritFrom<_HomeVisibility>(
@@ -1049,9 +888,7 @@ class _HomeVisibility extends InheritedModel<_HomeAspect> {
       )!.cached;
   @override
   bool updateShouldNotify(_HomeVisibility oldWidget) =>
-      oldWidget.visible != visible ||
-      oldWidget.cached != cached ||
-      oldWidget.count != count;
+      oldWidget.visible != visible || oldWidget.cached != cached;
 
   @override
   bool updateShouldNotifyDependent(
@@ -1060,8 +897,7 @@ class _HomeVisibility extends InheritedModel<_HomeAspect> {
   ) =>
       (aspects.contains(_HomeAspect.visibility) &&
           oldWidget.visible != visible) ||
-      (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached) ||
-      (aspects.contains(_HomeAspect.count) && oldWidget.count != count);
+      (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached);
 }
 
 /// Only this leaf watches visibility. Preserve the rendered child when

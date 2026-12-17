@@ -890,12 +890,6 @@ class HomePage extends HookConsumerWidget {
                         child: slide(
                           1,
                           ActivityPage(
-                            previewUnavailable: (ref, id, message) => ref.watch(
-                              displayedMessageDeletedProvider((
-                                channelId: id,
-                                messageId: message,
-                              )),
-                            ),
                             attentionGroups: attentionGroupsProvider,
                             manualChannels: manualInboxChannelsProvider,
                             showClose: false,

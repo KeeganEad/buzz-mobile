@@ -1,14 +1,10 @@
 import 'package:flutter/foundation.dart';
 
-import '../../shared/relay/nostr_models.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../../shared/activity/feed_item.dart';
 
 /// A Summary preview can represent more unread Solo messages than it shows.
-typedef AttentionGroup = ({
-  List<FeedItem> events,
-  List<NostrEvent> soloMessages,
-});
+typedef AttentionGroup = ({List<FeedItem> events, Map<String, int> soloMarks});
 
 /// Inbox filters, mirroring desktop's `InboxFilter` in
 /// `desktop/src/features/home/lib/inbox.ts`.

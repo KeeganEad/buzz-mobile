@@ -180,9 +180,6 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
       }
       final index = ref.watch(_homeAuxIndexProvider);
       final snapshotScope = ref.read(homeFeedSnapshotScopeProvider);
-      final preview = ref.read(
-        channelTimelineSnapshotProvider(target.channelId),
-      );
       final keep = ref.keepAlive();
       index.reading++;
       try {
@@ -212,27 +209,21 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
             )) {
           pruneHomeFeedTargets(ref, {target.messageId});
         }
-        final result = [
+        return [
           ...targeted.values,
           for (final event in [...batch, ...index.pendingDeletes.values])
             if ((event.kind == EventKind.deletion ||
                     event.kind == EventKind.nip29DeleteEvent) &&
-                (event.channelId == target.channelId ||
-                    (event.channelId == null &&
-                        event.kind == EventKind.deletion)) &&
+                (event.channelId == null ||
+                    event.channelId == target.channelId) &&
                 event.tags.any(
                   (t) =>
                       t.length >= 2 &&
                       t.first == 'e' &&
-                      (t[1] == target.messageId || targeted.containsKey(t[1])),
+                      targeted.containsKey(t[1]),
                 ))
               event,
         ];
-        // A restored card can start watching before this request exists.
-        if (result.any((event) => _deletesMessage(event, target.messageId))) {
-          preview.recordRemoved({target.messageId});
-        }
-        return result;
       } catch (_) {
         keep.close();
         rethrow;
@@ -324,37 +315,6 @@ final catchUpMessageAuxProvider = Provider.autoDispose
       return mergeThreadEvents(history, live);
     });
 
-/// Both timelines can deny access or learn of a deletion on reconnect.
-/// Observe only changes to the requested status, without a preview index.
-final previewUnavailableProvider = Provider.autoDispose.family((
-  ref,
-  CatchUpReactionTarget target,
-) {
-  final id = target.channelId;
-  final message = target.messageId;
-  final snapshot = ref.watch(channelTimelineSnapshotProvider(id));
-  final solo = ref.watch(soloAccessSnapshotProvider(id));
-  bool unavailable() =>
-      snapshot.value == null ||
-      solo.value == null ||
-      snapshot.deleted(message) ||
-      solo.deleted(message);
-  final missing = unavailable();
-  void changed() {
-    if (unavailable() == missing) return;
-    // Publication can occur during a provider lifecycle callback.
-    scheduleMicrotask(() {
-      if (ref.mounted) ref.invalidateSelf();
-    });
-  }
-
-  snapshot.addListener(changed);
-  ref.onDispose(() => snapshot.removeListener(changed));
-  solo.addListener(changed);
-  ref.onDispose(() => solo.removeListener(changed));
-  return missing;
-});
-
 // The Messages drill-down previews the activity already on this device. Only
 // Home initiates the additional history requests used by its richer recaps.
 final channelThreadPreviewSnapshotProvider = Provider.autoDispose.family((
@@ -424,24 +384,6 @@ final channelThreadPreviewAuxProvider = Provider.autoDispose
 
 /// Deletions known from unread tracking, the cached window, or live delivery.
 final catchUpParentDeletedProvider = Provider.autoDispose
-    .family<bool, CatchUpReactionTarget>(
-      (ref, target) =>
-          ref.watch(displayedMessageDeletedProvider(target)) ||
-          ref.watch(
-            channelThreadPreviewSnapshotProvider(
-              target.channelId,
-            ).select((snapshot) => snapshot.deleted.contains(target.messageId)),
-          ),
-    );
-
-bool _deletesMessage(NostrEvent event, String id) =>
-    (event.kind == EventKind.deletion ||
-        event.kind == EventKind.nip29DeleteEvent) &&
-    event.tags.any((tag) => tag.length > 1 && tag.first == 'e' && tag[1] == id);
-
-/// Top-level previews use message-specific evidence without starting a
-/// thread preview index for the entire loaded conversation.
-final displayedMessageDeletedProvider = Provider.autoDispose
     .family<bool, CatchUpReactionTarget>((ref, target) {
       final channels = ref.watch(channelsProvider.notifier);
       final inUnread = ref.watch(
@@ -452,42 +394,34 @@ final displayedMessageDeletedProvider = Provider.autoDispose
           ),
         ),
       );
-      if (inUnread || ref.watch(previewUnavailableProvider(target))) {
-        return true;
-      }
+      final inWindow = ref.watch(
+        channelThreadPreviewSnapshotProvider(
+          target.channelId,
+        ).select((snapshot) => snapshot.deleted.contains(target.messageId)),
+      );
+      if (inUnread || inWindow) return true;
       bool deletesParent(NostrEvent event) =>
-          _deletesMessage(event, target.messageId) &&
-          (event.channelId == target.channelId ||
-              (event.channelId == null && event.kind == EventKind.deletion));
-      // Activity needs deletions, but must not start a session-long cache
-      // of edits and reactions for every selection.
-      final live = _messageLiveAuxProvider(target);
-      if (ref.exists(live)) {
-        if (ref.watch(
-          live.select((events) => events.values.any(deletesParent)),
-        )) {
-          return true;
-        }
-      } else {
-        final snapshot = ref.watch(
-          channelTimelineSnapshotProvider(target.channelId),
-        );
-        final observe = ref.watch(homeAuxObserverProvider);
-        ref.onDispose(
-          observe((event) {
-            if (deletesParent(event)) {
-              snapshot.recordRemoved({target.messageId});
-            }
-          }),
-        );
-      }
-      final history = catchUpReactionHistoryProvider(target);
-      return ref.exists(history) &&
-          ref.watch(
-            history.select(
-              (result) => result.value?.any(deletesParent) ?? false,
-            ),
+          (event.kind == EventKind.deletion ||
+              event.kind == EventKind.nip29DeleteEvent) &&
+          event.tags.any(
+            (tag) =>
+                tag.length > 1 &&
+                tag.first == 'e' &&
+                tag[1] == target.messageId,
           );
+      final live = ref.watch(
+        _messageLiveAuxProvider(
+          target,
+        ).select((events) => events.values.any(deletesParent)),
+      );
+      final history = catchUpReactionHistoryProvider(target);
+      return live ||
+          (ref.exists(history) &&
+              ref.watch(
+                history.select(
+                  (result) => result.value?.any(deletesParent) ?? false,
+                ),
+              ));
     });
 
 final channelThreadPreviewParentProvider = Provider.autoDispose
@@ -735,7 +669,7 @@ final _catchUpGroupsProvider = Provider.autoDispose((ref) {
       section: 'Solo',
       source: c.name,
       title: c.name,
-      channelMessages: events,
+      channelMessages: [latest],
       message: latest.content,
       tags: latest.tags,
       author: latest.pubkey,

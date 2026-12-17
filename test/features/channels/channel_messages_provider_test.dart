@@ -3928,44 +3928,6 @@ void main() {
     );
   }
 
-  for (final partial in [true, false]) {
-    test(
-      'reconnect records only missing rows inside the refreshed range partial=$partial',
-      () async {
-        final session = _RecordingRelaySessionNotifier(
-          queryResults: [
-            [
-              _event(id: 'gone', createdAt: 30),
-              _event(id: 'old', createdAt: 10),
-              _bounds(),
-            ],
-            [
-              _event(id: 'new', createdAt: 20),
-              partial
-                  ? _bounds(hasMore: true, cursorCreatedAt: 20, cursorId: 'new')
-                  : _bounds(),
-            ],
-          ],
-        );
-        final container = _buildContainer(session);
-        addTearDown(container.dispose);
-        container.listen(channelMessagesProvider(_channelId), (_, _) {});
-        await _pumpEventQueue();
-        final preview = container.read(
-          channelTimelineSnapshotProvider(_channelId),
-        );
-        expect(preview.deleted('gone'), isFalse);
-        session.setConnected(false);
-        await _pumpEventQueue();
-        session.setConnected(true);
-        await _pumpEventQueue();
-        expect(preview.deleted('gone'), isTrue);
-        expect(preview.deleted('old'), !partial);
-        expect(preview.deleted('new'), isFalse);
-      },
-    );
-  }
-
   for (final deletionMarkerAvailable in [false, true]) {
     for (final lateArrival in [false, true]) {
       test(
@@ -4045,11 +4007,6 @@ void main() {
           }
           query.complete([]);
           await container.read(threadRepliesProvider(args).future);
-          final preview = container.read(
-            channelTimelineSnapshotProvider(_channelId),
-          );
-          expect(preview.deleted('deleted-offline'), isTrue);
-          expect(preview.deleted('new-arrival'), isFalse);
           await _pumpEventQueue();
           relaySession.emit(_event(id: threadIdUnrelated, createdAt: 40));
           await _pumpEventQueue();
@@ -4748,10 +4705,6 @@ void main() {
       [deletion],
       scopedTargetIds: {'$threadIdRoot-reply'},
     );
-    final preview = container.read(channelTimelineSnapshotProvider(_channelId));
-    expect(preview.deleted('$threadIdRoot-reply'), isTrue);
-    expect(preview.deleted('$threadIdOtherRoot-reply'), isTrue);
-    expect(preview.deleted('outside-channel'), isFalse);
     expect(notifier.cachedThreadReplyIds(threadIdOtherRoot), isEmpty);
     expect(notifier.threadSummaries[threadIdOtherRoot]?.descendantCount, 0);
     expect(
