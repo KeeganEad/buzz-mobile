@@ -687,7 +687,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           index: cursor,
       },
       dmChannels: dmChannelIdSet,
-      mentionCoverage: refill.covered[0],
+      mentionCoverage: refill.mentionCoverage,
     );
     _requestUnknownSenders(
       response,
@@ -822,12 +822,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// original limit. A filter whose first read failed isn't paged. Returns
   /// the non-quiet events found on those pages, the sources (by index) a
   /// page read failed for, each with the cursor that page started from, and
-  /// what each filter's pages that loaded covered, by index.
+  /// the mention window used only for failed DM retention.
   Future<
     ({
       List<NostrEvent> events,
       Map<int, _Cursor> failed,
-      Map<int, _Coverage> covered,
+      _Coverage? mentionCoverage,
     })
   >
   _refillPastQuiet(
@@ -839,7 +839,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const maxPages = 3;
     final found = <NostrEvent>[];
     final failed = <int, _Cursor>{};
-    final covered = <int, _Coverage>{};
+    _Coverage? mentionCoverage;
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
@@ -847,13 +847,34 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // from overlapping sources and may still belong on a later page.
       List<NostrEvent> window(Iterable<NostrEvent> events) {
         final ids = <String>{};
-        final kept = _relayOrder([
+        final candidates = _relayOrder([
           for (final event in events)
             if (_matchesFilter(filter, event) &&
                 !seen.contains(event.id) &&
                 ids.add(event.id))
               event,
-        ]).take(filter.limit).toList();
+        ]);
+        // A workflow DM can displace a real mention in the pager. Track
+        // the exact mention page independently before either quota trims it.
+        if (index == 0) {
+          final recipient = filter.tags['#p']!.single;
+          final hits = candidates
+              .where((e) => _addressesExactly(e.tags, recipient))
+              .take(filter.limit)
+              .toList();
+          // A refill can repeat the displaced hit. Count the full page
+          // before combining its IDs with earlier mention hits.
+          final raw = mentionCoverage?.seen ?? <String>{};
+          raw.addAll(hits.map((e) => e.id));
+          mentionCoverage = (
+            recipient: recipient,
+            seen: raw,
+            end: hits.length < filter.limit
+                ? null
+                : (createdAt: hits.last.createdAt, id: hits.last.id),
+          );
+        }
+        final kept = candidates.take(filter.limit).toList();
         seen.addAll(kept.map((event) => event.id));
         return kept;
       }
@@ -886,17 +907,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         found.addAll(kept);
         visible += kept.length;
       }
-      // Through the last page that loaded: all of history when it was short,
-      // else up to its last event, even when a later page failed.
-      covered[index] = (
-        filter: filter,
-        seen: seen,
-        end: page.length < filter.limit
-            ? null
-            : (createdAt: page.last.createdAt, id: page.last.id),
-      );
     }
-    return (events: found, failed: failed, covered: covered);
+    return (events: found, failed: failed, mentionCoverage: mentionCoverage);
   }
 
   /// Newest first, ties by ascending id: the relay's history order.
@@ -906,23 +918,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         return time != 0 ? time : a.id.compareTo(b.id);
       });
 
-  /// Whether the relay's filter matches [event]: an exact tag match, where a
-  /// workflow message's owner attribution, `["p", <owner>, "", "owner"]`
-  /// beside `["buzz:workflow", "true"]`, matches no `#p` (see
-  /// [tagsAddress]).
   static bool _matchesFilter(NostrFilter filter, NostrEvent event) {
     if (!filter.kinds.contains(event.kind)) return false;
-    final workflow = event.tags.any(
-      (tag) => tag.length == 2 && tag[0] == 'buzz:workflow' && tag[1] == 'true',
-    );
     for (final MapEntry(:key, :value) in filter.tags.entries) {
       final name = key.startsWith('#') ? key.substring(1) : key;
       if (!event.tags.any(
-        (tag) =>
-            tag.length > 1 &&
-            tag[0] == name &&
-            !(workflow && name == 'p' && tag.length > 3 && tag[3] == 'owner') &&
-            value.contains(tag[1]),
+        (tag) => tag.length > 1 && tag[0] == name && value.contains(tag[1]),
       )) {
         return false;
       }
@@ -1010,21 +1011,34 @@ typedef _FailedSources = ({
   _Coverage? mentionCoverage,
 });
 
-/// What a filter's pages that loaded read: every event they returned
-/// ([seen], quiet ones and ones past the visible limit included), through
-/// [end], their last event, or through all of history when [end] is null
-/// (the last page came back short).
-typedef _Coverage = ({NostrFilter filter, Set<String> seen, _Cursor? end});
+// Both callers have already checked the event kind. Unlike tagsAddress,
+// the history delivery filter compares the recipient case-sensitively.
+bool _addressesExactly(List<List<String>> tags, String recipient) {
+  var owner = false;
+  var workflow = false;
+  for (final tag in tags) {
+    if (tag.length < 2) continue;
+    if (tag[0] == 'p' && tag[1] == recipient) {
+      if (tag.length < 4 || tag[3] != 'owner') return true;
+      owner = true;
+    } else if (tag.length == 2 &&
+        tag[0] == 'buzz:workflow' &&
+        tag[1] == 'true') {
+      workflow = true;
+    }
+  }
+  return owner && !workflow;
+}
+
+/// Raw mention hits through the last successful page, including quiet and
+/// quota-trimmed hits. A short page replaces older rows as on a full refresh.
+typedef _Coverage = ({String recipient, Set<String> seen, _Cursor? end});
 
 extension on _Coverage {
-  /// Whether the pages would replace [item]: [filter] matches it, by the
-  /// relay's exact tag match, it lies within what they read, and they didn't
-  /// return it. Not proof it's gone, since the relay can drop matches after
-  /// its limit, but a source that loaded replaces its rows the same way.
   bool omits(FeedItem item) =>
       !seen.contains(item.id) &&
       (end == null || !end!.precedes(item)) &&
-      ActivityNotifier._matchesFilter(filter, _itemEvent(item));
+      _addressesExactly(item.tags, recipient);
 }
 
 extension on _Cursor {

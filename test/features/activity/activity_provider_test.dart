@@ -62,6 +62,11 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
 
   /// Fails only DM (`#h`) reads, so a refresh loads everything else.
   bool failDmHistory = false;
+  bool failDmPages = false;
+
+  bool _failsDm(NostrFilter filter) =>
+      filter.tags.containsKey('#h') &&
+      (failDmHistory || (failDmPages && filter.until != null));
   int mentionFetchCount = 0;
   int activeMentionFetches = 0;
   int maxActiveMentionFetches = 0;
@@ -89,7 +94,7 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
       throw StateError('page read failed');
     }
     final h = filter.tags['#h'];
-    if (h != null && failDmHistory) throw StateError('DM read failed');
+    if (_failsDm(filter)) throw StateError('DM read failed');
     if (h != null) dmQueries.add(h);
     final isMentionFetch =
         filter.tags.containsKey('#p') && filter.kinds.contains(40002);
@@ -130,7 +135,7 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
       if (failPages) throw StateError('page read failed');
     }
     if (failHistory) throw StateError('relay unavailable');
-    if (failDmHistory && filters.any((f) => f.tags.containsKey('#h'))) {
+    if (filters.any(_failsDm)) {
       throw StateError('DM read failed');
     }
     if (failNextQueryRelay) {
@@ -1751,16 +1756,30 @@ void main() {
       expect(feed.activity.map((item) => item.id), ['workflow']);
     });
 
-    test('a workflow DM never counts toward the mention window', () async {
-      // 49 channel mentions and an older DM mention, alone in its DM. The DM
-      // window holds a workflow DM in another DM, whose owner attribution the
-      // mention read never returns, and 29 agents-only DMs there, so the DM
-      // read pages to the DM mention.
+    test('a workflow DM leaves the healthy mention pager unchanged', () async {
       final session = _RecordingSessionNotifier()
-        ..seed(message('dm-gone', 100, channel: 'dm-1'))
-        ..seed(workflowDm('workflow', 300, channel: 'dm-2'));
+        ..seed(workflowDm('workflow', 300))
+        ..seed(message('quiet', 50, channel: 'channel-1', quiet: true));
       for (var i = 0; i < 49; i++) {
         session.seed(message('new-$i', 900 + i, channel: 'channel-1'));
+      }
+      final feed = await load(session);
+      expect(feed.mentions, hasLength(49));
+      expect(feed.activity.single.id, 'workflow');
+      expect(session.queryFilterCounts, [4]);
+    });
+
+    test('a repeated 50th mention still fills its refill page', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm-live', 100, channel: 'dm-1'))
+        ..seed(workflowDm('workflow', 800, channel: 'dm-2'))
+        ..seed(message('quiet', 700, channel: 'channel-1', quiet: true))
+        ..seed(message('repeated', 600, channel: 'channel-1', quiet: true));
+      for (var i = 0; i < 48; i++) {
+        session.seed(message('new-$i', 900 + i, channel: 'channel-1'));
+      }
+      for (var i = 0; i < 49; i++) {
+        session.seed(message('old-$i', 500 + i, channel: 'channel-1'));
       }
       for (var i = 0; i < 29; i++) {
         session.seed(
@@ -1774,21 +1793,73 @@ void main() {
         );
       }
       final container = await watch(session);
-      var feed = container.read(activityProvider).requireValue;
-      expect(feed.mentions, hasLength(50));
-      expect(feed.mentions.last.id, 'dm-gone');
+      expect(
+        container.read(activityProvider).requireValue.mentions.last.id,
+        'dm-live',
+      );
 
-      // The DM mention is deleted, and only the DM read's next page fails.
-      // The mention read's short window replaces its rows.
-      session
-        ..unseed('dm-gone')
-        ..failPages = true;
-      feed = await refresh(container);
+      // The pager stops at quiet, one hit before the exact mention window.
+      // Its refill returns repeated plus 49 new hits, all newer than dm-live.
+      session.queries.clear();
+      session.failDmPages = true;
+      final feed = await refresh(container);
       expect(feed.complete, isFalse);
-      expect(feed.mentions, hasLength(49));
-      expect(feed.mentions.map((item) => item.id), isNot(contains('dm-gone')));
-      expect(feed.activity.map((item) => item.id), ['workflow']);
+      expect(session.queries, hasLength(3));
+      expect(session.queries[1].single.extensions['before_id'], 'quiet');
+      expect(feed.mentions.last.id, 'dm-live');
     });
+
+    for (final displaced in [false, true]) {
+      test('workflow DM leaves deletion covered by a '
+          '${displaced ? "displaced 50th hit" : "short page"}', () async {
+        // 49 channel mentions and an older DM mention, alone in its DM. The DM
+        // window holds a workflow DM in another DM, whose owner attribution the
+        // mention read never returns, and 29 agents-only DMs there, so the DM
+        // read pages to the DM mention.
+        final session = _RecordingSessionNotifier()
+          ..seed(message('dm-gone', 100, channel: 'dm-1'))
+          ..seed(workflowDm('workflow', 300, channel: 'dm-2'));
+        for (var i = 0; i < 49; i++) {
+          session.seed(message('new-$i', 900 + i, channel: 'channel-1'));
+        }
+        for (var i = 0; i < 29; i++) {
+          session.seed(
+            message(
+              'dm-quiet-$i',
+              200 + i,
+              channel: 'dm-2',
+              mention: false,
+              quiet: true,
+            ),
+          );
+        }
+        final container = await watch(session);
+        var feed = container.read(activityProvider).requireValue;
+        expect(feed.mentions, hasLength(50));
+        expect(feed.mentions.last.id, 'dm-gone');
+
+        // The DM mention is deleted, and only the DM read's next page fails.
+        // The pager ends at the workflow row (300). Even when the mention
+        // page is full, its true last hit (50) covers the deletion (100).
+        if (displaced) {
+          session.seed(message('quiet', 50, channel: 'channel-1', quiet: true));
+        }
+        session.queries.clear();
+        session
+          ..unseed('dm-gone')
+          ..failPages = true;
+        feed = await refresh(container);
+        expect(feed.complete, isFalse);
+        expect(session.queries, hasLength(2));
+        expect(session.queries.last.single.tags, contains('#h'));
+        expect(feed.mentions, hasLength(49));
+        expect(
+          feed.mentions.map((item) => item.id),
+          isNot(contains('dm-gone')),
+        );
+        expect(feed.activity.map((item) => item.id), ['workflow']);
+      });
+    }
 
     test('a DM-only event never moves the mention cursor', () async {
       // The mention window: one quiet and 49 real channel mentions. An
