@@ -17,6 +17,7 @@ import io.flutter.plugin.common.MethodChannel
  */
 internal class PushNotificationOpenPlugin(context: Context, messenger: BinaryMessenger) {
     private val notifications = NotificationManagerCompat.from(context.applicationContext)
+    private val pendingGeneric = PendingGenericStore(context)
     private val channel = MethodChannel(messenger, "buzz/push")
     private var pending: Map<String, String>? = null
 
@@ -28,7 +29,11 @@ internal class PushNotificationOpenPlugin(context: Context, messenger: BinaryMes
                     pending = null
                 }
                 "purgeAgeRestrictedNotifications" -> {
-                    AgeRestriction.restrict(notifications::cancelAll)
+                    AgeRestriction.restrict {
+                        notifications.cancelAll()
+                        // The generic notification went too, with what it waited on.
+                        pendingGeneric.clear()
+                    }
                     result.success(null)
                 }
                 "restoreAgeRestrictedNotifications" -> {

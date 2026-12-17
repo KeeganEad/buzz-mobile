@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -104,8 +105,13 @@ internal data class WakeNotification(
 /**
  * Posts what a push wake found: one `MessagingStyle` notification per
  * conversation, and the generic one for a wake that found nothing in time.
+ * What the generic one waits on is kept in [pending], since it has to
+ * outlive the wake that posted it.
  */
-internal class WakeNotifier(private val context: Context) {
+internal class WakeNotifier(
+    private val context: Context,
+    private val pending: PendingGenericStore = PendingGenericStore(context),
+) {
     private val manager = NotificationManagerCompat.from(context)
 
     companion object {
@@ -275,8 +281,18 @@ internal class WakeNotifier(private val context: Context) {
      * [silent] posts it without alerting, beside notifications that did.
      * [lost] marks it as standing in for a message no wake can name, so
      * [cancelGeneric] leaves it. Re-posting a marked one keeps the mark.
+     *
+     * [failedCommunityIds] are the communities the wake could not read, which
+     * the notification waits on from now, or null when the wake can't say
+     * which it missed. One posted while none is showing is a new
+     * notification, with a new record (see [PendingGeneric.afterNewPost]).
      */
-    fun postGeneric(silent: Boolean = false, lost: Boolean = false) {
+    fun postGeneric(
+        silent: Boolean = false,
+        lost: Boolean = false,
+        failedCommunityIds: Set<String>? = null,
+    ) {
+        val showing = activeGeneric()
         val tap = PendingIntent.getActivity(
             context,
             GENERIC_ID,
@@ -284,7 +300,7 @@ internal class WakeNotifier(private val context: Context) {
                 ?: throw IllegalStateException("No launch intent"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, OTHER_CHANNEL)
+        val builder = NotificationCompat.Builder(context, OTHER_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_buzz)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(context.getString(R.string.notification_new_activity))
@@ -292,28 +308,55 @@ internal class WakeNotifier(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(tap)
             .setSilent(silent)
-            .addExtras(Bundle().apply { putBoolean(LOST_EXTRA, lost || genericLost()) })
-            .build()
-        AgeRestriction.unlessRestricted { manager.notify(GENERIC_TAG, GENERIC_ID, notification) }
+            .addExtras(Bundle().apply { putBoolean(LOST_EXTRA, lost || isLost(showing)) })
+        AgeRestriction.unlessRestricted {
+            pending.recordFailure(failedCommunityIds, newNotification = showing == null)
+            manager.notify(GENERIC_TAG, GENERIC_ID, builder.build())
+        }
     }
 
-    /** Leaves a generic notification that stands in for a lost message. */
-    fun cancelGeneric() {
-        if (!genericLost()) manager.cancel(GENERIC_TAG, GENERIC_ID)
+    /**
+     * Names the communities the generic notification waits on, for a wake
+     * that posted it before it knew which it could not read. Does nothing
+     * when the notification was never posted.
+     */
+    fun genericWaitsOn(failedCommunityIds: Set<String>) {
+        if (pending.read() != null) pending.recordFailure(failedCommunityIds)
+    }
+
+    /**
+     * Removes the generic notification once it has nothing left to wait for,
+     * after a wake that could not read [failedCommunityIds], or null when the
+     * wake can't say which communities it missed. It stays while a community
+     * it waits on is still among them, so a wake that reads only some of its
+     * communities does not remove it. Returns whether it still waits.
+     *
+     * One that stands in for a lost message stays whatever the wake read.
+     */
+    fun cancelGeneric(failedCommunityIds: Set<String>? = emptySet()): Boolean {
+        if (pending.recordWake(failedCommunityIds) != null) return true
+        if (!isLost(activeGeneric())) manager.cancel(GENERIC_TAG, GENERIC_ID)
+        return false
     }
 
     /**
      * Posts the generic notification marked lost, so later wakes leave it. A
      * card this wake already showed ([shownThisWake]), and the user has since
      * cleared, stays cleared. Returns whether it is showing.
+     * [failedCommunityIds] is as for [postGeneric].
      */
-    fun keepGeneric(shownThisWake: Boolean, silent: Boolean): Boolean {
+    fun keepGeneric(
+        shownThisWake: Boolean,
+        silent: Boolean,
+        failedCommunityIds: Set<String>? = null,
+    ): Boolean {
         if (shownThisWake && activeGeneric() == null) return false
-        postGeneric(silent, lost = true)
+        postGeneric(silent, lost = true, failedCommunityIds = failedCommunityIds)
         return true
     }
 
-    private fun genericLost(): Boolean = activeGeneric()?.notification?.extras?.getBoolean(LOST_EXTRA) == true
+    private fun isLost(generic: StatusBarNotification?): Boolean =
+        generic?.notification?.extras?.getBoolean(LOST_EXTRA) == true
 
     private fun activeGeneric() =
         manager.activeNotifications.firstOrNull { it.tag == GENERIC_TAG && it.id == GENERIC_ID }

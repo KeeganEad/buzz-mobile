@@ -165,8 +165,10 @@ class PushWakeResult {
   /// not recorded as shown, so the next wake retries them.
   final List<String> failedCommunityIds;
 
-  /// Whether a pass failed before it could look anywhere, so the wake can't
-  /// say which communities it missed.
+  /// Whether the wake can't say which communities it missed: a pass failed
+  /// before it could look anywhere, or a run ended without looking for a
+  /// wake that joined it. [failedCommunityIds] may then name some and never
+  /// names them all.
   final bool interrupted;
 
   /// Whether a claim was still running when the wake stopped waiting for it.
