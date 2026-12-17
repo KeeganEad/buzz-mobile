@@ -80,24 +80,26 @@ class ToastCapsuleContent extends StatelessWidget {
       child: Text(label),
     );
     if (secondaryActions.isNotEmpty || stackActions) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(
-          Grid.twelve,
-          6,
-          Grid.twelve,
-          Grid.twelve,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            text,
-            action(actionLabel, onAction!, destructive: destructiveAction),
-            for (final secondary in secondaryActions) ...[
-              const SizedBox(height: 6),
-              action(secondary.label, secondary.onPressed, secondary: true),
+      return SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            Grid.twelve,
+            6,
+            Grid.twelve,
+            Grid.twelve,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              text,
+              action(actionLabel, onAction!, destructive: destructiveAction),
+              for (final secondary in secondaryActions) ...[
+                const SizedBox(height: 6),
+                action(secondary.label, secondary.onPressed, secondary: true),
+              ],
             ],
-          ],
+          ),
         ),
       );
     }

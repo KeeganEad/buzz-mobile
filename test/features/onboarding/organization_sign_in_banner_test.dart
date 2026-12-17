@@ -86,8 +86,12 @@ void main() {
       account.dispose();
     });
   });
-  Future<void> mount(WidgetTester tester, {double scale = 1}) async {
-    await tester.binding.setSurfaceSize(const Size(320, 568));
+  Future<void> mount(
+    WidgetTester tester, {
+    double scale = 1,
+    Size size = const Size(320, 568),
+  }) async {
+    await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       ProviderScope(
@@ -102,7 +106,7 @@ void main() {
           home: Scaffold(
             body: MediaQuery(
               data: MediaQueryData(
-                size: const Size(320, 568),
+                size: size,
                 textScaler: TextScaler.linear(scale),
               ),
               child: Stack(
@@ -194,47 +198,62 @@ void main() {
       });
     }
   }
-  testWidgets('denied access retains every action at large text sizes', (
-    tester,
-  ) async {
-    await tester.runAsync(() async {
-      await signIn.signIn();
-      await signIn.browser.receive(
-        Uri.parse(BrowserAuth.callback).replace(
-          queryParameters: {
-            'state': logins.last.queryParameters['state']!,
-            'code': 'code',
-          },
+  // A compact phone in landscape leaves too little height for the stacked
+  // card, which must scroll so every action stays reachable.
+  for (final size in [const Size(320, 568), const Size(568, 320)]) {
+    testWidgets('denied access keeps every action reachable at $size', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        await signIn.signIn();
+        await signIn.browser.receive(
+          Uri.parse(BrowserAuth.callback).replace(
+            queryParameters: {
+              'state': logins.last.queryParameters['state']!,
+              'code': 'code',
+            },
+          ),
+        );
+        await pumpEventQueue();
+      });
+      expect(signIn.account.account?.subject, 'member');
+      logins.clear();
+      auth.failedRelay = 'https://organization.example';
+      auth.failure = AccountFailure.denied;
+      await mount(tester, scale: 3, size: size);
+      expect(tester.takeException(), isNull);
+      expect(find.text('Denied access to this community.'), findsOneWidget);
+      Future<void> reach(String label) async {
+        await tester.ensureVisible(find.text(label));
+        await tester.pumpAndSettle();
+        expect(find.text(label).hitTestable(), findsOneWidget, reason: label);
+        expect(
+          tester.getRect(find.text(label)).bottom,
+          lessThanOrEqualTo(size.height),
+          reason: label,
+        );
+      }
+
+      await reach('Retry');
+      await tester.tap(find.text('Retry'));
+      expect(session.retries, 1);
+      await reach('Sign out');
+      expect(
+        tester.getTopLeft(find.text('Sign out')).dy,
+        greaterThan(
+          tester.getBottomLeft(find.text('Use a different account')).dy,
         ),
       );
-      await pumpEventQueue();
+      await tester.tap(find.text('Sign out'));
+      await tester.pumpAndSettle();
+      await reach('Use a different account');
+      await tester.tap(find.text('Use a different account'));
+      await tester.pumpAndSettle();
+      expect(logins, hasLength(1));
+      expect(signIn.account.account, isNull);
+      expect(find.text('Cancel'), findsOneWidget);
     });
-    expect(signIn.account.account?.subject, 'member');
-    logins.clear();
-    auth.failedRelay = 'https://organization.example';
-    auth.failure = AccountFailure.denied;
-    await mount(tester, scale: 2);
-    expect(tester.takeException(), isNull);
-    expect(find.text('Denied access to this community.'), findsOneWidget);
-    expectVisibleCard(tester);
-    expect(
-      tester.getTopLeft(find.text('Use a different account')).dy,
-      greaterThan(tester.getBottomLeft(find.text('Retry')).dy),
-    );
-    expect(
-      tester.getTopLeft(find.text('Sign out')).dy,
-      greaterThan(
-        tester.getBottomLeft(find.text('Use a different account')).dy,
-      ),
-    );
-    await tester.tap(find.text('Retry'));
-    expect(session.retries, 1);
-    await tester.tap(find.text('Use a different account'));
-    await tester.pumpAndSettle();
-    expect(logins, hasLength(1));
-    expect(signIn.account.account, isNull);
-    expect(find.text('Cancel'), findsOneWidget);
-  });
+  }
   testWidgets('transient toast yields back to persistent sign-in prompt', (
     tester,
   ) async {

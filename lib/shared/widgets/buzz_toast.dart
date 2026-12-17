@@ -1,5 +1,6 @@
 import 'ios_composition_layer.dart';
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -266,7 +267,7 @@ class _ToastBubble extends HookWidget {
       ignoring: onRetry == null || exiting,
       child: Align(
         alignment: Alignment.topCenter,
-        heightFactor: inline ? 1 : null,
+        heightFactor: 1,
         child: FractionalTranslation(
           translation: Offset(0, -(island == null ? 1 : 0.5) * (1 - progress)),
           child: Transform.translate(
@@ -333,7 +334,18 @@ class _ToastBubble extends HookWidget {
       top: top,
       left: Grid.gutter,
       right: Grid.gutter,
-      child: bubble,
+      // A tall card scrolls rather than push actions off screen.
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: math.max(
+            0,
+            MediaQuery.sizeOf(context).height -
+                top -
+                MediaQuery.paddingOf(context).bottom,
+          ),
+        ),
+        child: bubble,
+      ),
     );
   }
 }
