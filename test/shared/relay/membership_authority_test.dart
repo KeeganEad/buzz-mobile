@@ -101,6 +101,46 @@ void main() {
     });
   });
 
+  group("reading a list's membership_authority", () {
+    NostrEvent big(String id, {String? authority}) => NostrEvent(
+      id: id,
+      pubkey: 'relay',
+      createdAt: 1,
+      kind: 39002,
+      tags: [
+        ['d', 'c1'],
+        for (var i = 0; i < 95; i++) ['p', '$i', '', 'member'],
+        if (authority != null) ['membership_authority', authority],
+      ],
+      content: '',
+      sig: '',
+    );
+
+    test('a large roster is read a slice at a time, once', () async {
+      final ordinary = big('o');
+      final handed = big('h', authority: 'none');
+      var pauses = 0;
+      Future<void> pause() async => pauses++;
+      await readMembershipAuthorities(
+        [ordinary, handed],
+        slice: 10,
+        pause: pause,
+      );
+      // 96 tags without the tag, then 97 to reach it: 193 tags, 19 pauses.
+      expect(pauses, 19);
+      expect(membershipAuthorityOf(ordinary), isNull);
+      expect(membershipAuthorityOf(handed), 'none');
+
+      await readMembershipAuthorities(
+        [ordinary, handed],
+        slice: 10,
+        pause: pause,
+      );
+      expect(pauses, 19, reason: 'lists already read are not read again');
+      expect(pickMemberLists([handed]), isEmpty);
+    });
+  });
+
   group('whether the relay supports NIP-MA', () {
     for (final (name, response, supported) in <(String, http.Response, bool)>[
       (

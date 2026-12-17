@@ -367,7 +367,10 @@ void main() {
     expect(listReadsByChannel(), isEmpty);
   });
 
-  test('a relay without NIP-MA makes no check for a newer list', () async {
+  test('a tagged list starts the check even when NIP-11 says nothing of '
+      'NIP-MA', () async {
+    // The relay's NIP-11 document doesn't list the extension (as when it
+    // can't be read): the tag on the list is what asks for a newer one.
     await start(
       () => [
         list(authorityA, 200, [teammates[0]], authority: 'b' * 64),
@@ -375,12 +378,14 @@ void main() {
       authoritySupported: false,
     );
     expect((await listed())?.isMember, isTrue);
+    final ticket = store.capture(_scope, _page);
     relay.seed([
       list(nostr.Keys.generate(), 100, [teammates[0]], withMe: false),
     ]);
     await container.read(channelsProvider.notifier).refresh();
-    expect((await listed())?.isMember, isTrue);
-    expect(listReadsByChannel(), isEmpty);
+    expect((await listed())?.isMember ?? false, isFalse);
+    expect(store.isCurrent(ticket), isFalse, reason: 'saved copy purged');
+    expect(listReadsByChannel(), isNotEmpty);
   });
 
   test('a newest list past its valid_until still counts: mobile applies no '

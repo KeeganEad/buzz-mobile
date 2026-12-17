@@ -45,26 +45,6 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     _confirmedRemovals.clear();
   }
 
-  /// Whether the relay advertises NIP-MA. A NIP-11 document that can't be
-  /// read counts as not.
-  Future<bool> _supportsMembershipAuthority() async {
-    // Listened to for the read, so the autoDispose provider isn't disposed
-    // while its answer is awaited.
-    final subscription = _lifecycleRef.listen(
-      relayMembershipAuthoritySupportProvider,
-      (_, _) {},
-    );
-    try {
-      return await _lifecycleRef.read(
-        relayMembershipAuthoritySupportProvider.future,
-      );
-    } catch (_) {
-      return false;
-    } finally {
-      subscription.close();
-    }
-  }
-
   /// The current user's kind:39002 rosters for a list read: for each channel
   /// whose lists name the user, the one that counts ([pickMemberLists]).
   ///
@@ -92,24 +72,36 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         fence,
         _fetchChannelMemberships(session, pubkey, strong: strong),
       );
+      // Every list's `membership_authority` tag is read once, a slice at a
+      // time like the roster read, before anything below asks for it.
+      Future<void> pause() => _fenced(fence, debugRosterPause());
+      await readMembershipAuthorities(
+        named,
+        slice: debugRosterSlice,
+        pause: pause,
+      );
       final picked = pickMemberLists(named);
       // The `#p` read returns only lists that name this user. A channel
       // whose list for them carries a `membership_authority` tag is one a
       // newer list may have replaced without them (a new authority's first
       // list, after a handoff or an owner's upgrade), while the older list
       // that still names them is served. Ask for every list of just those
-      // channels. Ordinary channels, and relays without NIP-MA, cost nothing.
+      // channels. The tag itself starts the check, so it doesn't wait on the
+      // relay's NIP-11 document, and a document that can't be read can't
+      // skip it. Ordinary channels cost nothing.
       final handed = {
         for (final list in picked)
-          if (list.getTagValue('membership_authority') != null)
-            ?list.getTagValue('d'),
+          if (membershipAuthorityOf(list) != null) ?list.getTagValue('d'),
       };
-      if (handed.isEmpty || !await _supportsMembershipAuthority()) {
-        return picked;
-      }
+      if (handed.isEmpty) return picked;
       final all = await _fenced(
         fence,
         _fetchMemberLists(session, handed, strong: strong),
+      );
+      await readMembershipAuthorities(
+        all,
+        slice: debugRosterSlice,
+        pause: pause,
       );
       // Only the channels read again can have a newer list that leaves the
       // user out; every other pick came from the `#p` read and names them.
@@ -124,9 +116,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
           continue;
         }
         for (final tag in list.tags) {
-          if (++scanned % debugRosterSlice == 0) {
-            await _fenced(fence, debugRosterPause());
-          }
+          if (++scanned % debugRosterSlice == 0) await pause();
           if (tag.length >= 2 && tag[0] == 'p' && tag[1] == pubkey) {
             kept.add(list);
             break;

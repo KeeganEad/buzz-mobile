@@ -60,8 +60,44 @@ List<NostrEvent> pickMemberLists(Iterable<NostrEvent> lists) {
   }
   return [
     for (final list in newest.values)
-      if (list.getTagValue('membership_authority') != 'none') list,
+      if (membershipAuthorityOf(list) != 'none') list,
   ];
+}
+
+/// A list's `membership_authority` value, once read. Boxed so that "no tag" is
+/// remembered too.
+final _authorities = Expando<({String? value})>();
+
+/// The value of [list]'s first `membership_authority` tag, or null when it has
+/// none, as [NostrEvent.getTagValue] reads it. Read once per list: a list
+/// [readMembershipAuthorities] has seen costs nothing here.
+String? membershipAuthorityOf(NostrEvent list) => (_authorities[list] ??= (
+  value: list.getTagValue('membership_authority'),
+)).value;
+
+/// Reads the `membership_authority` tag of each of [lists] not yet read,
+/// calling [pause] every [slice] tags, so a large roster without the tag isn't
+/// scanned in one go. Later [membershipAuthorityOf] calls for them are free.
+Future<void> readMembershipAuthorities(
+  Iterable<NostrEvent> lists, {
+  required int slice,
+  required Future<void> Function() pause,
+}) async {
+  var scanned = 0;
+  for (final list in lists) {
+    if (_authorities[list] != null) continue;
+    String? value;
+    for (final tag in list.tags) {
+      if (++scanned % slice == 0) await pause();
+      if (tag.isNotEmpty &&
+          tag[0] == 'membership_authority' &&
+          tag.length > 1) {
+        value = tag[1];
+        break;
+      }
+    }
+    _authorities[list] = (value: value);
+  }
 }
 
 /// The list that counts for [channelId] among [lists], or null if the channel
