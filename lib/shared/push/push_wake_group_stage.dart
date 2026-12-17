@@ -11,6 +11,30 @@ part of 'push_wake_resolver.dart';
 /// notifications are tagged [PushWakeNotification.group], so every final cap
 /// keeps ordinary notifications first.
 
+/// One wake's relay authorization. The ordinary passes fetch each
+/// community's headers through [headers], exactly as without it; the group
+/// stage only [reuse]s what they fetched for the same account and relay, so
+/// it never starts an authorization request of its own.
+class PushWakeRelayAuthorization {
+  PushWakeRelayAuthorization(this._fetch);
+
+  final Future<Map<String, String>> Function(Community community) _fetch;
+  final _latest = <String, Future<Map<String, String>>>{};
+
+  static String _key(Community community) =>
+      '${community.relayUrl}\n'
+      '${community.pubkey ?? pubkeyFromNsec(community.nsec)}';
+
+  /// [community]'s headers, fetched now, as the ordinary passes fetch them.
+  Future<Map<String, String>> headers(Community community) =>
+      _latest[_key(community)] = _fetch(community);
+
+  /// The headers [headers] last fetched for [community]'s account and relay,
+  /// or null when it fetched none.
+  Future<Map<String, String>>? reuse(Community community) =>
+      _latest[_key(community)];
+}
+
 /// The most time the group stage takes. Firebase delivers a service's pushes
 /// one at a time, so whatever the stage spends delays the start of the next
 /// push's ordinary read; main's ordinary wake answers in about half a second,
@@ -105,9 +129,10 @@ Future<PushWakeResult> findPushWakeGroupMentions({
   required ShownMessageStore store,
   Future<List<Community>> Function()? loadCommunities,
   http.Client? httpClient,
-  Future<Map<String, String>> Function(Community community)? relayHeaders,
+  Future<Map<String, String>>? Function(Community community)? relayHeaders,
   Future<String?> Function(Community community)? relayMetadataKey,
   Future<bool> Function(Community community)? relayGroupMentions,
+  Future<bool> Function()? offered,
   PushWakeAvatars? avatars,
   required Duration budget,
   Future<void>? preempted,
@@ -117,6 +142,12 @@ Future<PushWakeResult> findPushWakeGroupMentions({
   DateTime Function()? now,
 }) async {
   if (relayGroupMentions == null || relayMetadataKey == null) {
+    return const PushWakeResult(notifications: []);
+  }
+  // First, whether any relay offers group mentions, from what enrollment
+  // recorded: when none does, the stage does nothing at all, reading no
+  // community, store or authorization.
+  if (offered != null && !await offered()) {
     return const PushWakeResult(notifications: []);
   }
   final clock = Stopwatch()..start();
@@ -215,7 +246,7 @@ Future<void> _groupCommunity(
   required _GroupStage stage,
   required ShownMessageStore store,
   required RelayHttpQueryClient client,
-  required Future<Map<String, String>> Function(Community community)?
+  required Future<Map<String, String>>? Function(Community community)?
   relayHeaders,
   required Future<String?> Function(Community community) relayMetadataKey,
   required Future<bool> Function(Community community) relayGroupMentions,
@@ -229,28 +260,41 @@ Future<void> _groupCommunity(
       if (pushWakeIsMentionLease(subscription, mine)) subscription,
   ];
   if (leases.isEmpty) return;
-  // Everything a community's stage needs before its first request, read at
-  // once: the capability and the key (from the same record), the headers,
-  // what it remembers, and where its reads start.
-  final setup = await stage.before(
+  // The capability and the key first, from the same record: a relay that
+  // doesn't offer group mentions, or publishes no key to trust its group
+  // state by, costs no store read and no authorization.
+  final offer = await stage.before(
     Future.wait<Object?>([
       Future.sync(() => relayGroupMentions(community)),
       Future.sync(() => relayMetadataKey(community)),
-      Future.sync(
-        () => relayHeaders?.call(community) ?? const <String, String>{},
-      ),
+    ]),
+  );
+  if (offer == null || offer[0] != true) return;
+  final key = (offer[1] as String?)?.toLowerCase();
+  if (key == null) return;
+  // The authorization this wake's ordinary pass already fetched for the same
+  // account and relay; without one, nothing is asked for.
+  final Future<Map<String, String>> headers;
+  if (relayHeaders == null) {
+    headers = Future.value(const <String, String>{});
+  } else if (relayHeaders(community) case final reused?) {
+    headers = reused;
+  } else {
+    return;
+  }
+  // Then what it remembers and where its reads start, at once.
+  final setup = await stage.before(
+    Future.wait<Object?>([
+      headers,
       store.readGroupMemory(community.id).catchError((Object _) => null),
       store.groupProgress(community.id),
     ]),
   );
-  if (setup == null || setup[0] != true) return;
-  final key = (setup[1] as String?)?.toLowerCase();
-  // A relay that publishes no key has no group state to trust.
-  if (key == null) return;
+  if (setup == null) return;
   final authority = PushWakeGroupAuthority(key, _hasValidIdAndSignature);
-  final extraHeaders = setup[2] as Map<String, String>;
-  final rememberedRaw = setup[3] as String?;
-  final progress = setup[4] as ShownGroupProgress;
+  final extraHeaders = setup[0] as Map<String, String>;
+  final rememberedRaw = setup[1] as String?;
+  final progress = setup[2] as ShownGroupProgress;
   final url = Uri.parse(
     RelayConfig(baseUrl: community.relayUrl, nsec: nsec).baseUrl,
   ).resolve('/query');

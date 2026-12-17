@@ -1568,35 +1568,71 @@ void main() {
     expect(pushWakeChannelPayload(own)['ordinaryIncomplete'], isTrue);
   });
 
-  test(
-    'with group mentions off, the group stage costs a wake nothing',
-    () async {
-      final relay = fixture.addCommunity();
-      relay.channel();
-      final withStage = Stopwatch()..start();
-      final result = await fixture.wake();
-      withStage.stop();
-      final asked = [...relay.queries];
-      relay.queries.clear();
-      final withoutStage = Stopwatch()..start();
-      final ordinary = await resolvePushWake(
-        store: fixture.openStore(),
-        loadCommunities: () async => [relay.community],
-        httpClient: fixture.client,
-        now: () => pushWakeClock,
-      );
-      withoutStage.stop();
-      // The same requests and the same answer as main's wake alone, and no
-      // measurable time added.
-      expect(asked, relay.queries);
-      expect(result.notifications, ordinary.notifications);
-      expect(result.incomplete, ordinary.incomplete);
-      expect(
-        (withStage.elapsed - withoutStage.elapsed).abs(),
-        lessThan(const Duration(milliseconds: 100)),
-      );
-    },
-  );
+  for (final protected in [false, true]) {
+    test(
+      'with group mentions off, the group stage costs a wake nothing'
+      '${protected ? ', on a relay that requires an identity' : ''}',
+      () async {
+        final relay = fixture.addCommunity();
+        relay.protected = protected;
+        relay.channel();
+        final store = _CountingGroupReads(fixture.openStore());
+        final withStage = Stopwatch()..start();
+        final result = await fixture.wake(store: store);
+        withStage.stop();
+        // Nothing of the group stage's is read.
+        expect(store.groupReads, 0);
+        final asked = [...relay.queries];
+        final authorized = fixture.authorizationRequests;
+        relay.queries.clear();
+        fixture.authorizationRequests = 0;
+        final withoutStage = Stopwatch()..start();
+        final ordinary = await resolvePushWake(
+          store: fixture.openStore(),
+          loadCommunities: () async => [relay.community],
+          relayHeaders: fixture.authorization().headers,
+          httpClient: fixture.client,
+          now: () => pushWakeClock,
+        );
+        withoutStage.stop();
+        // The same requests, authorization included, and the same answer as
+        // main's wake alone, and no measurable time added.
+        expect(asked, relay.queries);
+        expect(authorized, fixture.authorizationRequests);
+        expect(result.notifications, ordinary.notifications);
+        expect(result.incomplete, ordinary.incomplete);
+        expect(
+          (withStage.elapsed - withoutStage.elapsed).abs(),
+          lessThan(const Duration(milliseconds: 100)),
+        );
+      },
+    );
+  }
+
+  test('on a relay that requires an identity, the group stage reuses the '
+      'wake\'s authorization', () async {
+    final relay = fixture.addCommunity();
+    relay.protected = true;
+    relay.groupMentions = true;
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    final mention = relay.message(
+      relay.channel(),
+      relay.person('Friend'),
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+
+    final result = await fixture.wake();
+
+    expect(result.notifications.map((n) => n.eventId), [mention.id]);
+    // Only the ordinary pass asked for it.
+    expect(fixture.authorizationRequests, 1);
+  });
 
   test('serial pushes: a stalled group read holds the next push for at most '
       'the group stage\'s time', () async {
@@ -3242,5 +3278,24 @@ class _HeldGroupMemoryWrite extends SlowShownMessageStore {
       await release;
     }
     return super.writeGroupMemory(community, memory, replaces: replaces);
+  }
+}
+
+/// Counts the reads only the group stage makes.
+class _CountingGroupReads extends SlowShownMessageStore {
+  _CountingGroupReads(ShownMessageStore inner) : super(inner, Duration.zero);
+
+  int groupReads = 0;
+
+  @override
+  Future<String?> readGroupMemory(String community) {
+    groupReads++;
+    return super.readGroupMemory(community);
+  }
+
+  @override
+  Future<ShownGroupProgress> groupProgress(String community) {
+    groupReads++;
+    return super.groupProgress(community);
   }
 }

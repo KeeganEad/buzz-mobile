@@ -120,12 +120,14 @@ Future<void> runAndroidPushWake() async {
   // outlive it.
   useDartIoHttpOnly();
   final store = await openShownMessageStore();
-  final relayHeaders = _headlessRelayHeaders();
+  // The engine lives for one native run, so the group stage reuses the
+  // authorization that run's ordinary passes fetched.
+  final authorization = PushWakeRelayAuthorization(_headlessRelayHeaders());
   final handler = PushWakeChannelHandler(
     PushWakeRunner(
       (timeouts) => resolvePushWake(
         store: store,
-        relayHeaders: relayHeaders,
+        relayHeaders: authorization.headers,
         relayMetadataKey: _enrolledRelayMetadataKey(),
         avatars: _savedAvatars(),
         timeouts: timeouts,
@@ -134,9 +136,10 @@ Future<void> runAndroidPushWake() async {
         final relays = _enrolledRelays();
         return findPushWakeGroupMentions(
           store: store,
-          relayHeaders: relayHeaders,
+          relayHeaders: authorization.reuse,
           relayMetadataKey: relays.metadataKey,
           relayGroupMentions: relays.groupMentions,
+          offered: relays.offered,
           avatars: _savedAvatars(),
           budget: budget,
           preempted: preempted,
@@ -217,10 +220,15 @@ Future<String?> Function(Community) _enrolledRelayMetadataKey() {
 ({
   Future<String?> Function(Community) metadataKey,
   Future<bool> Function(Community) groupMentions,
+  Future<bool> Function() offered,
 })
 _enrolledRelays() {
   if (!Env.pushGatewayConfigured) {
-    return (metadataKey: (_) async => null, groupMentions: (_) async => false);
+    return (
+      metadataKey: (_) async => null,
+      groupMentions: (_) async => false,
+      offered: () async => false,
+    );
   }
   final store = SecureAndroidPushStateStore.readOnly();
   final gatewayUrl = Uri.parse(Env.pushGatewayUrl);
@@ -243,6 +251,11 @@ _enrolledRelays() {
     metadataKey: (community) async => (await lookup(community))?.metadataKey,
     groupMentions: (community) async =>
         (await lookup(community))?.groupMentions ?? false,
+    // Whether any relay enrolled for offers them.
+    offered: () async {
+      origins ??= readAndroidPushRelayOrigins(store, gatewayUrl: gatewayUrl);
+      return (await origins!).values.any((relay) => relay.groupMentions);
+    },
   );
 }
 

@@ -48,6 +48,19 @@ class PushWakeFixture {
   /// How many times a wake has opened an avatar cache.
   int cacheReads = 0;
 
+  /// How many authorization requests wakes have made, for protected relays.
+  int authorizationRequests = 0;
+
+  /// One wake's authorization, as the headless handler keeps it: a protected
+  /// relay's headers cost a request, and others none.
+  PushWakeRelayAuthorization authorization() =>
+      PushWakeRelayAuthorization((community) async {
+        final relay = relays.firstWhere((r) => r.communityId == community.id);
+        if (!relay.protected) return const {};
+        authorizationRequests++;
+        return const {FakePushRelay.identityHeader: 'assertion'};
+      });
+
   late final avatars = PushWakeAvatars(
     cacheDirectory: (community) async {
       cacheReads++;
@@ -84,12 +97,15 @@ class PushWakeFixture {
     ShownMessageStore? store,
     PushWakeTimeouts timeouts = const PushWakeTimeouts(),
     DateTime Function()? now,
+    PushWakeRelayAuthorization? authorization,
   }) =>
       (budget, preempted) => findPushWakeGroupMentions(
         store: store ?? openStore(at: at),
         loadCommunities: () async => [for (final r in relays) r.community],
+        relayHeaders: authorization?.reuse,
         relayMetadataKey: _relayKey,
         relayGroupMentions: _groupMentions,
+        offered: () async => relays.any((r) => r.groupMentions),
         avatars: avatars,
         httpClient: client,
         budget: budget,
@@ -113,8 +129,10 @@ class PushWakeFixture {
   }) async {
     final clock = Stopwatch()..start();
     final shown = store ?? openStore(at: at);
+    final authorized = authorization();
     final ordinary = await resolvePushWake(
       store: shown,
+      relayHeaders: authorized.headers,
       loadCommunities:
           loadCommunities ?? () async => [for (final r in relays) r.community],
       // By default the phone knows each relay's key, as it does once enrolled.
@@ -127,7 +145,12 @@ class PushWakeFixture {
     final generic = timeouts.untilGeneric;
     return withPushWakeGroupMentions(
       ordinary,
-      stage: groupStage(at: at, store: shown, timeouts: timeouts),
+      stage: groupStage(
+        at: at,
+        store: shown,
+        timeouts: timeouts,
+        authorization: authorized,
+      ),
       budget: pushWakeGroupStageBudget(
         left: timeouts.total - clock.elapsed,
         untilGeneric: generic == null ? null : generic - clock.elapsed,
@@ -139,9 +162,11 @@ class PushWakeFixture {
   /// A runner over these relays, as the headless handler builds it.
   PushWakeRunner runner({DateTime? at, ShownMessageStore? store}) {
     final shown = store ?? openStore(at: at);
+    final authorized = authorization();
     return PushWakeRunner(
       (timeouts) => resolvePushWake(
         store: shown,
+        relayHeaders: authorized.headers,
         loadCommunities: () async => [for (final r in relays) r.community],
         relayMetadataKey: _relayKey,
         avatars: avatars,
@@ -149,7 +174,7 @@ class PushWakeFixture {
         timeouts: timeouts,
         now: () => at ?? pushWakeClock,
       ),
-      groupStage: groupStage(at: at, store: shown),
+      groupStage: groupStage(at: at, store: shown, authorization: authorized),
     );
   }
 }
@@ -193,6 +218,11 @@ class FakePushRelay {
 
   /// Withholds answers until completed, as a slow relay would.
   Completer<void>? hold;
+
+  /// Requires the account's federated identity, as an organization's relay
+  /// does: a query without [identityHeader] is refused.
+  bool protected = false;
+  static const identityHeader = 'Nostr-Federated-Identity';
 
   final _held = StreamController<String>.broadcast(sync: true);
 
@@ -480,6 +510,9 @@ class FakePushRelay {
     final filters = (jsonDecode(request.body) as List)
         .cast<Map<String, dynamic>>();
     queries.add(filters);
+    if (protected && request.headers[identityHeader] == null) {
+      return http.Response('identity required', 401);
+    }
     if (silent) {
       _held.add('silent');
       await Completer<void>().future;
