@@ -947,3 +947,56 @@ class StalledGroupMemoryStore extends SlowShownMessageStore {
   Future<String?> readGroupMemory(String community) =>
       Completer<String?>().future;
 }
+
+/// How [GroupRecordOverrides] answers reads of a group record.
+enum GroupRecordReads { stall, fail }
+
+/// Every `Directory(path)` made for a group record (the `groups`
+/// subdirectory of a shown-message record) stalls or fails its reads, whether
+/// it exists and its listing, as storage that stalls or fails would, and
+/// counts them in [reads].
+final class GroupRecordOverrides extends IOOverrides {
+  GroupRecordOverrides(this.mode);
+  final GroupRecordReads mode;
+  int reads = 0;
+  @override
+  Directory createDirectory(String path) {
+    final real = super.createDirectory(path);
+    return path.endsWith('/groups') ? _GroupRecord(real, this) : real;
+  }
+}
+
+class _GroupRecord implements Directory {
+  _GroupRecord(this._real, this._overrides);
+  final Directory _real;
+  final GroupRecordOverrides _overrides;
+  @override
+  String get path => _real.path;
+  @override
+  Future<bool> exists() {
+    _overrides.reads++;
+    return switch (_overrides.mode) {
+      GroupRecordReads.stall => Completer<bool>().future,
+      GroupRecordReads.fail => Future.error(
+        const FileSystemException('unreadable'),
+      ),
+    };
+  }
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) {
+    _overrides.reads++;
+    return switch (_overrides.mode) {
+      GroupRecordReads.stall => StreamController<FileSystemEntity>().stream,
+      GroupRecordReads.fail => Stream.error(
+        const FileSystemException('unreadable'),
+      ),
+    };
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

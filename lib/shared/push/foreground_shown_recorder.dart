@@ -205,7 +205,18 @@ final enrolledGroupMentionsProvider =
 /// replace it.
 final shownMessageStoreOpenerProvider =
     Provider<Future<ShownMessageStore> Function()>(
-      (ref) => openShownMessageStore,
+      (ref) =>
+          () => openShownMessageStore(
+            // The ordinary path reads no group record when no relay enrolled for
+            // offers group mentions.
+            groupMentionsOffered: () async {
+              final offered = await readAndroidPushMentionableGroupOrigins(
+                SecureAndroidPushStateStore.readOnly(),
+                gatewayUrl: Uri.parse(Env.pushGatewayUrl),
+              );
+              return offered.isNotEmpty;
+            },
+          ),
     );
 
 /// Keeps a [ForegroundShownRecorder] observing the active community's relay

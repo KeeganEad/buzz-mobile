@@ -157,10 +157,15 @@ abstract interface class ShownMessageStore {
 }
 
 /// Opens the shown-message record that the app and background wakes share.
-Future<ShownMessageStore> openShownMessageStore() async {
+/// [groupMentionsOffered] says whether any relay enrolled for offers group
+/// mentions; when none does, the ordinary path never reads the group record.
+Future<ShownMessageStore> openShownMessageStore({
+  Future<bool> Function()? groupMentionsOffered,
+}) async {
   final support = await getApplicationSupportDirectory();
   return DirectoryShownMessageStore(
     Directory('${support.path}/shown_messages'),
+    groupMentionsOffered: groupMentionsOffered,
   );
 }
 
@@ -230,11 +235,27 @@ Future<ShownMessageStore> openShownMessageStore() async {
 /// message still matches the fetch window after its watermark has aged out,
 /// so they must outlive that.
 class DirectoryShownMessageStore implements ShownMessageStore {
-  DirectoryShownMessageStore(this._root, {DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  DirectoryShownMessageStore(
+    this._root, {
+    DateTime Function()? now,
+    Future<bool> Function()? groupMentionsOffered,
+  }) : _now = now ?? DateTime.now,
+       _groupMentionsOffered = groupMentionsOffered;
 
   final Directory _root;
   final DateTime Function() _now;
+  final Future<bool> Function()? _groupMentionsOffered;
+
+  /// Each community's group claim marker names, read once for every
+  /// ordinary claim and record that needs them, within [otherRecordCheck] in
+  /// all, and read again at the next [newestShown] or after
+  /// [groupRecordRefresh]. One that can't be read in time is empty.
+  final _groupNames = <String, Future<Set<String>>>{};
+  final _groupNamesRead = <String, Stopwatch>{};
+
+  /// How long the app keeps using the group claim names it read before
+  /// reading them again.
+  static const groupRecordRefresh = Duration(seconds: 30);
 
   Directory _directory(String community) => Directory(
     '${_root.path}/${sha256.convert(community.codeUnits).toString()}',
@@ -428,6 +449,8 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     final newestMessage = _newestMessage(all);
     _floor[community] = newestMessage;
     _pruneBudget[community] = maxPrunedPerWake;
+    // A wake reads the group claims afresh, once, if a claim needs them.
+    _groupNames.remove(community);
     if (newest == null) return null;
     // Every wake starts here, so a wake whose claims all lose, which never
     // lists the directory, still cleans up. The deletes are bounded so a
@@ -507,7 +530,9 @@ class DirectoryShownMessageStore implements ShownMessageStore {
   }) async {
     _checkEventId(eventId);
     final directory = _directory(community);
-    if (groupMention) return _claimGroupMention(directory, eventId, createdAt);
+    if (groupMention) {
+      return _claimGroupMention(community, directory, eventId, createdAt);
+    }
     final watermarks = _watermarks(directory);
     await watermarks.create(recursive: true);
     final created = _seconds(createdAt);
@@ -517,7 +542,7 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     final accounted = _file(directory, 'a', created, eventId);
     try {
       // Shown as a group mention already: lost, as to any earlier claim.
-      if (await _shownAsGroupMention(directory, created, eventId)) {
+      if (await _shownAsGroupMention(community, created, eventId)) {
         throw PathExistsException(directory.path, const OSError());
       }
       await _file(directory, 'c', created, eventId).create(exclusive: true);
@@ -608,7 +633,7 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     try {
       // Shown as a group mention already, so recorded.
       if (!await _shownAsGroupMention(
-        directory,
+        community,
         _seconds(createdAt),
         eventId,
       )) {
@@ -652,19 +677,56 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     }
   }
 
-  /// Whether a group claim marker exists for the message, read only. On the
-  /// ordinary path, so one that can't be read in [otherRecordCheck] counts as
-  /// absent, and the path goes on as it would with no group mentions.
+  /// Whether a group claim marker exists for the message, from the group
+  /// claim names read once ([_groupClaimNames]). On the ordinary path, so
+  /// names that couldn't be read count as none, and the path goes on as it
+  /// would with no group mentions.
   Future<bool> _shownAsGroupMention(
-    Directory directory,
+    String community,
     int created,
     String eventId,
-  ) => _file(_groups(directory), 'c', created, eventId)
-      .exists()
-      .timeout(otherRecordCheck, onTimeout: () => false)
-      .catchError((Object _) => false);
+  ) async => (await _groupClaimNames(
+    community,
+  )).contains('c-${_digits(created)}-$eventId');
+
+  /// [community]'s group claim names: one read, within [otherRecordCheck] in
+  /// all, shared by every ordinary claim and record until the next
+  /// [newestShown] or [groupRecordRefresh]. None when no relay offers group
+  /// mentions (nothing is read), when there is no group record, or when the
+  /// read fails or takes longer.
+  Future<Set<String>> _groupClaimNames(String community) {
+    final cached = _groupNames[community];
+    final read = _groupNamesRead[community];
+    if (cached != null && read != null && read.elapsed < groupRecordRefresh) {
+      return cached;
+    }
+    Future<Set<String>> list() async {
+      final offered = _groupMentionsOffered;
+      if (offered != null && !await offered()) return <String>{};
+      final groups = _groups(_directory(community));
+      if (!await groups.exists()) return <String>{};
+      return {
+        await for (final entry in groups.list())
+          if (entry is File && entry.uri.pathSegments.last.startsWith('c-'))
+            entry.uri.pathSegments.last,
+      };
+    }
+
+    _groupNamesRead[community] = Stopwatch()..start();
+    return _groupNames[community] = list()
+        .timeout(otherRecordCheck, onTimeout: () => <String>{})
+        .catchError((Object _) => <String>{});
+  }
+
+  /// Adds a group claim this store made to the names it read.
+  void _noteGroupClaim(String community, int created, String eventId) {
+    _groupNames[community]?.then(
+      (names) => names.add('c-${_digits(created)}-$eventId'),
+    );
+  }
 
   Future<bool> _claimGroupMention(
+    String community,
     Directory directory,
     String eventId,
     DateTime createdAt,
@@ -676,6 +738,7 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     await groups.create(recursive: true);
     try {
       await _file(groups, 'c', created, eventId).create(exclusive: true);
+      _noteGroupClaim(community, created, eventId);
       return true;
     } on PathExistsException {
       return false;
@@ -694,6 +757,7 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     await groups.create(recursive: true);
     try {
       await _file(groups, 'c', created, eventId).create(exclusive: true);
+      _noteGroupClaim(community, created, eventId);
     } on PathExistsException {
       // A wake claimed it first.
     }

@@ -6,6 +6,9 @@ import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/push_wake_fixture.dart'
+    show GroupRecordOverrides, GroupRecordReads;
+
 String _id(int n) => n.toRadixString(16).padLeft(64, '0');
 
 String _name(DateTime time, int n) =>
@@ -755,10 +758,19 @@ void main() {
           'win', () async {
         final at = now.subtract(const Duration(minutes: 1));
         final clock = Stopwatch()..start();
+        final overrides = GroupRecordOverrides(
+          failure == 'stalls' ? GroupRecordReads.stall : GroupRecordReads.fail,
+        );
+        // A group record to read, so the check isn't free.
+        expect(
+          await open().claim('community', _id(2), at, groupMention: true),
+          isTrue,
+        );
         final won = await IOOverrides.runWithIOOverrides(
           () => open().claim('community', _id(1), at),
-          _GroupCheckOverrides(stall: failure == 'stalls'),
+          overrides,
         );
+        expect(overrides.reads, greaterThan(0));
         clock.stop();
         expect(won, isTrue);
         expect(
@@ -771,6 +783,33 @@ void main() {
         expect(claims(group: false), 1);
       });
     }
+
+    test('the app\'s records read a stalled group record once, not once a '
+        'message', () async {
+      final store = open();
+      final overrides = GroupRecordOverrides(GroupRecordReads.stall);
+      final clock = Stopwatch()..start();
+      await IOOverrides.runWithIOOverrides(() async {
+        for (var n = 1; n <= 20; n++) {
+          await store.recordShown(
+            'community',
+            _id(n),
+            now.subtract(Duration(seconds: n)),
+          );
+        }
+      }, overrides);
+      clock.stop();
+
+      expect(overrides.reads, 1);
+      expect(
+        clock.elapsed,
+        lessThan(
+          DirectoryShownMessageStore.otherRecordCheck +
+              const Duration(milliseconds: 500),
+        ),
+      );
+      expect(claims(group: false), 20);
+    });
 
     test('a group claim is in its own record the moment it exists, so no '
         'ordinary trim can count it (r4958473968)', () async {
@@ -1179,29 +1218,3 @@ Future<void> Function() _takeOverGroupMemory(String root, String community) =>
         Directory(root),
       ).writeGroupMemory('community', 'B');
     };
-
-/// Every `File(path)` the store makes in a group record fails its existence
-/// check, or never answers it, as storage that fails or stalls would.
-final class _GroupCheckOverrides extends IOOverrides {
-  _GroupCheckOverrides({required this.stall});
-  final bool stall;
-  @override
-  File createFile(String path) {
-    final real = super.createFile(path);
-    return path.contains('/groups/') ? _FailingExists(real, stall) : real;
-  }
-}
-
-class _FailingExists implements File {
-  _FailingExists(this._real, this._stall);
-  final File _real;
-  final bool _stall;
-  @override
-  String get path => _real.path;
-  @override
-  Future<bool> exists() => _stall
-      ? Completer<bool>().future
-      : Future.error(const FileSystemException('unreadable'));
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}

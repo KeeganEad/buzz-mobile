@@ -1005,6 +1005,81 @@ void main() {
     );
   });
 
+  group('the group record on the ordinary path', () {
+    // Already-shown messages the next wake fetches again, and one new DM.
+    Future<({FakePushRelay relay, NostrEvent fresh})> shownThenFresh() async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      // Shown already, as earlier wakes would have.
+      final store = fixture.openStore();
+      for (var i = 0; i < 12; i++) {
+        final seen = relay.message(
+          dm,
+          friend,
+          'seen $i',
+          age: Duration(seconds: 60 - i),
+        );
+        expect(
+          await store.claim(
+            relay.communityId,
+            seen.id,
+            DateTime.fromMillisecondsSinceEpoch(
+              seen.createdAt * 1000,
+              isUtc: true,
+            ),
+          ),
+          isTrue,
+        );
+      }
+      final fresh = relay.message(dm, friend, 'new', age: Duration.zero);
+      return (relay: relay, fresh: fresh);
+    }
+
+    test('a stalled group record costs a wake one bounded wait in all, not '
+        'one per message', () async {
+      final (:relay, :fresh) = await shownThenFresh();
+      final overrides = GroupRecordOverrides(GroupRecordReads.stall);
+      final clock = Stopwatch()..start();
+      final result = await IOOverrides.runWithIOOverrides(
+        () => fixture.wake(at: pushWakeClock.add(const Duration(seconds: 1))),
+        overrides,
+      );
+      clock.stop();
+
+      expect(result.notifications.map((n) => n.eventId), [fresh.id]);
+      expect(overrides.reads, greaterThan(0));
+      expect(
+        clock.elapsed,
+        lessThan(
+          DirectoryShownMessageStore.otherRecordCheck +
+              const Duration(milliseconds: 500),
+        ),
+      );
+    });
+
+    test('with no relay offering group mentions, the ordinary path never '
+        'reads the group record', () async {
+      final (:relay, :fresh) = await shownThenFresh();
+      final overrides = GroupRecordOverrides(GroupRecordReads.stall);
+      final at = pushWakeClock.add(const Duration(seconds: 1));
+      final result = await IOOverrides.runWithIOOverrides(
+        () => fixture.wake(
+          at: at,
+          store: DirectoryShownMessageStore(
+            directory,
+            now: () => at,
+            groupMentionsOffered: () async => false,
+          ),
+        ),
+        overrides,
+      );
+
+      expect(result.notifications.map((n) => n.eventId), [fresh.id]);
+      expect(overrides.reads, 0);
+    });
+  });
+
   test('turning push back on starts group mentions there too', () async {
     final relay = fixture.addCommunity();
     relay.groupMentions = true;

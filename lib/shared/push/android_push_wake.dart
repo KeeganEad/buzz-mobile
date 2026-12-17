@@ -119,7 +119,13 @@ Future<void> runAndroidPushWake() async {
   // Each wake runs in a new engine, and a Cronet engine opened in it would
   // outlive it.
   useDartIoHttpOnly();
-  final store = await openShownMessageStore();
+  // What enrollment recorded about each relay, read once for this engine's
+  // run: the store's ordinary path reads no group record when no relay offers
+  // group mentions, and the group stage asks the same.
+  final relays = _enrolledRelays();
+  final store = await openShownMessageStore(
+    groupMentionsOffered: relays.offered,
+  );
   // The engine lives for one native run, so the group stage reuses the
   // authorization that run's ordinary passes fetched.
   final authorization = PushWakeRelayAuthorization(_headlessRelayHeaders());
@@ -133,7 +139,6 @@ Future<void> runAndroidPushWake() async {
         timeouts: timeouts,
       ),
       groupStage: (budget, preempted) {
-        final relays = _enrolledRelays();
         return findPushWakeGroupMentions(
           store: store,
           relayHeaders: authorization.reuse,
