@@ -26,6 +26,7 @@ import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/bestie_conversation.dart';
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
@@ -4792,9 +4793,10 @@ void main() {
     }),
   );
 
-  testWidgets('Duo keeps the opened unread highlighted as it becomes read', (
-    tester,
-  ) async {
+  Future<void> exerciseHeldActivity(
+    WidgetTester tester, {
+    required bool deny,
+  }) async {
     tester.view.physicalSize = const Size(951, 669);
     tester.view.viewPadding = const FakeViewPadding(right: 76);
     tester.view.padding = tester.view.viewPadding;
@@ -4868,6 +4870,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getRect(row(0)), before);
     expect(highlight(0), findsOneWidget);
+    if (deny) {
+      final timeline = scope.read(channelMessagesProvider('channel').notifier);
+      timeline.state = AsyncError(
+        StateError('Disconnected'),
+        StackTrace.current,
+      );
+      await tester.pumpAndSettle();
+      expect(highlight(0), findsOneWidget);
+      final snapshot = scope.read(channelTimelineSnapshotProvider('channel'));
+      snapshot.value = null;
+      await tester.pumpAndSettle();
+      expect(row(0), findsNothing);
+      expect(row(1), findsOneWidget);
+      snapshot.value = const [];
+      await tester.pumpAndSettle();
+      expect(row(0), findsNothing);
+      return;
+    }
     activity.state = history;
     await tester.pumpAndSettle();
     await tester.tap(row(0));
@@ -4897,7 +4917,18 @@ void main() {
       tester.getTopLeft(row(0)).dy,
       greaterThan(tester.getTopLeft(row(1)).dy),
     );
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets(
+    'Duo keeps the opened unread highlighted as it becomes read',
+    (tester) => exerciseHeldActivity(tester, deny: false),
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+  testWidgets(
+    'Duo drops the saved Activity row on access denial',
+    (tester) => exerciseHeldActivity(tester, deny: true),
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   for (final (size, dark) in [
     (const Size(466, 678), false),

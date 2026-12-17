@@ -77,6 +77,7 @@ part 'activity_page/header_actions.dart';
 part 'activity_page/sections.dart';
 part 'activity_page/inbox_row.dart';
 part 'activity_page/lists.dart';
+part 'activity_page/selection.dart';
 part 'activity_page/status_views.dart';
 
 EdgeInsets _activityScrollPadding(
@@ -108,21 +109,6 @@ const _activityTypeOptions = {
   InboxFilter.drafts: 'Drafts',
 };
 
-/// Snapshot only the openers that can move between these two filters.
-/// Participation itself is mutable, so compare membership by value.
-@immutable
-class _JoinedOpeners {
-  const _JoinedOpeners(this.ids);
-  final Set<String> ids;
-
-  @override
-  bool operator ==(Object other) =>
-      other is _JoinedOpeners && setEquals(ids, other.ids);
-
-  @override
-  int get hashCode => Object.hashAllUnordered(ids);
-}
-
 class ActivityPage extends HookConsumerWidget {
   const ActivityPage({
     this.tabReselection,
@@ -133,6 +119,7 @@ class ActivityPage extends HookConsumerWidget {
     this.senderFilter,
     this.attentionGroups,
     this.manualChannels,
+    this.accessDenied,
     this.leading,
     this.actions = const [],
     super.key,
@@ -144,6 +131,7 @@ class ActivityPage extends HookConsumerWidget {
   final bool showSegments;
   final Provider<List<AttentionGroup>?>? attentionGroups;
   final Provider<List<Channel>>? manualChannels;
+  final bool Function(WidgetRef, String)? accessDenied;
 
   /// Community and search controls for the top-level tab.
   final Widget? leading;
@@ -203,19 +191,18 @@ class ActivityPage extends HookConsumerWidget {
     final channels = channelsAsync.asData?.value ?? const <Channel>[];
     final channelById = {for (final c in channels) c.id: c};
     final target = openedUnread.value?.target;
-    final heldChannel = channelById[target?.channelId];
-    final active = splitDuo && TickerMode.valuesOf(context).enabled;
     final holding =
-        active &&
+        splitDuo &&
+        TickerMode.valuesOf(context).enabled &&
         target != null &&
         target.id == selectedId &&
         openedUnread.value?.key == pane?.selectionKey &&
-        heldChannel != null &&
-        heldChannel.isMember &&
-        !heldChannel.isArchived &&
-        !ref
-            .read(channelsProvider.notifier)
-            .isUnreadDeleted(target.id, channelId: heldChannel.id);
+        _canRetainActivity(
+          ref,
+          target,
+          channelById[target.channelId],
+          accessDenied,
+        );
     useEffect(() {
       if (!holding) openedUnread.value = null;
       return null;
