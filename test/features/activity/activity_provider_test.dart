@@ -1582,8 +1582,8 @@ void main() {
       return container.read(activityProvider).requireValue;
     }
 
-    test('a DM mention the mention read covered and no longer returns is '
-        'gone, though the DM read fails on its first page', () async {
+    test('a DM mention the loaded mention read covered and no longer returns '
+        'is replaced, though the DM read fails on its first page', () async {
       final session = _RecordingSessionNotifier()
         ..seed(message('note', 200, channel: 'channel-1'))
         ..seed(message('dm-gone', 100, channel: 'dm-1'));
@@ -1611,8 +1611,8 @@ void main() {
       }
     });
 
-    test('a DM mention the mention read covered and no longer returns is '
-        'gone, though the DM read fails on a later page', () async {
+    test('a DM mention the loaded mention read covered and no longer returns '
+        'is replaced, though the DM read fails on a later page', () async {
       // 30 newer agents-only DM messages fill the DM window, so the DM read
       // pages to reach the DM mention.
       final session = _RecordingSessionNotifier()
@@ -1678,6 +1678,32 @@ void main() {
       expect(feed.mentions, hasLength(51));
       expect(feed.mentions[49].id, 'gap');
       expect(feed.mentions.last.id, 'dm');
+    });
+
+    test('a DM mention stays when the mention read fails and the DM read '
+        'loads without it', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('note', 200, channel: 'channel-1'))
+        ..seed(message('dm-fresh', 100, channel: 'dm-1'));
+      final container = await watch(session);
+      expect(
+        container
+            .read(activityProvider)
+            .requireValue
+            .mentions
+            .map((item) => item.id),
+        ['note', 'dm-fresh'],
+      );
+
+      // The batch and the mention read's fallback fail, and the DM read
+      // loads a page without the DM mention, as from a replica behind it.
+      session
+        ..unseed('dm-fresh')
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      final feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions.map((item) => item.id), ['note', 'dm-fresh']);
     });
 
     test('a DM-only event never moves the mention cursor', () async {

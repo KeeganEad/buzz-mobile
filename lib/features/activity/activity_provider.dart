@@ -687,7 +687,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           index: cursor,
       },
       dmChannels: dmChannelIdSet,
-      covered: refill.covered,
+      mentionCoverage: refill.covered[0],
     );
     _requestUnknownSenders(
       response,
@@ -712,10 +712,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// than its last page that loaded, so a row gone from that part isn't
   /// brought back, or any row when even its first page failed. So a DM that
   /// mentions the reader, shown as a mention, stays when the DM read fails
-  /// though the mention read loads. But a row a source that loaded could
-  /// have returned, and read past without returning, is gone ([_Coverage]),
-  /// so a failed source never brings it back. Each category keeps no more
-  /// rows than the larger of its two reads showed, so failing again and
+  /// though the mention read loads, but not one within what the loaded
+  /// mention read covered ([_Coverage]): that read replaces its own rows
+  /// there, as it does when the DM read loads too. Each category keeps no
+  /// more rows than the larger of its two reads showed, so failing again and
   /// again never grows it. The result reports the read incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final failed = _failedSources[next];
@@ -726,9 +726,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         failed.sources.entries.any(
           (source) =>
               _sourceSupplies(source.key, item, failed.dmChannels) &&
-              (source.value == null || source.value!.precedes(item)),
-        ) &&
-        !failed.covered.any((coverage) => coverage.omits(item));
+              (source.value == null || source.value!.precedes(item)) &&
+              !(source.key == 3 &&
+                  item.category == 'mention' &&
+                  (failed.mentionCoverage?.omits(item) ?? false)),
+        );
     List<FeedItem> rows(HomeFeedResponse feed, String category) => [
       for (final item in feed.all)
         if (item.category == category) item,
@@ -820,12 +822,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// original limit. A filter whose first read failed isn't paged. Returns
   /// the non-quiet events found on those pages, the sources (by index) a
   /// page read failed for, each with the cursor that page started from, and
-  /// what each filter's pages that loaded covered.
+  /// what each filter's pages that loaded covered, by index.
   Future<
     ({
       List<NostrEvent> events,
       Map<int, _Cursor> failed,
-      List<_Coverage> covered,
+      Map<int, _Coverage> covered,
     })
   >
   _refillPastQuiet(
@@ -837,7 +839,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const maxPages = 3;
     final found = <NostrEvent>[];
     final failed = <int, _Cursor>{};
-    final covered = <_Coverage>[];
+    final covered = <int, _Coverage>{};
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
@@ -886,13 +888,13 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       }
       // Through the last page that loaded: all of history when it was short,
       // else up to its last event, even when a later page failed.
-      covered.add((
+      covered[index] = (
         filter: filter,
         seen: seen,
         end: page.length < filter.limit
             ? null
             : (createdAt: page.last.createdAt, id: page.last.id),
-      ));
+      );
     }
     return (events: found, failed: failed, covered: covered);
   }
@@ -994,7 +996,7 @@ typedef _Cursor = ({int createdAt, String id});
 typedef _FailedSources = ({
   Map<int, _Cursor?> sources,
   Set<String> dmChannels,
-  List<_Coverage> covered,
+  _Coverage? mentionCoverage,
 });
 
 /// What a filter's pages that loaded read: every event they returned
@@ -1004,9 +1006,10 @@ typedef _FailedSources = ({
 typedef _Coverage = ({NostrFilter filter, Set<String> seen, _Cursor? end});
 
 extension on _Coverage {
-  /// Whether [item] is gone from the relay: [filter] matches it, by the
-  /// relay's exact tag match, it lies within what the pages read, and they
-  /// didn't return it.
+  /// Whether the pages would replace [item]: [filter] matches it, by the
+  /// relay's exact tag match, it lies within what they read, and they didn't
+  /// return it. Not proof it's gone, since the relay can drop matches after
+  /// its limit, but a source that loaded replaces its rows the same way.
   bool omits(FeedItem item) =>
       !seen.contains(item.id) &&
       (end == null || !end!.precedes(item)) &&
