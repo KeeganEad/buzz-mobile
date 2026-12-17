@@ -1,10 +1,5 @@
 part of 'me_page.dart';
 
-/// Opens the New chat draft, first offering to resume or discard a creation
-/// that was interrupted before it finished.
-Future<void> _openNewMeChat(BuildContext context, WidgetRef ref) =>
-    _openMeChatDraft(context, ref);
-
 /// Draft key of the New chat composer, which a share to the plain Buzz icon
 /// fills.
 const newSoloComposerKey = 'new-solo';
@@ -53,6 +48,7 @@ Future<void> _openMeChatDraft(
   WidgetRef ref, {
   String composerKey = newSoloComposerKey,
   bool focusComposer = false,
+  String? initialProject,
 }) async {
   final initialSync = ref.read(meSyncProvider);
   final unfinished = MeChatCreation.pending(initialSync);
@@ -89,8 +85,11 @@ Future<void> _openMeChatDraft(
   if (!context.mounted) return;
   await Navigator.of(context).push<void>(
     MaterialPageRoute(
-      builder: (_) =>
-          _MeChatDraft(composerKey: composerKey, focusComposer: focusComposer),
+      builder: (_) => _MeChatDraft(
+        initialProject: initialProject,
+        composerKey: composerKey,
+        focusComposer: focusComposer,
+      ),
     ),
   );
 }

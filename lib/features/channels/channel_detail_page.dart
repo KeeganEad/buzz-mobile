@@ -25,6 +25,8 @@ import 'huddle_timeline.dart';
 import '../../shared/widgets/confirmation_dialog.dart';
 import '../../shared/share/share_suggestions.dart';
 import '../../shared/widgets/modal_presentation.dart';
+import '../../shared/widgets/native_profile_sheet.dart';
+import '../../shared/widgets/profile_sheet_bottom_inset.dart';
 import '../../shared/widgets/ios_scroll_to_top.dart';
 import 'message_footer_layout.dart';
 import 'reply_summary_link.dart';

@@ -275,6 +275,20 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     if (explicit) clearCovered(scope: contextId);
   }
 
+  /// Read precisely the messages represented by one grouped Inbox action.
+  void markMessagesRead(Map<String, int> messages) {
+    final manager = _currentManager;
+    if (manager == null) return;
+    final before = _forcedUnreadContexts.length;
+    for (final id in messages.keys) {
+      _forcedUnreadContexts.remove(msgContextKey(id));
+    }
+    if (!manager.markMessagesRead(messages) &&
+        before != _forcedUnreadContexts.length) {
+      _refreshForcedState();
+    }
+  }
+
   /// Ends the device-local marks a read covers, whether or not a frontier
   /// moved (NIP-RS Clearing): [displayed] messages, and for a catch-up or
   /// explicit read [scope], a channel's top-level messages or a
@@ -331,6 +345,30 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     );
     _refreshForcedState();
     return true;
+  }
+
+  /// Could advancing this frontier release a hidden local message mark?
+  bool coversUndisplayedMark(
+    String channelId,
+    String frontier,
+    Map<String, int> displayed,
+  ) {
+    for (final entry in state.forcedUnreadContexts.entries) {
+      if (entry.value != channelId ||
+          !entry.key.startsWith(msgContextPrefix) ||
+          displayed.containsKey(entry.key.substring(msgContextPrefix.length))) {
+        continue;
+      }
+      if (frontier == channelId) return true;
+      final force = _forcedUnreadContexts[entry.key];
+      if (force == null) continue;
+      final root = force.threadRootId;
+      if (root != null && frontier == threadContextKey(root)) return true;
+      if (force.channelCatchUp && frontier == activityContextKey(channelId)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// End a manual unread without moving any read marker. Reading to the

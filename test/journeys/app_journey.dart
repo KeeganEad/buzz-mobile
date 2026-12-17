@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
-import 'package:hooks_riverpod/misc.dart' show Override;
+import 'package:hooks_riverpod/misc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/fake_relay.dart';
@@ -21,13 +21,13 @@ import '../helpers/fake_relay.dart';
 /// holding the phone taps, then reads the screen the way a screen reader
 /// would.
 class AppJourney {
-  AppJourney._(this.tester, this._prefs, this.relay, this._overrides);
+  AppJourney._(this.tester, this._prefs, this.relay);
 
   final WidgetTester tester;
   final SharedPreferences _prefs;
   FakeRelay relay;
-  final List<Override> _overrides;
   SemanticsHandle? _semantics;
+  List<Override> _overrides = const [];
 
   /// The phone's own preferences, for saving state only this phone holds.
   SharedPreferences get prefs => _prefs;
@@ -35,8 +35,9 @@ class AppJourney {
   /// A signed-in phone whose community has [channels] (id to name), all
   /// joined and all read. Channels in [private] are private, the rest public.
   /// [beforeLaunch] runs once the channels exist and before the first launch,
-  /// to set up what the relay already holds. [overrides] replace a provider
-  /// where a journey can't reach what stands behind it.
+  /// to set up what the relay already holds. [overrides] replace providers
+  /// at the process boundary on every launch, for example the extensions
+  /// compiled into the build.
   static Future<AppJourney> start(
     WidgetTester tester, {
     required Map<String, String> channels,
@@ -45,7 +46,7 @@ class AppJourney {
     List<Override> overrides = const [],
     bool useSavedCommunities = false,
   }) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -53,8 +54,7 @@ class AppJourney {
       tester,
       await SharedPreferences.getInstance(),
       FakeRelay(),
-      overrides,
-    );
+    ).._overrides = overrides;
     for (final MapEntry(key: id, value: name) in channels.entries) {
       journey.relay.seed([
         journey.relay.sign(
@@ -153,9 +153,11 @@ class AppJourney {
   var _clock = 0;
 
   /// Taps the bottom tab named [name], whatever badge its label carries.
-  Future<void> openTab(String name) async {
+  /// With [firstFrameOnly], stops at the frame that brings the tab up, to
+  /// read what it shows the moment it appears.
+  Future<void> openTab(String name, {bool firstFrameOnly = false}) async {
     await tester.tap(find.bySemanticsLabel(RegExp('^$name(,|\$)')).last);
-    await settle();
+    firstFrameOnly ? await tester.pump() : await settle();
   }
 
   Future<void> tapText(String text) async {

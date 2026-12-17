@@ -49,6 +49,43 @@ class DmAddUnconfirmed implements Exception {
   String toString() => 'Added. Tap Add again to open the DM.';
 }
 
+/// A membership change the relay stored as a request without applying it.
+///
+/// In a channel with a membership authority (NIP-MA), the relay answers a
+/// join, leave, add or removal with `OK true "pending: ..."`: the event is
+/// stored, and nothing changes until the authority publishes a new member
+/// list. Nothing that follows an applied change (purging saved messages,
+/// showing or hiding the channel) may run. [message] says what was requested.
+class MembershipRequestPending implements Exception {
+  const MembershipRequestPending(this.message, {this.requested = const {}});
+
+  final String message;
+
+  /// For an add, the pubkeys stored as requests. The rest of the batch, if
+  /// any, was applied.
+  final Set<String> requested;
+
+  @override
+  String toString() => message;
+}
+
+/// Whether [ok], the relay's answer to a kind 9000, 9001, 9021 or 9022, says
+/// it was stored as a request rather than applied.
+bool _isRequest(NostrEvent ok) => ok.content.startsWith('pending:');
+
+/// Throws [MembershipRequestPending] with [message] when [ok] [_isRequest].
+void _throwIfRequested(NostrEvent ok, String message) {
+  if (_isRequest(ok)) {
+    throw MembershipRequestPending(message);
+  }
+}
+
+const _authorityDecides = 'The membership authority will decide.';
+
+/// What an add stored as a request says. One sentence for every batch, so a
+/// message that gathers several batches can say it once.
+const addRequestedMessage = 'Add requested. $_authorityDecides';
+
 /// How long a DM agent refusal waits for profiles before naming with what
 /// it has.
 const _refusalNamingDeadline = Duration(milliseconds: 1500);
@@ -276,12 +313,13 @@ class ChannelActions {
     // relay rejection must not skip the remaining adds or the invalidation
     // below, which would leave the members list stale for the adds that landed.
     final failures = <String, String>{};
+    final requested = <String>{};
     for (final pubkey in normalizedPubkeys) {
       // Outside the catch: a community switch mid-loop must abort the whole
       // add, not be recorded as this pubkey's rejection.
       _ensureCommunityValid();
       try {
-        await _signedEventRelay.submit(
+        final ok = await _signedEventRelay.submit(
           kind: 9000,
           content: '',
           tags: [
@@ -290,6 +328,7 @@ class ChannelActions {
             ['role', normalizedRole],
           ],
         );
+        if (_isRequest(ok)) requested.add(pubkey);
       } catch (error) {
         failures[pubkey] = relayErrorText(error);
       }
@@ -298,7 +337,10 @@ class ChannelActions {
     _ref.invalidate(channelMembersProvider(channelId));
     _ref.invalidate(channelBotPubkeysProvider(channelId));
     if (failures.isNotEmpty) {
-      throw AddMembersException(failures);
+      throw AddMembersException(failures, requested: requested);
+    }
+    if (requested.isNotEmpty) {
+      throw MembershipRequestPending(addRequestedMessage, requested: requested);
     }
   }
 
@@ -481,16 +523,18 @@ class ChannelActions {
   /// membership.
   ///
   /// A refused join throws the relay's error. An accepted join that cannot
-  /// be confirmed or shown yet throws [ChannelJoinUnconfirmed].
+  /// be confirmed or shown yet throws [ChannelJoinUnconfirmed]. A join stored
+  /// for the channel's membership authority throws [MembershipRequestPending].
   Future<void> joinChannel(String channelId) async {
     _ensureCommunityValid();
-    await _signedEventRelay.submit(
+    final ok = await _signedEventRelay.submit(
       kind: 9021,
       content: '',
       tags: [
         ['h', channelId],
       ],
     );
+    _throwIfRequested(ok, 'Join requested. $_authorityDecides');
     await recheckJoin(channelId);
   }
 
@@ -554,7 +598,7 @@ class ChannelActions {
   }) async {
     _ensureCommunityValid();
     final scope = _ref.read(savedMessageScopeProvider);
-    await _signedEventRelay.submit(
+    final ok = await _signedEventRelay.submit(
       kind: 9022,
       content: '',
       tags: [
@@ -562,6 +606,8 @@ class ChannelActions {
       ],
       mayPublish: mayPublish,
     );
+    // Still a member: keep saved messages and the channel.
+    _throwIfRequested(ok, 'Leave requested. $_authorityDecides');
     _ensureCommunityValid();
     await _finishConfirmedRemoval(channelId, scope);
   }
@@ -768,7 +814,7 @@ class ChannelActions {
     required String role,
   }) async {
     _ensureCommunityValid();
-    await _signedEventRelay.submit(
+    final ok = await _signedEventRelay.submit(
       kind: 9000,
       content: '',
       tags: [
@@ -777,6 +823,7 @@ class ChannelActions {
         ['role', role],
       ],
     );
+    _throwIfRequested(ok, 'Role change requested. $_authorityDecides');
     _ensureCommunityValid();
     _ref.invalidate(channelMembersProvider(channelId));
     _ref.invalidate(channelBotPubkeysProvider(channelId));
@@ -787,7 +834,7 @@ class ChannelActions {
     required String pubkey,
   }) async {
     _ensureCommunityValid();
-    await _signedEventRelay.submit(
+    final ok = await _signedEventRelay.submit(
       kind: 9001,
       content: '',
       tags: [
@@ -795,6 +842,7 @@ class ChannelActions {
         ['p', pubkey.toLowerCase()],
       ],
     );
+    _throwIfRequested(ok, 'Removal requested. $_authorityDecides');
     _ensureCommunityValid();
     _ref.invalidate(channelMembersProvider(channelId));
     _ref.invalidate(channelBotPubkeysProvider(channelId));
@@ -811,6 +859,7 @@ class ChannelActions {
   Future<void> addReaction(
     String eventId,
     String emoji, {
+    required String channelId,
     required String targetAuthor,
   }) async {
     final shortcode = normalizeShortcode(emoji);
@@ -822,6 +871,7 @@ class ChannelActions {
       kind: EventKind.reaction,
       content: emoji,
       tags: [
+        ['h', channelId],
         ['e', eventId],
         ['p', targetAuthor],
         if (shortcode != null && emojiUrl != null)

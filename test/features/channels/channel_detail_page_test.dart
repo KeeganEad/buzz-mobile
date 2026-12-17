@@ -1,3 +1,6 @@
+import 'package:buzz/features/channels/text_outbox_provider.dart';
+import 'package:buzz/shared/outbox/text_outbox_store.dart';
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
 import 'package:buzz/features/home/messages_navigation_bar.dart';
 import 'package:buzz/shared/widgets/reply_connector_painter.dart';
@@ -82,6 +85,8 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:pointycastle/digests/sha256.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+// ignore: implementation_imports
+import 'package:scrollable_positioned_list/src/positioned_list.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
@@ -131,6 +136,7 @@ import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/features/profile/presence_cache_provider.dart';
 import 'package:buzz/shared/agents/owned_agent_directory.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/features/profile/user_profile_sheet.dart';
@@ -1695,7 +1701,7 @@ void main() {
   archiveNavigationTests();
   joinedTypingTests();
   setUp(() async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
     _testPrefs = await SharedPreferences.getInstance();
   });
 
@@ -1929,7 +1935,7 @@ void main() {
         await tester.pumpAndSettle();
         void check(String label) {
           if (profile) {
-            expect(find.text(label), findsOneWidget);
+            expect(find.text(label), findsNothing);
             expect(find.bySemanticsLabel('Presence: $label'), findsOneWidget);
             expect(find.bySemanticsLabel(label), findsNothing);
           } else {
@@ -6702,11 +6708,17 @@ void main() {
                 if (attempts == 1) {
                   throw const AddMembersException({_directoryBob: 'rejected'});
                 }
+                // NIP-MA: the retry is stored as a request, not applied.
+                throw const MembershipRequestPending(
+                  addRequestedMessage,
+                  requested: {_directoryBob},
+                );
               },
             ),
           ),
         );
         await tester.pumpAndSettle();
+        final semantics = tester.ensureSemantics();
 
         await tester.tap(
           find.byKey(const ValueKey('channel-header-settings-trigger')),
@@ -6786,6 +6798,26 @@ void main() {
           [_directoryAlice, _directoryBob],
           [_directoryBob],
         ]);
+        // A request is a result, not a failure: the sheet stays open and says
+        // so, nothing is left selected, and a screen reader hears it.
+        expect(find.text(addRequestedMessage), findsOneWidget);
+        expect(find.byType(InputChip), findsNothing);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(const ValueKey('add-channel-members-submit')),
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(
+          tester
+              .getSemantics(find.bySemanticsLabel(addRequestedMessage))
+              .flagsCollection
+              .isLiveRegion,
+          isTrue,
+        );
+        semantics.dispose();
       },
     );
 
@@ -7055,6 +7087,49 @@ void main() {
       },
     );
 
+    testWidgets('a join stored as a request says so and offers no Join', (
+      tester,
+    ) async {
+      final openChannel = _testChannel.copyWith(isMember: false);
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          channel: openChannel,
+          channelsNotifier: _FakeChannelsNotifier([openChannel]),
+          createChannelActions: (ref) => _FakeChannelActions(
+            ref,
+            onJoinChannel: (_) async => throw const MembershipRequestPending(
+              'Join requested. The membership authority will decide.',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final semantics = tester.ensureSemantics();
+      await tester.tap(find.byKey(const ValueKey('channel-join-button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Join requested. The membership authority will decide.'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('channel-join-button')), findsNothing);
+      expect(find.text('Message'), findsNothing);
+      // Join is gone, so a screen reader hears the result instead.
+      expect(
+        tester
+            .getSemantics(
+              find.bySemanticsLabel(
+                'Join requested. The membership authority will decide.',
+              ),
+            )
+            .flagsCollection
+            .isLiveRegion,
+        isTrue,
+      );
+      semantics.dispose();
+    });
+
     testWidgets('a guest-join channel reads as read-only with no Join', (
       tester,
     ) async {
@@ -7165,6 +7240,46 @@ void main() {
         find.byKey(const ValueKey('channel-header-settings-trigger')),
         findsNothing,
       );
+    });
+
+    testWidgets('a leave stored as a request keeps the conversation open', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: const [],
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'admin',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+          createChannelActions: (ref) => _FakeChannelActions(
+            ref,
+            onLeaveChannel: (_) async => throw const MembershipRequestPending(
+              'Leave requested. The membership authority will decide.',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      await _scrollDetailsTo(tester, find.text('Leave conversation'));
+      await tester.tap(find.text('Leave conversation').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Leave'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Leave requested. The membership authority will decide.'),
+        findsOneWidget,
+      );
+      expect(find.byType(ChannelDetailsPage), findsOneWidget);
     });
 
     testWidgets(
@@ -14049,7 +14164,39 @@ void main() {
             closeTo(drawerControlCenter - 8, 0.01),
           );
         }
+        const profileBridge = MethodChannel('buzz/profile_sheet');
+        final restoration = Completer<bool>();
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          profileBridge,
+          (call) async {
+            if (call.method == 'dismiss') return restoration.future;
+            return true;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            profileBridge,
+            null,
+          ),
+        );
+        unawaited(
+          showNativeProfileSheet<void>(
+            context: tester.element(find.widgetWithText(FilledButton, 'Open')),
+            builder: (context) {
+              expect(NativeProfileSheet.maybeOf(context)!.bottomInset, 80);
+              return const Text('Profile above call controls');
+            },
+            fallback: () async {},
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Profile above call controls'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey('huddle-drawer-expand')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('huddle-minimize')), findsNothing);
+        restoration.complete(true);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 300));
         await tester.pumpAndSettle();
         expect(
           hapticCalls.where(
@@ -16730,21 +16877,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Copy public key'), findsOneWidget);
+      expect(find.text('Public key'), findsOneWidget);
       // The full hex key is never rendered in the sheet.
       expect(find.text(alicePubkey), findsNothing);
       expect(find.text(bobPubkey), findsNothing);
       expect(find.byType(UserProfileSheet), findsOneWidget);
 
-      await tester.ensureVisible(find.text('Copy public key'));
+      await Scrollable.ensureVisible(
+        tester.element(find.text('Public key')),
+        alignment: 0.5,
+      );
       await tester.pumpAndSettle();
-      final copyAction = find
-          .ancestor(
-            of: find.text('Copy public key'),
-            matching: find.byType(GestureDetector),
-          )
-          .last;
-      tester.widget<GestureDetector>(copyAction).onTap!();
+      await tester.tap(find.text('Public key'));
       await tester.pump();
       await tester.pump();
       expect(find.text('Public key copied'), findsOneWidget);
@@ -16777,7 +16921,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Copy public key'), findsOneWidget);
+      expect(find.text('Public key'), findsOneWidget);
       // Malformed identity → neutral label, never truncated raw input.
       expect(
         find.descendant(
@@ -16787,26 +16931,12 @@ void main() {
         findsOneWidget,
       );
       expect(find.text(invalidPubkey), findsNothing);
-      // The copy tile is disabled and exposes no tap handler.
-      final disabledCopyAction = find
-          .ancestor(
-            of: find.text('Copy public key'),
-            matching: find.byType(GestureDetector),
-          )
-          .last;
-      expect(tester.widget<GestureDetector>(disabledCopyAction).onTap, isNull);
-      final copySemantics = find
-          .ancestor(
-            of: find.text('Copy public key'),
-            matching: find.byType(Semantics),
-          )
-          .first;
-      expect(
-        tester.widget<Semantics>(copySemantics).properties.enabled,
-        isFalse,
+      await Scrollable.ensureVisible(
+        tester.element(find.text('Public key')),
+        alignment: 0.5,
       );
-
-      await tester.tap(disabledCopyAction, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Public key'));
       await tester.pump();
       await tester.pump();
       expect(find.text('Public key copied'), findsNothing);
@@ -17035,7 +17165,7 @@ void main() {
       semantics.dispose();
       await tester.pumpAndSettle();
 
-      expect(find.text('Copy public key'), findsOneWidget);
+      expect(find.text('Public key'), findsOneWidget);
       expect(find.byType(UserProfileSheet), findsOneWidget);
       expect(
         find.descendant(
@@ -17169,7 +17299,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Copy public key'), findsOneWidget);
+      expect(find.text('Public key'), findsOneWidget);
       expect(find.byType(UserProfileSheet), findsOneWidget);
     });
 
@@ -18359,6 +18489,100 @@ void main() {
       await tester.pumpAndSettle();
       expect(session.requested, isEmpty);
     });
+
+    testWidgets(
+      'an identity link to a profile only a background read cached tracks '
+      'its verified name',
+      (tester) async {
+        // Review of block/buzz-mobile#197: a quiet check can cache a
+        // nonmember's kind 0 in the background, which tracks no verified
+        // name. A link that shows them later must start tracking it, or the
+        // pill keeps the self-declared name, without reading kind 0 again.
+        final cached = 'd' * 64;
+        final session = _LinkedProfileSession({cached: 'Fresh'});
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: 'link',
+                pubkey: 'alice',
+                content: 'cc [@Written](nostr:${fullNpub(cached)})',
+                createdAt: 1000,
+              ),
+            ],
+            relayConfigNotifier: _LinkedProfileConfig(),
+            relaySessionNotifier: session,
+            userCacheNotifier: _PrecachedUsers(
+              UserProfile(pubkey: cached, displayName: 'Self'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widgetList<MessageMentionPill>(find.byType(MessageMentionPill))
+              .map((pill) => pill.label),
+          ['Self'],
+        );
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MessageMentionPill)),
+        );
+        expect(
+          container
+              .read(verifiedProfilesProvider.notifier)
+              .needsTracking(cached),
+          isFalse,
+        );
+        expect(session.requested, isNot(contains(cached)));
+      },
+    );
+
+    testWidgets(
+      'a message row and a named mention track a name only a background '
+      'read cached',
+      (tester) async {
+        // Review of block/buzz-mobile#197: a quiet check can cache a
+        // person's kind 0 in the background, which tracks no verified name.
+        // A row that shows their name, as author or named mention, tracks it.
+        final author = 'd' * 64;
+        final named = 'e' * 64;
+        final owner = 'f' * 64;
+        final users = _SeenTrackingUsers({
+          author: UserProfile(pubkey: author, displayName: 'Self'),
+          named: UserProfile(pubkey: named, displayName: 'Named'),
+          owner: UserProfile(pubkey: owner, displayName: 'Owner'),
+        });
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: 'seen',
+                pubkey: author,
+                content: 'cc @Named',
+                extraTags: [
+                  ['p', named],
+                ],
+              ),
+              // A workflow post's owner attribution draws no name.
+              _textMsg(
+                id: 'workflow',
+                pubkey: author,
+                content: 'Deploy finished',
+                createdAt: 1000,
+                extraTags: [
+                  ['buzz:workflow', 'true'],
+                  ['p', owner, '', 'owner'],
+                ],
+              ),
+            ],
+            userCacheNotifier: users,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(users.seen, containsAll([author, named]));
+        expect(users.seen, isNot(contains(owner)));
+      },
+    );
 
     testWidgets('a row loads only the identity links it draws as pills', (
       tester,
@@ -20167,6 +20391,64 @@ void main() {
             find.byKey(const ValueKey('channel-details-members-card')),
             participants.length == 2 ? findsNothing : findsOneWidget,
           );
+          final viewProfile = find.text('View profile');
+          expect(
+            viewProfile,
+            participants.length == 2 ? findsOneWidget : findsNothing,
+          );
+          if (participants.length == 2) {
+            expect(
+              tester.getCenter(viewProfile).dy,
+              greaterThan(
+                tester
+                    .getCenter(
+                      find.byKey(const ValueKey('channel-details-actions')),
+                    )
+                    .dy,
+              ),
+            );
+            final pin = find.byKey(
+              const ValueKey('channel-details-pin-action'),
+            );
+            final pinLabel = find.descendant(
+              of: pin,
+              matching: find.text('Pin'),
+            );
+            expect(
+              tester.getTopLeft(viewProfile).dx,
+              tester.getTopLeft(pinLabel).dx,
+            );
+            expect(
+              tester.getCenter(viewProfile).dy,
+              lessThan(tester.getCenter(pinLabel).dy),
+            );
+            const profileBridge = MethodChannel('buzz/profile_sheet');
+            final messenger = tester.binding.defaultBinaryMessenger;
+            messenger.setMockMethodCallHandler(
+              profileBridge,
+              (call) async =>
+                  call.method == 'prepare' || call.method == 'present'
+                  ? true
+                  : null,
+            );
+            addTearDown(
+              () => messenger.setMockMethodCallHandler(profileBridge, null),
+            );
+            await tester.tap(viewProfile);
+            await tester.pumpAndSettle();
+            expect(
+              tester
+                  .widget<UserProfileSheet>(find.byType(UserProfileSheet))
+                  .pubkey,
+              'alice',
+            );
+            expect(
+              tester
+                  .widget<UserProfileSheet>(find.byType(UserProfileSheet))
+                  .initiallyExpanded,
+              isTrue,
+            );
+          }
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox());
           debugDefaultTargetPlatformOverride = null;
@@ -21976,14 +22258,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('activity-type-menu')));
       await tester.pumpAndSettle();
       await tester.tap(
-        find.ancestor(
-          of: find.descendant(
-            of: find.byKey(const ValueKey('activity-type-popover')),
-            matching: find.text('Drafts'),
-          ),
-          matching: find.byWidgetPredicate(
-            (widget) => widget is CheckedPopupMenuItem,
-          ),
+        find.descendant(
+          of: find.byKey(const ValueKey('activity-type-popover')),
+          matching: find.text('Drafts'),
         ),
       );
       await tester.pumpAndSettle();
@@ -27099,6 +27376,38 @@ class _LinkedProfileSession extends _IdentityUpdateRelaySession {
           ),
     ];
   }
+}
+
+/// A cache whose every profile only a background read stored: it records
+/// the keys a surface tracks as seen.
+class _SeenTrackingUsers extends _FakeUserCacheNotifier {
+  _SeenTrackingUsers(super.users);
+
+  final seen = <String>{};
+
+  @override
+  bool needsSeenTracking(String pubkey) => !seen.contains(pubkey);
+
+  @override
+  void trackSeen(Iterable<String> pubkeys) => seen.addAll(pubkeys);
+}
+
+/// A cache that already holds [profile], as a background lookup leaves it.
+class _PrecachedUsers extends UserCacheNotifier {
+  _PrecachedUsers(this.profile);
+
+  final UserProfile profile;
+
+  @override
+  Map<String, UserProfile> build() => {
+    ...super.build(),
+    profile.pubkey: profile,
+  };
+
+  @override
+  bool needsSeenTracking(String pubkey) =>
+      pubkey == profile.pubkey &&
+      ref.read(verifiedProfilesProvider.notifier).needsTracking(pubkey);
 }
 
 class _LinkedProfileConfig extends RelayConfigNotifier {

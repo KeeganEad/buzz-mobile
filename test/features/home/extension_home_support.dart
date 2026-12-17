@@ -38,6 +38,7 @@ Future<Widget> extensionHome(
 }) async {
   if (prefs == null) SharedPreferences.setMockInitialValues({});
   final saved = prefs ?? await SharedPreferences.getInstance();
+  await saved.setBool('inbox.optionsTip.v2', true);
   return ProviderScope(
     overrides: [
       savedPrefsProvider.overrideWithValue(saved),

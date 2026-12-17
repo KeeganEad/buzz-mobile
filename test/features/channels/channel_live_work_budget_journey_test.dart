@@ -20,6 +20,7 @@ import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/shared/widgets/frosted_app_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +30,8 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
+import '../../journeys/app_journey.dart';
+import '../../journeys/quiet_agent_journey_support.dart';
 
 const _channelId = '11111111-2222-4333-8444-555555555555';
 const _otherChannelId = '22222222-3333-4444-8555-666666666666';
@@ -1610,6 +1613,78 @@ void main() {
       }
     },
   );
+
+  testWidgets('quiet agents: a live burst from a sender not known yet asks '
+      'for its profile once, and the profile quiets the burst in one '
+      'channel-state publish', (tester) async {
+    const general = '11111111-1111-4111-8111-111111111111';
+    const launch = '22222222-2222-4222-8222-222222222222';
+    final owner = nostr.Keys.generate();
+    final newcomer = nostr.Keys.generate();
+    final extension = QuietTestExtension();
+    final app = await AppJourney.start(
+      tester,
+      channels: {general: 'general', launch: 'launch'},
+      overrides: quietAgentOverrides(extension),
+      beforeLaunch: (app) => app.relay.seed([
+        agentProfile(app, newcomer, 'Newcomer', owner: owner),
+      ]),
+    );
+    final posts = AgentPosts(app);
+    await app.openTab('Messages');
+    extension.name([const QuietAgentConversation.channel(general)]);
+    await app.settle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(MaterialApp).first),
+    );
+    var channelsPublishes = 0;
+    final channels = container.listen(
+      channelsProvider,
+      (_, _) => channelsPublishes++,
+    );
+    addTearDown(channels.close);
+    int profileReads() => [
+      for (final req in app.relay.reqs)
+        for (final filter in req.skip(2))
+          if (filter is Map &&
+              (filter['kinds'] as List?)?.contains(0) == true &&
+              (filter['authors'] as List?)?.contains(newcomer.public) == true)
+            filter,
+      for (final query in app.relay.queries)
+        for (final filter in query)
+          if ((filter['kinds'] as List?)?.contains(0) == true &&
+              (filter['authors'] as List?)?.contains(newcomer.public) == true)
+            filter,
+    ].length;
+
+    // Ten messages in one flush, from a sender whose profile hasn't loaded.
+    final slowProfiles = app.relay.holdReq();
+    for (var i = 0; i < 10; i++) {
+      posts.by(newcomer, general, 'step $i done');
+    }
+    await app.settle();
+    expect(app.badges, {'general': 'Unread'}, reason: 'a person until known');
+    expect(profileReads(), 1, reason: 'one lookup for the whole burst');
+
+    // The profile shows an agent: one recheck drops the burst's unread
+    // events in one publish, and asks for nothing more.
+    channelsPublishes = 0;
+    slowProfiles.complete();
+    await app.settle();
+    expect(app.badges, isEmpty);
+    expect(channelsPublishes, 1, reason: 'one publish for the recheck');
+    expect(profileReads(), 1);
+
+    // A classifier change that quiets nothing publishes nothing.
+    channelsPublishes = 0;
+    extension.name(const [
+      QuietAgentConversation.channel(general),
+      QuietAgentConversation.channel(launch),
+    ]);
+    await app.settle();
+    expect(channelsPublishes, 0, reason: 'nothing to drop, nothing published');
+    await app.quit();
+  });
 }
 
 class _Resumed extends AppLifecycleNotifier {

@@ -255,6 +255,23 @@ class ChannelDetailsPage extends HookConsumerWidget {
         isDirectDm && participants.contains(resolvedCurrentPubkey)
         ? participants.where((pubkey) => pubkey != resolvedCurrentPubkey).single
         : null;
+    final profileRow = !solo && counterpart != null
+        ? AppListRow(
+            icon: BuzzIcons.user,
+            title: 'View profile',
+            trailing: const _ChannelDetailsChevron(),
+            onTap: () => showUserProfileSheet(
+              context,
+              counterpart,
+              initiallyExpanded: true,
+              names: channelIdentityNamesProvider(resolvedChannel.id),
+              contextualActions: (_) => ChannelMemberProfileActions(
+                channel: resolvedChannel,
+                pubkey: counterpart,
+              ),
+            ),
+          )
+        : null;
     final counterpartProfile = userCache[counterpart];
     final identityNames = ref.watch(identityNameSourcesProvider);
     final displayName = counterpart != null
@@ -400,9 +417,16 @@ class ChannelDetailsPage extends HookConsumerWidget {
     Future<void> joinChannel() async {
       if (isJoining.value) return;
       isJoining.value = true;
+      // Opened as a sheet, this page's snackbar sits behind it, and the page
+      // may be gone when the relay answers: the root overlay outlives both.
+      final overlay = Overlay.of(context, rootOverlay: true);
       try {
         await ref.read(channelActionsProvider).joinChannel(resolvedChannel.id);
         if (context.mounted) Navigator.of(context).pop(false);
+      } on MembershipRequestPending catch (request) {
+        if (overlay.mounted) {
+          showBuzzToastOn(overlay, request.message, kind: ToastKind.generic);
+        }
       } on ChannelJoinUnconfirmed {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showFeedbackSnackBar(
@@ -424,7 +448,8 @@ class ChannelDetailsPage extends HookConsumerWidget {
           );
         }
       } finally {
-        isJoining.value = false;
+        // The page can close while the relay answers.
+        if (context.mounted) isJoining.value = false;
       }
     }
 
@@ -784,6 +809,7 @@ class ChannelDetailsPage extends HookConsumerWidget {
                 ),
             ],
           ),
+          if (profileRow != null) SheetActionSection(children: [profileRow]),
           if (settings != null)
             SheetActionSection(
               children: [
@@ -939,6 +965,12 @@ class ChannelDetailsPage extends HookConsumerWidget {
             ),
           ),
         ),
+        if (profileRow != null)
+          AppListCard(
+            iconColumnWidth: aligned ? Grid.md : null,
+            verticalPadding: _channelDetailsSectionPadding,
+            children: [profileRow],
+          ),
         if (solo)
           (sheetSoloSettings?.call(renameRow, (settings) => settings) ??
               soloSettings?.call(renameRow) ??

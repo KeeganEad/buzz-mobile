@@ -76,6 +76,7 @@ Future<void> openConversation(
   BuildContext context,
   ConversationTarget target, {
   String? selectionId,
+  VoidCallback? onOpened,
   bool usePane = true,
   bool replacing = false,
   bool returnToChat = false,
@@ -105,7 +106,12 @@ Future<void> openConversation(
       pane.selectedId == id &&
       routes.showsThreadInPlace(target.channel.id, pane.selectionKey);
   if (plain && pane != null && pane.selectedId == id && !threadInPlace) {
-    returnToChat ? openPinnedConversation(context, id, builder) : pane.reveal();
+    if (returnToChat) {
+      openPinnedConversation(context, id, builder);
+    } else if (!pane.reveal()) {
+      return;
+    }
+    onOpened?.call();
     return;
   }
   if (routes != null && stack != null) {
@@ -117,20 +123,21 @@ Future<void> openConversation(
       if (pane != null && shown.isSelectedPage(pane.selectionKey)) {
         pane.reselect(id);
       }
+      onOpened?.call();
       return;
     }
   }
   if (pane != null) {
-    pane.open(id, builder, reopen: !plain || threadInPlace);
+    if (pane.open(id, builder, reopen: !plain || threadInPlace)) {
+      onOpened?.call();
+    }
     return;
   }
   // A page over the conversation hides it, ending a voice note it holds.
   if (!replacing && !mayCoverConversation(context, navigator: stack)) return;
   final route =
       routeBuilder?.call(builder) ?? MaterialPageRoute<void>(builder: builder);
-  if (replacing) {
-    await stack!.pushReplacement(route);
-  } else {
-    await stack!.push(route);
-  }
+  final closed = replacing ? stack!.pushReplacement(route) : stack!.push(route);
+  onOpened?.call();
+  await closed;
 }

@@ -1241,8 +1241,8 @@ void iosControlsTests() {
     // Match the centered tab bar and New button, including on narrow phones.
     for (final (width, margin) in [
       (844.0, 36.0),
-      (420.0, 25.0),
-      (390.0, 20.0),
+      (420.0, 36.0),
+      (390.0, 22.0),
       (320.0, 20.0),
     ]) {
       tester.view.physicalSize = Size(width, 700);

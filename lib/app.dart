@@ -1,5 +1,6 @@
 import 'features/channels/text_outbox_provider.dart';
 import 'features/activity/activity_provider.dart';
+import 'features/activity/inbox_unread_provider.dart';
 import 'features/channels/bestie_conversation.dart';
 import 'features/channels/quick_send_host.dart';
 import 'features/agents/agents_page.dart';
@@ -29,7 +30,7 @@ import 'features/age_gate/age_signal_provider.dart';
 import 'features/channels/channel.dart';
 import 'features/channels/channel_management_provider.dart';
 import 'features/channels/channels_provider.dart';
-import 'features/channels/unread_badge/unread_badge_provider.dart';
+import 'features/home/catch_up_feed.dart';
 import 'features/home/home_page.dart';
 import 'features/channels/me/me_page.dart';
 import 'features/channels/me/me_unread_provider.dart';
@@ -212,7 +213,15 @@ class MobileInviteJoinRecovery implements InviteJoinRecovery {
 
       _ensureScopeCurrent();
       if (!channel.isMember) {
-        await _joinChannel(channel.id);
+        try {
+          await _joinChannel(channel.id);
+        } on MembershipRequestPending {
+          // The channel's membership authority decides. Sending the join
+          // again can't help, so setup doesn't wait on it, and doesn't open
+          // a channel the user isn't in yet.
+          _ensureScopeCurrent();
+          continue;
+        }
         _ensureScopeCurrent();
       }
       if (starter.slug == 'welcome-everyone') {
@@ -444,6 +453,8 @@ class App extends HookConsumerWidget {
       ref.listen(presenceProvider, (_, _) {});
       // Activity owns hidden-DM recovery even when Inbox is never opened.
       ref.listen(activityProvider, (_, _) {});
+      // Reconcile local unread overrides when another device reads past them.
+      ref.listen(inboxUnreadProvider, (_, _) {});
       // Preserve initial read seeding even while Solo is hidden.
       ref.listen(meUnreadChannelIdsProvider, (_, _) {});
     }
@@ -455,21 +466,23 @@ class App extends HookConsumerWidget {
     // notification reply, and no later frame may come to rebuild this.
     ref.listen(notificationReplySenderProvider, (_, _) {});
 
-    void applyBadge(UnreadBadge badge) {
-      final count = badge.platformCount;
+    void applyBadge(int? count) {
       if (count != null) AppBadgePlus.updateBadge(count);
     }
 
     useEffect(() {
       if (ageSignalState != AgeSignalState.restricted) {
-        applyBadge(ref.read(unreadBadgeProvider));
+        void syncBadge() => applyBadge(ref.read(attentionBadgeProvider));
+        syncBadge();
+        // A push can change the icon even if the local count is unchanged.
+        return AppLifecycleListener(onResume: syncBadge).dispose;
       } else {
         AppBadgePlus.updateBadge(0);
       }
       return null;
     }, [ageSignalState]);
     if (ageSignalState != AgeSignalState.restricted) {
-      ref.listen<UnreadBadge>(unreadBadgeProvider, (_, next) {
+      ref.listen<int?>(attentionBadgeProvider, (_, next) {
         applyBadge(next);
       });
     }

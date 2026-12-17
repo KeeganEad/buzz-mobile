@@ -128,7 +128,7 @@ void main() {
       );
       final oldIds = {_channel};
       if (hidden) {
-        await app.openTab('Home');
+        await app.openTab('Activity');
         final mention = app.teammatePosts(
           _channel,
           'Can you review this?',
@@ -171,6 +171,7 @@ void main() {
         );
         await app.settle();
         await app.openTab('Activity');
+        await app.tapText('All Activity');
         app.expectSees(['Review the plan']);
         await tester.tap(
           find
@@ -269,7 +270,7 @@ void main() {
       app.expectSees(['Before locking']);
       final oldIds = {_channel, message.id};
       if (midWait) {
-        await app.openTab('Home');
+        await app.openTab('Activity');
         final mention = app.teammatePosts(
           _channel,
           'Check this',

@@ -109,6 +109,11 @@ class UploadCancelledException implements Exception {
   const UploadCancelledException();
 }
 
+/// How an upload will be shown, signed into its auth event as a `usage` tag
+/// (block/buzz docs/nips/NIP-B7-labels.md) so the relay can build the variant
+/// that use reads before its first request.
+enum MediaUploadUsage { attachment, avatar }
+
 @immutable
 class _PreparedUploadImage {
   final Uint8List bytes;
@@ -311,6 +316,7 @@ class MediaUploadService {
     XFile image, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     final preparedImage = await _prepareUploadImage(image);
     _throwIfCancelled(cancellationToken);
@@ -319,6 +325,7 @@ class MediaUploadService {
       mimeType: preparedImage.mimeType,
       onProgress: onProgress,
       cancellationToken: cancellationToken,
+      usage: usage,
     );
   }
 
@@ -353,6 +360,7 @@ class MediaUploadService {
     XFile pickedVideo, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     _throwIfCancelled(cancellationToken);
     final length = await pickedVideo.length();
@@ -384,6 +392,7 @@ class MediaUploadService {
             ? null
             : (progress) => onProgress(progress * 0.9),
         cancellationToken: cancellationToken,
+        usage: usage,
       );
 
       // Extract from the canonical output first so the poster matches the
@@ -426,6 +435,7 @@ class MediaUploadService {
               ? null
               : (progress) => onProgress(0.9 + (progress * 0.1)),
           cancellationToken: cancellationToken,
+          usage: usage,
         );
         return video.withImage(poster.url);
       } catch (error) {
@@ -450,6 +460,7 @@ class MediaUploadService {
     required Duration duration,
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     _throwIfCancelled(cancellationToken);
     final mimeType = voiceNote.mimeType ?? 'audio/mp4';
@@ -470,6 +481,7 @@ class MediaUploadService {
         mimeType: 'video/mp4',
         onProgress: onProgress,
         cancellationToken: cancellationToken,
+        usage: usage,
       );
       return descriptor.withVoiceNoteMetadata(
         filename: _voiceNoteMp4Filename(voiceNote.name),
@@ -500,6 +512,7 @@ class MediaUploadService {
     XFile pickedFile, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     _throwIfCancelled(cancellationToken);
     final length = await pickedFile.length();
@@ -531,6 +544,7 @@ class MediaUploadService {
       allowGenericFile: true,
       onProgress: onProgress,
       cancellationToken: cancellationToken,
+      usage: usage,
     );
     return descriptor.withFilename(_safeAttachmentFilename(pickedFile.name));
   }
@@ -540,6 +554,7 @@ class MediaUploadService {
     required String mimeType,
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     _throwIfCancelled(cancellationToken);
     if (mimeType == 'image/gif' ||
@@ -556,6 +571,7 @@ class MediaUploadService {
       mimeType: mimeType,
       onProgress: onProgress,
       cancellationToken: cancellationToken,
+      usage: usage,
     );
   }
 
@@ -565,6 +581,7 @@ class MediaUploadService {
     bool allowGenericFile = false,
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     _throwIfCancelled(cancellationToken);
     if (!allowGenericFile &&
@@ -581,6 +598,7 @@ class MediaUploadService {
       path: _mediaUploadPath,
       onProgress: onProgress,
       cancellationToken: cancellationToken,
+      usage: usage,
     );
     if (response.statusCode == HttpStatus.notFound ||
         response.statusCode == HttpStatus.methodNotAllowed) {
@@ -591,6 +609,7 @@ class MediaUploadService {
         path: _legacyMediaUploadPath,
         onProgress: onProgress,
         cancellationToken: cancellationToken,
+        usage: usage,
       );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -616,6 +635,7 @@ class MediaUploadService {
     required String path,
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     _throwIfCancelled(cancellationToken);
     final request = http.AbortableStreamedRequest(
@@ -625,7 +645,7 @@ class MediaUploadService {
     );
     request.contentLength = bytes.length;
     request.headers.addAll(
-      _buildUploadHeaders(mimeType: mimeType, sha256: sha256),
+      _buildUploadHeaders(mimeType: mimeType, sha256: sha256, usage: usage),
     );
     final writeRequest = request.sink
         .addStream(_uploadByteStream(bytes, onProgress))
@@ -645,23 +665,24 @@ class MediaUploadService {
   Map<String, String> _buildUploadHeaders({
     required String mimeType,
     required String sha256,
+    MediaUploadUsage? usage,
   }) {
     final headers = <String, String>{
-      'Authorization': _buildUploadAuthHeader(sha256),
+      'Authorization': _buildUploadAuthHeader(sha256, usage),
       'Content-Type': mimeType,
       'X-SHA-256': sha256,
     };
     return headers;
   }
 
-  String _buildUploadAuthHeader(String sha256) {
-    final authEvent = _buildUploadAuthEvent(sha256);
+  String _buildUploadAuthHeader(String sha256, MediaUploadUsage? usage) {
+    final authEvent = _buildUploadAuthEvent(sha256, usage);
     final authJson = authEvent.toJson();
     final encoded = base64Url.encode(utf8.encode(authJson)).replaceAll('=', '');
     return 'Nostr $encoded';
   }
 
-  nostr.Event _buildUploadAuthEvent(String sha256) {
+  nostr.Event _buildUploadAuthEvent(String sha256, MediaUploadUsage? usage) {
     final nsec = _nsec;
     if (nsec == null || nsec.isEmpty) {
       throw Exception('Cannot upload media: no signing key available');
@@ -685,6 +706,7 @@ class MediaUploadService {
       ['x', sha256],
       ['expiration', '$expiration'],
       ['server', serverAuthority],
+      if (usage != null) ['usage', usage.name],
     ];
 
     return signNostrEvent(

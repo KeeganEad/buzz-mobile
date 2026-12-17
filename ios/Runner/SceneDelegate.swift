@@ -8,15 +8,14 @@ class SceneDelegate: FlutterSceneDelegate {
     willConnectTo session: UISceneSession,
     options connectionOptions: UIScene.ConnectionOptions
   ) {
-    // The root view controller must exist before Flutter's scene handling
-    // runs, so it finds the app's engine in it. The manifest allows one scene.
     guard let windowScene = scene as? UIWindowScene,
       let appDelegate = UIApplication.shared.delegate as? AppDelegate
     else {
       preconditionFailure("Buzz expects one window scene and its AppDelegate.")
     }
     let window = UIWindow(windowScene: windowScene)
-    window.rootViewController = appDelegate.makeFlutterViewController()
+    let root = BuzzRootController(surface: appDelegate.makeFlutterViewController())
+    window.rootViewController = root
     self.window = window
     window.makeKeyAndVisible()
 
@@ -65,6 +64,46 @@ class SceneDelegate: FlutterSceneDelegate {
     } else {
       super.windowScene(windowScene, performActionFor: shortcutItem, completionHandler: completionHandler)
     }
+  }
+}
+
+/// A stable presenter for the scene. The engine's view can move directly
+/// between two visible containers without replacing the window's root.
+final class BuzzRootController: UIViewController {
+  let surface: BuzzFlutterViewController
+  var presentingProfile = false
+  override var shouldAutomaticallyForwardAppearanceMethods: Bool { !presentingProfile }
+  override var childForStatusBarHidden: UIViewController? { surface }
+  override var childForStatusBarStyle: UIViewController? { surface }
+
+  init(surface: BuzzFlutterViewController) {
+    self.surface = surface
+    super.init(nibName: nil, bundle: nil)
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    attachSurface(to: self)
+  }
+
+  func attachSurface(to destination: UIViewController, below cover: UIView? = nil) {
+    guard surface.parent !== destination else { return }
+    if surface.parent != nil {
+      surface.willMove(toParent: nil)
+      surface.view.removeFromSuperview()
+      surface.removeFromParent()
+    }
+    destination.addChild(surface)
+    if let cover {
+      destination.view.insertSubview(surface.view, belowSubview: cover)
+    } else {
+      destination.view.addSubview(surface.view)
+    }
+    surface.view.frame = destination.view.bounds
+    surface.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    surface.didMove(toParent: destination)
+    destination.view.setNeedsLayout()
   }
 }
 

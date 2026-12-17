@@ -193,6 +193,9 @@ class FrostedAppBar extends StatelessWidget {
   /// Height reserved for [bottom].
   final double bottomHeight;
 
+  /// Use the native scroll edge without a permanent material tint.
+  final bool prefersSoftTopEdge;
+
   /// Whether content scrolls under the whole header, [bottom] included,
   /// with no surface. Once content is under it, it fades out toward the top
   /// of the screen, so the glass controls sit over it. From iOS 26 UIKit
@@ -316,6 +319,7 @@ class FrostedAppBar extends StatelessWidget {
     this.collapsingTitle,
     this.bottom,
     this.bottomHeight = 0,
+    this.prefersSoftTopEdge = false,
     this.seeThrough = false,
     this.actions = const [],
     this.horizontalInset,
@@ -518,7 +522,9 @@ class FrostedAppBar extends StatelessWidget {
       }
       if (portraitHeader != null) actionsTop = portraitHeader.center.dy - 22;
       final softTopEdge =
-          nativeLargeTitleWithActions || (nativePaneSoftEdge && strip != null);
+          prefersSoftTopEdge ||
+          nativeLargeTitleWithActions ||
+          (nativePaneSoftEdge && strip != null);
       final nativeBar = IosNavigationBar(
         externalExpandedTitle: centerExpandedTitle,
         key: ConversationPaneScope.nativeHeaderKeyOf(context),
@@ -1018,6 +1024,7 @@ class FrostedAppBar extends StatelessWidget {
     final child = NavigationBackdrop(
       active: paintsFrost,
       fade: seeThrough,
+      prefersSoftTopEdge: prefersSoftTopEdge,
       fadeFrom: topPadding + bottomTop,
       suppressNativeView: nativeSuppressed,
       child: background,

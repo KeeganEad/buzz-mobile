@@ -396,7 +396,8 @@ Future<void> syncStoredCommunitySnapshot(Ref ref) async {
 }
 
 /// How long an opt-out may stay pending, counted from the tap, before it
-/// fails (docs/mobile-push-suppression.md, rule 29).
+/// fails (rule 29 of the mobile push suppression spec in block/buzz:
+/// https://github.com/block/buzz/blob/main/docs/mobile-push-suppression.md).
 const pushOptOutTimeout = Duration(seconds: 10);
 
 /// Lets the deactivator's own deadline, which knows whether the tombstone was
