@@ -70,12 +70,18 @@ class _GroupReads {
   Set<String> cachedGroupIds = const {};
   bool groupsKnown = false;
 
+  /// A partial read installed groups the saved list doesn't have yet: the
+  /// complete read that follows saves them, though it finds no change from
+  /// what that partial read installed.
+  bool saveDue = false;
+
   /// Forgets everything, for another community or identity: nothing counted
   /// or queued for one carries into the next.
   void reset() {
     cachedGroupIds = const {};
     _unionOf = _unionWith = _union = null;
     groupsKnown = false;
+    saveDue = false;
     noticesLiveAt = null;
     notices = 0;
     noticesRead = 0;
@@ -378,6 +384,7 @@ extension _ChannelGroupReads on ChannelsNotifier {
           .read(channelGroupsProvider.notifier)
           .install(fence.scope, read?.groups ?? const {});
       if (author != null && !read!.complete) {
+        if (!setEquals(before, _mentionGroups())) _groups.saveDue = true;
         _groups.retry.schedule(_retryGroupRead);
         return;
       }
@@ -410,7 +417,9 @@ extension _ChannelGroupReads on ChannelsNotifier {
       final channels = state.value;
       // Saved when the groups became known too, though they are none: the
       // next launch then knows that.
-      if (channels != null && (unknown || !setEquals(before, installed))) {
+      if (channels != null &&
+          (unknown || _groups.saveDue || !setEquals(before, installed))) {
+        _groups.saveDue = false;
         _saveSnapshot?.call(channels, _hiddenDmIds);
       }
     } catch (error) {

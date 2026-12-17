@@ -3237,6 +3237,17 @@ void main() {
         run.container.read(channelGroupsProvider)[_ops]?.group?.handle,
         'ops',
       );
+      // Both groups are saved with the list, though the failed read installed
+      // ops before the retry that completed found nothing new.
+      final prefs = await SharedPreferences.getInstance();
+      final key = prefs.getKeys().singleWhere(
+        (key) => key.startsWith('buzz.channel-list.v1'),
+      );
+      expect(
+        (jsonDecode(prefs.getString(key)!)
+            as Map<String, dynamic>)['group_ids'],
+        unorderedEquals([_eng, _ops]),
+      );
       await app.quit();
     });
   }
