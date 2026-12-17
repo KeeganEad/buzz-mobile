@@ -789,12 +789,25 @@ void main() {
     ('attention swap', 2, 0),
     ('attention swap after return', 2, 0),
     ('attention swap opened after return', 2, 0),
+    ('attention swap both after return', 2, 0),
+    ('attention swap both cancel after return', 2, 0),
     ('attention swap finishing after return', 2, 0),
     ('attention swap cancel after return', 2, 0),
     ('attention swap cancel retry after return', 2, 0),
     ('attention swap cancel immediate after return', 2, 0),
     ('catchup people', 20, 980),
     ('catchup unselected people', 20, 980),
+    ('catchup unselected hidden people', 20, 980),
+    ('catchup unselected post people', 1, 999),
+    ('prior people', 17, 0),
+    ('prior people', 18, 0),
+    ('prior retry people', 34, 966),
+    ('prior split people', 18, 983),
+    ('prior last people', 18, 0),
+    ('prior broadcasts', 18, 0),
+    ('prior dm during', 18, 0),
+    ('prior dm', 18, 0),
+    ('prior dm people', 18, 0),
     ('catchup swipe cached people', 20, 980),
     ('dm split after return', 2, 0),
     ('catchup solo people', 20, 980),
@@ -806,6 +819,8 @@ void main() {
     ('broadcast dwell newest', 31, 16),
     ('broadcast dwell newest', 31, 17),
     ('legacy combined', 17, 983),
+    ('channel veto unopened', 1, 0),
+    ('channel veto unopened people', 18, 0),
     ('channel veto', 17, 0),
     ('channel veto', 18, 0),
     ('channel veto dwell', 18, 0),
@@ -891,7 +906,16 @@ void main() {
       addTearDown(visible.dispose);
       final dmSplit = selection == 'dm split after return';
       final cachedSwipe = selection == 'catchup swipe cached people';
-      final unselected = selection == 'catchup unselected people';
+      final unopenedVeto = selection.startsWith('channel veto unopened');
+      final unselected =
+          unopenedVeto || selection.startsWith('catchup unselected');
+      final hiddenArrival =
+          selection.startsWith('catchup') &&
+          selection.endsWith('hidden people');
+      final post = selection == 'catchup unselected post people';
+      final split = selection == 'prior split people';
+      final prior = selection.startsWith('prior ');
+      final priorDm = selection.startsWith('prior dm');
       final catchup = selection.startsWith('catchup');
       final soloArrival = selection == 'catchup solo people';
       final combined = selection == 'legacy combined';
@@ -941,16 +965,16 @@ void main() {
           !gap &&
           !prefix &&
           (reverse ? at != 999 : !mixed || at != 1000);
-      bool addressed(int at) => combined ? at != 982 : mixedAll && at != 1000;
+      bool addressed(int at) =>
+          combined ? at != 982 : unopenedVeto || mixedAll && at != 1000;
       FeedItem reply(int at) => FeedItem(
         id: isRoot(at) ? nestedParentId : 'r$at',
         kind: 9,
         pubkey: lateAgent && at == late
             ? 'late-agent'
-            : (gap && at == 983) ||
+            : ((gap || split) && at == 983) ||
                   (at == 999 &&
-                      (selection == 'refresh' ||
-                          selection == 'catchup hidden people'))
+                      (selection == 'refresh' || hiddenArrival || post))
             ? 'hidden-agent'
             : author,
         content: 'Reply $at',
@@ -958,12 +982,16 @@ void main() {
         channelId: dmGap ? manualDm.id : 'mobile',
         channelName: 'mobile',
         tags: [
-          if (!isRoot(at) &&
+          if (!post &&
+              !isRoot(at) &&
               !((dmSplit || selection == 'dm gap') && at == 999) &&
+              !(priorDm && at == 1001 - count) &&
               !(selection == 'dm manual all' && at == 998))
             const ['e', nestedParentId, '', 'reply'],
           if (selection == 'broadcasts' ||
               selection == 'dm broadcasts' ||
+              ((priorDm || selection == 'prior broadcasts') &&
+                  at > 1001 - count) ||
               onlyBroadcasts ||
               soloArrival ||
               addressed(at) ||
@@ -973,6 +1001,7 @@ void main() {
         category: soloArrival && at == late
             ? 'solo'
             : soloArrival ||
+                  post ||
                   addressed(at) ||
                   onlyBroadcasts ||
                   swap ||
@@ -988,9 +1017,11 @@ void main() {
       );
       final shown = [
         for (var i = 0; i < count; i++)
-          if (!(i == 1 && selection == 'catchup hidden people'))
+          if (!(i == 1 && hiddenArrival))
             reply(
-              combined && i == 16 ? 982 : 1000 - i - (prefix && i > 0 ? 1 : 0),
+              (combined && i == 16) || (split && i == 17)
+                  ? 982
+                  : 1000 - i - (prefix && i > 0 ? 1 : 0),
             ),
       ];
       final separate = cachedSwipe || selection == 'catchup cached people';
@@ -1009,6 +1040,7 @@ void main() {
               ? [reply(1001)]
               : [...shown, if (selection == 'refresh') reply(999)],
           isDmChannel: (_) =>
+              priorDm ||
               dmSplit ||
               selection == 'dm manual all' ||
               selection == 'dm broadcasts',
@@ -1026,6 +1058,7 @@ void main() {
             ? InboxFilter.mention
             : (dmGap &&
                       !dmSplit &&
+                      !priorDm &&
                       selection != 'dm manual all' &&
                       selection != 'dm broadcasts') ||
                   selection == 'retained pending threads' ||
@@ -1103,18 +1136,17 @@ void main() {
                   : swap
                   ? Provider<List<AttentionGroup>?>((ref) {
                       final state = ref.watch(readStateProvider);
+                      final unread = shown
+                          .where(
+                            (e) => !isInboxEventRead(
+                              e,
+                              markerOf: state.effectiveTimestamp,
+                            ),
+                          )
+                          .toList();
                       return [
-                        (
-                          events: shown
-                              .where(
-                                (e) => !isInboxEventRead(
-                                  e,
-                                  markerOf: state.effectiveTimestamp,
-                                ),
-                              )
-                              .toList(),
-                          soloMessages: const <NostrEvent>[],
-                        ),
+                        if (unread.isNotEmpty)
+                          (events: unread, soloMessages: const <NostrEvent>[]),
                       ];
                     })
                   : startup || selection == 'attention'
@@ -1158,9 +1190,11 @@ void main() {
         await drag.moveBy(const Offset(-40, 0));
         await drag.moveBy(const Offset(-160, 0));
         await tester.pump();
-        final opened = dmSplit || selection.contains('opened');
+        final both = selection.contains('both');
+        final opened = both || dmSplit || selection.contains('opened');
         final at = opened ? 999 : 1000;
         reads.markContextRead('msg:r$at', at);
+        if (both) reads.markContextRead('msg:r1000', 1000);
         reads.writes.clear();
         if (dmSplit) {
           currentGroups = [
@@ -1185,10 +1219,23 @@ void main() {
         ], isDmChannel: (_) => dmSplit);
         await tester.pumpAndSettle();
         expect(
-          find.byKey(const ValueKey('activity-selection-r999')),
+          find.byKey(
+            ValueKey(
+              both ? 'activity-selection-r1000' : 'activity-selection-r999',
+            ),
+          ),
           findsOneWidget,
         );
         expect(row, findsOneWidget);
+        if (both) {
+          expect(
+            find.descendant(
+              of: find.byKey(const ValueKey('inbox-swipe-background-r1000')),
+              matching: find.text('Mark read'),
+            ),
+            findsOneWidget,
+          );
+        }
         if (selection == 'attention swap after return') {
           // Lifting another finger must not end this drag.
           final other = await tester.startGesture(
@@ -1212,6 +1259,31 @@ void main() {
             await tester.pumpAndSettle();
           }
           expect(reads.explicitMessages, isEmpty);
+          if (both) {
+            expect(
+              tester
+                  .widget<InboxReadSwipe>(
+                    find.ancestor(
+                      of: row,
+                      matching: find.byType(InboxReadSwipe),
+                    ),
+                  )
+                  .isRead,
+              isTrue,
+            );
+            await tester.drag(row, const Offset(-400, 0));
+            await tester.pumpAndSettle();
+            expect(reads.explicitMessages, isEmpty);
+            expect(
+              find.byKey(const ValueKey('inbox-swipe-background-r1000')),
+              findsNothing,
+            );
+            expect(
+              scope.read(inboxLocalStateProvider).unreadBaselines,
+              contains('r1000'),
+            );
+            return;
+          }
           await tester.drag(
             find.byKey(const ValueKey('inbox-row-r999')),
             const Offset(-400, 0),
@@ -1318,6 +1390,47 @@ void main() {
         ]);
         await tester.pumpAndSettle();
       }
+      if (prior) {
+        final during = selection == 'prior dm during';
+        final last = selection == 'prior last people';
+        final earlierReads = shown.take(count == 17 ? 16 : 17);
+        void dwellEarlier() {
+          for (final e in earlierReads) {
+            reads.markContextRead(msgContextKey(e.id), e.createdAt);
+          }
+        }
+
+        if (!during) dwellEarlier();
+        await tester.pumpAndSettle();
+        final swipe = await tester.startGesture(tester.getCenter(row));
+        await swipe.moveBy(const Offset(-40, 0));
+        await swipe.moveBy(const Offset(-160, 0));
+        await tester.pump();
+        if (during) dwellEarlier();
+        if (last) {
+          reads.markContextRead(
+            msgContextKey(shown.last.id),
+            shown.last.createdAt,
+          );
+        }
+        if (late > 0) inbox.value = buildInboxItems([...shown, reply(late)]);
+        reads.writes.clear();
+        await tester.pumpAndSettle();
+        await swipe.moveBy(const Offset(-130, 0));
+        await swipe.up();
+        await tester.pumpAndSettle();
+        expect(reads.writes, {
+          if (!last)
+            priorDm ? manualDm.id : threadContextKey(nestedParentId):
+                shown[earlierReads.length].createdAt,
+        });
+        expect(reads.explicitMessages, {
+          if (count == 17 || during || split || selection == 'prior broadcasts')
+            for (final e in earlierReads) e.id: e.createdAt,
+          if (last) shown.last.id: shown.last.createdAt,
+        });
+        return;
+      }
       final swipe = tester.widget<InboxReadSwipe>(
         find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
       );
@@ -1346,7 +1459,7 @@ void main() {
         reads.writes.clear();
       }
       TestGesture? drag;
-      if (catchup) {
+      if (catchup || unopenedVeto) {
         final target = cachedSwipe
             ? find.byKey(ValueKey('inbox-row-r$late'))
             : row;
@@ -1355,7 +1468,7 @@ void main() {
         await drag.moveBy(const Offset(-160, 0));
         await tester.pump();
       }
-      final confirm = catchup
+      final confirm = drag != null
           ? null
           : swipe.captureAction?.call() ?? swipe.onAction;
       if (selection == 'channel veto dwell') {
@@ -1392,7 +1505,7 @@ void main() {
           content: 'Late',
           sig: '',
         );
-        if (soloArrival) {
+        if (soloArrival || post) {
           // The fixture's unrelated earlier mentions are already read.
           reads.apply(
             const ReadStateState(
@@ -1407,6 +1520,8 @@ void main() {
         currentGroups = [
           if (soloArrival)
             (events: [reply(late)], soloMessages: [arrival])
+          else if (post)
+            for (final e in events) (events: [e], soloMessages: const [])
           else
             (events: events, soloMessages: const []),
         ];
@@ -1418,7 +1533,7 @@ void main() {
           ObservedUnreadEvent(
             id: arrival.id,
             createdAt: late,
-            rootId: soloArrival ? null : nestedParentId,
+            rootId: soloArrival || post ? null : nestedParentId,
             highPriority: !soloArrival,
             countsTowardBadge: !soloArrival,
             recapEvent: arrival,
@@ -1561,11 +1676,13 @@ void main() {
         return;
       }
       if (catchup) {
-        final hidden = selection == 'catchup hidden people';
         expect(reads.writes, {
-          threadContextKey(nestedParentId): hidden ? 998 : 1000,
+          post ? 'mobile' : threadContextKey(nestedParentId):
+              hiddenArrival || post ? 998 : 1000,
         });
-        expect(reads.explicitMessages, {if (hidden) 'r1000': 1000});
+        expect(reads.explicitMessages, {
+          if (hiddenArrival || post) 'r1000': 1000,
+        });
         return;
       }
       if (veto) {
@@ -1575,6 +1692,7 @@ void main() {
         );
         expect(reads.writes, isEmpty);
         expect(reads.explicitMessages, {
+          if (unopenedVeto && count == 1) 'r1000': 1000,
           if (count == 17)
             for (final e in shown.skip(1)) e.id: e.createdAt,
         });

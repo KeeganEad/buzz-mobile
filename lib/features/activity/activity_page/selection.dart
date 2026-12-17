@@ -75,18 +75,22 @@ VoidCallback _trackDrag(
   };
 }
 
-(List<ValueKey<String>?>, Map<ValueKey<String>, int>) _swipeKeys(
+(Map<int, ValueKey<String>>, Map<ValueKey<String>, int>) _swipeKeys(
   List<({String? heading, InboxItem item, bool read})> sections,
   _ActivityDrag? drag,
 ) {
-  final keys = <ValueKey<String>?>[];
-  final indices = <ValueKey<String>, int>{};
+  final keys = <int, ValueKey<String>>{};
   int? moving;
   int? soloPreview;
-  for (final section in sections) {
-    if (section.read) break;
+  for (final (index, section) in sections.indexed) {
     final row = section.item;
-    final index = keys.length;
+    // Prefer any surviving unread member. Only follow a read row if the
+    // entire group left Unread during this drag.
+    if (section.read) {
+      if (drag == null || moving != null || soloPreview != null) break;
+      if (row.groupItems.any((e) => drag.ids.contains(e.id))) moving = index;
+      continue;
+    }
     if (drag != null) {
       // A canceled swipe can leave a borrowed key on the next drag until
       // the list rebuilds. Match the original messages, not the borrowed ID.
@@ -101,18 +105,11 @@ VoidCallback _trackDrag(
         soloPreview ??= index;
       }
     }
-    final key = row.id == drag?.key ? null : ValueKey(row.id);
-    if (key != null) indices[key] = index;
-    keys.add(key);
+    if (row.id != drag?.key) keys[index] = ValueKey(row.id);
   }
   moving ??= soloPreview;
-  if (drag != null && moving != null) {
-    final key = ValueKey(drag.key);
-    indices.remove(keys[moving]);
-    keys[moving] = key;
-    indices[key] = moving;
-  }
-  return (keys, indices);
+  if (drag != null && moving != null) keys[moving] = ValueKey(drag.key);
+  return (keys, {for (final e in keys.entries) e.value: e.key});
 }
 
 Map<String, int> _displayedMarks(InboxItem item, List<NostrEvent>? solo) => {
@@ -182,15 +179,7 @@ void _writeInboxTimestamp(
   }
 }
 
-void _applyPartialRead(ReadStateNotifier notifier, _PartialRead plan) {
-  if (plan.watermark case final at?) {
-    notifier.markContextRead(plan.frontier, at, explicit: true);
-  }
-  if (plan.exceptions.isNotEmpty) notifier.markMessagesRead(plan.exceptions);
-}
-
-// Separate the channel portion of a mixed All row. Dwell and own-mark
-// receipts never supply a timestamp or consume the extra receipt allowance.
+// Only unread, timestamp-eligible messages can advance the channel.
 Map<String, int> _channelCandidates(
   InboxItem item,
   Map<String, int> marks,
@@ -220,12 +209,13 @@ typedef _PartialRead = ({
 Set<String> _previousReads(WidgetRef ref, InboxItem item) {
   final reads = ref.read(readStateProvider);
   final manual = ref.read(inboxLocalStateProvider).unreadBaselines;
+  final dm = item.conversationId.startsWith('dm:');
   return {
     for (final e in item.groupItems)
       if ((reads.contexts[msgContextKey(e.id)] ?? 0) >= e.createdAt &&
           !reads.isForcedUnread(msgContextKey(e.id)) &&
           !manual.containsKey(e.id) &&
-          !readsByOwnMark(e))
+          (dm || !readsByOwnMark(e)))
         e.id,
   };
 }
@@ -309,7 +299,11 @@ _SwipeWrites? _swipeWrites(
   final bounded = propose(thread, cap);
   if (bounded != null) return bounded;
   // Cross the narrower scope first. A vetoed scope stays closed on retry.
-  final wider = thread == null ? null : primary!.ordinary;
+  // The ordinary comparison includes pre-drag reads. A retry cannot use
+  // those reads as evidence to advance the actual timestamp.
+  final wider = thread == null
+      ? null
+      : min(primary!.ordinary, marks.values.reduce(max));
   if (wider != thread) {
     final retry = propose(wider, cap);
     if (retry != null) return retry;

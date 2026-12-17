@@ -39,7 +39,10 @@ class InboxReadSwipe extends HookWidget {
   @override
   Widget build(BuildContext context) {
     const threshold = .58;
-    final gesture = useRef<({VoidCallback read, VoidCallback? release})?>(null);
+    final gesture =
+        useRef<({VoidCallback read, VoidCallback? release, bool isRead})?>(
+          null,
+        );
     final pointers = useMemoized(() => <int>{});
     final released = useRef(false);
     final retry = useRef(false);
@@ -65,9 +68,11 @@ class InboxReadSwipe extends HookWidget {
     final accent = context.appColors.success;
     final android = defaultTargetPlatform == TargetPlatform.android;
     final gestures = MediaQuery.gestureSettingsOf(context);
-    final label = isRead ? 'Mark unread' : 'Mark read';
+    String label(bool read) => read ? 'Mark unread' : 'Mark read';
     final swipe = Semantics(
-      customSemanticsActions: {CustomSemanticsAction(label: label): onAction},
+      customSemanticsActions: {
+        CustomSemanticsAction(label: label(isRead)): onAction,
+      },
       child: Dismissible(
         dragStartBehavior: android
             ? DragStartBehavior.down
@@ -90,6 +95,7 @@ class InboxReadSwipe extends HookWidget {
             gesture.value ??= (
               read: captureAction?.call() ?? onAction,
               release: onDragStart?.call(),
+              isRead: isRead,
             );
           }
           progress.value = details.progress;
@@ -102,7 +108,6 @@ class InboxReadSwipe extends HookWidget {
           }
         },
         background: Padding(
-          key: backgroundKey,
           padding: const EdgeInsetsDirectional.only(end: Grid.sm),
           child: Align(
             alignment: AlignmentDirectional.centerEnd,
@@ -110,8 +115,13 @@ class InboxReadSwipe extends HookWidget {
               child: AnimatedBuilder(
                 animation: Listenable.merge([progress, pulse]),
                 builder: (context, _) {
+                  // A viewport read can move this row into history mid-swipe.
+                  final markingUnread = gesture.value?.isRead ?? isRead;
                   final amount = (progress.value / threshold).clamp(0.0, 1.0);
+                  // Dismissible can keep its background mounted at rest.
+                  if (amount == 0) return const SizedBox.shrink();
                   return Opacity(
+                    key: backgroundKey,
                     opacity: amount,
                     child: Transform.scale(
                       scale: reducedMotion
@@ -144,7 +154,9 @@ class InboxReadSwipe extends HookWidget {
                                     backgroundColor: Colors.transparent,
                                   ),
                                   Icon(
-                                    isRead ? BuzzIcons.mail : BuzzIcons.check,
+                                    markingUnread
+                                        ? BuzzIcons.mail
+                                        : BuzzIcons.check,
                                     size: 22,
                                     color: amount == 1
                                         ? Colors.white
@@ -156,7 +168,7 @@ class InboxReadSwipe extends HookWidget {
                             ...[
                               const SizedBox(height: Grid.quarter),
                               Text(
-                                label,
+                                label(markingUnread),
                                 style: context.textTheme.labelSmall?.copyWith(
                                   color: context.colors.onSurfaceVariant,
                                 ),
