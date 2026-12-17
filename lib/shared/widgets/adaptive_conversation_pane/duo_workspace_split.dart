@@ -60,9 +60,13 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
 
     String describe(double value) => '${value.clamp(min, max).round()} points';
 
+    // The hidden cover divider is outside the unfolded list's valid range.
+    // Start at the saved width and animate only within split mode.
+    final wasSplit = usePrevious(rail != null) ?? false;
     return TweenAnimationBuilder<double>(
       tween: Tween(end: book?.center.dx ?? left + width),
-      duration: rail != null && dragWidth.value == null && !reduceMotion
+      duration:
+          wasSplit && rail != null && dragWidth.value == null && !reduceMotion
           ? const Duration(milliseconds: 240)
           : Duration.zero,
       curve: Curves.easeInOutCubic,

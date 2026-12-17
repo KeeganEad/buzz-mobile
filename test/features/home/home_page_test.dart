@@ -4953,6 +4953,19 @@ void main() {
       final row = find.byKey(const ValueKey('inbox-row-swipe'));
       final wide = size.width == 951;
       final detail = find.text('Activity detail');
+      if (!wide) {
+        tester.view.physicalSize = const Size(951, 669);
+        tester.view.viewPadding = const FakeViewPadding(left: 76);
+        tester.view.padding = tester.view.viewPadding;
+        await tester.pump();
+        expect(tester.getSize(row).width, 375);
+        expect(tester.takeException(), isNull);
+        await tester.pumpAndSettle();
+        tester.view.physicalSize = size;
+        tester.view.viewPadding = const FakeViewPadding(right: 76);
+        tester.view.padding = tester.view.viewPadding;
+        await tester.pumpAndSettle();
+      }
       if (wide) {
         final paint = find.byKey(const ValueKey('activity-selection-swipe'));
         expect(paint, findsNothing);
