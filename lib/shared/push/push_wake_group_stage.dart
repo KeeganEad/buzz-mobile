@@ -144,12 +144,6 @@ Future<PushWakeResult> findPushWakeGroupMentions({
   if (relayGroupMentions == null || relayMetadataKey == null) {
     return const PushWakeResult(notifications: []);
   }
-  // First, whether any relay offers group mentions, from what enrollment
-  // recorded: when none does, the stage does nothing at all, reading no
-  // community, store or authorization.
-  if (offered != null && !await offered()) {
-    return const PushWakeResult(notifications: []);
-  }
   final clock = Stopwatch()..start();
   final stop = Completer<void>();
   final timer = Timer(budget, () {
@@ -171,6 +165,14 @@ Future<PushWakeResult> findPushWakeGroupMentions({
   );
   final client = RelayHttpQueryClient(client: httpClient);
   try {
+    // First, whether any relay offers group mentions, from what enrollment
+    // recorded: when none does, the stage does nothing at all, reading no
+    // community, store or authorization. Asked inside the stage's budget and
+    // preemption, so a read that stalls never holds a joining wake.
+    if (offered != null) {
+      final any = await stage.before(Future.sync(offered));
+      if (any != true) return const PushWakeResult(notifications: []);
+    }
     final communities = await stage.before(
       (loadCommunities ?? CommunityStorage().loadAll)(),
     );

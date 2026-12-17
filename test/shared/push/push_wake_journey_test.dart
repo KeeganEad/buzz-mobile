@@ -1536,6 +1536,35 @@ void main() {
   );
 
   test(
+    'a stalled enrollment read never holds a wake that joins with a DM',
+    () async {
+      final a = fixture.addCommunity();
+      final dm = a.dmChannel();
+      final b = fixture.addCommunity();
+      b.groupMentions = true;
+      // Whether any relay offers group mentions takes forever to read.
+      fixture.enrollmentHold = Completer<void>();
+      addTearDown(() => fixture.enrollmentHold!.complete());
+      final runner = fixture.runner();
+      final asked = fixture.enrollmentRead;
+      final first = runner.wake();
+      await asked;
+      final message = a.message(
+        dm,
+        a.person('Alice'),
+        'hi',
+        age: Duration.zero,
+      );
+      final sinceJoin = Stopwatch()..start();
+      final joined = runner.wake();
+      final result = await first.timeout(const Duration(seconds: 3));
+      expect(identical(await joined, result), isTrue);
+      expect(result.notifications.map((n) => n.eventId), [message.id]);
+      expect(sinceJoin.elapsed, lessThan(pushWakeGroupStageMax));
+    },
+  );
+
+  test(
     'a joined run keeps ordinary messages first, named, with their time',
     () async {
       // Community A gets DMs; community B offers group mentions, with twenty

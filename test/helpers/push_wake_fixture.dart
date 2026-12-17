@@ -48,6 +48,15 @@ class PushWakeFixture {
   /// How many times a wake has opened an avatar cache.
   int cacheReads = 0;
 
+  /// Withholds the enrollment state's answer to whether any relay offers
+  /// group mentions until completed, as slow storage would. Signals
+  /// [enrollmentRead] when asked.
+  Completer<void>? enrollmentHold;
+  final _enrollmentRead = StreamController<void>.broadcast(sync: true);
+
+  /// Completes when the stage next asks the enrollment state.
+  Future<void> get enrollmentRead => _enrollmentRead.stream.first;
+
   /// How many authorization requests wakes have made, for protected relays.
   int authorizationRequests = 0;
 
@@ -105,7 +114,11 @@ class PushWakeFixture {
         relayHeaders: authorization?.reuse,
         relayMetadataKey: _relayKey,
         relayGroupMentions: _groupMentions,
-        offered: () async => relays.any((r) => r.groupMentions),
+        offered: () async {
+          _enrollmentRead.add(null);
+          await enrollmentHold?.future;
+          return relays.any((r) => r.groupMentions);
+        },
         avatars: avatars,
         httpClient: client,
         budget: budget,
