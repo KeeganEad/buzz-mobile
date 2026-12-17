@@ -158,7 +158,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     });
 
     final generation = ++_subscriptionGeneration;
-    // The viewer's mentionable groups are followed beside its own address
+    // The viewer's groups are followed beside its own address
     // (`#p`): by the same handler and the same feed read, in REQs of their
     // own. A change in them re-issues those REQs, and the feed is read again;
     // so does the relay's live-mentions descriptor (NIP-LM), which arrives
@@ -890,7 +890,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         if (channel.isDm && channel.isMember) channel.id,
     ];
 
-    // Mentions of the viewer's mentionable groups (`#g`) are another of the
+    // Mentions of the viewer's groups (`#g`) are another of the
     // feed's sources, from the earliest time it joined one when every join
     // time is known.
     final groups = ref.read(myMentionableGroupsProvider);
