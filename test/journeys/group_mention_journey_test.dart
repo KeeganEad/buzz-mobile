@@ -937,17 +937,26 @@ void main() {
     await app.quit();
   });
 
-  // The saved channel list as an earlier version left it, with no record of
-  // the phone's groups: they are then read from scratch, and judged only once
-  // read.
+  // The groups the phone saved, in their own store beside the channel list:
+  // null when none are saved (they are then read from scratch).
+  List<dynamic>? savedGroupIds(SharedPreferences prefs) {
+    final keys = prefs.getKeys().where(
+      (key) => key.startsWith('buzz.channel-groups.v1'),
+    );
+    if (keys.isEmpty) return null;
+    return (jsonDecode(prefs.getString(keys.single)!)
+            as Map<String, dynamic>)['ids']
+        as List<dynamic>;
+  }
+
+  // No record of the phone's groups: they are then read from scratch, and
+  // judged only once read.
   Future<void> forgetSavedGroups() async {
     final prefs = await SharedPreferences.getInstance();
     for (final key in prefs.getKeys().where(
-      (key) => key.startsWith('buzz.channel-list.v1'),
+      (key) => key.startsWith('buzz.channel-groups.v1'),
     )) {
-      final json = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
-      json.remove('group_ids');
-      await prefs.setString(key, jsonEncode(json));
+      await prefs.remove(key);
     }
   }
 
@@ -3240,14 +3249,7 @@ void main() {
       // Both groups are saved with the list, though the failed read installed
       // ops before the retry that completed found nothing new.
       final prefs = await SharedPreferences.getInstance();
-      final key = prefs.getKeys().singleWhere(
-        (key) => key.startsWith('buzz.channel-list.v1'),
-      );
-      expect(
-        (jsonDecode(prefs.getString(key)!)
-            as Map<String, dynamic>)['group_ids'],
-        unorderedEquals([_eng, _ops]),
-      );
+      expect(savedGroupIds(prefs), unorderedEquals([_eng, _ops]));
       await app.quit();
     });
   }
@@ -3851,8 +3853,8 @@ void main() {
 
   // From not knowing the phone's groups to knowing it is in none is a change
   // worth saving: the next launch then knows them.
-  testWidgets('a first read that finds the phone in no group saves that with '
-      'the channel list', (tester) async {
+  testWidgets('a first read that finds the phone in no group saves that, '
+      'beside the channel list', (tester) async {
     final relayKeys = nostr.Keys.generate();
     final avery = nostr.Keys.generate();
     final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -3901,12 +3903,11 @@ void main() {
 
     final prefs = await SharedPreferences.getInstance();
     Object? savedGroups() {
-      final key = prefs.getKeys().where(
+      final listSaved = prefs.getKeys().any(
         (key) => key.startsWith('buzz.channel-list.v1'),
       );
-      if (key.isEmpty) return 'no list saved';
-      return (jsonDecode(prefs.getString(key.single)!)
-          as Map<String, dynamic>)['group_ids'];
+      if (!listSaved) return 'no list saved';
+      return savedGroupIds(prefs);
     }
 
     await until(
@@ -3923,13 +3924,18 @@ void main() {
   });
 
   // While the relay's document is unread, whether it routes groups is not
-  // known: the groups saved with the list stand (the catch-up judges with them,
-  // and the saved list is not rewritten without them), and the document, read
-  // at last, finds nothing gained.
+  // known: the groups saved stand (the catch-up judges with them), and the
+  // document, read at last, finds nothing gained. They are saved apart from
+  // the channel list, so they stand with no saved list too.
   // Only a document read that says the relay routes no groups clears them.
-  for (final supported in [true, false]) {
+  for (final (supported, withList) in [
+    (true, true),
+    (false, true),
+    (true, false),
+  ]) {
     testWidgets(
-      'a launch with the groups saved and the relay’s document unread '
+      'a launch with the groups saved${withList ? '' : ', and no saved list,'} '
+      'and the relay’s document unread '
       'keeps them until it says ${supported ? 'they are on' : 'they are off'}',
       (tester) async {
         final relayKeys = nostr.Keys.generate();
@@ -3978,17 +3984,19 @@ void main() {
         await app.openTab('Messages');
         await app.settle(const Duration(seconds: 5));
         await app.quit();
-        Future<List<dynamic>?> saved() async {
-          final prefs = await SharedPreferences.getInstance();
-          final key = prefs.getKeys().firstWhere(
-            (key) => key.startsWith('buzz.channel-list.v1'),
-          );
-          return (jsonDecode(prefs.getString(key)!)
-                  as Map<String, dynamic>)['group_ids']
-              as List<dynamic>?;
-        }
+        Future<List<dynamic>?> saved() async =>
+            savedGroupIds(await SharedPreferences.getInstance());
 
         expect(await saved(), [_eng]);
+        if (!withList) {
+          // Only the groups are left: the list is read from the relay.
+          final prefs = await SharedPreferences.getInstance();
+          for (final key in prefs.getKeys().where(
+            (key) => key.startsWith('buzz.channel-list.v1'),
+          )) {
+            await prefs.remove(key);
+          }
+        }
         // A group-only post in the muted channel, and a start with no document.
         app.relay.seed([
           app.relay.sign(
@@ -4018,11 +4026,21 @@ void main() {
     );
   }
 
-  for (final live in [false, true]) {
+  // A list an earlier build saved with `group_ids` is read as before, the
+  // field ignored on purpose: the groups start unknown, and are saved in
+  // their own store once read.
+  for (final (live, oldList) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
     // The channel keeps the post and judges it again when the groups arrive.
     testWidgets('a channel whose ${live ? 'live' : 'latest'} message '
         'mentions the phone’s group shows it once a slow read of the groups '
-        'answers, with no new list read', (tester) async {
+        'answers, with no new list read'
+        '${oldList ? ', though an old list saved the group ids' : ''}', (
+      tester,
+    ) async {
       // A first launch reads the channels; while the app is closed a message
       // mentions eng.
       final first = await startWithSlowGroups(tester);
@@ -4031,6 +4049,20 @@ void main() {
       final app = first.app;
       await app.quit();
       await forgetSavedGroups();
+      if (oldList) {
+        final prefs = await SharedPreferences.getInstance();
+        final key = prefs.getKeys().singleWhere(
+          (key) => key.startsWith('buzz.channel-list.v1'),
+        );
+        final json = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
+        await prefs.setString(
+          key,
+          jsonEncode({
+            ...json,
+            'group_ids': [_eng],
+          }),
+        );
+      }
       NostrEvent standup() => app.relay.sign(
         kind: EventKind.streamMessage,
         content: '@eng standup moved',
@@ -4083,6 +4115,8 @@ void main() {
         await app.settle(const Duration(milliseconds: 500));
       }
       expect(container.read(channelGroupsProvider), isEmpty);
+      // Nothing is saved to judge with, old list or not.
+      expect(savedGroupIds(await SharedPreferences.getInstance()), isNull);
       // The unread catch-up does not wait for the groups: judged without
       // them, the post is ordinary unread.
       expect(random(), 'Unread');
@@ -4092,6 +4126,8 @@ void main() {
       expect(container.read(channelGroupsProvider), isNotEmpty);
       expect(random(), 'Needs your attention');
       expect(listReads(), reads);
+      // The read saves them in the groups store.
+      expect(savedGroupIds(await SharedPreferences.getInstance()), [_eng]);
       await app.quit();
     });
   }

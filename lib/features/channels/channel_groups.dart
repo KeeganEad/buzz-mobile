@@ -63,17 +63,18 @@ class _GroupReads {
     return _union!;
   }
 
-  /// The groups the saved channel list says the viewer was in,
-  /// judged with until the first complete read of them replaces them, and
-  /// whether the groups are known at all (from that snapshot or a read), so
-  /// that a snapshot saved before they are is saved as not knowing them.
+  /// The groups the viewer was saved as being in (the groups store, which is
+  /// read apart from the channel list), judged with until the first complete
+  /// read of them replaces them, and whether the groups are known at all
+  /// (from that store or a read).
   Set<String> cachedGroupIds = const {};
   bool groupsKnown = false;
 
-  /// A partial read installed groups the saved list doesn't have yet: the
-  /// complete read that follows saves them, though it finds no change from
-  /// what that partial read installed.
-  bool saveDue = false;
+  /// What the groups store holds for this scope, or null when nothing is
+  /// known to be in it. A complete read saves the groups when they differ, so
+  /// groups a partial read installed are saved by the complete read that
+  /// follows, though it finds no change from that partial read.
+  Set<String>? savedIds;
 
   /// Forgets everything, for another community or identity: nothing counted
   /// or queued for one carries into the next.
@@ -81,7 +82,7 @@ class _GroupReads {
     cachedGroupIds = const {};
     _unionOf = _unionWith = _union = null;
     groupsKnown = false;
-    saveDue = false;
+    savedIds = null;
     noticesLiveAt = null;
     notices = 0;
     noticesRead = 0;
@@ -379,12 +380,10 @@ extension _ChannelGroupReads on ChannelsNotifier {
       // list's.
       final before = _mentionGroups();
       final providerBefore = _lifecycleRef.read(myMentionableGroupsProvider);
-      final unknown = !_groups.groupsKnown;
       _lifecycleRef
           .read(channelGroupsProvider.notifier)
           .install(fence.scope, read?.groups ?? const {});
       if (author != null && !read!.complete) {
-        if (!setEquals(before, _mentionGroups())) _groups.saveDue = true;
         _groups.retry.schedule(_retryGroupRead);
         return;
       }
@@ -395,8 +394,8 @@ extension _ChannelGroupReads on ChannelsNotifier {
       }
       _groups.retry.cancel();
       _groups.retryDue = false;
-      // The groups are read: the saved list's are done with. A group set that
-      // changed is saved.
+      // The groups are read: the saved ones are done with. A group set that
+      // differs from the saved one is saved, apart from the channel list.
       final hadSaved = _groups.cachedGroupIds.isNotEmpty;
       _groups.cachedGroupIds = const {};
       _groups.groupsKnown = true;
@@ -414,13 +413,11 @@ extension _ChannelGroupReads on ChannelsNotifier {
         _rejudgeGroupMentions();
         state = state.whenData((channels) => List<Channel>.of(channels));
       }
-      final channels = state.value;
       // Saved when the groups became known too, though they are none: the
-      // next launch then knows that.
-      if (channels != null &&
-          (unknown || _groups.saveDue || !setEquals(before, installed))) {
-        _groups.saveDue = false;
-        _saveSnapshot?.call(channels, _hiddenDmIds);
+      // next launch then knows that. Never with the channel list: the list
+      // held now may be another community's, and a group change is a few ids.
+      if (!setEquals(_groups.savedIds, installed)) {
+        _saveGroupIds?.call(installed);
       }
     } catch (error) {
       debugPrint('[ChannelsNotifier] group install failed: $error');

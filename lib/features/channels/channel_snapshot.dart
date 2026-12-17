@@ -23,6 +23,17 @@ extension _ChannelSnapshots on ChannelsNotifier {
   ChannelListSnapshotStorage? _snapshotStorage() =>
       _lifecycleRef.read(channelListSnapshotStorageProvider);
 
+  /// Loads the groups saved for this scope, whatever the list snapshot holds:
+  /// until they are read, mentions are judged with them.
+  void _restoreSavedGroups(String? pubkey, String relay) {
+    if (pubkey == null) return;
+    final ids = _snapshotStorage()?.readGroupIds(pubkey, relay);
+    if (ids == null) return;
+    _groups.cachedGroupIds = ids;
+    _groups.groupsKnown = true;
+    _groups.savedIds = ids;
+  }
+
   List<Channel>? _restoreSnapshot(String? pubkey, String relay) {
     if (pubkey == null) return null;
     final storage = _snapshotStorage();
@@ -53,12 +64,6 @@ extension _ChannelSnapshots on ChannelsNotifier {
         authorities.acceptChannel(channel);
       }
       _hiddenDmIds = Set.unmodifiable(snapshot.hiddenDmIds);
-      // The groups as they were: until they are read, mentions are judged
-      // with them.
-      if (snapshot.groupIds case final ids?) {
-        _groups.cachedGroupIds = ids;
-        _groups.groupsKnown = true;
-      }
       _hasLoaded = true;
       _hasCachedSnapshot = true;
       _needsSnapshotRevalidation = true;
@@ -92,7 +97,6 @@ extension _ChannelSnapshots on ChannelsNotifier {
         ],
         hiddenDmIds: hiddenDmIds,
         verifiedHuddleIds: Set.of(_verifiedHuddleIds),
-        groupIds: _groups.groupsKnown ? _mentionGroups() : null,
       );
       unawaited(
         storage
@@ -105,6 +109,38 @@ extension _ChannelSnapshots on ChannelsNotifier {
               },
               onError: (Object error, StackTrace stack) {
                 debugPrint('[ChannelsNotifier] snapshot write failed: $error');
+              },
+            ),
+      );
+    };
+  }
+
+  /// Saves the installed group ids for this scope, under the token captured
+  /// at build like the list's, so a write begun for one scope never lands in
+  /// another. A failed write is forgotten, and the ids are saved again by
+  /// the next complete read.
+  void Function(Set<String>)? _captureGroupWriter(String pubkey, String relay) {
+    final storage = _snapshotStorage();
+    if (storage == null) return null;
+    final token = storage.capture(pubkey, relay);
+    return (ids) {
+      final groups = _groups;
+      final saved = Set<String>.of(ids);
+      groups.savedIds = saved;
+      void failed() {
+        if (identical(groups.savedIds, saved)) groups.savedIds = null;
+      }
+
+      unawaited(
+        storage
+            .writeGroupIds(token, saved)
+            .then(
+              (ok) {
+                if (!ok) failed();
+              },
+              onError: (Object error, StackTrace stack) {
+                failed();
+                debugPrint('[ChannelsNotifier] group ids write failed: $error');
               },
             ),
       );

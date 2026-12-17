@@ -50,36 +50,58 @@ void main() {
     storage = ChannelListSnapshotStorage(prefs);
   });
 
-  test('the groups round-trip, and a list saved without them reads as not '
-      'knowing them', () async {
+  test('the groups are their own store: they round-trip, no groups is not '
+      'unknown groups, an old list\'s `group_ids` is ignored, and community '
+      'removal and orphan cleanup clear them', () async {
+    expect(storage.readGroupIds(_pubkey, _relay), isNull);
     final token = storage.capture(_pubkey, _relay);
-    expect(
-      await storage.write(
-        token,
-        ChannelListSnapshot(
-          channels: [_channel.toJson()],
-          hiddenDmIds: const {},
-          groupIds: const {'b', 'a'},
-        ),
-      ),
-      isTrue,
-    );
-    expect(storage.read(_pubkey, _relay)!.groupIds, {'a', 'b'});
-    // No groups known is not no groups: the field is left out.
+    expect(await storage.writeGroupIds(token, {'b', 'a'}), isTrue);
+    expect(storage.readGroupIds(_pubkey, _relay), {'a', 'b'});
+    // Scoped like the list, folding websocket origins.
+    expect(storage.readGroupIds('abcdef', 'wss://RELAY.example/'), {'a', 'b'});
+    expect(storage.readGroupIds('other', _relay), isNull);
+    expect(storage.readGroupIds(_pubkey, 'https://other.example'), isNull);
+    // Saving no groups is known, unlike never saving.
+    expect(await storage.writeGroupIds(token, {}), isTrue);
+    expect(storage.readGroupIds(_pubkey, _relay), isEmpty);
+    // The list's own entry carries none of it, and writing it leaves them be.
     expect(await storage.write(token, _snapshot()), isTrue);
-    expect(storage.read(_pubkey, _relay)!.groupIds, isNull);
+    expect(storage.readGroupIds(_pubkey, _relay), isEmpty);
+
+    // An older build's list with `group_ids` still reads, the field ignored.
+    final listKey = ChannelListSnapshotStorage.key(_pubkey, _relay);
+    await prefs.setString(
+      listKey,
+      '{"v":1,"channels":[],"hidden_dm_ids":[],"group_ids":["old"]}',
+    );
+    expect(storage.read(_pubkey, _relay), isNotNull);
+    await storage.remove(_pubkey, _relay);
+    await storage.writeGroupIds(storage.capture(_pubkey, _relay), {'a'});
+    await storage.write(storage.capture(_pubkey, _relay), _snapshot());
+
+    // Orphan cleanup keeps a retained scope's groups and clears the rest,
+    // including groups left with no list.
+    await storage.writeGroupIds(storage.capture('gone', _relay), {'x'});
+    await prefs.remove(ChannelListSnapshotStorage.key(_pubkey, _relay));
+    await storage.removeOrphans({
+      ChannelListSnapshotStorage.key(_pubkey, _relay),
+    });
+    expect(storage.readGroupIds(_pubkey, _relay), {'a'});
+    expect(storage.readGroupIds('gone', _relay), isNull);
+    await storage.removeOrphans({});
+    expect(storage.readGroupIds(_pubkey, _relay), isNull);
+
+    // Removal clears them and retires a writer captured before it.
+    final stale = storage.capture(_pubkey, _relay);
+    await storage.writeGroupIds(stale, {'a'});
+    await storage.remove(_pubkey, _relay);
+    expect(storage.readGroupIds(_pubkey, _relay), isNull);
+    expect(await storage.writeGroupIds(stale, {'a'}), isFalse);
+    expect(storage.readGroupIds(_pubkey, _relay), isNull);
     expect(
-      await storage.write(
-        token,
-        ChannelListSnapshot(
-          channels: [_channel.toJson()],
-          hiddenDmIds: const {},
-          groupIds: const {},
-        ),
-      ),
+      await storage.writeGroupIds(storage.capture(_pubkey, _relay), {'a'}),
       isTrue,
     );
-    expect(storage.read(_pubkey, _relay)!.groupIds, isEmpty);
   });
 
   test('round-trips every channel field and hidden DMs', () async {

@@ -3,7 +3,11 @@ import 'dart:convert';
 
 import 'package:buzz/app.dart';
 import 'package:buzz/features/activity/activity_provider.dart';
+import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/mentions/mentionable_groups_provider.dart';
+import 'package:buzz/shared/channels/channel_list_snapshot.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/features/home/catch_up_page.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/shared/community/community.dart';
@@ -580,6 +584,98 @@ void main() {
     secondDocument.complete();
     await app.settle(const Duration(seconds: 14));
     expect(groupReads(other), isEmpty);
+    await app.quit();
+  });
+
+  // The channel list is held for the new community while the group read
+  // installs: the list then held is still the old community's, and the
+  // group install must not save it under the new community's key.
+  testWidgets('a switch to an uncached community whose group read installs '
+      'before its list does not save the old list for it', (tester) async {
+    final relayKeys = nostr.Keys.generate();
+    const groupId = '55555555-5555-4555-8555-555555555555';
+    final (app, other, _, second) = await _start(
+      tester,
+      overrides: [
+        relayDocumentOverride(
+          () => Future.value(
+            RelayInformation(
+              self: relayKeys.public,
+              extensions: const {'buzz-mentionable-groups'},
+            ),
+          ),
+        ),
+      ],
+    );
+    other.seed([
+      other.sign(
+        kind: 39000,
+        author: relayKeys,
+        tags: [
+          ['d', groupId],
+          ['name', 'eng'],
+          ['t', 'group'],
+          ['t', 'mentionable'],
+          ['handle', 'eng'],
+          ['mentionable'],
+        ],
+      ),
+      other.sign(
+        kind: 39002,
+        author: relayKeys,
+        tags: [
+          ['d', groupId],
+          ['t', 'group'],
+          ['p', other.pubkey],
+        ],
+      ),
+    ]);
+    await app.openTab('Messages');
+    await app.settle(const Duration(seconds: 5));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    bool names(Channel channel) => channel.id == _channel;
+    expect(container.read(channelsProvider).value?.any(names), isTrue);
+
+    // The new community's own list read waits; its group read does not.
+    final held = other.delayQuery(
+      (filter) =>
+          (filter['kinds'] as List?)?.contains(39002) == true &&
+          filter['#p'] != null &&
+          filter['#t'] == null,
+    );
+    await container
+        .read(communityListProvider.notifier)
+        .switchCommunity(second.id);
+    for (var i = 0; i < 40; i++) {
+      if (container.read(channelGroupsProvider).containsKey(groupId)) break;
+      await app.settle(const Duration(milliseconds: 100));
+    }
+    expect(container.read(activeCommunityProvider).value?.id, second.id);
+    expect(container.read(channelGroupsProvider), contains(groupId));
+    // The list is still the old community's (otherwise the group install
+    // would have nothing to mistake for the new list).
+    expect(
+      container.read(channelsProvider).value?.any(names),
+      isTrue,
+      reason: 'the new list is still held',
+    );
+
+    final prefs = await SharedPreferences.getInstance();
+    final secondList = ChannelListSnapshotStorage.key(
+      other.pubkey,
+      second.relayUrl,
+    );
+    expect(prefs.containsKey(secondList), isFalse);
+    // The groups are saved for the community they were read in.
+    final groupsKey = ChannelListSnapshotStorage.groupsKey(
+      other.pubkey,
+      second.relayUrl,
+    );
+    expect(jsonDecode(prefs.getString(groupsKey)!)['ids'], [groupId]);
+    held.complete();
     await app.quit();
   });
 }

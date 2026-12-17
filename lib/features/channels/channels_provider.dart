@@ -154,6 +154,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _backgroundRefreshQueued = false;
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
+  void Function(Set<String>)? _saveGroupIds;
   String? _memberSnapshotRelayBaseUrl;
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
@@ -272,6 +273,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _checkedHuddleReceiptIds.clear();
       _forgetConfirmedMemberships();
       _groups.reset();
+      _restoreSavedGroups(pubkey, relayBaseUrl);
       // Retire any in-flight directory request: its response describes the
       // previous relay or identity and must not reach this scope's state.
       _refreshCoordinator.retireScope();
@@ -289,6 +291,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     _saveSnapshot = pubkey == null
         ? null
         : _captureSnapshotWriter(pubkey, relayBaseUrl);
+    _saveGroupIds = pubkey == null
+        ? null
+        : _captureGroupWriter(pubkey, relayBaseUrl);
     final connected = Completer<void>();
     var connectionVersion = 0;
     final sessionState = ref.read(relaySessionProvider);
