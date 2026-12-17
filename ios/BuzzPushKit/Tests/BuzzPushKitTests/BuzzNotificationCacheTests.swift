@@ -129,6 +129,37 @@ struct BuzzNotificationCacheTests {
     #expect(read.presented.contains(mention.id))
   }
 
+  @Test("A claim scan ends at its deadline, and a later wake claims what it left")
+  func claimScanEndsAtTheDeadline() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let now = 1_700_000_000
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now)) },
+      isCurrent: { $0 == scope })
+    let first = try signedEvent(privateKey: key, createdAt: now - 10, kind: 9, content: "first")
+    let second = try signedEvent(privateKey: key, createdAt: now - 20, kind: 9, content: "second")
+    // Time runs out while the first candidate's write is refused; the scan
+    // ends there.
+    var expired = false
+    var commits = 0
+    let claimed = try cache.claimFirstUnpresented(
+      [(first, scope), (second, scope)], scopes: [scope], groupMentions: true,
+      expired: { expired },
+      commit: { _, _ in
+        commits += 1
+        expired = true
+        return false
+      })
+    #expect(claimed == nil)
+    #expect(commits == 1)
+
+    // A later wake claims both, one at a time.
+    #expect(try cache.claimFirstUnpresented([(first, scope), (second, scope)], scopes: [scope], groupMentions: true) == 0)
+    #expect(try cache.claimFirstUnpresented([(first, scope), (second, scope)], scopes: [scope], groupMentions: true) == 1)
+  }
+
   @Test("A claim whose time runs out during its read prepares no write")
   func expiryDuringTheReadPreparesNoWrite() throws {
     let root = try directory()
@@ -159,37 +190,6 @@ struct BuzzNotificationCacheTests {
     #expect(commits == 0)
     // Only the read's own checks, before and after it: no second access began.
     #expect(accesses == 2)
-  }
-
-  @Test("A claim scan ends at its deadline, and a later wake claims what it left")
-  func claimScanEndsAtTheDeadline() throws {
-    let root = try directory()
-    defer { try? FileManager.default.removeItem(at: root) }
-    let scope = try scope()
-    let now = 1_700_000_000
-    let cache = BuzzNotificationCache(
-      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now)) },
-      isCurrent: { $0 == scope })
-    let first = try signedEvent(privateKey: key, createdAt: now - 10, kind: 9, content: "first")
-    let second = try signedEvent(privateKey: key, createdAt: now - 20, kind: 9, content: "second")
-    var commits = 0
-    // The first candidate's processing runs past the deadline, so its write is
-    // refused; the scan ends there.
-    let deadline = DispatchTime.now() + 0.05
-    let claimed = try cache.claimFirstUnpresented(
-      [(first, scope), (second, scope)], scopes: [scope], groupMentions: true,
-      deadline: deadline,
-      commit: { _, _ in
-        commits += 1
-        while DispatchTime.now() < deadline { usleep(1_000) }
-        return false
-      })
-    #expect(claimed == nil)
-    #expect(commits == 1)
-
-    // A later wake claims both, one at a time.
-    #expect(try cache.claimFirstUnpresented([(first, scope), (second, scope)], scopes: [scope], groupMentions: true) == 0)
-    #expect(try cache.claimFirstUnpresented([(first, scope), (second, scope)], scopes: [scope], groupMentions: true) == 1)
   }
 
   @Test("The viewer's groups are remembered per sign-in and relay key")

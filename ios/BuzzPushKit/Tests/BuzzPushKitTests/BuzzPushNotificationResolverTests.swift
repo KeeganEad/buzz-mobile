@@ -898,7 +898,18 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       tags: [["h", Self.channelID], ["g", groupID]], content: "@eng ship it")
     let release = DispatchSemaphore(value: 0)
     addTeardownBlock { release.signal() }
+    let lookingUp = expectation(description: "the sender lookup started")
+    let requests = NSLock()
+    var outstanding = 0
     URLProtocolStub.handler = { request in
+      requests.lock()
+      outstanding += 1
+      requests.unlock()
+      defer {
+        requests.lock()
+        outstanding -= 1
+        requests.unlock()
+      }
       let body = String(decoding: Self.body(of: request), as: UTF8.self)
       var events: [VerifiedNostrEvent] = []
       if Self.asksAboutGroups(body) {
@@ -910,7 +921,8 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
           events = [joined]
         }
       } else if body.contains("\"kinds\":[0]") {
-        // The sender's profile never comes.
+        // The sender's profile never comes, until the test is done.
+        lookingUp.fulfill()
         _ = release.wait(timeout: .now() + 10)
       }
       return Self.response(request, status: 200, data: try JSONEncoder().encode(events))
@@ -928,6 +940,9 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     let lock = NSLock()
     var scheduled: [(at: DispatchTime, fire: () -> Void)] = []
     let presenting = expectation(description: "presentation deadline scheduled")
+    // The resolver's clock stands still, so no budget check runs out on a slow
+    // runner: only the deadlines the test fires end anything.
+    let start = DispatchTime.now()
     let resolver = makeResolver(
       communitiesData: try snapshotData([community]),
       now: Date(timeIntervalSince1970: TimeInterval(Self.now)),
@@ -939,17 +954,24 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
         if count == 2 { presenting.fulfill() }
       },
       // Longer than the whole group phase.
-      presentationLookupSeconds: 60)
+      presentationLookupSeconds: 60,
+      uptime: { start })
     let completed = expectation(description: "resolver completed")
     var result: BuzzPushResolution?
     resolver.resolve {
       result = $0
       completed.fulfill()
     }
-    wait(for: [presenting], timeout: 5)
+    wait(for: [presenting, lookingUp], timeout: 5)
     lock.lock()
-    let (readsEnd, presentation) = (scheduled[0], scheduled[1])
+    let captured = scheduled
     lock.unlock()
+    guard captured.count == 2 else {
+      XCTFail("expected the reads' end and presentation's deadline, got \(captured.count)")
+      release.signal()
+      return
+    }
+    let (readsEnd, presentation) = (captured[0], captured[1])
     // Presentation ends by the group deadline: the reads' end plus what is kept
     // for the claim and presentation, not its own sixty seconds.
     let groupDeadline = readsEnd.at + BuzzPushNotificationResolver.groupPresentationSeconds
@@ -960,7 +982,19 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     wait(for: [completed], timeout: 5)
     // Shown, without the sender's name its lookup never brought.
     XCTAssertEqual(result?.body, "@eng ship it")
+    // Let the held lookup finish here, not in the next test.
     release.signal()
+    let drained = Date().addingTimeInterval(5)
+    while Date() < drained {
+      requests.lock()
+      let left = outstanding
+      requests.unlock()
+      if left == 0 { break }
+      Thread.sleep(forTimeInterval: 0.01)
+    }
+    requests.lock()
+    XCTAssertEqual(outstanding, 0)
+    requests.unlock()
   }
 
   /// Group state has its own file and lock, and group setup reads the shown messages
@@ -2590,7 +2624,8 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
     makeRetrySession: (() -> URLSession)? = nil,
     scheduleGroupDeadline: ((DispatchTime, @escaping () -> Void) -> Void)? = nil,
-    presentationLookupSeconds: TimeInterval? = nil
+    presentationLookupSeconds: TimeInterval? = nil,
+    uptime: (() -> DispatchTime)? = nil
   ) -> BuzzPushNotificationResolver {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [URLProtocolStub.self]
@@ -2603,7 +2638,8 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       now: { now },
       makeRetrySession: makeRetrySession,
       scheduleGroupDeadline: scheduleGroupDeadline,
-      presentationLookupSeconds: presentationLookupSeconds
+      presentationLookupSeconds: presentationLookupSeconds,
+      uptime: uptime
     )
   }
 
