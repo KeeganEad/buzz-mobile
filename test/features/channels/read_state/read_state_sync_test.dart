@@ -988,6 +988,28 @@ void main() {
     );
   });
 
+  test('replay keeps owned receipts and newer queued reads', () async {
+    final phone = await device('phone');
+    final desktop = await device('desktop');
+    final owned = 'd' * 64;
+    final newer = 'e' * 64;
+    phone.markMessagesRead({owned: clock - 10});
+    await sync(phone, desktop);
+    desktop.markMessagesRead({owned: clock - 5, newer: clock - 10});
+    await desktop.flush();
+    phone.markMessagesRead({newer: clock - 5});
+    await phone.flush();
+    expect(
+      readStateBlobs(),
+      contains(
+        equals({
+          msgContextKey(owned): clock - 10,
+          msgContextKey(newer): clock - 5,
+        }),
+      ),
+    );
+  });
+
   test('offline upgrade swipe avoids republishing 899 peer receipts', () async {
     final old = await device('phone');
     final desktop = await device('desktop');
@@ -1034,33 +1056,22 @@ void main() {
       events,
       markerOf: phone.getEffectiveTimestamp,
       publishableMarkerOf: phone.publishableTimestamp,
-      compactPendingReads: phone.loadPending,
     );
-    final plan = inboxReadPlan(
-      buildInboxItems(events).single,
-      threadContextKey(root),
-      events.last.createdAt,
-      marks,
-      individual,
-      fullRow: true,
-    );
-    expect(plan.exceptions, isEmpty);
-    phone.markContextRead(threadContextKey(root), plan.timestamp!);
-    phone.markMessagesRead(plan.exceptions);
+    expect(marks, isEmpty);
+    expect(individual, hasLength(900));
+    phone.markMessagesRead(individual);
+    final lastKey = msgContextKey(events.last.id);
     relay.offline = false;
     await sync(phone, desktop);
     expect((jsonDecode(prefs.getString(key)!) as Map)['local'], {
-      threadContextKey(root): events.last.createdAt,
+      lastKey: events.last.createdAt,
     });
-    expect(
-      desktop.getEffectiveTimestamp(threadContextKey(root)),
-      events.last.createdAt,
-    );
+    expect(desktop.getEffectiveTimestamp(lastKey), events.last.createdAt);
     phone.markContextRead('another-channel', clock);
     await sync(phone, desktop);
     expect(
       readStateBlobs().singleWhere((m) => m.containsKey('another-channel')),
-      {threadContextKey(root): events.last.createdAt, 'another-channel': clock},
+      {lastKey: events.last.createdAt, 'another-channel': clock},
     );
   });
 

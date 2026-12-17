@@ -583,6 +583,8 @@ void main() {
     ('retained', 1, 0),
     ('retained', 15, 0),
     ('retained', 16, 0),
+    ('retained pending', 16, 0),
+    ('retained pending threads', 16, 0),
     ('restored', 900, 0),
     ('retained', 900, 0),
     ('retained', 900, 985),
@@ -608,7 +610,8 @@ void main() {
     testWidgets('held thread swipe $selection count $count late $late', (
       tester,
     ) async {
-      final alreadyRead = selection == 'retained' || selection == 'restored';
+      final alreadyRead =
+          selection.startsWith('retained') || selection == 'restored';
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(951, 669);
       tester.view.viewPadding = const FakeViewPadding(right: 76);
@@ -648,7 +651,8 @@ void main() {
       );
       addTearDown(sender.dispose);
       final filter = ValueNotifier(
-        selection == 'startup' ||
+        selection == 'retained pending threads' ||
+                selection == 'startup' ||
                 selection == 'threads' ||
                 selection == 'attention'
             ? InboxFilter.thread
@@ -760,7 +764,7 @@ void main() {
           'r1001',
         ], baseline: 1001);
         inbox.value = buildInboxItems([
-          if (selection == 'retained') reply(1001),
+          if (selection.startsWith('retained')) reply(1001),
           ...shown,
         ]);
         await tester.pumpAndSettle();
@@ -808,6 +812,18 @@ void main() {
         for (final e in shown.take(selection == 'broadcasts' ? 1 : 17)) {
           reads.markContextRead(msgContextKey(e.id), e.createdAt);
         }
+      }
+      if (selection.startsWith('retained pending')) {
+        final previous = scope.read(readStateProvider);
+        reads.apply(
+          ReadStateState(
+            isReady: true,
+            pubkey: 'reader',
+            contexts: previous.contexts,
+            version: previous.version + 1,
+            loadPending: true,
+          ),
+        );
       }
       swipe.onAction();
       await tester.pumpAndSettle();
@@ -3475,6 +3491,7 @@ void main() {
     'expanded cached close',
     'expanded top nested close',
     'expanded deep nested close',
+    'expanded deep nested switch',
     'expanded top nested reduced',
     'expanded farther nested close',
     'expanded distant nested close',
@@ -3485,7 +3502,8 @@ void main() {
   ]) {
     testWidgets('Duo holds the visible card during $mode', (tester) async {
       final expanded = mode.startsWith('expanded');
-      final deep = mode == 'expanded deep nested close';
+      final deep = mode.startsWith('expanded deep nested');
+      final switching = mode.endsWith('switch');
       final tall = mode == 'expanded tall close';
       final distant = mode.startsWith('expanded distant');
       final farther = distant || mode.startsWith('expanded farther');
@@ -3651,7 +3669,9 @@ void main() {
         pane.clear();
         await tester.pump();
       } else if (!mode.endsWith('arrival')) {
-        await tester.tapAt(tester.getTopLeft(card(1)) + const Offset(140, 108));
+        await tester.tapAt(
+          tester.getTopLeft(card(1)) + Offset(140, switching ? 450 : 108),
+        );
         await tester.pump();
         expect(pane.selectedId, 'm1');
         if (mode != 'expanded reduced') {
@@ -3662,7 +3682,7 @@ void main() {
         if (!expanded || mode == 'expanded') return;
         expect(card(0), findsNothing);
         if (deep) {
-          expect(y(1), closeTo(-300, 1));
+          expect(y(1), closeTo(switching ? -320 : -300, 1));
         } else if (farther) {
           expect(y(target), closeTo(-15, 1));
         } else if (cached) {
@@ -3677,7 +3697,13 @@ void main() {
         }
       }
 
-      checkImmediateRemoval();
+      if (switching) {
+        scroll.jumpTo(scroll.pixels + 20);
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(y(1), closeTo(-320, 1));
+      } else {
+        checkImmediateRemoval();
+      }
       if (selected == 2) {
         live.value = entries(sections ? 0 : -1, read: true);
         await tester.pump();

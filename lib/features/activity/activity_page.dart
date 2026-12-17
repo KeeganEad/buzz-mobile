@@ -511,11 +511,6 @@ class ActivityPage extends HookConsumerWidget {
           held ? item.groupItems : const [],
           markerOf: ref.read(readStateProvider).effectiveTimestamp,
           publishableMarkerOf: notifier.publishableTimestamp,
-          compactPendingReads:
-              held &&
-              !rowsArePartial &&
-              !attentionRows.contains(item) &&
-              ref.read(readStateProvider).loadPending,
         );
 
         // Bound only the extra writes needed to protect a gap. Ordinary

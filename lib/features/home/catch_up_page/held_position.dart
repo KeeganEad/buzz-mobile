@@ -62,15 +62,12 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
         : null;
     // If the preview was already evicted, Flutter can move the first
     // visible child into its vacant slot without a layout offset. Preserve
-    // the surviving child's position before the list discards it.
+    // the surviving child's position even if selection changed during exit.
     if (_held != null &&
-        above != null &&
-        !_previewCached &&
         _heldIndex > 1 &&
         firstData?.index == _heldIndex - 1 &&
         firstData!.layoutOffset == null &&
-        rowAt(_heldIndex - 1) == _held &&
-        !containsId(above.id)) {
+        rowAt(_heldIndex - 1) == _held) {
       firstData.layoutOffset = _heldOffset - constraints.precedingScrollExtent;
     }
     double? removedHeight;

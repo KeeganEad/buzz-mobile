@@ -27,6 +27,16 @@ extension ReadStateJournal on ReadStateManager {
     required String contextId,
     required int timestamp,
   }) {
+    // An offline swipe can queue receipts before the first relay replay
+    // identifies peer reads. Drop only covered, still-unplaced messages.
+    // Keep owned slots intact and never infer a wider thread read.
+    final queued = _localContexts[contextId];
+    if (queued != null &&
+        timestamp >= queued &&
+        contextId.startsWith(msgContextPrefix) &&
+        !_placement.any((slot) => slot.containsKey(contextId))) {
+      _localContexts.remove(contextId);
+    }
     _recordSharedRead(contextId, timestamp);
     final current = _effectiveState[contextId] ?? 0;
     final next = max(current, timestamp);
