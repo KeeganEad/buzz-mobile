@@ -10,6 +10,7 @@ class _MessageList extends HookConsumerWidget {
   final Map<String, List<String>> threadWorking;
   final List<TimelineMessage> allMessages;
   final String? initialMessageId;
+  final bool searchHit;
   final String? initialThreadRootId;
   final ChannelMessageTarget? messageTarget;
   final ChannelMessageTarget? pendingTarget;
@@ -52,6 +53,7 @@ class _MessageList extends HookConsumerWidget {
     required this.stickyDateHeaderState,
     required this.allMessages,
     required this.initialMessageId,
+    this.searchHit = false,
     this.focusComposer = false,
     required this.initialThreadRootId,
     this.messageTarget,
@@ -583,29 +585,22 @@ class _MessageList extends HookConsumerWidget {
             isAtLatest.value = false;
           }
           if (!relayHistoryReady) return;
-          final oldestVisible = positions
-              .map((position) => position.index)
-              .reduce((a, b) => a > b ? a : b);
-          final (:fills, :offerLoadEarlier) = _viewportFill(
-            fits: _historyFits(positions, displayEntries, notifier),
+          final (:fetch, :offerLoadEarlier) = _viewportFill(
+            positions: positions,
+            rows: displayEntries,
+            notifier: notifier,
+            searchAnchor: searchHit ? initialMessageAnchor.value : null,
             scrolled: hasUserScrolled.value,
             busy: boundaryFetchInFlight.value || isLoadingOlder.value,
             pages: viewportFillPages.value,
-            reachedOldest: notifier.reachedOldest,
             paused: olderFetchPaused.value,
           );
           if (showLoadEarlier.value != offerLoadEarlier) {
             showLoadEarlier.value = offerLoadEarlier;
           }
-          if ((!hasUserScrolled.value && !fills) ||
-              oldestVisible < displayEntries.length - 3 ||
-              isLoadingOlder.value ||
-              navigatingOldest.value ||
-              olderFetchPaused.value ||
-              viewportFillPages.value >= _maxAutoOlderPages) {
+          if (!fetch || isLoadingOlder.value || navigatingOldest.value) {
             return;
           }
-          if (notifier.reachedOldest) return;
           viewportFillPages.value++;
           _fetchOlderPage(
             context,
@@ -639,6 +634,7 @@ class _MessageList extends HookConsumerWidget {
       },
       [
         channelId,
+        searchHit,
         displayEntries,
         itemPositionsListener,
         appBarTitleContentHeight,

@@ -103,27 +103,40 @@ bool _historyFits(
     (!notifier.isDetachedTarget(rows.first.first.message.id) ||
         positions.any((position) => position.index == 0));
 
-/// History that fits the viewport can't be scrolled (Android clamping), so
-/// while the loaded rows [fits] the viewport and the user hasn't [scrolled],
-/// older pages are fetched automatically ([fills]). Every automatic fetch
-/// since the last scroll gesture counts toward [_maxAutoOlderPages]; at the
-/// cap, or after a [paused] failure, the list offers a button.
-({bool fills, bool offerLoadEarlier}) _viewportFill({
-  required bool fits,
+/// A drag can page near the older edge. Without a drag, fill a viewport
+/// that cannot scroll or supply context for a Search hit at that edge.
+/// Both count toward the same budget, reset by a scroll gesture.
+({bool fetch, bool offerLoadEarlier}) _viewportFill({
+  required Iterable<ItemPosition> positions,
+  required List<List<MainTimelineEntry>> rows,
+  required ChannelMessagesNotifier notifier,
+  required int? searchAnchor,
   required bool scrolled,
   required bool busy,
   required int pages,
-  required bool reachedOldest,
   required bool paused,
 }) {
-  final fills = !scrolled && !busy && fits && pages < _maxAutoOlderPages;
+  final fits = _historyFits(positions, rows, notifier);
+  // A page can split a second in ID order while rows display by milliseconds.
+  // Let a placed Search hit fill the same edge a drag would, once. A normal
+  // viewport fill already spent that page. Detached hits have no nearby cursor.
+  final nearEdge =
+      rows.isNotEmpty && positions.any((p) => p.index >= rows.length - 3);
+  final search =
+      searchAnchor != null &&
+      pages == 0 &&
+      nearEdge &&
+      !notifier.windowRefreshDue &&
+      !notifier.isDetachedTarget(rows.first.first.message.id) &&
+      positions.any((p) => p.index == searchAnchor);
+  final stopped = paused || pages >= _maxAutoOlderPages;
   return (
-    fills: fills,
-    offerLoadEarlier:
-        fits &&
-        !reachedOldest &&
-        !busy &&
-        (paused || pages >= _maxAutoOlderPages),
+    fetch:
+        nearEdge &&
+        !notifier.reachedOldest &&
+        !stopped &&
+        (scrolled || (!busy && (fits || search))),
+    offerLoadEarlier: fits && !notifier.reachedOldest && !busy && stopped,
   );
 }
 

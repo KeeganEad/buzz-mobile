@@ -918,6 +918,10 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
                               dateScrollActivity: dateScrollActivity,
                               entries: timelineEntries,
                               allMessages: timelineMessages,
+                              searchHit:
+                                  targetsAwaitWindow &&
+                                  messageTarget == null &&
+                                  initialThreadRootId == null,
                               initialMessageId: personalChat
                                   ? initialMessageId ?? initialThreadRootId
                                   : initialMessageId,

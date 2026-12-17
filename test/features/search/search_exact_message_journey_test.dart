@@ -5,6 +5,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
@@ -24,6 +25,108 @@ final _channel = Channel(
 );
 
 void main() {
+  for (final burst in [17, 120]) {
+    testWidgets('Search fills once at the edge of a $burst-message second', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      tester.view.physicalSize = const Size(390, 570);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final relay = FakeRelay();
+      const second = 1751500000;
+      final author = nostr.Keys('1'.padLeft(64, '0'));
+      NostrEvent message(String text, int time, [int? ms]) => relay.sign(
+        author: author,
+        kind: EventKind.streamMessage,
+        content: text,
+        createdAt: time,
+        tags: [
+          ['h', _channelId],
+          if (ms != null) ['ms', '$ms'],
+        ],
+      );
+      // The first page takes eight rows by ID. In the shorter burst that
+      // puts row 13 on screen but leaves its neighbor 12 on page two.
+      final hit = message('search hit', second + 1);
+      relay.seed([
+        for (var i = 0; i < burst; i++) message('row $i', second, i),
+        hit,
+        for (var i = 0; i < 41; i++) message('later $i', second + 2 + i),
+      ]);
+      int reads() => relay.queries
+          .expand((q) => q)
+          .where((f) => f['top_level'] == true)
+          .length;
+      var opens = 0;
+      Future<void> open({
+        String? id,
+        bool search = false,
+        bool settle = true,
+      }) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              ...relay.overrides,
+              savedPrefsProvider.overrideWithValue(prefs),
+              appLifecycleProvider.overrideWith(_Resumed.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: ChannelDetailPage(
+                key: ValueKey(opens++),
+                channel: _channel,
+                initialMessageId: id,
+                targetsAwaitWindow: search,
+              ),
+            ),
+          ),
+        );
+        if (settle) await tester.pumpAndSettle();
+      }
+
+      await open();
+      expect(reads(), 1);
+      await open(id: relay.stored.last.id, search: true);
+      expect(reads(), 1);
+      await open(id: hit.id);
+      if (burst == 120) {
+        // A failed page leaves the target usable. Reopening can retry.
+        relay.failQuery((filter) => filter.containsKey('before_id'));
+        await open(id: hit.id, search: true);
+        expect(find.text('search hit'), findsOneWidget);
+        expect(reads(), 2);
+        final held = relay.holdQuery();
+        await open(id: hit.id, search: true, settle: false);
+        for (var i = 0; i < 10 && reads() < 3; i++) {
+          await tester.pump();
+        }
+        await tester.pump();
+        expect(find.text('search hit'), findsOneWidget);
+        expect(reads(), 3);
+        await open(settle: false);
+        held.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('later 40'), findsOneWidget);
+        await open(id: hit.id, search: true);
+        expect(find.text('search hit'), findsOneWidget);
+        expect(reads(), 3);
+        return;
+      }
+      expect(find.text('row 13'), findsOneWidget);
+      expect(find.text('row 12'), findsNothing);
+      expect(reads(), 1);
+      final y = tester.getTopLeft(find.text('search hit')).dy;
+      await open(id: hit.id, search: true);
+      expect(find.text('row 12'), findsOneWidget);
+      expect(reads(), 2);
+      expect(tester.getTopLeft(find.text('search hit')).dy, closeTo(y, 1));
+      await open(id: hit.id, search: true);
+      expect(reads(), 2);
+    });
+  }
+
   testWidgets('a Search open reads a hit by ID only when the newest window '
       'lacks it, once however often it is reopened', (tester) async {
     SharedPreferences.setMockInitialValues({});
