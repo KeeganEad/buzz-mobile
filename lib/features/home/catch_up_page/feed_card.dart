@@ -647,30 +647,24 @@ bool _summaryAlreadyRead(WidgetRef ref, CatchUpEntry item) {
       .observedUnreadEventsByChannel[channel];
   if (item.marks.isEmpty || overrides.containsKey(item.id)) return false;
   return item.marks.entries.every((mark) {
-    final key = msgContextKey(mark.key);
-    if (reads.isForcedUnread(key) || overrides.containsKey(mark.key)) {
-      return false;
-    }
+    if (overrides.containsKey(mark.key)) return false;
     final event = observed?[mark.key];
-    if (event != null) {
-      return (observedUnreadEventReadAt(
-                event,
-                channel,
-                reads.effectiveTimestamp,
-              ) ??
-              0) >=
-          mark.value;
-    }
-    return [
-      channel,
-      key,
-      if (item.threadId != null &&
-          mark.key != item.replyRootId &&
-          item.section != 'Solo') ...[
-        threadContextKey(item.replyRootId),
-        threadActivityContextKey(item.replyRootId),
-      ],
-    ].any((key) => (reads.effectiveTimestamp(key) ?? 0) >= mark.value);
+    // A known event can have no thread even when its card groups replies.
+    final root = event != null
+        ? event.rootId
+        : item.threadId != null &&
+              mark.key != item.replyRootId &&
+              item.section != 'Solo'
+        ? item.replyRootId
+        : null;
+    return !isMessageUnread(
+      reads,
+      channelId: channel,
+      messageId: mark.key,
+      createdAt: mark.value,
+      threadRootId: root,
+      channelCatchUp: event?.channelCatchUp ?? false,
+    );
   });
 }
 

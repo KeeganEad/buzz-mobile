@@ -12,7 +12,6 @@ import '../../shared/widgets/skeleton.dart';
 
 import 'dart:ui' as ui;
 
-import '../channels/unread_badge/observed_unread_event.dart';
 import '../channels/message_content.dart';
 import '../channels/message_actions.dart';
 import '../channels/edit_authority.dart';
@@ -70,6 +69,7 @@ import '../../shared/widgets/message_author_meta.dart';
 import '../../shared/profile/user_profile.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/profile/user_cache_provider.dart';
+import '../../shared/read_state/message_read_state.dart';
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../activity/inbox_local_state_provider.dart';
