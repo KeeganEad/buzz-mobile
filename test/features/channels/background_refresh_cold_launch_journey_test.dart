@@ -99,12 +99,15 @@ class _Launch {
     FakeAsync async,
     TestWidgetsFlutterBinding binding, {
     bool badge = true,
+    bool inactive = false,
     AuthNotifier Function()? auth,
   }) {
     binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    if (!inactive) {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    }
     container = ProviderContainer(
       // As the app's root scope retries.
       retry: relayProviderRetry,
@@ -165,8 +168,10 @@ class _Launch {
 
   /// The user opens the app.
   void open(TestWidgetsFlutterBinding binding) {
-    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    if (binding.lifecycleState == AppLifecycleState.detached) {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    }
     binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   }
@@ -190,15 +195,19 @@ void main() {
     () => binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
   );
 
-  for (final badge in [false, true]) {
+  for (final (badge, inactive) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     test(
-      'a cold grant updates the saved list before the first open (badge $badge)',
+      'a cold grant updates the saved list before the first open (badge $badge, inactive $inactive)',
       () async {
         SharedPreferences.setMockInitialValues({});
         final prefs = await SharedPreferences.getInstance();
         final launch = await _Launch.of(prefs);
         fakeAsync((async) {
-          launch.start(async, binding, badge: badge);
+          launch.start(async, binding, badge: badge, inactive: inactive);
           launch.addChannel();
           launch.run(async);
           expect(launch.outcome, BackgroundRefreshOutcome.completed);

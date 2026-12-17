@@ -170,23 +170,18 @@ class RelaySessionNotifier extends Notifier<SessionState> {
 
     ref.onDispose(_dispose);
 
-    // A launch with no scene (a notification reply while terminated) starts
-    // in the background, and no lifecycle event says so. Without this the
-    // socket would stay open after the work and the first open would skip
-    // its reconnect. Only these two states are background: a foreground
-    // launch can build the session while still `inactive`.
+    // iOS can launch a background scene that Flutter calls inactive.
+    // A foreground launch passes through inactive too, then resumes.
+    final ios = defaultTargetPlatform == TargetPlatform.iOS;
     if (_backgroundedAt == null &&
         switch (_lifecycleState()) {
           AppLifecycleState.detached || AppLifecycleState.paused => true,
+          AppLifecycleState.inactive => ios,
           _ => false,
         }) {
       onAppPaused();
     }
-
-    // An iOS launch without a scene can be a read-only refresh. Defer
-    // live delivery until the first resume or an explicit send. A rebuild
-    // in the foreground must clear the pause from the previous identity.
-    _paused = defaultTargetPlatform == TargetPlatform.iOS && backgrounded;
+    _paused = ios && backgrounded;
     // Auto-connect when authenticated and we have a signing key (NIP-42 AUTH).
     final isAuthenticated = auth.status == AuthStatus.authenticated;
     if (!_paused && !_ageRestricted && isAuthenticated && config.nsec != null) {

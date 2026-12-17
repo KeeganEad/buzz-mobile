@@ -8,7 +8,7 @@ When iOS wakes the mobile app in the background, for example for a [quick send](
 
 When iOS resumes a suspended app for a refresh, the app reads memberships, metadata, DM visibility and names, Huddle starts, latest messages and unread history through signed HTTP queries. Each grant checks its own deadline, expiry and foreground transition before issuing more work. A foreground list read supersedes it. The grant neither starts nor extends a live connection.
 
-A cold background launch uses the same HTTP refresh when the current account has a saved list. An iOS session built while paused or detached waits for a foreground resume or an explicit send before connecting. A notification reply requests that connection before waiting for the channel list, since the first load without a snapshot needs it. A grant waits up to five seconds for sign-in and leaves a first load to the foreground. A task delivered after the scene engine stopped still fails promptly.
+A cold background launch uses the same HTTP refresh when the current account has a saved list. An iOS session built while paused, detached or inactive waits for a foreground resume or an explicit send before connecting. iOS can launch a background scene that Flutter reports as inactive. A foreground launch that passes through inactive starts live updates on resume. A notification reply requests that connection before waiting for the channel list, since the first load without a snapshot needs it. A grant waits up to five seconds for sign-in and leaves a first load to the foreground. A task delivered after the scene engine stopped still fails promptly.
 
 ## Considered options
 
