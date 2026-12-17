@@ -118,6 +118,13 @@ abstract final class EventKind {
   ];
 }
 
+String? _firstTagValue(List<List<String>> tags, String key) {
+  for (final tag in tags) {
+    if (tag.isNotEmpty && tag[0] == key && tag.length > 1) return tag[1];
+  }
+  return null;
+}
+
 /// A Nostr event as defined by NIP-01.
 @immutable
 class NostrEvent {
@@ -137,20 +144,65 @@ class NostrEvent {
     required this.tags,
     required this.content,
     required this.sig,
-  });
+  }) : _membershipAuthority = null;
+
+  const NostrEvent._withMembershipAuthority({
+    required this.id,
+    required this.pubkey,
+    required this.createdAt,
+    required this.kind,
+    required this.tags,
+    required this.content,
+    required this.sig,
+    required ({String? value}) membershipAuthority,
+  }) : _membershipAuthority = membershipAuthority;
 
   factory NostrEvent.fromJson(Map<String, dynamic> json) {
+    final kind = json['kind'] as int;
+    final tags = (json['tags'] as List<dynamic>)
+        .map((t) => (t as List<dynamic>).map((e) => e as String).toList())
+        .toList();
+    final id = json['id'] as String;
+    final pubkey = json['pubkey'] as String;
+    final createdAt = json['created_at'] as int;
+    final content = json['content'] as String;
+    final sig = json['sig'] as String;
+    // A member list's authority is read here, while the tags are built:
+    // relay queries decode in a background isolate, so the UI isolate never
+    // scans a large roster for it.
+    if (kind == 39002) {
+      return NostrEvent._withMembershipAuthority(
+        id: id,
+        pubkey: pubkey,
+        createdAt: createdAt,
+        kind: kind,
+        tags: tags,
+        content: content,
+        sig: sig,
+        membershipAuthority: (
+          value: _firstTagValue(tags, 'membership_authority'),
+        ),
+      );
+    }
     return NostrEvent(
-      id: json['id'] as String,
-      pubkey: json['pubkey'] as String,
-      createdAt: json['created_at'] as int,
-      kind: json['kind'] as int,
-      tags: (json['tags'] as List<dynamic>)
-          .map((t) => (t as List<dynamic>).map((e) => e as String).toList())
-          .toList(),
-      content: json['content'] as String,
-      sig: json['sig'] as String,
+      id: id,
+      pubkey: pubkey,
+      createdAt: createdAt,
+      kind: kind,
+      tags: tags,
+      content: content,
+      sig: sig,
     );
+  }
+
+  /// The value [fromJson] read for a kind:39002's `membership_authority`.
+  final ({String? value})? _membershipAuthority;
+
+  /// The value of this event's first `membership_authority` tag (NIP-MA), as
+  /// [getTagValue] reads it. Free for a member list decoded by [fromJson].
+  String? get membershipAuthority {
+    final read = _membershipAuthority;
+    return read != null ? read.value : getTagValue('membership_authority');
   }
 
   Map<String, dynamic> toJson() => {
@@ -164,14 +216,7 @@ class NostrEvent {
   };
 
   /// Get the first value for a given tag key.
-  String? getTagValue(String key) {
-    for (final tag in tags) {
-      if (tag.isNotEmpty && tag[0] == key && tag.length > 1) {
-        return tag[1];
-      }
-    }
-    return null;
-  }
+  String? getTagValue(String key) => _firstTagValue(tags, key);
 
   /// The channel/group ID from the `h` tag (NIP-29).
   String? get channelId => getTagValue('h');

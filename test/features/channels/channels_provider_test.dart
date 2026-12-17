@@ -6112,13 +6112,17 @@ class _FakeRelaySession extends RelaySessionNotifier {
       }
       if (filter.until != null) return const [];
       final myPk = filter.tags['#p']?.single;
-      return memberships
-          .where(
-            (event) => event.tags.any(
-              (tag) => tag.length >= 2 && tag[0] == 'p' && tag[1] == myPk,
+      // Each answer is decoded afresh, as a relay's is, so nothing a read
+      // learned about an event carries over to the next.
+      return [
+        for (final event in memberships)
+          if (event.tags.any(
+            (tag) => tag.length >= 2 && tag[0] == 'p' && tag[1] == myPk,
+          ))
+            NostrEvent.fromJson(
+              jsonDecode(jsonEncode(event.toJson())) as Map<String, dynamic>,
             ),
-          )
-          .toList();
+      ];
     }
     if (filters case [final filter]
         when filter.kinds.length == 1 &&

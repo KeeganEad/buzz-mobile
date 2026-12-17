@@ -257,10 +257,7 @@ void main() {
         final reads = listReadsByChannel();
         expect(reads.where((f) => f.containsKey('authors')), isEmpty);
         expect(reads.map((f) => f['#d']), everyElement([_channel]));
-        expect(
-          reads.map((f) => f['limit']),
-          everyElement(kMemberListReadLimit),
-        );
+        expect(reads.map((f) => f['limit']), everyElement(2));
         expect(reads.where((f) => f['consistency'] == 'strong'), hasLength(1));
         expect(reads.where((f) => f['consistency'] != 'strong'), hasLength(1));
       },
@@ -355,6 +352,20 @@ void main() {
     },
   );
 
+  test(
+    "an authority's own list, naming itself, needs no second look",
+    () async {
+      await start(
+        () => [
+          list(authorityA, 200, [teammates[0]], authority: authorityA.public),
+        ],
+      );
+      expect((await listed())?.isMember, isTrue);
+      await container.read(channelsProvider.notifier).refresh();
+      expect(listReadsByChannel(), isEmpty);
+    },
+  );
+
   test('channels with no membership authority make no check for a newer '
       'list', () async {
     await start(
@@ -408,22 +419,39 @@ void main() {
       'only', () async {
     await start(
       () => [
-        // Older lists that have the viewer, then the newest, which hasn't.
-        list(nostr.Keys.generate(), 300, [teammates[0]]),
-        list(authorityA, 100, [teammates[0]], withMe: false),
+        // An owner's upgrade list that has the viewer, then the authority's
+        // newest, which hasn't.
+        list(owner, 300, [teammates[0]], authority: authorityA.public),
+        list(
+          authorityA,
+          100,
+          [teammates[0]],
+          withMe: false,
+          authority: authorityA.public,
+        ),
       ],
     );
     await listed();
     final actions = container.read(channelActionsProvider);
     expect(await actions.findJoinedChannel(_channel), isNull);
+    relay.queries.clear();
     await expectLater(
       actions.recheckJoin(_channel),
       throwsA(isA<ChannelJoinUnconfirmed>()),
     );
+    // Every attempt reads the list that names the viewer; the channel's
+    // newest is read once, since the same upgrade list keeps coming back.
+    final joinReads = [
+      for (final filters in relay.queries)
+        for (final filter in filters)
+          if ((filter['kinds'] as List?)?.contains(39002) ?? false) filter,
+    ];
+    expect(joinReads.where((f) => f.containsKey('#p')).length, greaterThan(1));
+    expect(joinReads.where((f) => !f.containsKey('#p')), hasLength(1));
 
     // The authority adds the viewer in a newer list.
     relay.seed([
-      list(authorityA, 0, [teammates[0]]),
+      list(authorityA, 0, [teammates[0]], authority: authorityA.public),
     ]);
     final found = await actions.findJoinedChannel(_channel);
     expect(found?.memberCount, 2);

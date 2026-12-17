@@ -269,15 +269,8 @@ class ChannelDetailsPage extends HookConsumerWidget {
     // merged cached details or retained a listing from another community.
     final authorities = ref.watch(membershipAuthorityStoreProvider);
     final original = useRef(openingAuthorities ?? authorities);
-    // A relay without NIP-MA manages every list itself, so it shows none; a
-    // NIP-11 document that can't be read counts as that.
-    final authoritySupported =
-        ref.watch(relayMembershipAuthoritySupportProvider).asData?.value ??
-        false;
     final showManager =
-        regularChannel &&
-        authoritySupported &&
-        identical(original.value, authorities);
+        regularChannel && identical(original.value, authorities);
     String? newestAuthority(Channel? listed) {
       final signed = authorities[resolvedChannel.id];
       if (signed != null) return signed.authority;
@@ -290,11 +283,39 @@ class ChannelDetailsPage extends HookConsumerWidget {
       return snapshot.membershipAuthority;
     }
 
-    final authority = showManager
+    final candidate = showManager
         ? ref.watch(
             channelByIdProvider(resolvedChannel.id).select(newestAuthority),
           )
         : null;
+    // A relay without NIP-MA manages every list itself, so it shows no
+    // manager. Its support is asked only when there's a manager to show,
+    // from the NIP-11 discovery the community already runs.
+    final relayBase = Uri.parse(
+      ref.watch(relayConfigProvider.select((config) => config.baseUrl)),
+    );
+    final supported = candidate == null
+        ? null
+        : ref.watch(membershipAuthoritySupportProvider(relayBase));
+    final authority = supported == true ? candidate : null;
+    final supportUnknown = candidate != null && supported == null;
+    final supportLookedUp = useRef<Uri?>(null);
+    useEffect(() {
+      if (!supportUnknown || supportLookedUp.value == relayBase) {
+        return null;
+      }
+      // One lookup on a cold open, never retried.
+      supportLookedUp.value = relayBase;
+      final support = ref.read(
+        membershipAuthoritySupportProvider(relayBase).notifier,
+      );
+      unawaited(
+        ref
+            .read(verifiedProfileDiscoveryFetchProvider)()
+            .then(support.update, onError: (_) => support.markUnreadable()),
+      );
+      return null;
+    }, [supportUnknown, relayBase]);
     // While covered (TickerMode off), settings neither rebuilds for a store
     // change nor looks a manager up, even when something else rebuilds it
     // (a rotation changing its padding). Once visible it checks once: a
@@ -302,6 +323,10 @@ class ChannelDetailsPage extends HookConsumerWidget {
     final visible = TickerMode.getValuesNotifier(context);
     final shownAuthority = useRef(authority);
     shownAuthority.value = authority;
+    // The manager behind the row, shown or not: a newer revision naming the
+    // same key changes nothing, whether or not the relay's support is known.
+    final shownCandidate = useRef(candidate);
+    shownCandidate.value = candidate;
     final requestedAuthority = useRef<String?>(null);
     final authorityChanges = useState(0);
     useEffect(() {
@@ -320,8 +345,9 @@ class ChannelDetailsPage extends HookConsumerWidget {
           return;
         }
         final next = newestAuthority(ref.read(channelByIdProvider(id)));
-        if (next != shownAuthority.value ||
-            (next != null && next != requestedAuthority.value)) {
+        if (next != shownCandidate.value ||
+            (shownAuthority.value != null &&
+                next != requestedAuthority.value)) {
           authorityChanges.value++;
         }
       }
@@ -663,13 +689,6 @@ class ChannelDetailsPage extends HookConsumerWidget {
       iconColumnWidth: aligned ? Grid.md : null,
       verticalPadding: _channelDetailsSectionPadding,
       children: [
-        if (authority != null)
-          _MembershipAuthorityRow(
-            key: const ValueKey('channel-details-membership-authority-row'),
-            pubkey: authority,
-            label: authorityLabel,
-            onMemberTap: onMemberTap,
-          ),
         if (canAddMembers)
           AppListRowRaw(
             key: const ValueKey('channel-details-add-members-row'),
@@ -738,6 +757,15 @@ class ChannelDetailsPage extends HookConsumerWidget {
               verticalPadding: memberPadding,
             ),
         ],
+        // Last, so it appears or goes without moving the controls above it,
+        // here and in the native sheet, which lists these rows in order.
+        if (authority != null)
+          _MembershipAuthorityRow(
+            key: const ValueKey('channel-details-membership-authority-row'),
+            pubkey: authority,
+            label: authorityLabel,
+            onMemberTap: onMemberTap,
+          ),
       ],
     );
     final showLifecycle =

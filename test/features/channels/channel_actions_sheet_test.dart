@@ -1,4 +1,5 @@
 import 'package:buzz/shared/widgets/bottom_up_page_route.dart';
+import '../../helpers/membership_authority_support.dart';
 import 'package:buzz/shared/huddle/huddle_session.dart';
 import 'package:buzz/features/channels/huddle_lifecycle_provider.dart';
 import 'package:buzz/features/channels/me/me_chat_settings.dart';
@@ -112,7 +113,7 @@ Widget _modalApp({
     ),
     channelActionsProvider.overrideWith(createChannelActions),
     // The relay lists NIP-MA, so a channel's authority row shows.
-    relayMembershipAuthoritySupportProvider.overrideWith((ref) async => true),
+    membershipAuthoritySupportOverride(true),
   ],
   child: MaterialApp(
     theme: AppTheme.light(),

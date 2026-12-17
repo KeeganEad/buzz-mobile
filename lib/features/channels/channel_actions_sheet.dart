@@ -19,6 +19,7 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
 import '../../shared/diagnostics/diagnostic_navigation_observer.dart';
 import '../../shared/clipboard_utils.dart';
 import '../../shared/relay/relay.dart';
+import '../../shared/verified_profiles/verified_profile_discovery_fetch.dart';
 import '../../shared/identity_archives/identity_archives.dart';
 import '../../shared/identity_names/identity_names_provider.dart';
 import 'dm_channel_labels.dart';

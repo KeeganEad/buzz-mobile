@@ -254,6 +254,9 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
       final document = await ref.read(verifiedProfileDiscoveryFetchProvider)();
       if (generation != _generation) return;
       ref.read(gifCapabilityProvider(base)).update(document);
+      ref
+          .read(membershipAuthoritySupportProvider(base).notifier)
+          .update(document);
       final result = parseVerifiedProfileDiscovery(document);
       _discoveryFresh = true;
       switch (result) {

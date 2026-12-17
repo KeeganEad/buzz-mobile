@@ -18,6 +18,12 @@ int debugRosterSlice = _rosterSlice;
 Future<void> Function() debugRosterPause = () =>
     Future<void>.delayed(Duration.zero);
 
+/// The roster read's slice, for scans outside a list read (confirming a join).
+int get rosterSlice => debugRosterSlice;
+
+/// The roster read's pause between slices, for scans outside a list read.
+Future<void> rosterPause() => debugRosterPause();
+
 /// What a list read takes from the membership snapshots it fetched.
 class _Rosters {
   /// Each channel's members, in its snapshot's order.

@@ -279,10 +279,7 @@ void _requestPathCases() {
     });
 
     // The three rosters kept hold twelve tags. A slice of one tag pauses
-    // before every tag but the first. Before them, each list's
-    // `membership_authority` tag is looked for under the same budget: none
-    // has one, so all 17 tags of the five lists read are scanned, pausing
-    // at every slice.
+    // before every tag but the first.
     for (final slice in [1, 4]) {
       debugRosterSlice = slice;
       var pauses = 0;
@@ -294,7 +291,7 @@ void _requestPathCases() {
         },
       );
       debugRosterPause = configuredPause;
-      expect(pauses, slice == 1 ? 17 + 11 : 4 + 2, reason: 'slice of $slice');
+      expect(pauses, slice == 1 ? 11 : 2, reason: 'slice of $slice');
       expect(sliced.published, whole.published, reason: 'slice of $slice');
       expect(sliced.rosters, whole.rosters, reason: 'slice of $slice');
     }
@@ -328,17 +325,11 @@ void _requestPathCases() {
     ];
     session.metadata = [_meta(id: _channelC, name: 'Later')];
     await notifier.refresh();
-    expect(
-      pauses,
-      1 + 3 + 2,
-      reason:
-          'the older read is held at its first pause; the newer read pauses '
-          'at each of its list\'s three tags, then before two of them',
-    );
+    expect(pauses, 3, reason: 'the newer read pauses before two of its tags');
     release.complete();
     await older;
     await _settle();
-    expect(pauses, 6, reason: 'a retired read went on parsing its rosters');
+    expect(pauses, 3, reason: 'a retired read went on parsing its rosters');
     expect(container.read(channelsProvider).requireValue.map((c) => c.id), [
       _channelC,
     ], reason: 'a retired read installed its own channel list');

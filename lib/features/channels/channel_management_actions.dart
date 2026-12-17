@@ -533,31 +533,50 @@ class ChannelActions {
       throw StateError('No signing identity available');
     }
     var confirmed = false;
+    // A `#p` list already found to be replaced by a newer one without the
+    // user: while the read keeps returning it, nothing has changed, so it
+    // isn't checked again. A list that adds them would be newer and named.
+    String? replaced;
     for (final delay in _joinConfirmationDelays) {
       if (delay > Duration.zero) await Future<void>.delayed(delay);
       _ensureCommunityValid();
-      final List<NostrEvent> rosters;
       try {
-        rosters = await _session.queryRelay([
+        // The list that names the user (the strong `#p` read, as for any
+        // join), then, if a newer list could have replaced it without them,
+        // the channel's newest by `d`: the same rule as the channel list.
+        final named = await _session.queryRelay([
           NostrFilter(
             kinds: const [39002],
             tags: {
               '#d': [channelId],
+              '#p': [pubkey],
             },
-            limit: kMemberListReadLimit,
+            limit: 1,
             extensions: const {'consistency': 'strong'},
           ),
         ]);
+        final candidate = pickMemberList(channelId, named);
+        if (candidate == null || candidate.id == replaced) {
+          confirmed = false;
+        } else {
+          final counted = await confirmMemberLists(
+            [candidate],
+            pubkey,
+            fetchNewest: (ids) => readNewestMemberLists(ids, (filters) {
+              // Checked before each request: a switched community sends none.
+              _ensureCommunityValid();
+              return _session.queryRelay(filters);
+            }, strong: true),
+            budget: TagBudget(slice: rosterSlice, pause: rosterPause),
+          );
+          confirmed = counted.isNotEmpty;
+          if (!confirmed) replaced = candidate.id;
+        }
       } catch (error) {
         debugPrint('Join confirmation read failed: $error');
         throw const ChannelJoinUnconfirmed();
       }
-      // Confirmed by the list that counts, not by any older one that has the
-      // user in it.
-      final roster = pickMemberList(channelId, rosters);
-      confirmed =
-          roster != null &&
-          membersFromEvent(roster).any((member) => member.pubkey == pubkey);
+      _ensureCommunityValid();
       if (confirmed) break;
     }
     if (!confirmed) throw const ChannelJoinUnconfirmed();

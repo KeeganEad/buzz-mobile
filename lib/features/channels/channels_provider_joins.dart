@@ -67,64 +67,25 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         for (final entry in _memberSnapshotsByChannelId.entries)
           if (entry.value.any((member) => member.pubkey == pubkey)) entry.key,
     }..removeAll(removedHere);
-    Future<List<NostrEvent>> read(bool strong) async {
-      final named = await _fenced(
+    // The `#p` read returns only lists that name this user, so a newer list
+    // that leaves them out can hide behind an older one that doesn't: an
+    // owner's upgrade list or a handoff list stays served after the next
+    // authority publishes. [confirmMemberLists] checks just those channels'
+    // newest list by `d`; ordinary channels cost nothing more, and their
+    // rosters are never scanned here.
+    Future<List<NostrEvent>> read(bool strong) async => confirmMemberLists(
+      await _fenced(
         fence,
         _fetchChannelMemberships(session, pubkey, strong: strong),
-      );
-      // Every list's `membership_authority` tag is read once, a slice at a
-      // time like the roster read, before anything below asks for it.
-      Future<void> pause() => _fenced(fence, debugRosterPause());
-      await readMembershipAuthorities(
-        named,
+      ),
+      pubkey,
+      fetchNewest: (ids) =>
+          _fetchNewestMemberLists(session, fence, ids, strong: strong),
+      budget: TagBudget(
         slice: debugRosterSlice,
-        pause: pause,
-      );
-      final picked = pickMemberLists(named);
-      // The `#p` read returns only lists that name this user. A channel
-      // whose list for them carries a `membership_authority` tag is one a
-      // newer list may have replaced without them (a new authority's first
-      // list, after a handoff or an owner's upgrade), while the older list
-      // that still names them is served. Ask for every list of just those
-      // channels. The tag itself starts the check, so it doesn't wait on the
-      // relay's NIP-11 document, and a document that can't be read can't
-      // skip it. Ordinary channels cost nothing.
-      final handed = {
-        for (final list in picked)
-          if (membershipAuthorityOf(list) != null) ?list.getTagValue('d'),
-      };
-      if (handed.isEmpty) return picked;
-      final all = await _fenced(
-        fence,
-        _fetchMemberLists(session, handed, strong: strong),
-      );
-      await readMembershipAuthorities(
-        all,
-        slice: debugRosterSlice,
-        pause: pause,
-      );
-      // Only the channels read again can have a newer list that leaves the
-      // user out; every other pick came from the `#p` read and names them.
-      // Those lists are scanned for the user without parsing them, pausing
-      // like the roster read every [debugRosterSlice] tags, so an authority
-      // channel with a large roster doesn't hold the UI isolate.
-      var scanned = 0;
-      final kept = <NostrEvent>[];
-      for (final list in pickMemberLists([...named, ...all])) {
-        if (!handed.contains(list.getTagValue('d'))) {
-          kept.add(list);
-          continue;
-        }
-        for (final tag in list.tags) {
-          if (++scanned % debugRosterSlice == 0) await pause();
-          if (tag.length >= 2 && tag[0] == 'p' && tag[1] == pubkey) {
-            kept.add(list);
-            break;
-          }
-        }
-      }
-      return kept;
-    }
+        pause: () => _fenced(fence, debugRosterPause()),
+      ),
+    );
 
     Set<String> ids(List<NostrEvent> rosters) => rosters
         .map((event) => event.getTagValue('d'))
@@ -164,34 +125,17 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
   }
 }
 
-/// Every kind:39002 list the relay holds for [channelIds], authorless, with
-/// room for [kMemberListReadLimit] lists per channel; at most
-/// [_memberListChannelsPerRead] channels to a query.
-Future<List<NostrEvent>> _fetchMemberLists(
+/// Each of [channelIds]' newest kind:39002, whoever signed it, read by `d`
+/// ([readNewestMemberLists]).
+///
+/// Each request checks [fence] before it is sent and its answer after, so a
+/// retired refresh sends nothing more.
+Future<List<NostrEvent>> _fetchNewestMemberLists(
   RelaySessionNotifier session,
+  _ChannelRefreshFence fence,
   Set<String> channelIds, {
   required bool strong,
-}) async {
-  final ids = channelIds.toList();
-  final reads = [
-    for (var start = 0; start < ids.length; start += _memberListChannelsPerRead)
-      session.queryRelay([
-        NostrFilter(
-          kinds: const [39002],
-          tags: {
-            '#d': ids.sublist(
-              start,
-              min(start + _memberListChannelsPerRead, ids.length),
-            ),
-          },
-          limit:
-              kMemberListReadLimit *
-              min(_memberListChannelsPerRead, ids.length - start),
-          extensions: {if (strong) 'consistency': 'strong'},
-        ),
-      ]),
-  ];
-  return [for (final events in await Future.wait(reads)) ...events];
-}
-
-const _memberListChannelsPerRead = 100;
+}) => readNewestMemberLists(channelIds, (filters) {
+  fence.ensureCurrent();
+  return _fenced(fence, session.queryRelay(filters));
+}, strong: strong);

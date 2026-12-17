@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'membership_authority_support.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -108,9 +109,7 @@ class FakeRelay {
     relaySessionProvider.overrideWith(() => session),
     relayConfigProvider.overrideWith(() => _FixedRelayConfig(keys.nsec)),
     authProvider.overrideWith(_SignedInAuth.new),
-    relayMembershipAuthoritySupportProvider.overrideWith(
-      (ref) async => membershipAuthority,
-    ),
+    membershipAuthoritySupportOverride(membershipAuthority),
   ];
 
   /// Answers the next REQ with a filter [match] accepts with CLOSED [message]

@@ -1,4 +1,6 @@
 import 'package:buzz/features/channels/text_outbox_provider.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_discovery_fetch.dart';
+import '../../helpers/membership_authority_support.dart';
 import 'package:buzz/shared/outbox/text_outbox_store.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/features/forum/forum_thread_page.dart';
@@ -695,9 +697,7 @@ Widget _buildTestable({
       if (huddleHumanCountLoader != null)
         huddleHumanCountProvider.overrideWithValue(huddleHumanCountLoader),
       if (relaySupportsMembershipAuthority != null)
-        relayMembershipAuthoritySupportProvider.overrideWith(
-          (ref) async => relaySupportsMembershipAuthority,
-        ),
+        membershipAuthoritySupportOverride(relaySupportsMembershipAuthority),
       relayAuthorProvider.overrideWith(
         (ref, url) async =>
             loadRelayAuthor == null ? huddleRelayAuthor : loadRelayAuthor(url),
@@ -7272,6 +7272,107 @@ void main() {
       await tester.pumpAndSettle();
       await _scrollDetailsTo(tester, find.text('Leave conversation'));
       expect(find.text('Leave conversation'), findsOneWidget);
+    });
+
+    testWidgets('settings shows the manager last once the relay\'s support '
+        'is known, asking NIP-11 once and only for a manager', (tester) async {
+      final authority = 'b' * 64;
+      final managed = Channel.fromJson({
+        ..._testChannel.toJson(),
+        'membership_authority': authority,
+      });
+      final document = Completer<Object?>();
+      var lookups = 0;
+      await tester.pumpWidget(
+        _buildTestable(
+          relaySupportsMembershipAuthority: null,
+          messages: const [],
+          channel: managed,
+          channelsNotifier: _FakeChannelsNotifier([managed]),
+          userCacheNotifier: _FakeUserCacheNotifier({
+            authority: UserProfile(pubkey: authority, displayName: 'Directory'),
+          }),
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+          extraOverrides: [
+            verifiedProfileDiscoveryFetchProvider.overrideWithValue(() {
+              lookups++;
+              return document.future;
+            }),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(lookups, 0, reason: 'nothing asks before settings opens');
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      final card = find.byKey(const ValueKey('channel-details-members-card'));
+      final row = find.byKey(
+        const ValueKey('channel-details-membership-authority-row'),
+      );
+      await _scrollDetailsTo(tester, card);
+      expect(row, findsNothing, reason: 'nothing shown while unknown');
+      expect(lookups, 1);
+      final before = tester.getRect(card);
+
+      document.complete({
+        'supported_extensions': ['buzz-membership-authority'],
+      });
+      await tester.pumpAndSettle();
+      expect(row, findsOneWidget);
+      final after = tester.getRect(card);
+      expect(after.top, before.top, reason: 'nothing above it moved');
+      expect(
+        after.bottom - tester.getRect(row).bottom,
+        lessThanOrEqualTo(before.bottom - before.top),
+        reason: 'the row is the last in the card',
+      );
+      expect(tester.getRect(row).top, greaterThanOrEqualTo(before.bottom - 24));
+      expect(lookups, 1, reason: 'never asked again');
+    });
+
+    testWidgets('settings for a channel without a manager asks no NIP-11', (
+      tester,
+    ) async {
+      var lookups = 0;
+      await tester.pumpWidget(
+        _buildTestable(
+          relaySupportsMembershipAuthority: null,
+          messages: const [],
+          channel: _testChannel,
+          channelsNotifier: _FakeChannelsNotifier([_testChannel]),
+          members: [
+            ChannelMember(
+              pubkey: 'self',
+              role: 'member',
+              joinedAt: DateTime(2025),
+            ),
+          ],
+          extraOverrides: [
+            verifiedProfileDiscoveryFetchProvider.overrideWithValue(() async {
+              lookups++;
+              return null;
+            }),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('channel-header-settings-trigger')),
+      );
+      await tester.pumpAndSettle();
+      expect(lookups, 0);
+      expect(
+        find.byKey(const ValueKey('channel-details-membership-authority-row')),
+        findsNothing,
+      );
     });
 
     testWidgets('details name the membership authority and open it', (
