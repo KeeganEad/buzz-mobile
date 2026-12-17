@@ -337,11 +337,12 @@ class _SliverChannelsList extends HookConsumerWidget {
     final clock = useState(0);
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final activity = <String, AsyncValue<int?>>{};
-    // One watch for every row: a provider per channel made the list's first
-    // build mount hundreds, each a dependent of the channel list. The first
-    // row of an Active section starts the watch, so a list with no such row
-    // (every section on All chats) watches no activity.
-    late final activities = ref.watch(channelFilterActivitiesProvider);
+    // Each Active row's activity is read from the notifier as the list
+    // builds: a provider per channel made the list's first build mount
+    // hundreds, each a dependent of the channel list. Every activity change
+    // publishes a new channel list, which rebuilds this list, so the reads
+    // are never stale, and they cost one lookup per Active row.
+    final channelsNotifier = ref.watch(channelsProvider.notifier);
     // The rows of explicitly Active sections, whose activity gap the
     // reconnect catch-up reads.
     final activityInterest = <String>{};
@@ -355,21 +356,17 @@ class _SliverChannelsList extends HookConsumerWidget {
       if (display.explicitlyActive(filters?.store, group)) {
         activityInterest.add(id);
       }
-      final evidence = activities.of(id);
-      activity[id] = evidence;
+      final (:known, :at) = channelsNotifier.activityFor(id);
+      activity[id] = known ? AsyncData(at) : const AsyncLoading<int?>();
       // Solo uses the same evidence and handles its own row expiry.
       if (key == 'solo') continue;
-      final at = evidence.asData?.value;
-      if (at == null) continue;
+      if (!known || at == null) continue;
       final expiry = at + display.windowFor(filters?.store, group);
       if (expiry > now && (nextExpiry == 0 || expiry < nextExpiry)) {
         nextExpiry = expiry;
       }
     }
-    useChannelActivityInterest(
-      ref.watch(channelsProvider.notifier),
-      activityInterest,
-    );
+    useChannelActivityInterest(channelsNotifier, activityInterest);
     useEffect(() {
       if (nextExpiry == 0) return null;
       final timer = Timer(

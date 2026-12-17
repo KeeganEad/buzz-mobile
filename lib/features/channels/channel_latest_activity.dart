@@ -6,10 +6,6 @@ part of 'channels_provider.dart';
 Future<Set<String>> Function(Set<String> Function() checks)
 debugRunActivityChecks = (checks) => Isolate.run(checks);
 
-/// Debug-only instrumentation for reads of every channel's activity at once.
-@visibleForTesting
-VoidCallback? debugOnReadKnownActivity;
-
 /// When anyone last posted in each channel, self-authored and muted messages
 /// included, as the list's reads and live delivery saw it. Unlike
 /// [Channel.lastMessageAt], it does not affect unread or sort state.
@@ -75,13 +71,6 @@ class _ChannelActivity {
     known: _known.contains(channelId) && !_catchUpFailed.contains(channelId),
     at: _latest[channelId]?.at,
   );
-
-  /// The activity time of every channel whose [lookup] is known, null for a
-  /// known channel with no messages.
-  Map<String, int?> knownActivity() => {
-    for (final channelId in _known)
-      if (lookup(channelId) case (known: true, :final at)) channelId: at,
-  };
 
   /// Forgets the channels whose activity is one of [eventIds], so a deleted
   /// latest post stops counting: each reads as unknown until a later list read
@@ -336,17 +325,6 @@ class _ChannelActivity {
     _forgottenByRead.clear();
     _coveredAt.clear();
     _firstRead = _nextRead;
-  }
-}
-
-/// Every channel's activity at once, for a list that would otherwise ask
-/// [ChannelsNotifier.activityFor] about each of its channels.
-extension ChannelActivityOverview on ChannelsNotifier {
-  /// The activity time of every channel [activityFor] knows, null for a known
-  /// channel with no messages.
-  Map<String, int?> knownActivity() {
-    debugOnReadKnownActivity?.call();
-    return _activity.knownActivity();
   }
 }
 

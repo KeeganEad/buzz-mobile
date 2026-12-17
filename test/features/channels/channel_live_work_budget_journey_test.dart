@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
-import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/message_content.dart';
 import 'package:buzz/features/channels/message_content/linked_message_author.dart';
@@ -52,7 +51,6 @@ typedef _BurstCase = ({
   int maxTimelinePublishes,
   int minChannelsPublishes,
   int? maxChannelsPublishes,
-  int maxActivityChanges,
   int maxComposeBuilds,
   bool expectUnchangedTimelineIdentity,
   bool expectUntouchedRowReuse,
@@ -553,19 +551,6 @@ void main() {
       timelineSub.close();
       channelsSub.close();
     });
-    // What the Messages list watches for every row's activity. It reads every
-    // channel's activity at most once per flush in which the channel list
-    // published, and must notify only when some channel's activity differs.
-    var activityChanges = 0;
-    final activitySub = container.listen(
-      channelFilterActivitiesProvider,
-      (_, _) => activityChanges++,
-    );
-    addTearDown(activitySub.close);
-    var activityReads = 0;
-    final previousActivityReadHook = debugOnReadKnownActivity;
-    addTearDown(() => debugOnReadKnownActivity = previousActivityReadHook);
-    debugOnReadKnownActivity = () => activityReads++;
 
     final previousRebuildHook = debugOnRebuildDirtyWidget;
     addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildHook);
@@ -610,7 +595,6 @@ void main() {
         maxTimelinePublishes: 1,
         minChannelsPublishes: 0,
         maxChannelsPublishes: 0,
-        maxActivityChanges: 0,
         maxComposeBuilds: 1,
         expectUnchangedTimelineIdentity: false,
         expectUntouchedRowReuse: true,
@@ -638,7 +622,6 @@ void main() {
         maxTimelinePublishes: 1,
         minChannelsPublishes: 0,
         maxChannelsPublishes: 0,
-        maxActivityChanges: 0,
         maxComposeBuilds: 2,
         expectUnchangedTimelineIdentity: false,
         expectUntouchedRowReuse: true,
@@ -673,7 +656,6 @@ void main() {
         maxTimelinePublishes: 1,
         minChannelsPublishes: 0,
         maxChannelsPublishes: null,
-        maxActivityChanges: 1,
         maxComposeBuilds: 1,
         expectUnchangedTimelineIdentity: false,
         expectUntouchedRowReuse: true,
@@ -699,7 +681,6 @@ void main() {
         maxTimelinePublishes: 0,
         minChannelsPublishes: 0,
         maxChannelsPublishes: 0,
-        maxActivityChanges: 0,
         maxComposeBuilds: 1,
         expectUnchangedTimelineIdentity: true,
         expectUntouchedRowReuse: true,
@@ -730,7 +711,6 @@ void main() {
         maxTimelinePublishes: 1,
         minChannelsPublishes: 0,
         maxChannelsPublishes: null,
-        maxActivityChanges: 0,
         maxComposeBuilds: 1,
         expectUnchangedTimelineIdentity: false,
         expectUntouchedRowReuse: true,
@@ -755,7 +735,6 @@ void main() {
         maxTimelinePublishes: 1,
         minChannelsPublishes: 1,
         maxChannelsPublishes: null,
-        maxActivityChanges: 1,
         maxComposeBuilds: 1,
         expectUnchangedTimelineIdentity: false,
         expectUntouchedRowReuse: true,
@@ -787,7 +766,6 @@ void main() {
         maxTimelinePublishes: 0,
         minChannelsPublishes: 1,
         maxChannelsPublishes: null,
-        maxActivityChanges: 1,
         maxComposeBuilds: 0,
         expectUnchangedTimelineIdentity: true,
         expectUntouchedRowReuse: false,
@@ -816,13 +794,6 @@ void main() {
                 'other-channel burst must advance channel activity before '
                 'asserting zero composer rebuilds',
           );
-          expect(
-            activityChanges,
-            1,
-            reason:
-                'a channel\'s first activity changes the whole list\'s once, '
-                'however many posts the flush holds',
-          );
         },
       ),
       (
@@ -831,7 +802,6 @@ void main() {
         maxTimelinePublishes: 0,
         minChannelsPublishes: 0,
         maxChannelsPublishes: 0,
-        maxActivityChanges: 0,
         maxComposeBuilds: 0,
         expectUnchangedTimelineIdentity: true,
         expectUntouchedRowReuse: false,
@@ -867,8 +837,6 @@ void main() {
       previewIndexBuilds = 0;
       timelinePublishes = 0;
       channelsPublishes = 0;
-      activityChanges = 0;
-      activityReads = 0;
       composeBuilds = 0;
       headerBuilds = 0;
       messageListBuilds = 0;
@@ -921,18 +889,6 @@ void main() {
           reason: '${scenario.name}: channelsProvider publishes',
         );
       }
-      expect(
-        activityChanges,
-        lessThanOrEqualTo(scenario.maxActivityChanges),
-        reason: '${scenario.name}: whole-list activity changes per flush',
-      );
-      expect(
-        activityReads,
-        lessThanOrEqualTo(channelsPublishes == 0 ? 0 : 1),
-        reason:
-            '${scenario.name}: reads of every channel\'s activity per flush, '
-            'across $channelsPublishes publishes of the channel list',
-      );
       expect(
         composeBuilds,
         lessThanOrEqualTo(scenario.maxComposeBuilds),

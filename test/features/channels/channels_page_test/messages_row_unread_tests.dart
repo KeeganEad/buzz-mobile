@@ -194,13 +194,6 @@ void _messagesRowUnreadTests(
         prefs: prefs(),
         overrides: [
           mobileSectionOrderKeyProvider.overrideWithValue('rows'),
-          if (active)
-            channelFilterActivitiesProvider.overrideWithValue(
-              ChannelFilterActivities({
-                for (final c in every)
-                  c.id: old.contains(c.id) ? now - 30 * 86400 : now - 60,
-              }),
-            ),
           meUnreadChannelIdsProvider.overrideWith(
             () => _RowSoloUnread(soloUnread),
           ),
@@ -215,6 +208,12 @@ void _messagesRowUnreadTests(
           channelsProvider.overrideWith(
             () => _FakeNotifier(
               every,
+              activity: active
+                  ? {
+                      for (final c in every)
+                        c.id: old.contains(c.id) ? now - 30 * 86400 : now - 60,
+                    }
+                  : null,
               observedEventsByChannel: {
                 backlog.id: [_observed(id: 'backlog-post', createdAt: now - 5)],
                 mutedBacklog.id: [

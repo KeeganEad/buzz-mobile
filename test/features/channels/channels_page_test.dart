@@ -1694,13 +1694,12 @@ void main() {
       await manager.refresh();
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.unreads);
-      // The list reads every row's activity from one provider, however many
-      // rows it has, and holds no reconnect interest for a default view.
+      // The list reads each row's activity without a provider per row, and
+      // holds no reconnect interest for a default view.
       final container = ProviderScope.containerOf(
         tester.element(find.byType(ChannelsPage)),
       );
       void expectNoProviderPerRow() {
-        expect(container.exists(channelFilterActivitiesProvider), isTrue);
         for (final channel in channels) {
           expect(
             container.exists(cachedChannelFilterActivityProvider(channel.id)),
@@ -1754,14 +1753,13 @@ void main() {
       expect(notifier.activityInterest, {
         for (final channel in channels) channel.id: 1,
       });
-      // All chats reads no row's activity: the list stops watching the shared
-      // provider and lets go of the rows' interest. Active brings both back.
+      // All chats reads no row's activity and lets go of the rows' interest.
+      // Active brings it back.
       await openOptions();
       await _chooseSectionOption(tester, 'View', 'All chats');
       await tester.tap(find.byTooltip('Apply changes'));
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.all);
-      expect(container.exists(channelFilterActivitiesProvider), isFalse);
       expect(notifier.activityInterest, isEmpty);
       await openOptions();
       await _chooseSectionOption(tester, 'View', 'Active');
@@ -1785,6 +1783,103 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
       expect(notifier.activityInterest, isEmpty);
+      manager.dispose();
+    },
+  );
+
+  testWidgets(
+    'Messages reads activity only for its Active rows, once per publish',
+    (tester) async {
+      // Team chats keep the inherited Active view; DMs are saved as All, so
+      // only the two team chats read activity.
+      final keys = nostr.Keys.generate();
+      final crypto = ChannelSortCrypto(keys.nsec, keys.public);
+      final remote = NostrEvent.fromJson(
+        nostr.Event.from(
+          kind: EventKind.readState,
+          tags: [
+            ['d', 'channel-filter'],
+          ],
+          content: crypto.encrypt(
+            jsonEncode(
+              ChannelFilterStore.empty()
+                  .edit('dms', ChannelFilterMode.all)
+                  .toJson(),
+            ),
+          ),
+          secretKey: nostr.Nip19.decode(payload: keys.nsec).data,
+          createdAt: 10,
+          verify: false,
+        ).toMap(),
+      );
+      final manager = _filterTestManager(
+        fetch: () async => [remote],
+        testKeys: keys,
+      );
+      Channel channel(String id, {bool dm = false}) => Channel(
+        id: id,
+        name: dm ? 'DM $id' : 'Team $id',
+        description: '',
+        memberCount: 2,
+        channelType: dm ? 'dm' : 'stream',
+        visibility: dm ? 'private' : 'open',
+        createdBy: 'abc',
+        createdAt: DateTime(2025),
+        isMember: true,
+      );
+      final channels = [
+        channel('recent'),
+        channel('quiet'),
+        for (var i = 0; i < 40; i++) channel('dm-$i', dm: true),
+      ];
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      // The notifier also knows the activity of 400 channels the user has
+      // since left. Nothing in the list asks about them.
+      final activity = <String, int?>{
+        'recent': now - 60,
+        'quiet': now - 30 * 86400,
+        for (var i = 0; i < 40; i++) 'dm-$i': now - 60,
+        for (var i = 0; i < 400; i++) 'left-$i': now - 60,
+      };
+      final notifier = _FakeNotifier(channels, activity: activity);
+      await tester.pumpWidget(
+        buildTestable(
+          realHome: true,
+          overrides: [
+            channelFilterProvider.overrideWithValue(manager),
+            channelsProvider.overrideWith(() => notifier),
+          ],
+        ),
+      );
+      WidgetHelpers.selectMessagesTab(tester);
+      await manager.refresh();
+      await tester.pumpAndSettle();
+      expect(manager.store.modeFor('dms'), ChannelFilterMode.all);
+      // The inherited Active view hides the team chat quiet for a month.
+      expect(find.text('Team recent'), findsOneWidget);
+      expect(find.text('Team quiet'), findsNothing);
+
+      // Each publish of the channel list costs one lookup per Active row,
+      // however many rows are on All and however many channels the notifier
+      // knows. Two publishes in one frame cost one round.
+      for (final publishes in [1, 1, 1, 2]) {
+        notifier.activityReads.clear();
+        for (var i = 0; i < publishes; i++) {
+          notifier.replaceChannels([...channels]);
+        }
+        await tester.pump();
+        expect(notifier.activityReads, unorderedEquals(['recent', 'quiet']));
+      }
+
+      // Activity alone brings a row into Active: the publish that carries it
+      // rebuilds the list, which reads it.
+      activity['quiet'] = now - 60;
+      notifier.replaceChannels([...channels]);
+      await tester.pumpAndSettle();
+      expect(find.text('Team quiet'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
       manager.dispose();
     },
   );
@@ -6562,6 +6657,7 @@ class _FakeNotifier extends ChannelsNotifier {
     this._channels, {
     this.load,
     this.unreadCatchUp,
+    this.activity,
     Map<String, List<ObservedUnreadEvent>> observedEventsByChannel = const {},
   }) : _observedEventsByChannel = {
          for (final entry in observedEventsByChannel.entries)
@@ -6576,6 +6672,21 @@ class _FakeNotifier extends ChannelsNotifier {
   Future<void> waitForUnreadCatchUp() async => await unreadCatchUp;
 
   void replaceChannels(List<Channel> channels) => state = AsyncData(channels);
+
+  /// When set, the activity [activityFor] reports: known for each channel in
+  /// it, unknown for the rest.
+  final Map<String, int?>? activity;
+
+  /// Every channel [activityFor] was asked about, in order.
+  final activityReads = <String>[];
+
+  @override
+  ({bool known, int? at}) activityFor(String channelId) {
+    activityReads.add(channelId);
+    final activity = this.activity;
+    if (activity == null) return super.activityFor(channelId);
+    return (known: activity.containsKey(channelId), at: activity[channelId]);
+  }
 
   /// How many holders [watchActivity] has for each channel it is held for.
   final activityInterest = <String, int>{};

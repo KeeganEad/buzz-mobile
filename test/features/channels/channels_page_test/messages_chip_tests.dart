@@ -30,14 +30,16 @@ void _messagesChipTests(
     ChannelSortState? sort,
   }) => [
     mobileSectionOrderKeyProvider.overrideWithValue('chips'),
-    channelsProvider.overrideWith(() => _FakeNotifier(channels)),
+    channelsProvider.overrideWith(
+      () => _FakeNotifier(
+        channels,
+        activity: {
+          for (final channel in channels) channel.id: now - 30 * 86400,
+        },
+      ),
+    ),
     channelStarsProvider.overrideWith(() => _ChipStars(starred)),
     if (sort != null) channelSortProvider.overrideWith(() => _FixedSort(sort)),
-    channelFilterActivitiesProvider.overrideWithValue(
-      ChannelFilterActivities({
-        for (final channel in channels) channel.id: now - 30 * 86400,
-      }),
-    ),
   ];
 
   Future<void> pumpMessages(
