@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -212,6 +213,7 @@ final class TextOutboxStore {
       );
     },
     create: true,
+    mayAddOrder: ordered || id.startsWith('ordered-'),
     write: true,
     scope: scope,
     changedId: id,
@@ -336,6 +338,7 @@ final class TextOutboxStore {
     (db) {
       _update(db, scope, id, 'status = ?', [status.name]);
     },
+    mayAddOrder: status == TextOutboxStatus.pending,
     write: true,
     scope: scope,
     changedId: id,
@@ -354,7 +357,26 @@ final class TextOutboxStore {
     write: true,
     scope: scope,
     changedId: id,
+    mayAddOrder: true,
   );
+
+  // Fence snapshots already held by the runner while retiring a pending
+  // row. A publish already on the wire cannot be recalled.
+  int retirement = 0;
+  Future<void> stopRetrying(TextOutboxScope scope, String id) async {
+    retirement++;
+    await _run(
+      (db) {
+        db?.execute(
+          'DELETE FROM outbox WHERE community_id = ? AND pubkey = ? AND id = ? AND $_orderedPredicate',
+          [scope.communityId, scope.pubkey, id],
+        );
+      },
+      write: true,
+      scope: scope,
+      changedId: id,
+    );
+  }
 
   /// Deletes a recoverable row if the user still sees a terminal status.
   Future<void> discard(TextOutboxScope scope, String id) => _run(
@@ -438,6 +460,7 @@ final class TextOutboxStore {
   Future<T> _run<T>(
     T Function(Database?) operation, {
     bool create = false,
+    bool mayAddOrder = false,
     bool write = false,
     TextOutboxScope? scope,
     String? changedId,
@@ -459,6 +482,8 @@ final class TextOutboxStore {
               create,
               write,
               load != null,
+              load ?? scope,
+              mayAddOrder,
               _withOrders(
                 operation,
                 scope,
@@ -560,16 +585,26 @@ Future<T> _runOnDisk<T>(
   bool create,
   bool write,
   bool orderingRead,
+  TextOutboxScope? account,
+  bool mayAddOrder,
   T Function(Database?) operation,
 ) => Isolate.run(() {
   if (!create && !File(path).existsSync()) {
     return operation(null);
   }
   if (create) File(path).parent.createSync(recursive: true);
-  // This file contains no account or message data. Invalidate it before
-  // every mutation, so a crash can only lose evidence that the queue was empty.
-  final empty = File('$path.no-ordered-sends');
-  if (write && empty.existsSync()) empty.deleteSync();
+  // A deletion cannot introduce a predecessor. Preserve the last known
+  // empty state if startup cleanup encounters an unreadable database.
+  final legacy = File('$path.no-ordered-sends');
+  final empty = account == null
+      ? null
+      : File(
+          '$path.empty-${sha256.convert(utf8.encode(jsonEncode([account.communityId, account.pubkey])))}',
+        );
+  if (mayAddOrder) {
+    if (legacy.existsSync()) legacy.deleteSync();
+    if (empty != null && empty.existsSync()) empty.deleteSync();
+  }
   try {
     final db = sqlite3.open(path);
     try {
@@ -580,11 +615,12 @@ Future<T> _runOnDisk<T>(
         'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
       );
       final result = operation(db);
-      if (write || orderingRead) {
+      if ((write || orderingRead) && empty != null && account != null) {
         try {
-          if (db
-              .select('SELECT 1 FROM outbox WHERE $_orderedPredicate LIMIT 1')
-              .isEmpty) {
+          if (db.select(
+            'SELECT 1 FROM outbox WHERE community_id = ? AND pubkey = ? AND $_orderedPredicate LIMIT 1',
+            [account.communityId, account.pubkey],
+          ).isEmpty) {
             if (!empty.existsSync()) empty.createSync();
           } else if (empty.existsSync()) {
             empty.deleteSync();
@@ -600,7 +636,9 @@ Future<T> _runOnDisk<T>(
       db.close();
     }
   } on SqliteException {
-    if (orderingRead && empty.existsSync()) return operation(null);
+    if (orderingRead && (empty?.existsSync() == true || legacy.existsSync())) {
+      return operation(null);
+    }
     rethrow;
   }
 });

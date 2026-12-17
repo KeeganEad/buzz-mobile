@@ -27,6 +27,7 @@ import 'solo_queue_store.dart';
 import 'solo_follow_ups.dart';
 import 'compose_bar.dart';
 import 'mentions/mention_candidates.dart';
+import 'mentions/mention_ranking.dart';
 import 'agent_activity/observer_subscription.dart';
 
 /// Whether this client has the native backup-excluded outbox directory.
@@ -166,14 +167,15 @@ final queueConversationTextProvider = Provider(
       },
 );
 
-final _retryOrderedText = NotifierProvider<_RetryOrderedText, int>(
-  _RetryOrderedText.new,
-);
+final _retryOrderedText =
+    NotifierProvider<_RetryOrderedText, (String, SoloQueueStore)?>(
+      _RetryOrderedText.new,
+    );
 
-class _RetryOrderedText extends Notifier<int> {
+class _RetryOrderedText extends Notifier<(String, SoloQueueStore)?> {
   @override
-  int build() => 0;
-  void retry() => state++;
+  (String, SoloQueueStore)? build() => null;
+  void retry(String channel, SoloQueueStore queue) => state = (channel, queue);
 }
 
 void retryOrderedText(WidgetRef ref, TextOutboxScope scope, String channel) {
@@ -183,8 +185,9 @@ void retryOrderedText(WidgetRef ref, TextOutboxScope scope, String channel) {
     if (current.hasError && !current.isLoading) ref.invalidate(membership);
   }
   final origin = ref.read(relayConfigProvider).baseUrl;
-  ref.read(soloQueueStore('$origin/${scope.pubkey}/$channel')).retryNames();
-  ref.read(_retryOrderedText.notifier).retry();
+  final queue = ref.read(soloQueueStore('$origin/${scope.pubkey}/$channel'));
+  queue.retryNames();
+  ref.read(_retryOrderedText.notifier).retry(channel, queue);
 }
 
 // Retain the roster only while a closed chat has a pending reservation.
@@ -214,12 +217,34 @@ class _RecoveryDirectory {
     });
   }
   Object version = Object();
+  List<String> missing = const [];
   late final ProviderSubscription<AsyncValue<List<ChannelMember>>> roster;
   late final ProviderSubscription<Map<String, UserProfile>> profiles;
   void dispose() {
     roster.close();
     profiles.close();
   }
+}
+
+List<Set<String>> _resolveEdits(
+  (List<QueueRow>, List<MentionCandidate>) input,
+) {
+  final (edits, candidates) = input;
+  return [
+    for (final row in edits)
+      recoveredSoloRecipients((
+        row['text'] as String,
+        row['bindings'] as List? ?? const [],
+        (row['editToolbar'] as List? ??
+                row['implicit'] as List? ??
+                ((row['mentions'] as List? ?? const []).isEmpty
+                    ? [row['agent']]
+                    : row['mentions'] as List))
+            .whereType<String>()
+            .toList(),
+        candidates,
+      )),
+  ];
 }
 
 /// Runs the outbox across conversations while the signed-in app is active.
@@ -392,7 +417,17 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                   prior.$2 == version) {
                 return prior.$3;
               }
-              resolutions[row] = (revision, version, null);
+              final edits = [
+                for (final edit in [...queue.rows, ?queue.editing])
+                  if ((edit['held'] == true ||
+                          edit['resolving'] == true ||
+                          identical(edit, queue.editing)) &&
+                      hasQueueMention(edit['text'] as String))
+                    edit,
+              ];
+              for (final edit in edits) {
+                resolutions[edit] = (revision, version, null);
+              }
               final generation = checkGeneration;
               unawaited(() async {
                 bool valid() =>
@@ -417,6 +452,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                           ))
                         m.pubkey,
                   ];
+                  directory.missing = missing;
                   if (missing.isNotEmpty &&
                       !await ref
                           .read(userCacheProvider.notifier)
@@ -425,18 +461,8 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                   }
                   if (!valid()) return;
                   final profiles = ref.read(userCacheProvider);
-                  final toolbar =
-                      (row['editToolbar'] as List? ??
-                              row['implicit'] as List? ??
-                              ((row['mentions'] as List? ?? const []).isEmpty
-                                  ? [row['agent']]
-                                  : row['mentions'] as List))
-                          .whereType<String>()
-                          .toList();
-                  final recipients = await compute(recoveredSoloRecipients, (
-                    row['text'] as String,
-                    row['bindings'] as List? ?? const [],
-                    toolbar,
+                  final answers = await compute(_resolveEdits, (
+                    edits,
                     [
                       for (final member in members)
                         memberMentionCandidate(
@@ -447,7 +473,9 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                     ],
                   ));
                   if (!valid()) return;
-                  resolutions[row] = (revision, version, recipients);
+                  for (final (index, edit) in edits.indexed) {
+                    resolutions[edit] = (revision, version, answers[index]);
+                  }
                   retryChecks();
                 } catch (_) {
                   // Retry or reconnect reopens a failed roster or profile read.
@@ -582,8 +610,15 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       scheduleMicrotask(wake);
     }
   };
-  ref.listen(_retryOrderedText, (_, _) {
-    resetChecks();
+  ref.listen(_retryOrderedText, (_, target) {
+    if (target == null) return;
+    final (channel, queue) = target;
+    attempted.remove(queue);
+    final directory = directories[channel];
+    if (directory != null) {
+      directory.version = Object();
+      ref.read(userCacheProvider.notifier).retryMissingNames(directory.missing);
+    }
     wake();
   });
   final subscription = store.changes.listen((_) => wake());

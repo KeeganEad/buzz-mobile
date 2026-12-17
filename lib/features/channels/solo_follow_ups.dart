@@ -160,7 +160,9 @@ class _QueueView implements SoloQueueView {
   @override
   void retryNames() {
     _generation++;
-    _attempted.retainAll(_checked);
+    ref.read(userCacheProvider.notifier).retryMissingNames(_attempted);
+    _attempted.clear();
+    _checked.clear();
     if (mounted) store.changed();
   }
 
@@ -401,7 +403,7 @@ class _QueueView implements SoloQueueView {
       }
       final uncertain = scheduled.any(
         (row) =>
-            (row['text'] as String).contains('@') &&
+            hasQueueMention(row['text'] as String) &&
             (row['incompleteRoster'] == true ||
                 row['resolving'] == true ||
                 (row['possibleNames'] as List? ?? const []).any(
@@ -967,7 +969,7 @@ class QueueNames {
     bool editing = false,
   }) {
     final text = row['text'] as String;
-    if (!text.contains('@')) return {};
+    if (!hasQueueMention(text)) return {};
     if (loading &&
         '@'.allMatches(text).any((m) => opensMentionAt(text, m.start))) {
       return null;

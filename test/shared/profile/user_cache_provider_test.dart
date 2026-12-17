@@ -393,6 +393,28 @@ void main() {
     },
   );
 
+  test(
+    'Retry refreshes an absent queue name and shares in-flight work',
+    () async {
+      final session = _RecordingProfileSession(
+        results: [Future.value([]), Future.value([])],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      await Future.wait([
+        cache.verifyQueueNames(['a']),
+        cache.verifyQueueNames(['a']),
+      ]);
+      expect(session.requestCount, 1);
+      cache.retryMissingNames(['a']);
+      await cache.verifyQueueNames(['a']);
+      expect(session.requestCount, 2);
+    },
+  );
+
   test('a preload never asks again for profiles already on the wire', () async {
     final firstBatch = Completer<List<NostrEvent>>();
     final session = _RecordingProfileSession(

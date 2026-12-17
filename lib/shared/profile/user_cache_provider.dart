@@ -75,6 +75,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _legacyProfiles.clear();
     _inFlight.clear();
     _checks.clear();
+    _missingChecks.clear();
     _queueConnection = null;
     _absentSince.clear();
     _linkedUnanswered.clear();
@@ -260,7 +261,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Future<bool> preload(List<String> pubkeys) {
     _trackVerified(pubkeys);
     final normalized = pubkeys.map((pk) => pk.toLowerCase()).toSet();
-    final shared = normalized.where(_checks.containsKey).toList();
+    final shared = normalized.where(_hasCheck).toList();
     if (shared.isNotEmpty) {
       final remaining = normalized.difference(shared.toSet());
       return Future.wait([
@@ -306,45 +307,63 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 
   ProviderSubscription<SessionStatus>? _queueConnection;
   final _checks = <String, Future<bool>>{};
+  final _missingChecks = <String, DateTime>{};
+
+  void retryMissingNames(Iterable<String> keys) {
+    for (final key in keys.toList()) {
+      if (_missingChecks.remove(key) != null) _checks.remove(key);
+    }
+  }
+
+  bool _hasCheck(String key) {
+    final when = _missingChecks[key];
+    if (when != null && DateTime.now().difference(when) >= _absentFor) {
+      retryMissingNames([key]);
+    }
+    return _checks.containsKey(key);
+  }
+
+  void _rememberCheck(String key, Future<bool> answer) {
+    _checks[key] = answer;
+    _missingChecks.remove(key);
+    unawaited(
+      answer.then((ok) {
+        if (!identical(_checks[key], answer)) return;
+        if (!ok || _isCached(key)) {
+          _checks.remove(key);
+        } else {
+          _missingChecks[key] = DateTime.now();
+        }
+      }),
+    );
+  }
+
   Future<bool> verifyQueueNames(List<String> keys) async {
     if (ref.exists(relaySessionProvider)) {
       _queueConnection ??= ref.listen(
         relaySessionProvider.select((s) => s.status),
-        (_, _) => _checks.clear(),
+        (_, _) {
+          _checks.clear();
+          _missingChecks.clear();
+        },
       );
     }
     final fresh = keys
         .where(
           (k) =>
-              !_checks.containsKey(k) &&
-              !_pending.contains(k) &&
-              !_inFlight.contains(k),
+              !_hasCheck(k) && !_pending.contains(k) && !_inFlight.contains(k),
         )
         .toList();
     if (fresh.isNotEmpty) {
       final batch = refresh(fresh);
       for (final key in fresh) {
-        _checks[key] = batch;
+        _rememberCheck(key, batch);
       }
-      unawaited(
-        batch.then((ok) {
-          if (!ok) {
-            for (final key in fresh) {
-              if (identical(_checks[key], batch)) _checks.remove(key);
-            }
-          }
-        }),
-      );
     }
     final joined = _joinChecks(keys);
     for (final key in keys) {
       if (_checks.containsKey(key)) continue;
-      _checks[key] = joined;
-      unawaited(
-        joined.then((ok) {
-          if (!ok && identical(_checks[key], joined)) _checks.remove(key);
-        }),
-      );
+      _rememberCheck(key, joined);
     }
     return joined;
   }
@@ -407,7 +426,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       ref.read(verifiedProfilesProvider.notifier).track(pubkeys);
 
   void _scheduleFetch(String pubkey) {
-    if (_checks.containsKey(pubkey) ||
+    if (_hasCheck(pubkey) ||
         _isCached(pubkey) ||
         _pending.contains(pubkey) ||
         _inFlight.contains(pubkey)) {

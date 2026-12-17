@@ -335,13 +335,15 @@ void main() {
         storage.read(queueDatabase),
       );
       addTearDown(queue.dispose);
-      queue.rows.add({
-        'held': true,
-        'text': 'ask @Bo Smith',
-        'implicit': ['scout'],
-        'mentions': ['scout'],
-        'media': [],
-      });
+      for (var index = 0; index < 20; index++) {
+        queue.rows.add({
+          'held': true,
+          'text': 'ask @Bo Smith',
+          'implicit': ['scout'],
+          'mentions': ['scout'],
+          'media': [],
+        });
+      }
       await queue.save();
       final relay = _Relay();
       final gate = Completer<void>();
@@ -406,6 +408,69 @@ void main() {
     },
   );
 
+  test(
+    'ordered lost acknowledgement reconciles before waiting on the agent',
+    () async {
+      final relay = _Relay([TimeoutException('ack')]);
+      await store.enqueue(_scope, 'ordered-ack', _draft('ack'));
+      relay.onPublish = relay.stored.add;
+      await delivery(
+        relay,
+        soloReady: (_) async => true,
+      ).drain(_scope, () => true);
+      expect(relay.published, hasLength(1));
+      await delivery(
+        relay,
+        soloReady: (_) async => false,
+      ).drain(_scope, () => true);
+      expect(await store.list(_scope), isEmpty);
+      expect(relay.published, hasLength(1));
+    },
+  );
+
+  test('stopping a pending ordered send fences a delayed publish', () async {
+    final relay = _Relay();
+    final gate = Completer<void>();
+    relay.gate = gate.future;
+    await store.enqueue(_scope, 'ordered-stop', _draft('stop'));
+    final sending = delivery(
+      relay,
+      soloReady: (_) async => true,
+    ).drain(_scope, () => true);
+    await relay.atGate.future;
+    await store.stopRetrying(_scope, 'ordered-stop');
+    gate.complete();
+    await sending;
+    expect(relay.published, isEmpty);
+    expect(await store.list(_scope), isEmpty);
+  });
+
+  test(
+    'upgrade establishes scoped evidence only after a readable check',
+    () async {
+      const other = (communityId: 'second', pubkey: 'other');
+      await store.enqueue(other, 'ordered-other', _draft('other'));
+      reopen();
+      final file = File(p.join(directory.path, 'outbox.sqlite'));
+      final bytes = await file.readAsBytes();
+      await file.writeAsString('damaged');
+      await expectLater(
+        store.hasOrderedSend(_scope, 'channel'),
+        throwsA(isA<SqliteException>()),
+      );
+      await file.writeAsBytes(bytes);
+      reopen();
+      expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+      await file.writeAsString('damaged');
+      reopen();
+      expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+      await expectLater(
+        store.hasOrderedSend(other, 'channel'),
+        throwsA(isA<SqliteException>()),
+      );
+    },
+  );
+
   test('Solo ordering checks reuse the committed recipient index', () async {
     var reads = 0;
     final local = TextOutboxStore(
@@ -433,6 +498,10 @@ void main() {
     final clean = await file.readAsBytes();
     await file.writeAsString('damaged database');
     reopen();
+    await expectLater(
+      store.removeOrphans({_scope}),
+      throwsA(isA<SqliteException>()),
+    );
     expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
     await file.writeAsBytes(clean);
     await store.enqueue(_scope, 'ordered-new', _draft('later'));
@@ -547,6 +616,15 @@ void main() {
           (_) => fail('plain text should not need a roster'),
         ),
         isFalse,
+      );
+      plain.editing!['text'] = 'send to name@example.org';
+      expect(
+        await plain.readyForOrderedOutbox(
+          {'carol'},
+          null,
+          (_) => fail('email should not need a roster'),
+        ),
+        isTrue,
       );
       plain.dispose();
       interrupted.editing!.addAll({
@@ -1322,6 +1400,19 @@ void main() {
   test(
     'the first socket fence can defer an ordered signature without losing the draft',
     () async {
+      store.close();
+      var failNext = false;
+      var failures = 0;
+      store = TextOutboxStore(
+        directory: () async {
+          if (failNext) {
+            failNext = false;
+            failures++;
+            throw FileSystemException('transient write');
+          }
+          return directory;
+        },
+      );
       await store.enqueue(_scope, 'ordered-socket', _draft('held at the gate'));
       final relay = _Relay();
       final gate = Completer<void>();
@@ -1331,8 +1422,10 @@ void main() {
       final drained = runner.drain(_scope, () => true);
       await relay.atGate.future;
       available = false;
+      failNext = true;
       gate.complete();
       expect(await drained, isTrue);
+      expect(failures, 1);
       expect(relay.published, isEmpty);
       expect((await store.list(_scope)).single.signedEvent, isNull);
       available = true;

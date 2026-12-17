@@ -48,6 +48,9 @@ final class TextOutboxDelivery {
   }) async {
     // Startup first removes sends for memberships no longer saved.
     await store.reconciled;
+    final retirement = store.retirement;
+    final current = isCurrent;
+    isCurrent = () => current() && retirement == store.retirement;
     final deferred = <String, Set<String>>{};
     for (final message in await store.list(scope)) {
       if (!isCurrent()) return false;
@@ -66,6 +69,24 @@ final class TextOutboxDelivery {
         continue;
       }
       if (message.ordered) {
+        final event = message.signedEvent;
+        if (event != null) {
+          bool accepted;
+          try {
+            accepted = await sender.wasAccepted(event);
+          } catch (_) {
+            // A failed read, like a miss, cannot authorize fresh signing.
+            accepted = false;
+          }
+          if (!isCurrent()) return false;
+          if (accepted) {
+            if (!await releaseDraft(message)) return true;
+            if (!isCurrent()) return false;
+            showAccepted(message, event);
+            await store.remove(scope, message.id);
+            continue;
+          }
+        }
         if (!await (soloReady?.call(message) ?? Future.value(false))) {
           (deferred[channel] ??= {}).addAll(keys);
           continue;
@@ -166,7 +187,13 @@ final class TextOutboxDelivery {
           !allowedPublish &&
           isCurrent()) {
         try {
-          await store.clearUnpublishedSignature(scope, message);
+          try {
+            await store.clearUnpublishedSignature(scope, message);
+          } catch (_) {
+            // Retry a transient write before relinquishing proof that these
+            // bytes never crossed the publish fence.
+            await store.clearUnpublishedSignature(scope, message);
+          }
         } catch (_) {
           return true;
         }

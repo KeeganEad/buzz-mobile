@@ -272,18 +272,16 @@ extension on _ResolvedChannelDetailPage {
                           !(queueNames?.known.contains(key) ?? false))))
                 key,
           ];
-          final possible = [
-            if ((row['text'] as String).contains('@')) ...?queueNames?.missing,
-          ];
+          // Recovery reads one current roster for all edits. Persist only
+          // uncertainty, never a copy of every missing member per draft.
           final incomplete =
-              (rosterPending || queueNames?.loading == true) &&
-              (row['text'] as String).contains('@');
+              (rosterPending ||
+                  queueNames?.loading == true ||
+                  queueNames?.missing.isNotEmpty == true) &&
+              hasQueueMention(row['text'] as String);
           final namesChanged =
               (row['incompleteRoster'] == true) != incomplete ||
-              !listEquals(
-                (row['possibleNames'] as List?)?.cast<String>(),
-                possible,
-              ) ||
+              row.containsKey('possibleNames') ||
               !listEquals(old, ranges) ||
               !listEquals(
                 (row['reservedUnknown'] as List?)?.cast<String>(),
@@ -292,7 +290,7 @@ extension on _ResolvedChannelDetailPage {
           if (namesChanged) {
             saveQueueMentions(row, ranges);
             row['reservedUnknown'] = missing;
-            row['possibleNames'] = possible;
+            row.remove('possibleNames');
             row['incompleteRoster'] = incomplete;
             row.remove('reservedTyped');
           }

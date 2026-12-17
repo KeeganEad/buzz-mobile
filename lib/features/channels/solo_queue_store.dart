@@ -14,6 +14,13 @@ import '../../shared/mentions/mention_bindings.dart';
 import '../../shared/me/me_sync.dart';
 import '../../shared/theme/theme_provider.dart';
 
+bool hasQueueMention(String text) {
+  for (var i = text.indexOf('@'); i >= 0; i = text.indexOf('@', i + 1)) {
+    if (opensMentionAt(text, i)) return true;
+  }
+  return false;
+}
+
 typedef QueueRow = Map<String, dynamic>;
 
 // Scheduling metadata only. Never promote a remembered recipient to a
@@ -57,7 +64,7 @@ Future<void> prepareQueueNames(List<QueueRow> sources) async {
     }
     final text = (row['editText'] ?? row['text']) as String;
     if (_legacyCache[row]?.$1 == text) continue;
-    if (!text.contains('@')) {
+    if (!hasQueueMention(text)) {
       _legacyCache[row] = (text, <String>{});
     } else {
       work.add((row, text));
@@ -249,7 +256,7 @@ class SoloQueueStore extends ChangeNotifier {
       final bindings = row['bindings'] as List? ?? const [];
       final text = row['text'] as String;
       if (resolveText != null &&
-          text.contains('@') &&
+          hasQueueMention(text) &&
           (interrupted || identical(row, editing) || row['held'] == true)) {
         final effective = resolveText(row);
         if (effective == null || effective.any(keys.contains)) return false;
@@ -285,13 +292,14 @@ class SoloQueueStore extends ChangeNotifier {
           targets.any(keys.contains)) {
         return false;
       }
-      if (!text.contains('@')) continue;
+      if (!hasQueueMention(text)) continue;
       final incomplete =
           interrupted ||
           row['incompleteRoster'] == true ||
           ((identical(row, editing) || row['held'] == true) &&
-              row['possibleNames'] == null);
-      final possible = incomplete && (row['text'] as String).contains('@')
+              row['possibleNames'] == null &&
+              row['incompleteRoster'] == null);
+      final possible = incomplete && hasQueueMention(row['text'] as String)
           ? keys
           : (row['possibleNames'] as List? ?? const [])
                 .whereType<String>()

@@ -19,6 +19,11 @@ import 'channel_messages_provider.dart';
 import 'message_mention_pubkeys.dart';
 import 'local_message_send_animation_provider.dart';
 
+extension ReconcileQueuedEvent on SendMessage {
+  Future<bool> wasAccepted(NostrEvent event) =>
+      _signedEventRelay.containsEvent(event);
+}
+
 /// Sends messages by signing an event with the user's nsec and publishing it
 /// over the relay's NIP-42-authenticated WebSocket session.
 class SendMessage {
