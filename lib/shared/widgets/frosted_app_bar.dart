@@ -100,6 +100,14 @@ double _nativeCompactHeight(BuildContext context, [double titleHeight = 0]) {
             duoHeaderTopClearance;
 }
 
+/// The Duo cover has a side rail and a phone-sized window.
+bool isIosDuoCover(BuildContext context) {
+  if (defaultTargetPlatform != TargetPlatform.iOS) return false;
+  final scope = DuoToolbarScope.maybeOf(context);
+  final strip = scope == null ? FoldGeometry.of(context).strip : scope.strip;
+  return strip != null && isCompactDuoWindow(context);
+}
+
 bool hasIosPortraitHeader(BuildContext context) {
   if (defaultTargetPlatform != TargetPlatform.iOS) return false;
   final view = View.of(context);
@@ -578,6 +586,7 @@ class FrostedAppBar extends StatelessWidget {
         ephemeralLabel: nativeEphemeralLabel?.value,
         titleAvatar: nativeTitleAvatar,
         titleAvatars: nativeTitleAvatars,
+        coverPortrait: nativeTitleAvatars.isNotEmpty && isIosDuoCover(context),
         titleMaxWidth: nativeTitleMaxWidth,
         titlePresenceColor: nativeTitlePresenceColor,
         titleRefreshing: nativeTitleRefreshing,

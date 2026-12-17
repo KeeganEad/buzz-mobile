@@ -150,6 +150,7 @@ class IosNavigationBar extends HookConsumerWidget {
     this.standaloneLargeTitle = false,
     this.horizontalControls = false,
     this.centerTitleInPane = false,
+    this.coverPortrait = false,
     this.titleInsets = EdgeInsets.zero,
     this.alignCollapsedTitleToLeading = false,
     this.prefersSoftTopEdge = false,
@@ -199,6 +200,7 @@ class IosNavigationBar extends HookConsumerWidget {
 
   /// Centers compact titles within a pane that already excludes the Duo rail.
   final bool centerTitleInPane;
+  final bool coverPortrait;
 
   /// Content-area insets for a title whose backdrop spans the whole window.
   final EdgeInsets titleInsets;
@@ -236,7 +238,8 @@ class IosNavigationBar extends HookConsumerWidget {
     final portraitHeader = IosNavigationMetrics.of(context).portraitHeaderFor(
       View.of(context).physicalSize / View.of(context).devicePixelRatio,
     );
-    final inlinePortrait = portraitHeader != null && titleAvatars.isNotEmpty;
+    final inlinePortrait =
+        (portraitHeader != null || coverPortrait) && titleAvatars.isNotEmpty;
     final portraitLayout = useMemoized(() => ++layoutCounter.value, [
       inlinePortrait,
       portraitHeader,
@@ -394,6 +397,7 @@ class IosNavigationBar extends HookConsumerWidget {
     final payload = <String, Object?>{
       'title': title,
       'inlinePortrait': inlinePortrait,
+      'coverPortrait': coverPortrait,
       'portraitLayout': portraitLayout,
       'titleMaxWidth': titleMaxWidth,
       'portraitTopPadding': portraitTopPadding,

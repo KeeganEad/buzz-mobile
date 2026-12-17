@@ -568,6 +568,8 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
             48.0,
             _scaledTextHeight(context, context.textTheme.titleSmall!) + 8,
           )
+        : isIosDuoCover(context)
+        ? 44.0
         : _twoLineAppBarTitleContentHeight(context) + 64;
 
     // Opening a forum, a DM or a Solo chat reads the whole channel: a forum
