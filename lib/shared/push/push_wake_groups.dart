@@ -112,6 +112,7 @@ class PushWakeGroupMemory {
     this.joined = const {},
     this.quiet = const {},
     this.unknown = const {},
+    this.pending = const {},
   });
 
   final String viewer;
@@ -126,6 +127,11 @@ class PushWakeGroupMemory {
   final Map<String, int> joined;
   final Map<String, int> quiet;
   final Map<String, int> unknown;
+
+  /// The groups whose metadata and rosters the last wake needed for messages
+  /// it found but couldn't judge in time, so the next wake reads them beside
+  /// its first reads instead of after them.
+  final Set<String> pending;
 
   /// [raw] as written by [toJson], when it was written for [viewer] and
   /// [key] no later than [now] (Unix seconds); otherwise, or when it doesn't
@@ -158,6 +164,10 @@ class PushWakeGroupMemory {
         joined: times(json['joined']),
         quiet: times(json['quiet']),
         unknown: times(json['unknown']),
+        pending: {
+          for (final id in json['pending'] as List<dynamic>? ?? const [])
+            id as String,
+        },
       );
     } on Object {
       return none;
@@ -188,6 +198,8 @@ class PushWakeGroupMemory {
       'joined': newest(joined.entries),
       'quiet': newest(quiet.entries.where((e) => e.value > now)),
       'unknown': newest(unknown.entries.where((e) => e.value > now)),
+      if (pending.isNotEmpty)
+        'pending': (pending.toList()..sort()).take(pushWakeMaxGroups).toList(),
     });
   }
 
@@ -197,6 +209,7 @@ class PushWakeGroupMemory {
     Map<String, int>? joined,
     Map<String, int>? quiet,
     Map<String, int>? unknown,
+    Set<String>? pending,
   }) => PushWakeGroupMemory(
     viewer: viewer,
     key: key,
@@ -205,6 +218,7 @@ class PushWakeGroupMemory {
     joined: joined ?? this.joined,
     quiet: quiet ?? this.quiet,
     unknown: unknown ?? this.unknown,
+    pending: pending ?? this.pending,
   );
 }
 

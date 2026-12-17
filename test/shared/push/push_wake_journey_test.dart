@@ -1965,6 +1965,39 @@ void main() {
     expect(notices().single['since'], isNotNull);
   });
 
+  test('on a slow link, where each group request takes 330 ms, a mention is '
+      'found within a few wakes', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    final mention = relay.message(
+      relay.channel(),
+      relay.person('Friend'),
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+    relay.groupDelay = const Duration(milliseconds: 330);
+
+    // Messages, then rosters, take two round trips more than the stage's
+    // 600 ms: each wake gets further, and the rosters a wake couldn't read
+    // in time are read beside the next wake's first reads.
+    final shown = <String>[];
+    for (var wake = 0; wake < 4 && shown.isEmpty; wake++) {
+      final result = await fixture.wake(
+        at: pushWakeClock.add(Duration(seconds: wake)),
+      );
+      shown.addAll(result.notifications.map((n) => n.eventId));
+      // Lets the reads cut off with the stage let go.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+    expect(shown, [mention.id]);
+  });
+
   test('a roster read the stage cut off for its own time is tried again at '
       'once, with no retry wait', () async {
     final relay = fixture.addCommunity();

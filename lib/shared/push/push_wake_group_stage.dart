@@ -438,6 +438,14 @@ Future<void> _groupCommunity(
   final knownRead = known.hasCandidates
       ? messagesNaming(known)
       : Future.value(const <NostrEvent>[]);
+  // The rosters the last wake needed and couldn't read in time, beside the
+  // first reads, so a slow relay doesn't need a round trip more than the
+  // stage has. Membership is still judged from what this read returns.
+  final pendingGroups = memory.pending;
+  final Future<List<NostrEvent>>? pendingRead = pendingGroups.isEmpty
+      ? null
+      : query(pushWakeGroupReachFilters(pendingGroups));
+  unawaited(pendingRead?.then((_) {}, onError: (Object _) {}));
   final first = await Future.wait([noticesRead, knownRead]);
   final joined = pushWakeGroupsFromNotices(
     first[0],
@@ -544,21 +552,32 @@ Future<void> _groupCommunity(
     scannedTo: scannedTo([for (final c in candidates) c.event]),
   );
   await stage.before(remember());
-  if (candidates.isEmpty) return;
+  if (candidates.isEmpty) {
+    if (memory.pending.isNotEmpty) {
+      memory = memory.copyWith(pending: const {});
+      await stage.before(remember());
+    }
+    return;
+  }
 
   // Who each message reaches, from the named groups' newest metadata and
-  // rosters, read once. A read that fails waits its retry for each message.
+  // rosters, read once: the read started beside the first ones when it
+  // covers them all. A read that fails waits its retry for each message.
+  final needed = pushWakeMentionedGroups([for (final c in candidates) c.event]);
   final List<NostrEvent> records;
   try {
-    records = await query(
-      pushWakeGroupReachFilters(
-        pushWakeMentionedGroups([for (final c in candidates) c.event]),
-      ),
-    );
+    records = await (pendingRead != null && pendingGroups.containsAll(needed)
+        ? pendingRead
+        : query(pushWakeGroupReachFilters(needed)));
   } on Object catch (error) {
     // Cut off by the stage's own time, or stopped: nothing failed, so the
-    // next wake tries again at once. Only a failed read waits its retry.
-    if (error is _StageCutoff || stage.stopped) return;
+    // next wake tries again at once, reading these rosters beside its first
+    // reads. Only a failed read waits its retry.
+    if (error is _StageCutoff || stage.stopped) {
+      memory = memory.copyWith(pending: needed);
+      await remember();
+      return;
+    }
     memory = memory.copyWith(
       unknown: {
         ...memory.unknown,
@@ -597,6 +616,7 @@ Future<void> _groupCommunity(
     quiet: quiet,
     unknown: unknown,
     scannedTo: scannedTo([...notify, ...retried]),
+    pending: const {},
   );
   await stage.before(remember());
 

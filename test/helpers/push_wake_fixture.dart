@@ -284,6 +284,9 @@ class FakePushRelay {
   /// Never answers a roster read. Signals `rosters`.
   bool rostersStall = false;
 
+  /// How long each group request takes to answer, as on a slow link.
+  Duration groupDelay = Duration.zero;
+
   /// Leaves group metadata out of the group message read's answer, as a
   /// relay answering from a lagging replica might.
   bool groupMetadataMissing = false;
@@ -546,6 +549,7 @@ class FakePushRelay {
       await hold.future;
     }
     if (asksAboutGroups(filters)) {
+      if (groupDelay > Duration.zero) await Future<void>.delayed(groupDelay);
       if (groupsStall) {
         _held.add('groups');
         await Completer<void>().future;
