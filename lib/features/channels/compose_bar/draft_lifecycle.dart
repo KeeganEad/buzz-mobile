@@ -15,7 +15,7 @@ bool _shouldQueueText(WidgetRef ref, String draftKey, String text) {
 typedef _ComposerOutbox = ({
   Future<String?> Function(String text) claim,
   bool Function(String text) shouldQueue,
-  Future<bool> Function() hasRow,
+  Future<bool?> Function() hasRow,
   VoidCallback Function() cleanup,
 });
 
@@ -101,7 +101,9 @@ Future<void> _sendTextOnlyDraft({
 
       // The claim can survive an interrupted insertion. Only a durable row
       // already owns this send and can bypass Solo ordering on retry.
-      if (soloFollowUps && !await outbox.hasRow()) {
+      // Null means a fresh draft, false a claim without a durable outbox row.
+      final hasRow = soloFollowUps ? await outbox.hasRow() : true;
+      if (hasRow != true) {
         if (!context.mounted || draftChanged()) return;
         // Give both stores the same identity before either can commit.
         claimed = await outbox.claim(submittedText);
@@ -110,10 +112,16 @@ Future<void> _sendTextOnlyDraft({
           throw StateError('Couldn’t save the draft to this device.');
         }
         final cleanup = outbox.cleanup();
-        await ComposerSendOrigin.withOfflineOutbox(claimed, enqueue, () {
-          committed = true;
-          cleanup();
-        }, () => onSend(payload.content, outgoing.pubkeys, mediaTags: tags));
+        await ComposerSendOrigin.withOfflineOutbox(
+          claimed,
+          enqueue,
+          () {
+            committed = true;
+            cleanup();
+          },
+          () => onSend(payload.content, outgoing.pubkeys, mediaTags: tags),
+          retry: hasRow == false,
+        );
       } else {
         await enqueue();
       }
@@ -400,7 +408,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
           .read(composeDraftsProvider.notifier)
           .draftFor(draftKey)
           ?.outboxId;
-      if (id == null) return false;
+      if (id == null) return null;
       final scope = ref.read(textOutboxScopeProvider);
       if (scope == null) throw StateError('Outbox unavailable.');
       final rows = await ref.read(textOutboxStoreProvider).list(scope);

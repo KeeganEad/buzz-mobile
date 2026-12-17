@@ -194,6 +194,17 @@ class SoloQueueStore extends ChangeNotifier {
     rows.addAll(data.rows);
     editing = data.editing;
     records.addAll(data.records);
+    committedDraftIds = _draftIds();
+  }
+
+  // Live rows include optimistic submissions. Only the restored or last
+  // successfully committed snapshot can take ownership from a draft.
+  Set<String> committedDraftIds = const {};
+  Set<String> _draftIds() {
+    return {
+      for (final row in [...rows, ?editing])
+        if (row['draftId'] case final String id) id,
+    };
   }
 
   final String? path;
@@ -235,16 +246,21 @@ class SoloQueueStore extends ChangeNotifier {
         held: true,
       ));
     }
-    final operation = pending.then((_) => _write(snapshot));
+    final ids = _draftIds();
+    final operation = pending.then((_) => _write(snapshot, ids));
     pending = operation.catchError((Object _) {});
     return operation;
   }
 
-  Future<void> _write(List<({String json, bool held})> snapshot) async {
+  Future<void> _write(
+    List<({String json, bool held})> snapshot,
+    Set<String> ids,
+  ) async {
     final location = path;
     final next = location == null
         ? _commit(db!, scope, key(), snapshot, records)
         : await _commitOnDisk(location, scope, key(), snapshot, records);
+    committedDraftIds = ids;
     records
       ..clear()
       ..addAll(next);

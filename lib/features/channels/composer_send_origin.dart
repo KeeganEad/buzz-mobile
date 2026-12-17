@@ -25,14 +25,22 @@ class ComposerSendOrigin {
       Zone.current[_offlineKey] as Future<void> Function()?;
   static final _claimKey = Object();
   static String? get offlineDraftId => Zone.current[_claimKey] as String?;
+  static final _retryKey = Object();
+  static bool get retryingOfflineDraft => Zone.current[_retryKey] == true;
   static Future<void> withOfflineOutbox(
     String id,
     Future<void> Function() enqueue,
     VoidCallback saved,
-    Future<void> Function() submit,
-  ) => runZoned(
+    Future<void> Function() submit, {
+    required bool retry,
+  }) => runZoned(
     submit,
-    zoneValues: {_claimKey: id, _offlineKey: enqueue, _insertionKey: saved},
+    zoneValues: {
+      _retryKey: retry,
+      _claimKey: id,
+      _offlineKey: enqueue,
+      _insertionKey: saved,
+    },
   );
 
   static final _rangeKey = Object();

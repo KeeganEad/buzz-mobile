@@ -380,7 +380,7 @@ void audiencePickerTests() {
       final audience = ValueNotifier<ComposerAudience?>(
         ComposerAudience(
           agents: [
-            for (var i = 0; i < 8; i++)
+            for (var i = 0; i < 20; i++)
               ComposerAudienceAgent(
                 pubkey: 'agent$i',
                 label: 'Long agent name number $i with words that wrap',
@@ -415,7 +415,23 @@ void audiencePickerTests() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
       await tester.pumpAndSettle();
       expect(field.selection.isCollapsed, isFalse);
-      for (var i = 0; i < 5; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('audience-row-agent19')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      final second = find.byKey(const ValueKey('audience-row-agent1'));
+      final position = Scrollable.of(tester.element(second)).position;
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(second, findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(second.hitTestable(), findsOneWidget);
+      for (var i = 2; i < 5; i++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pumpAndSettle();
       }

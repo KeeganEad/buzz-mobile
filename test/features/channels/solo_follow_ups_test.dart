@@ -641,6 +641,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(builds, before);
       final store = container.read(soloQueueStore('ordered'));
+      await container.read(followUpBehavior.notifier).setQueued(false);
+      final restore = Completer<void>();
+      store.ready = restore.future;
+      var enqueued = false;
+      final retry = ComposerSendOrigin.withOfflineOutbox(
+        'recovered',
+        () async {
+          enqueued = true;
+        },
+        () => fail('No committed row'),
+        () => submitMessage('retry', ['agent']),
+        retry: true,
+      );
+      await tester.pump();
+      expect(enqueued, isFalse);
+      final failed = expectLater(retry, throwsStateError);
+      restore.completeError(StateError('restore failed'));
+      await failed;
+      expect(enqueued, isFalse);
+      store.ready = Future.value();
+      await container.read(followUpBehavior.notifier).setQueued(true);
       store.rows.add({
         'text': 'uncertain',
         'mentions': ['x'],

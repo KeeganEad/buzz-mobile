@@ -63,16 +63,30 @@ class _AudiencePicker extends StatelessWidget {
     final down = key == LogicalKeyboardKey.arrowDown;
     final next = ((cursor.value ?? (down ? -1 : 0)) + (down ? 1 : -1)) % count;
     cursor.value = next;
-    if (!scroll.hasClients) return;
-    if (rowKeys[next]?.currentContext == null) {
-      // Wrapped navigation can land outside the lazy list's built children.
-      scroll.jumpTo(next == 0 ? 0 : scroll.position.maxScrollExtent);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (scroll.hasClients && cursor.value == next) reveal(next);
-      });
-    } else {
-      reveal(next);
+    seek(next);
+  }
+
+  // A drag can evict the cursor's neighbors. Move by one viewport per
+  // layout until the lazy list has measured the target, including wraps.
+  void seek(int index) {
+    if (!scroll.hasClients || cursor.value != index) return;
+    if (rowKeys[index]?.currentContext != null) {
+      reveal(index);
+      return;
     }
+    final built = rowKeys.entries
+        .where((entry) => entry.value.currentContext != null)
+        .firstOrNull;
+    if (built == null) return;
+    final pos = scroll.position;
+    final direction = index < built.key ? -1 : 1;
+    final offset = (pos.pixels + direction * pos.viewportDimension).clamp(
+      pos.minScrollExtent,
+      pos.maxScrollExtent,
+    );
+    if (pos.pixels == offset) return;
+    scroll.jumpTo(offset);
+    WidgetsBinding.instance.addPostFrameCallback((_) => seek(index));
   }
 
   final Offset? source;

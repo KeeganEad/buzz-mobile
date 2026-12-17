@@ -70,16 +70,11 @@ class _QueueView {
     unawaited(
       store.ready.then((_) async {
         if (!mounted) return;
-        await store.pending;
-        if (!mounted) return;
-        for (final row in [...rows, ?editing]) {
-          if (row['draftId'] case final String id) {
-            final drafts = ref.read(composeDraftsProvider.notifier);
-            if (drafts.draftFor(widget.channelId)?.outboxId == id) {
-              await drafts.releaseOutboxDraft(widget.channelId, id);
-              if (!mounted) return;
-            }
-          }
+        if (store.committedDraftIds.isEmpty) return;
+        final drafts = ref.read(composeDraftsProvider.notifier);
+        final id = drafts.draftFor(widget.channelId)?.outboxId;
+        if (id != null && store.committedDraftIds.contains(id)) {
+          await drafts.releaseOutboxDraft(widget.channelId, id);
         }
       }, onError: (Object _) {}),
     );
@@ -312,7 +307,9 @@ class _QueueView {
     List<String> mentions, {
     List<List<String>> mediaTags = const [],
   }) async {
-    if (ref.read(followUpBehavior)) await store.ready;
+    if (ref.read(followUpBehavior) || ComposerSendOrigin.retryingOfflineDraft) {
+      await store.ready;
+    }
     final keys = recipients(destination, mentions);
     final offline = ComposerSendOrigin.offlineOutbox;
     final enabled = ref.read(followUpBehavior) && keys.isNotEmpty;
@@ -322,13 +319,12 @@ class _QueueView {
         bool alreadyQueued() =>
             rows.any((row) => row['draftId'] == draftId) ||
             editing?['draftId'] == draftId;
-        if (alreadyQueued()) {
-          await store.pending;
-          if (alreadyQueued()) {
-            ComposerSendOrigin.didInsertLocalMessage();
-            return;
-          }
+        if (alreadyQueued()) await store.pending;
+        if (store.committedDraftIds.contains(draftId)) {
+          ComposerSendOrigin.didInsertLocalMessage();
+          return;
         }
+        if (alreadyQueued()) throw StateError('Queue save still pending.');
       }
       if (!enabled || !overlaps(keys)) return offline();
     } else if (!enabled || (!blocked(keys) && !overlaps(keys))) {

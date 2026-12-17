@@ -19791,6 +19791,40 @@ void main() {
           isNull,
         );
         expect(tester.widget<TextField>(editor).controller!.text, isEmpty);
+        // Mount during A. B is visible in memory when A completes but its
+        // own SQLite transaction fails, so its draft must survive restart.
+        container.invalidate(soloQueueStore(scope));
+        store = container.read(soloQueueStore(scope));
+        final gate = Completer<void>();
+        store.pending = gate.future;
+        final firstSave = store.save();
+        await tester.pumpAndSettle();
+        final db = container.read(queueDatabase);
+        db.execute(
+          "CREATE TEMP TRIGGER reject_b BEFORE INSERT ON queue_records BEGIN SELECT RAISE(ABORT, 'reject B'); END",
+        );
+        await tester.enterText(editor, '@Helper pending');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Send'));
+        for (var i = 0; i < 20 && store.rows.length < 4; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(store.rows, hasLength(4));
+        final pendingId = store.rows.last['draftId'] as String;
+        expect(store.committedDraftIds, isNot(contains(pendingId)));
+        gate.complete();
+        await firstSave;
+        await tester.pumpAndSettle();
+        db.execute('DROP TRIGGER reject_b');
+        expect(store.rows, hasLength(3));
+        expect(store.committedDraftIds, isNot(contains(pendingId)));
+        await container.read(composeDraftsProvider.notifier).pendingWrite;
+        container.invalidate(composeDraftsProvider);
+        final surviving = container.read(composeDraftsProvider.notifier);
+        expect(surviving.draftFor(_channelId)?.text, '@Helper pending');
+        expect(surviving.draftFor(_channelId)?.outboxId, pendingId);
+        await tester.enterText(editor, '');
+        await tester.pumpAndSettle();
         session.connect();
         await tester.pumpAndSettle();
         await tester.pump(const Duration(seconds: 10));
