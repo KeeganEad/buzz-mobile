@@ -75,10 +75,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _legacyProfiles.clear();
     _inFlight.clear();
     _checks.clear();
-    ref.listen(
-      relaySessionProvider.select((s) => s.status),
-      (_, _) => _checks.clear(),
-    );
+    _queueConnection = null;
     _absentSince.clear();
     _linkedUnanswered.clear();
     _retryAfterFlight = false;
@@ -305,8 +302,15 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     ]).then((results) => results.every((succeeded) => succeeded));
   }
 
+  ProviderSubscription<SessionStatus>? _queueConnection;
   final _checks = <String, Future<bool>>{};
   Future<bool> verifyQueueNames(List<String> keys) async {
+    if (ref.exists(relaySessionProvider)) {
+      _queueConnection ??= ref.listen(
+        relaySessionProvider.select((s) => s.status),
+        (_, _) => _checks.clear(),
+      );
+    }
     final fresh = keys
         .where(
           (k) =>
