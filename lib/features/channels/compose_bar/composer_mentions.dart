@@ -219,6 +219,7 @@ _ResolvedMentions _resolveComposerMentions(
   required _MemberMentions members,
   required List<MentionCandidate> restoredCandidates,
   required List<TextRange> Function() code,
+  bool reserveAmbiguous = false,
 }) {
   // A broken record cannot fall back to a same-name roster entry.
   if (mentionsInvalid || mentions.any((m) => m.candidate.pubkey.isEmpty)) {
@@ -275,12 +276,14 @@ _ResolvedMentions _resolveComposerMentions(
     final folded = foldMentionLabel(range.label);
     final identities = {...?members.byName[folded], ...?byName[folded]};
     if (identities.isEmpty) continue;
-    if (identities.length > 1) {
+    if (identities.length > 1 && !reserveAmbiguous) {
       throw FormatException(
         'The mention @${range.label} is ambiguous. Choose a recipient from the mention picker.',
       );
     }
-    found.add((range.start, resolve(identities.values.single)));
+    for (final candidate in identities.values) {
+      found.add((range.start, resolve(candidate)));
+    }
   }
   found.sort((a, b) => a.$1.compareTo(b.$1));
   final winners = <String, MentionCandidate>{};

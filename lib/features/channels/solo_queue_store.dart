@@ -285,6 +285,7 @@ class SoloQueueStore extends ChangeNotifier {
           targets.any(keys.contains)) {
         return false;
       }
+      if (!text.contains('@')) continue;
       final incomplete =
           interrupted ||
           row['incompleteRoster'] == true ||

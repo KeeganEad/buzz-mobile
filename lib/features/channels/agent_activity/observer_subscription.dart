@@ -40,17 +40,20 @@ class ObserverState {
 class ObserverRelayState {
   final ObserverConnectionState connection;
   final Map<String, List<ObserverFrame>> framesByAgent;
+  final Set<(String, String)> completedTurns;
   final String? errorMessage;
 
   const ObserverRelayState({
     required this.connection,
     required this.framesByAgent,
+    this.completedTurns = const {},
     this.errorMessage,
   });
 
   const ObserverRelayState.initial()
     : connection = ObserverConnectionState.idle,
       framesByAgent = const {},
+      completedTurns = const {},
       errorMessage = null;
 }
 
@@ -198,15 +201,22 @@ class ObserverRelayNotifier extends Notifier<ObserverRelayState> {
     if (frames == null) return;
 
     var storageChanged = false;
+    final completed = <(String, String)>{};
     for (final frame in frames) {
       if (_storeFrame(normalizedAgent, frame)) {
         storageChanged = true;
+        if (frame.kind == 'turn_completed' && frame.channelId != null) {
+          completed.add((frame.channelId!, normalizedAgent));
+        }
       }
     }
 
     if (storageChanged) {
       _errorMessage = null;
-      _emit(connection: ObserverConnectionState.open);
+      _emit(
+        connection: ObserverConnectionState.open,
+        completed: completed.isEmpty ? const {} : completed,
+      );
     }
   }
 
@@ -282,10 +292,14 @@ class ObserverRelayNotifier extends Notifier<ObserverRelayState> {
     }
   }
 
-  void _emit({required ObserverConnectionState connection}) {
+  void _emit({
+    required ObserverConnectionState connection,
+    Set<(String, String)> completed = const {},
+  }) {
     if (_disposed) return;
     state = ObserverRelayState(
       connection: connection,
+      completedTurns: completed,
       framesByAgent: _snapshotFrames(),
       errorMessage: _errorMessage,
     );

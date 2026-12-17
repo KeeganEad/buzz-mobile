@@ -184,12 +184,11 @@ Set<String> recoveredSoloRecipients(
     );
     final members = _MemberMentions(candidates);
     controller.settleLegacyMentions(() => members, complete: true);
-    final preview = _previewAudience((
-      text,
-      controller.mentions,
-      false,
-      members,
-    ), {});
+    final preview = _previewAudience(
+      (text, controller.mentions, false, members),
+      {},
+      reserveAmbiguous: true,
+    );
     if (preview.result == null) {
       throw const FormatException('Unresolved queued recipients');
     }
@@ -204,7 +203,11 @@ Set<String> recoveredSoloRecipients(
 }
 
 typedef _PreviewInput = (String, List<_ComposerMention>, bool, _MemberMentions);
-_Preview _previewAudience(_PreviewInput input, Map<int, int> saved) {
+_Preview _previewAudience(
+  _PreviewInput input,
+  Map<int, int> saved, {
+  bool reserveAmbiguous = false,
+}) {
   final (text, chips, invalid, roster) = input;
   // A saved range may outlive the cached roster. Classify its Markdown
   // independently, using the same parse as Send and the preview worker.
@@ -226,6 +229,7 @@ _Preview _previewAudience(_PreviewInput input, Map<int, int> saved) {
       chips,
       mentionsInvalid: invalid,
       members: roster,
+      reserveAmbiguous: reserveAmbiguous,
       restoredCandidates: [for (final chip in chips) chip.candidate],
       code: () => code,
     );

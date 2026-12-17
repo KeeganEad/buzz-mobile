@@ -153,7 +153,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     });
   }
 
-  /// Whether [pubkey] has a profile that is current for this scope.
+  /// Whether a restored name still needs relay verification.
+  bool awaitingRefresh(String key) => _unrevalidated.contains(key);
+
   bool _isCached(String pubkey) =>
       state.containsKey(pubkey) && !_unrevalidated.contains(pubkey);
 

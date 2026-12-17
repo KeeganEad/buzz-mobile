@@ -401,6 +401,7 @@ class _QueueView implements SoloQueueView {
       }
       final uncertain = scheduled.any(
         (row) =>
+            (row['text'] as String).contains('@') &&
             (row['incompleteRoster'] == true ||
                 row['resolving'] == true ||
                 (row['possibleNames'] as List? ?? const []).any(

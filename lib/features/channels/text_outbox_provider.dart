@@ -12,6 +12,7 @@ import '../../shared/mentions/agent_identity_provider.dart';
 import '../../shared/mentions/mention_tags.dart';
 import '../../shared/outbox/text_outbox_store.dart';
 import '../../shared/profile/user_cache_provider.dart';
+import '../../shared/profile/user_profile.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/share/share_suggestions.dart';
 import 'channel.dart';
@@ -176,9 +177,49 @@ class _RetryOrderedText extends Notifier<int> {
 }
 
 void retryOrderedText(WidgetRef ref, TextOutboxScope scope, String channel) {
+  final membership = channelMembersProvider(channel);
+  if (ref.exists(membership)) {
+    final current = ref.read(membership);
+    if (current.hasError && !current.isLoading) ref.invalidate(membership);
+  }
   final origin = ref.read(relayConfigProvider).baseUrl;
   ref.read(soloQueueStore('$origin/${scope.pubkey}/$channel')).retryNames();
   ref.read(_retryOrderedText.notifier).retry();
+}
+
+// Retain the roster only while a closed chat has a pending reservation.
+// The final publish check must observe the same membership and names.
+class _RecoveryDirectory {
+  _RecoveryDirectory(Ref ref, String channel, VoidCallback wake) {
+    void changed() {
+      version = Object();
+      scheduleMicrotask(wake);
+    }
+
+    roster = ref.listen(channelMembersProvider(channel), (before, after) {
+      if (before?.value != after.value ||
+          before?.isLoading != after.isLoading) {
+        changed();
+      }
+    });
+    profiles = ref.listen(userCacheProvider, (before, after) {
+      final members = roster.read().value;
+      if (members != null &&
+          members.any(
+            (m) =>
+                before?[m.pubkey]?.displayName != after[m.pubkey]?.displayName,
+          )) {
+        changed();
+      }
+    });
+  }
+  Object version = Object();
+  late final ProviderSubscription<AsyncValue<List<ChannelMember>>> roster;
+  late final ProviderSubscription<Map<String, UserProfile>> profiles;
+  void dispose() {
+    roster.close();
+    profiles.close();
+  }
 }
 
 /// Runs the outbox across conversations while the signed-in app is active.
@@ -197,11 +238,12 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       ? null
       : ref.read(textOutboxScopeProvider);
 
-  ProviderSubscription<ObserverRelayState>? observerChanges;
+  ProviderSubscription<Set<(String, String)>>? observerChanges;
   final turns = <(String, String), Timer>{};
   final activity = <String, ProviderSubscription<List<TypingEntry>>>{};
   final attempted = <SoloQueueStore>{};
-  var resolutions = Expando<(int, Set<String>?)>();
+  final directories = <String, _RecoveryDirectory>{};
+  var resolutions = Expando<(int, Object, Set<String>?)>();
   var checkGeneration = 0;
   late void Function() retryChecks;
   final waiting = <SoloQueueStore>{};
@@ -234,13 +276,19 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
         !store.isRetiring(scope.communityId) &&
         ref.read(relaySessionProvider).status == SessionStatus.connected;
     detach();
+    final usedDirectories = <String>{};
     running = true;
     var needsRetry = false;
     try {
-      final checked = <String, (SoloQueueStore, int)>{};
+      final checked = <String, (SoloQueueStore, int, Object?)>{};
       bool idle(TextOutboxMessage message) {
         final last = checked[message.id];
-        if (last != null && (last.$1.writing || last.$1.revision != last.$2)) {
+        if (last != null &&
+            (last.$1.writing ||
+                last.$1.revision != last.$2 ||
+                (last.$3 != null &&
+                    directories[message.draft.channelId]?.version !=
+                        last.$3))) {
           retryChecks();
           return false;
         }
@@ -250,18 +298,12 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
           ...message.draft.recipients,
           ...message.draft.implicitSoloAgents,
         };
-        observerChanges ??= ref.listen(observerRelayProvider, (previous, next) {
-          if (turns.keys.any(
-            (id) =>
-                !identical(
-                  previous?.framesByAgent[id.$2],
-                  next.framesByAgent[id.$2],
-                ) &&
-                next.framesByAgent[id.$2]?.lastOrNull?.kind == 'turn_completed',
-          )) {
-            retryChecks();
-          }
-        });
+        observerChanges ??= ref.listen(
+          observerRelayProvider.select((s) => s.completedTurns),
+          (_, completed) {
+            if (completed.any(turns.containsKey)) retryChecks();
+          },
+        );
         final observer = ref.read(observerRelayProvider);
         var active = false;
         for (final key in keys) {
@@ -333,22 +375,31 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
               ...message.draft.recipients,
               ...message.draft.implicitSoloAgents,
             };
+            Object? checkedDirectory;
             Set<String>? resolve(QueueRow row) {
               final revision = queue.revision;
-              final prior = resolutions[row];
-              if (prior != null && prior.$1 == revision) return prior.$2;
-              resolutions[row] = (revision, null);
-              final generation = checkGeneration;
               final channel = message.draft.channelId;
-              final roster = ref.listen(
-                channelMembersProvider(channel),
-                (_, _) {},
+              usedDirectories.add(channel);
+              final directory = directories.putIfAbsent(
+                channel,
+                () => _RecoveryDirectory(ref, channel, retryChecks),
               );
+              final version = directory.version;
+              checkedDirectory ??= version;
+              final prior = resolutions[row];
+              if (prior != null &&
+                  prior.$1 == revision &&
+                  prior.$2 == version) {
+                return prior.$3;
+              }
+              resolutions[row] = (revision, version, null);
+              final generation = checkGeneration;
               unawaited(() async {
                 bool valid() =>
                     generation == checkGeneration &&
                     isCurrent() &&
-                    queue.revision == revision;
+                    queue.revision == revision &&
+                    directory.version == version;
                 try {
                   final members = await ref.read(
                     channelMembersProvider(channel).future,
@@ -357,10 +408,13 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                   final cache = ref.read(userCacheProvider);
                   final missing = [
                     for (final m in members)
-                      if (QueueNames.missingName(
-                        m.pubkey,
-                        cache[m.pubkey]?.displayName ?? m.displayName ?? '',
-                      ))
+                      if (ref
+                              .read(userCacheProvider.notifier)
+                              .awaitingRefresh(m.pubkey) ||
+                          QueueNames.missingName(
+                            m.pubkey,
+                            cache[m.pubkey]?.displayName ?? m.displayName ?? '',
+                          ))
                         m.pubkey,
                   ];
                   if (missing.isNotEmpty &&
@@ -393,12 +447,11 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                     ],
                   ));
                   if (!valid()) return;
-                  resolutions[row] = (revision, recipients);
+                  resolutions[row] = (revision, version, recipients);
                   retryChecks();
                 } catch (_) {
                   // Retry or reconnect reopens a failed roster or profile read.
                 } finally {
-                  roster.close();
                   if (isCurrent() && queue.revision != revision) retryChecks();
                 }
               }());
@@ -407,7 +460,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
 
             final revision = queue.revision;
             if (await queue.readyForOrderedOutbox(keys, null, resolve)) {
-              checked[message.id] = (queue, revision);
+              checked[message.id] = (queue, revision, checkedDirectory);
               if (!isCurrent()) return false;
               if (idle(message)) return true;
             }
@@ -478,6 +531,11 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       debugPrint('Message outbox unavailable: ${error.runtimeType}');
       needsRetry = true;
     } finally {
+      directories.removeWhere((channel, directory) {
+        if (usedDirectories.contains(channel)) return false;
+        directory.dispose();
+        return true;
+      });
       running = false;
     }
     if (disposed) return;
@@ -552,6 +610,10 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   });
   ref.onDispose(() {
     disposed = true;
+    for (final directory in directories.values) {
+      directory.dispose();
+    }
+    directories.clear();
     for (final timer in turns.values) {
       timer.cancel();
     }

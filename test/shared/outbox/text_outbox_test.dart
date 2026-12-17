@@ -1,4 +1,8 @@
 import 'dart:typed_data';
+import 'package:buzz/shared/auth/auth_provider.dart';
+import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
+import 'package:buzz/features/channels/channel_typing_provider.dart';
+import 'package:buzz/features/channels/agent_activity/observer_subscription.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/mentions/mention_ranking.dart';
 import 'package:buzz/features/channels/text_outbox_rows.dart';
@@ -139,12 +143,37 @@ class _Relay extends RelaySessionNotifier {
   }
 }
 
+class _Auth extends AuthNotifier {
+  @override
+  Future<AuthState> build() async =>
+      const AuthState(status: AuthStatus.authenticated);
+}
+
+class _Drafts extends ComposeDraftsNotifier {
+  @override
+  List<ComposeDraft> build() => [];
+  @override
+  Future<bool> releaseOutboxDraft(String key, String id) async => true;
+}
+
+class _Idle extends ChannelTypingNotifier {
+  _Idle() : super('channel');
+  @override
+  List<TypingEntry> build() => [];
+}
+
+class _Observer extends ObserverRelayNotifier {
+  @override
+  ObserverRelayState build() => const ObserverRelayState.initial();
+}
+
 class _WaitingView implements SoloQueueView {
   bool failed = true;
   @override
   void retryNames() => failed = false;
   @override
-  bool holds(Set<String> keys) => failed;
+  bool holds(Set<String> keys) => failed || !rosterReady;
+  bool rosterReady = false;
   @override
   void restored() {}
 }
@@ -208,7 +237,10 @@ void main() {
       container.read(queueDatabase),
     );
     addTearDown(queue.dispose);
-    queue.views.add(_WaitingView());
+    final view = _WaitingView();
+    queue.views.add(view);
+    var rosterReads = 0;
+    final roster = channelMembersProvider('channel');
     late _Relay relay;
     late Completer<void> gate;
     late Future<bool> drain;
@@ -243,31 +275,136 @@ void main() {
           relayConfigProvider.overrideWith(_Config.new),
           textOutboxScopeProvider.overrideWithValue(_scope),
           soloQueueStore(key).overrideWithValue(queue),
+          roster.overrideWith((_) async {
+            if (++rosterReads == 1) throw StateError('deadline');
+            return [
+              ChannelMember(
+                pubkey: _reference,
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
+            ];
+          }),
           textOutboxMessagesProvider(
             _scope,
           ).overrideWith((ref) async => messages),
         ],
-        child: MaterialApp(
-          theme: AppTheme.light(),
-          home: Scaffold(
-            body: TextOutboxRows(
-              scope: _scope,
-              channelId: 'channel',
-              parentId: 'parent',
-              visibleEventIds: const [],
-            ),
-          ),
+        retry: (_, _) => null,
+        child: Consumer(
+          builder: (context, ref, _) {
+            final members = ref.watch(roster);
+            view.rosterReady = members.asData?.value.isNotEmpty == true;
+            return MaterialApp(
+              theme: AppTheme.light(),
+              home: Scaffold(
+                body: TextOutboxRows(
+                  scope: _scope,
+                  channelId: 'channel',
+                  parentId: 'parent',
+                  visibleEventIds: const [],
+                ),
+              ),
+            );
+          },
         ),
       ),
     );
     await tester.pumpAndSettle();
+    expect(rosterReads, 1);
     await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(rosterReads, 2);
     await tester.runAsync(() async {
       gate.complete();
       await drain;
     });
     expect(relay.published.map((e) => e.content), ['other', 'pending']);
   });
+
+  test(
+    'closed Solo rechecks a renamed recipient while publish is rate limited',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final key = 'https://relay.example/${_scope.pubkey}/channel';
+      final storage = ProviderContainer();
+      addTearDown(storage.dispose);
+      final queue = SoloQueueStore(
+        key,
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        storage.read(queueDatabase),
+      );
+      addTearDown(queue.dispose);
+      queue.rows.add({
+        'held': true,
+        'text': 'ask @Bo Smith',
+        'implicit': ['scout'],
+        'mentions': ['scout'],
+        'media': [],
+      });
+      await queue.save();
+      final relay = _Relay();
+      final gate = Completer<void>();
+      relay.gate = gate.future;
+      final bo = 'a' * 64;
+      final cache = _Cache({
+        _reference: UserProfile(pubkey: _reference, displayName: 'Carol'),
+      });
+      final members = [
+        ChannelMember(
+          pubkey: bo,
+          displayName: 'Bo',
+          role: 'bot',
+          joinedAt: DateTime(2026),
+        ),
+        ChannelMember(
+          pubkey: _reference,
+          displayName: 'Carol',
+          role: 'bot',
+          joinedAt: DateTime(2026),
+        ),
+      ];
+      await store.enqueue(
+        _scope,
+        'ordered-carol',
+        _draft('later', recipients: [_reference]),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith(_Auth.new),
+          relaySessionProvider.overrideWith(() => relay),
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          soloQueueStore(key).overrideWithValue(queue),
+          userCacheProvider.overrideWith(() => cache),
+          channelMembersProvider('channel').overrideWith((_) async => members),
+          channelTypingProvider('channel').overrideWith(_Idle.new),
+          observerRelayProvider.overrideWith(_Observer.new),
+          composeDraftsProvider.overrideWith(_Drafts.new),
+          outboxSendMessageProvider.overrideWithValue(
+            delivery(relay, members: members).sender,
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(authProvider.future);
+      container.read(textOutboxRunnerProvider);
+      await relay.atGate.future.timeout(const Duration(seconds: 8));
+      cache.put(UserProfile(pubkey: _reference, displayName: 'Bo Smith'));
+      final nextWrite = store.changes.first;
+      gate.complete();
+      await nextWrite.timeout(const Duration(seconds: 8));
+      expect(relay.published, isEmpty);
+      expect((await store.list(_scope)).single.signedEvent, isNull);
+      final sent = Completer<void>();
+      relay.onPublish = (_) => sent.complete();
+      cache.put(UserProfile(pubkey: _reference, displayName: 'Carol'));
+      await sent.future.timeout(const Duration(seconds: 8));
+      expect(relay.published.single.content, 'later');
+      await store.changes.first.timeout(const Duration(seconds: 8));
+    },
+  );
 
   test('Solo ordering checks reuse the committed recipient index', () async {
     var reads = 0;
@@ -383,6 +520,35 @@ void main() {
         await interrupted.readyForOrderedOutbox({'scout'}, unrelated),
         isFalse,
       );
+      interrupted.editing!.addAll({
+        'text': 'plain prose',
+        'possibleNames': ['carol'],
+      });
+      interrupted.rows.clear();
+      await interrupted.save();
+      final plain = SoloQueueStore(
+        'chat',
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        container.read(queueDatabase),
+      );
+      expect(
+        await plain.readyForOrderedOutbox(
+          {'carol'},
+          null,
+          (_) => fail('plain text should not need a roster'),
+        ),
+        isTrue,
+      );
+      expect(
+        await plain.readyForOrderedOutbox(
+          {'scout'},
+          null,
+          (_) => fail('plain text should not need a roster'),
+        ),
+        isFalse,
+      );
+      plain.dispose();
       interrupted.editing!.addAll({
         'text': '@Bo Smith today',
         'bindings': [
@@ -1181,6 +1347,13 @@ void main() {
       final bo = 'a' * 64;
       final smith = 'b' * 64;
       final members = [
+        MentionCandidate(pubkey: '1' * 64, displayName: 'Sam', isMember: true),
+        MentionCandidate(pubkey: '2' * 64, displayName: 'Sam', isMember: true),
+        MentionCandidate(
+          pubkey: '3' * 64,
+          displayName: 'Carol',
+          isMember: true,
+        ),
         MentionCandidate(pubkey: bo, displayName: 'Bo', isMember: true),
         MentionCandidate(
           pubkey: smith,
@@ -1190,6 +1363,8 @@ void main() {
       ];
       Set<String> resolve(String text, [List bindings = const []]) =>
           recoveredSoloRecipients((text, bindings, ['scout'], members));
+      expect(resolve('ask @Sam and @Bo'), {'scout', '1' * 64, '2' * 64, bo});
+      expect(resolve('@Sam ping'), {'1' * 64, '2' * 64});
       expect(resolve('ask @Bo Smith [link](https://example.org)'), {
         'scout',
         smith,
