@@ -25,8 +25,12 @@ class ComposerSendOrigin {
       Zone.current[_offlineKey] as Future<void> Function()?;
   static Future<void> withOfflineOutbox(
     Future<void> Function() enqueue,
+    VoidCallback saved,
     Future<void> Function() submit,
-  ) => runZoned(submit, zoneValues: {_offlineKey: enqueue});
+  ) => runZoned(
+    submit,
+    zoneValues: {_offlineKey: enqueue, _insertionKey: saved},
+  );
 
   static final _rangeKey = Object();
   static List<List<Object>>? get schedulingRanges =>

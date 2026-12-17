@@ -30,14 +30,15 @@ KeyEventResult _handleComposerHardwareKey(
           : KeyEventResult.ignored;
     }
     // Never submit behind the picker. Ordinary editing belongs to the field.
-    if (key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.numpadEnter ||
-        key == LogicalKeyboardKey.arrowDown ||
+    if (key == LogicalKeyboardKey.arrowDown ||
         key == LogicalKeyboardKey.arrowUp) {
       if (event is KeyDownEvent) navigateAudience?.call(key);
       return KeyEventResult.handled;
     }
-    return KeyEventResult.ignored;
+    if (key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
   }
   // A new query must render its own rows before a key can select one.
   if (query != renderedQuery) {
@@ -78,6 +79,10 @@ KeyEventResult _handleComposerHardwareKey(
       event.physicalKey != PhysicalKeyboardKey.enter &&
       event.physicalKey != PhysicalKeyboardKey.numpadEnter) {
     return KeyEventResult.ignored;
+  }
+  if (dismissAudience != null) {
+    if (event is KeyDownEvent) navigateAudience?.call(key);
+    return KeyEventResult.handled;
   }
   if (!pickerVisible && send == null) return KeyEventResult.ignored;
   if (event is KeyDownEvent) {

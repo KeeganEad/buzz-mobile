@@ -15,7 +15,7 @@ bool _shouldQueueText(WidgetRef ref, String draftKey, String text) {
 typedef _ComposerOutbox = ({
   Future<String?> Function(String text) claim,
   bool Function(String text) shouldQueue,
-  bool Function() hasClaim,
+  Future<bool> Function() hasRow,
 });
 
 Future<void> _sendTextOnlyDraft({
@@ -77,6 +77,7 @@ Future<void> _sendTextOnlyDraft({
     }
     final tags = [...payload.mediaTags, ...outgoing.referenceTags];
     if (onQueueText != null && outbox.shouldQueue(submittedText)) {
+      var committed = false;
       Future<void> enqueue() async {
         if (!context.mounted || draftChanged()) return;
         final id = await outbox.claim(submittedText);
@@ -93,18 +94,21 @@ Future<void> _sendTextOnlyDraft({
           outgoing.pubkeys,
           tags,
         );
+        committed = true;
       }
 
-      // A restored claim already belongs to the outbox. Reuse its ID.
-      if (soloFollowUps && !outbox.hasClaim()) {
-        await ComposerSendOrigin.withOfflineOutbox(
-          enqueue,
-          () => onSend(payload.content, outgoing.pubkeys, mediaTags: tags),
-        );
+      // The claim can survive an interrupted insertion. Only a durable row
+      // already owns this send and can bypass Solo ordering on retry.
+      if (soloFollowUps && !await outbox.hasRow()) {
+        if (!context.mounted || draftChanged()) return;
+        await ComposerSendOrigin.withOfflineOutbox(enqueue, () {
+          committed = true;
+          cleanupStoredDraft();
+        }, () => onSend(payload.content, outgoing.pubkeys, mediaTags: tags));
       } else {
         await enqueue();
       }
-      if (context.mounted && !draftChanged()) {
+      if (committed && context.mounted && !draftChanged()) {
         clearComposer();
       }
       return;
@@ -381,9 +385,17 @@ _ComposerOutbox _useComposeDraftLifecycle({
   );
   return (
     claim: (text) => claimOutboxSend.value(text),
-    hasClaim: () =>
-        ref.read(composeDraftsProvider.notifier).draftFor(draftKey)?.outboxId !=
-        null,
+    hasRow: () async {
+      final id = ref
+          .read(composeDraftsProvider.notifier)
+          .draftFor(draftKey)
+          ?.outboxId;
+      if (id == null) return false;
+      final scope = ref.read(textOutboxScopeProvider);
+      if (scope == null) throw StateError('Outbox unavailable.');
+      final rows = await ref.read(textOutboxStoreProvider).list(scope);
+      return rows.any((row) => row.id == id);
+    },
     shouldQueue: (text) => _shouldQueueText(ref, draftKey, text),
   );
 }

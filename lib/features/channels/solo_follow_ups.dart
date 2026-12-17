@@ -324,6 +324,7 @@ class _QueueView {
       store.changed();
       rethrow;
     }
+    if (offline != null) ComposerSendOrigin.didInsertLocalMessage();
   }
 
   Future<void> deliver(_Row row, {bool automatic = false}) async {

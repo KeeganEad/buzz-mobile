@@ -57,6 +57,7 @@ import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/mentions/mention_candidates_provider.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/text_outbox_delivery.dart';
+import 'package:buzz/features/channels/text_outbox_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/photo_library.dart';
 import 'package:buzz/features/channels/voice_note_play_pause_icon.dart';
@@ -248,6 +249,7 @@ Widget _buildComposeBar({
   required MediaUploadService uploadService,
   required ComposeBarOnSend onSend,
   ComposeBarOnQueueText? onQueueText,
+  bool soloFollowUps = false,
   List<ChannelMember>? draftMembers,
   ValueChanged<bool>? onSendingChanged,
   List<ChannelMember> members = const <ChannelMember>[],
@@ -308,6 +310,7 @@ Widget _buildComposeBar({
               prefillWholeLevel: prefillWholeLevel,
               onSend: onSend,
               onQueueText: onQueueText,
+              soloFollowUps: soloFollowUps,
             );
             final composeBar = audience == null
                 ? bar(null)
@@ -1773,6 +1776,105 @@ void main() {
       },
     );
 
+    for (final inserted in [false, true]) {
+      testWidgets(
+        'Solo offline retry checks durable outbox row inserted=$inserted',
+        (tester) async {
+          final root = Directory.systemTemp.createTempSync('solo-retry-');
+          addTearDown(() => root.deleteSync(recursive: true));
+          final scope = (communityId: 'one', pubkey: 'f' * 64);
+          final store = TextOutboxStore(directory: () async => root);
+          addTearDown(store.close);
+          final visible = ValueNotifier(true);
+          final save = Completer<void>();
+          final ids = <String>[];
+          var submissions = 0;
+          await tester.pumpWidget(
+            _buildComposeBar(
+              soloFollowUps: true,
+              currentPubkey: scope.pubkey,
+              channels: [_makeCurrentChannel()],
+              overrides: [
+                relaySessionProvider.overrideWith(
+                  () => _ConnectedRelay(status: SessionStatus.disconnected),
+                ),
+                textOutboxScopeProvider.overrideWithValue(scope),
+                textOutboxStoreProvider.overrideWithValue(store),
+              ],
+              wrapPage: (page) => ValueListenableBuilder(
+                valueListenable: visible,
+                builder: (_, show, _) => show ? page : const SizedBox(),
+              ),
+              uploadService: _testUploadService(nostr.Keys.generate().nsec),
+              onSend: (_, _, {mediaTags = const []}) async {
+                if (++submissions == 1) {
+                  return ComposerSendOrigin.offlineOutbox!();
+                }
+                await save.future;
+                ComposerSendOrigin.didInsertLocalMessage();
+              },
+              onQueueText:
+                  (id, text, content, recipients, tags, {possiblySent}) async {
+                    ids.add(id);
+                    if (ids.length == 1) throw StateError('interrupted');
+                  },
+            ),
+          );
+          await _expandComposer(tester);
+          final drafts = ProviderScope.containerOf(
+            tester.element(find.byType(ComposeBar)),
+            listen: false,
+          ).read(composeDraftsProvider.notifier);
+          final key = composeDraftKey('channel-1');
+          await tester.enterText(find.byType(TextField), 'retry me');
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          await tester.pumpAndSettle();
+          expect(drafts.draftFor(key)?.outboxId, ids.single);
+          if (inserted) {
+            await tester.runAsync(
+              () => store.enqueue(scope, ids.single, (
+                channelId: 'channel-1',
+                parentId: null,
+                rootId: null,
+                text: 'retry me',
+                content: 'retry me',
+                recipients: const [],
+                tags: const [],
+                implicitSoloAgents: const [],
+                personal: true,
+                dmPartners: null,
+                mentions: null,
+              )),
+            );
+          }
+          tester
+              .state<ScaffoldMessengerState>(find.byType(ScaffoldMessenger))
+              .removeCurrentSnackBar();
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          await _pumpUntilUpload(
+            tester,
+            () => ids.length == 2 || submissions == 2,
+          );
+          expect(submissions, inserted ? 1 : 2);
+          if (inserted) {
+            expect(ids, [ids.first, ids.first]);
+          } else {
+            expect(ids, hasLength(1));
+            visible.value = false;
+            await tester.pumpAndSettle();
+            expect(drafts.draftFor(key)?.text, 'retry me');
+            save.complete();
+            await tester.pumpAndSettle();
+            visible.value = true;
+            await tester.pumpAndSettle();
+            expect(drafts.draftFor(key), isNull);
+            expect(find.text('retry me'), findsNothing);
+          }
+        },
+      );
+    }
     testWidgets('queued text clears only after a durable commit', (
       tester,
     ) async {
