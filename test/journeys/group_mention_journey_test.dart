@@ -2044,6 +2044,34 @@ void main() {
         ],
       );
 
+  // No kept message names a group: a membership change alters nothing
+  // Messages or observed Activity shows, so neither is rebuilt.
+  testWidgets('leaving a group no kept message names publishes nothing to '
+      'Messages or Activity', (tester) async {
+    final run = await startInEng(tester);
+    final app = run.app;
+    var clock = run.clock + 10;
+    var published = 0;
+    final subscription = run.container.listen(
+      channelsProvider,
+      (_, _) => published++,
+    );
+    addTearDown(subscription.close);
+    var activity = 0;
+    final activitySubscription = run.container.listen(
+      observedActivityItemsProvider,
+      (_, _) => activity++,
+    );
+    addTearDown(activitySubscription.close);
+    _setRoster(app.relay, run.relayKeys, _eng, [run.avery.public], at: ++clock);
+    app.relay.deliver(leaveNotice(app.relay, run.relayKeys, ++clock));
+    await app.settle(_listReads);
+    expect(run.container.read(channelGroupsProvider), isEmpty);
+    expect(published, 0);
+    expect(activity, 0);
+    await app.quit();
+  });
+
   // A join while the phone is disconnected is replayed by the group notices,
   // which each connection asks for from the start of its own roster read; the
   // roster read itself reaches a replica that has not heard of it.
@@ -4088,6 +4116,12 @@ void main() {
       (_, _) => inbox++,
     );
     addTearDown(inboxSubscription.close);
+    var activity = 0;
+    final activitySubscription = container.listen(
+      observedActivityItemsProvider,
+      (_, _) => activity++,
+    );
+    addTearDown(activitySubscription.close);
     slowRoster.complete();
     await app.settle(const Duration(seconds: 1));
     expect(container.read(channelGroupsProvider), contains(_eng));
@@ -4095,6 +4129,7 @@ void main() {
     expect(published, 0);
     expect(scopes, 0);
     expect(inbox, 0);
+    expect(activity, 0);
     await app.quit();
   });
 

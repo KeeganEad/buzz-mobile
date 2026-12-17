@@ -65,11 +65,13 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     // kept. Listening also keeps the groups read while the channel list
     // lives. A change to the installed groups that leaves the effective set
     // as it was (a read installing what was saved) judges nothing again and
-    // publishes nothing.
+    // publishes nothing. Nor does one when no kept message names a group:
+    // nothing the list or observed Activity shows depends on the groups then.
     ref.listen(myMentionableGroupsProvider, (previous, next) {
       if (previous == null || identical(previous, next)) return;
       if (!_mentionGroupsChanged()) return;
-      _rejudgeGroupMentionsIfNamed();
+      if (!_groups.observedNamesGroup) return;
+      _rejudgeGroupMentions();
       // Admission reads the groups too (see [_admittedObserved]).
       state = state.whenData((channels) => List<Channel>.of(channels));
     });

@@ -10,10 +10,12 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
   final channels =
       ref.watch(channelsProvider).asData?.value ?? const <Channel>[];
   final myPk = ref.watch(myPubkeyProvider);
-  final groups = ref.watch(effectiveMentionGroupsProvider);
+  final notifier = ref.read(channelsProvider.notifier);
+  // Read, not watched: the list publishes whenever a group change alters
+  // what a kept message means, and these events are those kept messages.
+  final groups = notifier.effectiveMentionGroups;
   return [
-    for (final event
-        in ref.read(channelsProvider.notifier).observedActivityEvents(channels))
+    for (final event in notifier.observedActivityEvents(channels))
       FeedItem(
         id: event.id,
         kind: event.kind,
