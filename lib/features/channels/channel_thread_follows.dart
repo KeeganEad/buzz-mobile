@@ -366,7 +366,23 @@ final effectiveMentionGroupsProvider = Provider<GroupMentionScope>((ref) {
   // again then, even when the installed ones do not change. Only that change
   // matters here, not every publish.
   ref.watch(channelsProvider.select((_) => notifier._groups.cachedGroupIds));
-  return notifier.effectiveMentionGroups;
+  // A read that confirms the saved groups swaps them for an equal set: the
+  // same one is kept, so Inbox and the read actions don't redo their work.
+  final memo = ref.watch(_effectiveScopeMemoProvider);
+  final next = notifier.effectiveMentionGroups;
+  if (!setEquals(memo.value, next)) memo.value = next;
+  return memo.value;
+});
+
+class _EffectiveScopeMemo {
+  GroupMentionScope value = const {};
+}
+
+/// Kept per relay and account: another's equal set is never reused.
+final _effectiveScopeMemoProvider = Provider<_EffectiveScopeMemo>((ref) {
+  ref.watch(relayConfigProvider);
+  ref.watch(myPubkeyProvider);
+  return _EffectiveScopeMemo();
 });
 
 /// Unread admission for surfaces that read events outside the channel list.

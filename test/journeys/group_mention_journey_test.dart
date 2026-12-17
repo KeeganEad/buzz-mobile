@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' show max;
 
 import 'package:buzz/app.dart';
+import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/mentions/mentionable_groups_provider.dart';
 import 'package:buzz/shared/relay/relay.dart';
@@ -4073,11 +4074,27 @@ void main() {
       (_, _) => published++,
     );
     addTearDown(subscription.close);
+    // Inbox and the read actions judge by the effective groups: an equal set
+    // is no change for them either.
+    var scopes = 0;
+    final scopeSubscription = container.listen(
+      effectiveMentionGroupsProvider,
+      (_, _) => scopes++,
+    );
+    addTearDown(scopeSubscription.close);
+    var inbox = 0;
+    final inboxSubscription = container.listen(
+      observedInboxItemsProvider,
+      (_, _) => inbox++,
+    );
+    addTearDown(inboxSubscription.close);
     slowRoster.complete();
     await app.settle(const Duration(seconds: 1));
     expect(container.read(channelGroupsProvider), contains(_eng));
     expect(random(), 'Needs your attention');
     expect(published, 0);
+    expect(scopes, 0);
+    expect(inbox, 0);
     await app.quit();
   });
 
