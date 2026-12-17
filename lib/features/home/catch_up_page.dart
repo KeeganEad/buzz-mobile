@@ -265,7 +265,10 @@ class CatchUpPage extends HookConsumerWidget {
       return null;
     }, [visible, departure]);
     void retire(CatchUpEntry entry, {double? swipedHeight}) {
-      final index = order.value.indexWhere((row) => row.id == entry.id);
+      final id = held != null && _sameSummaryGroup(held.entry, entry)
+          ? selectedId
+          : entry.id;
+      final index = order.value.indexWhere((row) => row.id == id);
       if (index < 0) return;
       departure.value = (
         entry: entry,
@@ -447,6 +450,9 @@ class CatchUpPage extends HookConsumerWidget {
       cards.remove(selectedId);
       lastHeld.value = (held, selectedId);
     }
+    // A read can replace the representative while a swipe is in progress.
+    // Keep the selected slot and its Dismissible alive across that change.
+    String slotId(String id) => id == selectedId ? held!.entry.id : id;
     Widget buildCard(_FeedRow row) {
       if (leaving?.entry.id == row.id) {
         // A completed swipe already moved the card offscreen. Collapse its
@@ -466,9 +472,10 @@ class CatchUpPage extends HookConsumerWidget {
         );
       }
       return cards.putIfAbsent(row.id, () {
-        final fallback = held?.entry.id == row.id ? held?.entry : null;
+        final fallback = selectedId == row.id ? held?.entry : null;
+        final id = slotId(row.id);
         return _VisibleHomeValue<CatchUpEntry?>(
-          key: ValueKey(('card', row.id)),
+          key: ValueKey(('card', id)),
           initial: fallback,
           read: (ref) => ref
               .watch(
@@ -479,7 +486,8 @@ class CatchUpPage extends HookConsumerWidget {
               .entry,
           equals: (a, b) => _SelectedEntry(a) == _SelectedEntry(b),
           builder: (item) => _FeedCard(
-            key: ValueKey(('card-body', row.id)),
+            key: ValueKey(('card-body', id)),
+            swipeId: id,
             preview: split ? preview : null,
             onRetire: split && !reducedMotion ? retire : null,
             onSwipedRead: split
@@ -909,7 +917,8 @@ class CatchUpPage extends HookConsumerWidget {
               findChildIndexCallback: (key) {
                 final index = ordered.indexWhere(
                   (entry) =>
-                      ValueKey((split ? 'card' : 'slot', entry.id)) == key,
+                      ValueKey((split ? 'card' : 'slot', slotId(entry.id))) ==
+                      key,
                 );
                 return index < start ? null : index - start;
               },

@@ -54,6 +54,7 @@ import '../channels/dm_channel_labels.dart';
 import '../channels/message_content.dart';
 import '../channels/message_content/preview_text.dart'
     show messagePreviewIdentityKeys;
+import '../../shared/read_state/message_read_state.dart';
 import '../../shared/read_state/read_state_format.dart';
 import '../../shared/reminders/remind_me_later_sheet.dart';
 import '../../shared/reminders/reminder_service.dart'
@@ -215,7 +216,7 @@ class ActivityPage extends HookConsumerWidget {
     int? markerOf(String contextId) => readState.effectiveTimestamp(contextId);
     final groups = attentionGroups == null ? null : ref.watch(attentionGroups!);
     final attentionRows = <InboxItem>{};
-    final soloMarks = <InboxItem, Map<String, int>>{};
+    final soloMessages = <InboxItem, List<NostrEvent>>{};
     bool isDone(InboxItem item) =>
         !keepInUnread(item) &&
         !attentionRows.contains(item) &&
@@ -275,16 +276,16 @@ class ActivityPage extends HookConsumerWidget {
     if (groups != null) {
       for (final group in groups) {
         covered.addAll(group.events.map((e) => e.id));
-        covered.addAll(group.soloMarks.keys);
+        covered.addAll(group.soloMessages.map((e) => e.id));
         final events = group.events.where(matches).toList();
         if (events.isEmpty) continue;
         final row = buildInboxItems(events, isDmChannel: isDm).first;
         attentionRows.add(row);
-        if (group.soloMarks.isNotEmpty &&
+        if (group.soloMessages.isNotEmpty &&
             sender.value == 'Anyone' &&
             !byMention &&
             !byThread) {
-          soloMarks[row] = group.soloMarks;
+          soloMessages[row] = group.soloMessages;
         }
       }
     }
@@ -332,43 +333,24 @@ class ActivityPage extends HookConsumerWidget {
 
     // Both selected and unopened filtered rows stop at the first hidden
     // unread. A swipe can also supply a tighter bound from live history.
-    void markPartialRowRead(
+    ({String frontier, int? watermark, Map<String, int> exceptions})
+    partialPlan(
       InboxItem item,
       String channelId, {
       required bool isDmRow,
       Map<String, int>? candidates,
       Map<String, int> individual = const {},
       int? limit,
-      bool Function(Map<String, int>)? accept,
-    }) {
-      final notifier = ref.read(readStateProvider.notifier);
-      final (:frontier, :watermark, :exceptions) = partialInboxReadPlan(
-        item,
-        channelId,
-        allItems,
-        isDmRow: isDmRow,
-        markerOf: ref.read(readStateProvider).effectiveTimestamp,
-        candidates: candidates,
-        individual: individual,
-        limit: limit,
-      );
-      if (accept != null && !accept(exceptions)) return;
-      if (watermark != null) {
-        notifier.markContextRead(frontier, watermark, explicit: true);
-      }
-      if (exceptions.isNotEmpty) notifier.markMessagesRead(exceptions);
-    }
-
-    // The catch-up scope covering a row: its thread, or its whole channel
-    // for a DM or top-level row.
-    String? scopeOf(InboxItem item) {
-      final threadRootId = item.conversationId.startsWith('dm:')
-          ? null
-          : item.threadRootId;
-      return threadRootId != null
-          ? threadContextKey(threadRootId)
-          : item.item.channelId;
-    }
+    }) => partialInboxReadPlan(
+      item,
+      channelId,
+      allItems,
+      isDmRow: isDmRow,
+      markerOf: ref.read(readStateProvider).effectiveTimestamp,
+      candidates: candidates,
+      individual: individual,
+      limit: limit,
+    );
 
     bool usesThreadScope(InboxItem item, String id) => _usesThreadScope(
       item,
@@ -378,13 +360,15 @@ class ActivityPage extends HookConsumerWidget {
     );
 
     // Recheck the window on release for manual unreads and late replies.
-    (String, int, bool)? readFrontier(
+    (String, int)? readFrontier(
       InboxItem item,
       String id,
       Map<String, int> marks,
       Map<String, int> displayed,
-      int? seed,
-    ) {
+      int? seed, {
+      bool channel = false,
+      Set<String>? cost,
+    }) {
       final latest = marks.values.reduce(max);
       final directory = ref.read(channelsProvider.notifier);
       final feed = ref.read(activityProvider);
@@ -406,7 +390,7 @@ class ActivityPage extends HookConsumerWidget {
       bool missing(String key, int at) =>
           at <= latest && !displayed.containsKey(key);
       final notifier = ref.read(readStateProvider.notifier);
-      final solo = soloMarks.containsKey(item);
+      final solo = soloMessages.containsKey(item);
       if (solo) {
         if (current == null || !directory.hasCompleteUnreadWindow(id)) {
           return null;
@@ -418,20 +402,21 @@ class ActivityPage extends HookConsumerWidget {
         }
         for (final g in current) {
           if (g.events.first.channelId == id &&
-              g.soloMarks.entries.any((m) => missing(m.key, m.value))) {
+              g.soloMessages.any((m) => missing(m.id, m.createdAt))) {
             return null;
           }
         }
         final frontier = activityContextKey(id);
         return notifier.coversUndisplayedMark(id, frontier, displayed)
             ? null
-            : (frontier, latest, false);
+            : (frontier, latest);
       }
       // A broadcast group may include its root. A lone mention stays exact.
       final root = item.threadRootId;
       final dm = isDm(id);
-      final threadOnly = usesThreadScope(item, id);
-      if (!threadOnly &&
+      final threadOnly = !channel && usesThreadScope(item, id);
+      if (!channel &&
+          !threadOnly &&
           !dm &&
           (seed == null ||
               !item.groupItems.any((e) => isChannelSentReply(e.tags)))) {
@@ -481,35 +466,28 @@ class ActivityPage extends HookConsumerWidget {
         }
       }
       if (through < latest && !history) return null;
-      if (seed != null &&
-          !marks.values.any((at) => at > seed && at <= through)) {
+      if (fullRow && _overGapLimit(marks, through, cost)) through = latest;
+      if ((seed != null || channel) &&
+          !marks.values.any(
+            (at) => (seed == null || at > seed) && at <= through,
+          )) {
         return null;
       }
-      return (frontier, through, fullRow);
+      return (frontier, through);
     }
 
     void markItemRead(InboxItem item) {
       final held = keepInUnread(item);
-      if (held &&
-          _activityRowRead(item, readState, localState) &&
-          _soloRead(soloMarks[item], item, readState, localState)) {
-        openedUnread.value = null;
-        return;
-      }
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // A held row may already have left attention. Never fall through
       // to a channel-wide read for a standalone mention.
       final id = item.item.channelId;
       if (held || attentionRows.contains(item)) {
-        final displayed =
-            soloMarks[item] ??
-            {for (final event in item.groupItems) event.id: event.createdAt};
+        final displayed = _displayedMarks(item, soloMessages[item]);
+        final history = held && !attentionRows.contains(item);
         final legacyThrough =
-            held &&
-                id != null &&
-                !attentionRows.contains(item) &&
-                notifier.legacyReplayPending
+            history && id != null && notifier.legacyReplayPending
             ? ref.read(readStateProvider).contexts[id]
             : null;
         final (marks, individual) = inboxSwipeMarks(
@@ -519,11 +497,33 @@ class ActivityPage extends HookConsumerWidget {
           publishableMarkerOf: notifier.publishableTimestamp,
           legacyChannelThrough: legacyThrough,
         );
-        // Bound only the extra writes needed to protect a gap. Ordinary
-        // message marks (broadcasts, mentions and dwell) survive a refresh,
-        // so asking the user to retry those can never make progress.
-        bool acceptRead([int gapCount = 0]) {
-          if (held && gapCount > inboxSwipeExceptionLimit) {
+        final dm = id != null && isDm(id);
+        final root = item.threadRootId;
+        final partial = history && rowsArePartial;
+        final (cost, channelThrough) = _planSwipeMarks(
+          item,
+          marks,
+          individual,
+          dm: dm,
+          fullRow: history && !partial,
+          seed: legacyThrough,
+          channelLimit: (candidates) => readFrontier(
+            item,
+            id!,
+            candidates,
+            displayed,
+            legacyThrough,
+            channel: true,
+          )?.$2,
+        );
+        // Check both scopes before writing either. Filtered swipes already
+        // need exact receipts beyond the first hidden sender or category.
+        bool acceptRead(Map<String, int> exceptions) {
+          cost.retainAll(exceptions.keys);
+          if (partial && id != null && cost.length > inboxSwipeExceptionLimit) {
+            cost.removeAll(partialPlan(item, id, isDmRow: dm).exceptions.keys);
+          }
+          if (held && cost.length > inboxSwipeExceptionLimit) {
             ScaffoldMessenger.of(context).showFeedbackSnackBar(
               const SnackBar(
                 content: Text('Open the conversation to mark it read.'),
@@ -535,44 +535,36 @@ class ActivityPage extends HookConsumerWidget {
           if (held) openedUnread.value = null;
           inbox.clearUnread(displayed.keys);
           notifier.clearCovered(displayed: displayed.keys);
+          if (id != null && channelThrough != null) {
+            _writeInboxTimestamp(ref, id, id, channelThrough);
+          }
           return true;
         }
 
-        final dm = id != null && isDm(id);
-        final root = item.threadRootId;
-        final partial = rowsArePartial && !attentionRows.contains(item);
-        final budget = _swipeBudget(
-          item,
-          marks,
-          dm: dm,
-          partial: partial,
-          seed: legacyThrough,
-        );
-        final exactOnly = budget.exactOnly;
-        if (legacyThrough != null && !exactOnly) {
-          for (final e in item.groupItems) {
-            if (!inboxTimestampCovers(e, dm: dm, root: root) &&
-                marks.remove(e.id) != null) {
-              individual[e.id] = e.createdAt;
-            }
-          }
-        }
-        if (!exactOnly && id != null && marks.isNotEmpty) {
-          if (readFrontier(item, id, marks, displayed, legacyThrough) case (
-            final frontier,
-            final through,
-            final fullRow,
-          )) {
+        if (id != null && marks.isNotEmpty) {
+          final bound = readFrontier(
+            item,
+            id,
+            marks,
+            displayed,
+            legacyThrough,
+            cost: cost,
+          );
+          if (bound case (final frontier, final through)) {
             if (partial) {
-              markPartialRowRead(
+              final plan = partialPlan(
                 item,
                 id,
-                isDmRow: isDm(id),
+                isDmRow: dm,
                 candidates: marks,
                 individual: individual,
                 limit: through,
-                accept: (exceptions) => acceptRead(budget.extraFor(exceptions)),
               );
+              if (acceptRead(
+                legacyThrough == null ? const {} : plan.exceptions,
+              )) {
+                _applyPartialRead(notifier, plan);
+              }
               return;
             }
             final (:timestamp, :exceptions) = inboxReadPlan(
@@ -581,16 +573,10 @@ class ActivityPage extends HookConsumerWidget {
               through,
               marks,
               individual,
-              fullRow: fullRow,
             );
-            if (!acceptRead(budget.extraFor(exceptions))) return;
+            if (!acceptRead(exceptions)) return;
             if (timestamp != null) {
-              notifier.markContextRead(frontier, timestamp);
-              if (frontier == id) {
-                ref
-                    .read(channelsProvider.notifier)
-                    .clearObservedUnreadCoveredByRead(id, timestamp);
-              }
+              _writeInboxTimestamp(ref, id, frontier, timestamp);
             }
             if (exceptions.isNotEmpty) notifier.markMessagesRead(exceptions);
             return;
@@ -605,11 +591,9 @@ class ActivityPage extends HookConsumerWidget {
               usesThreadScope(item, id) ? threadContextKey(root!) : id,
               displayed,
             );
-        final gapCount = hiddenOverride || legacyThrough != null
-            ? budget.cost.length
-            : 0;
         marks.addAll(individual);
-        if (acceptRead(gapCount) && marks.isNotEmpty) {
+        final protect = hiddenOverride || legacyThrough != null;
+        if (acceptRead(protect ? marks : const {}) && marks.isNotEmpty) {
           notifier.markMessagesRead(marks);
         }
         return;
@@ -619,7 +603,10 @@ class ActivityPage extends HookConsumerWidget {
       final isDmRow = item.conversationId.startsWith('dm:');
       final partialChannelId = rowsArePartial ? item.item.channelId : null;
       if (partialChannelId != null) {
-        markPartialRowRead(item, partialChannelId, isDmRow: isDmRow);
+        _applyPartialRead(
+          notifier,
+          partialPlan(item, partialChannelId, isDmRow: isDmRow),
+        );
         return;
       }
       // Replies also sent to the channel are read by their own marks; the
@@ -673,6 +660,13 @@ class ActivityPage extends HookConsumerWidget {
       ref.read(inboxLocalStateProvider.notifier).markDone(item.id);
     }
 
+    VoidCallback captureRead(InboxItem item) {
+      if (keepInUnread(item) && _heldRead(ref, item, soloMessages[item])) {
+        return () => openedUnread.value = null;
+      }
+      return () => markItemRead(item);
+    }
+
     void markItemUnread(InboxItem item) {
       final readState = ref.read(readStateProvider);
       // Reconciliation compares the full conversation, even if a filter
@@ -690,7 +684,7 @@ class ActivityPage extends HookConsumerWidget {
               full,
               markerOf: (contextId) => readState.contexts[contextId],
             ),
-            scope: scopeOf(item),
+            scope: _scopeOf(item),
           );
     }
 
@@ -904,7 +898,7 @@ class ActivityPage extends HookConsumerWidget {
                     isDone: read,
                     selected: splitDuo ? selected(item) : null,
                     onTap: () => unawaited(openItem(item, inUnread: !read)),
-                    onMarkRead: () => markItemRead(item),
+                    captureRead: () => captureRead(item),
                     onMarkUnread: () => markItemUnread(item),
                   ),
                 ],

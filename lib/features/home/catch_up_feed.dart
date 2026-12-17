@@ -716,7 +716,7 @@ final _catchUpGroupsProvider = Provider.autoDispose((ref) {
       section: 'Solo',
       source: c.name,
       title: c.name,
-      channelMessages: [latest],
+      channelMessages: events,
       message: latest.content,
       tags: latest.tags,
       author: latest.pubkey,

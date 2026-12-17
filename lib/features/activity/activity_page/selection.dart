@@ -29,6 +29,17 @@ bool _canRetainActivity(
         .read(channelsProvider.notifier)
         .isUnreadDeleted(target.id, channelId: channel.id);
 
+// The catch-up scope covering a row: its thread, or its whole channel
+// for a DM or top-level row.
+String? _scopeOf(InboxItem item) {
+  final threadRootId = item.conversationId.startsWith('dm:')
+      ? null
+      : item.threadRootId;
+  return threadRootId != null
+      ? threadContextKey(threadRootId)
+      : item.item.channelId;
+}
+
 bool _usesThreadScope(
   InboxItem item, {
   required bool dm,
@@ -44,24 +55,35 @@ bool _usesThreadScope(
       );
 }
 
-bool _soloRead(
-  Map<String, int>? marks,
-  InboxItem item,
-  ReadStateState reads,
-  InboxLocalState local,
-) {
-  if (marks == null) return true;
-  final channel = item.item.channelId!;
-  return marks.entries.every(
-    (e) =>
-        !reads.isForcedUnread(msgContextKey(e.key)) &&
-        !local.unreadBaselines.containsKey(e.key) &&
-        [
-          channel,
-          activityContextKey(channel),
-          msgContextKey(e.key),
-        ].any((key) => (reads.effectiveTimestamp(key) ?? 0) >= e.value),
-  );
+Map<String, int> _displayedMarks(InboxItem item, List<NostrEvent>? solo) => {
+  if (solo != null)
+    for (final e in solo) e.id: e.createdAt
+  else
+    for (final e in item.groupItems) e.id: e.createdAt,
+};
+
+bool _heldRead(WidgetRef ref, InboxItem item, List<NostrEvent>? solo) {
+  final reads = ref.read(readStateProvider);
+  final local = ref.read(inboxLocalStateProvider);
+  bool soloRead(String id, int at, List<List<String>> tags) =>
+      !local.unreadBaselines.containsKey(id) &&
+      !isPreviewMessageUnread(
+        reads,
+        channelId: item.item.channelId!,
+        messageId: id,
+        createdAt: at,
+        tags: tags,
+        solo: true,
+      );
+  if (solo != null) {
+    return solo.every((e) => soloRead(e.id, e.createdAt, e.tags));
+  }
+  // A sender filter shows and marks only the Solo preview itself.
+  final preview = item.item;
+  if (preview.category == 'solo') {
+    return soloRead(preview.id, preview.createdAt, preview.tags);
+  }
+  return _activityRowRead(item, reads, local);
 }
 
 bool _activityRowRead(
@@ -80,38 +102,89 @@ bool _activityRowRead(
       localDoneSet: localState.doneIds,
     );
 
-// Charge only receipts that replace a normal timestamp. In All, addressed
-// broadcasts use the channel mark, alongside ordinary replies on the thread.
+// A full row can cross late arrivals after the shared allowance. The
+// thread's cost also includes exact IDs left over from the channel plan.
+bool _overGapLimit(Map<String, int> marks, int through, Set<String>? cost) {
+  var extra = 0;
+  for (final id in cost ?? marks.keys) {
+    final at = marks[id];
+    if (at == null || at > through) extra++;
+    if (extra > inboxSwipeExceptionLimit) return true;
+  }
+  return false;
+}
+
+void _writeInboxTimestamp(
+  WidgetRef ref,
+  String channel,
+  String frontier,
+  int at,
+) {
+  ref.read(readStateProvider.notifier).markContextRead(frontier, at);
+  if (frontier == channel) {
+    ref
+        .read(channelsProvider.notifier)
+        .clearObservedUnreadCoveredByRead(channel, at);
+  }
+}
+
+void _applyPartialRead(
+  ReadStateNotifier notifier,
+  ({String frontier, int? watermark, Map<String, int> exceptions}) plan,
+) {
+  if (plan.watermark case final at?) {
+    notifier.markContextRead(plan.frontier, at, explicit: true);
+  }
+  if (plan.exceptions.isNotEmpty) notifier.markMessagesRead(plan.exceptions);
+}
+
+// Only charge receipts replacing ordinary timestamps. A mixed row in All
+// can advance both the channel and the thread, including during replay.
 // Filtered thread rows already send broadcasts individually.
-({
-  bool exactOnly,
-  Map<String, int> cost,
-  int Function(Map<String, int>) extraFor,
-})
-_swipeBudget(
+(Set<String>, int?) _planSwipeMarks(
   InboxItem item,
-  Map<String, int> marks, {
+  Map<String, int> marks,
+  Map<String, int> individual, {
   required bool dm,
-  required bool partial,
+  required bool fullRow,
   required int? seed,
+  required int? Function(Map<String, int>) channelLimit,
 }) {
   final root = item.threadRootId;
-  bool covered(FeedItem e) => inboxTimestampCovers(e, dm: dm, root: root);
-  final cost = <String, int>{
-    for (final e in item.groupItems)
-      if (marks.containsKey(e.id) &&
-          (partial || seed == null ? covered(e) : dm || !readsByOwnMark(e)))
-        e.id: e.createdAt,
-  };
-  final exactOnly =
-      seed != null &&
-      !item.groupItems.any(
-        (e) => e.createdAt > seed && marks.containsKey(e.id) && covered(e),
+  final mixed =
+      fullRow &&
+      !dm &&
+      root != null &&
+      item.groupItems.any(
+        (e) => isChannelSentReply(e.tags) && !readsByOwnMark(e),
       );
-  return (
-    exactOnly: exactOnly,
-    cost: cost,
-    extraFor: (exceptions) =>
-        seed == null ? 0 : cost.keys.where(exceptions.containsKey).length,
-  );
+  final cost = <String>{};
+  final channel = <String, int>{};
+  for (final e in item.groupItems) {
+    if (!marks.containsKey(e.id)) continue;
+    if (inboxTimestampCovers(e, dm: dm, root: root)) {
+      cost.add(e.id);
+    } else if (seed != null || mixed) {
+      marks.remove(e.id);
+      individual[e.id] = e.createdAt;
+      if (fullRow && !readsByOwnMark(e)) {
+        channel[e.id] = e.createdAt;
+        cost.add(e.id);
+      }
+    }
+  }
+  if (channel.isEmpty) return (cost, null);
+  final through = channelLimit(channel);
+  if (through != null) {
+    // The channel also covers older replies that cannot advance a
+    // thread timestamp on their own.
+    if (seed != null) marks.removeWhere((id, at) => at <= seed);
+    individual.removeWhere(
+      (id, at) => channel.containsKey(id) && at <= through,
+    );
+    cost.retainWhere(
+      (id) => marks.containsKey(id) || individual.containsKey(id),
+    );
+  }
+  return (cost, through);
 }

@@ -1087,14 +1087,7 @@ void main() {
             isDmChannel: (id) => id == channel,
           ).single;
           final through = marks.values.reduce((a, b) => a > b ? a : b);
-          final plan = inboxReadPlan(
-            row,
-            channel,
-            through,
-            marks,
-            individual,
-            fullRow: true,
-          );
+          final plan = inboxReadPlan(row, channel, through, marks, individual);
           final filtered = partialInboxReadPlan(
             row,
             channel,

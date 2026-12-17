@@ -1,3 +1,4 @@
+import '../relay/thread_reference.dart';
 import 'read_state_format.dart';
 import 'read_state_provider.dart';
 
@@ -49,4 +50,29 @@ bool isMessageUnread(
     channelCatchUp: channelCatchUp,
   );
   return readAt == null || createdAt > readAt;
+}
+
+/// A retained preview can outlive the unread registry. Derive eligibility
+/// from each message's tags, even when the preview opens a different reply.
+bool isPreviewMessageUnread(
+  ReadStateState reads, {
+  required String channelId,
+  required String messageId,
+  required int createdAt,
+  required List<List<String>>? tags,
+  required bool solo,
+}) {
+  final broadcast = tags != null && isBroadcastReply(tags);
+  final root = tags == null || broadcast
+      ? null
+      : parseThreadReference(tags).rootId;
+  return isMessageUnread(
+    reads,
+    channelId: channelId,
+    messageId: messageId,
+    createdAt: createdAt,
+    threadRootId: root,
+    // Solo recaps exclude DMs and addressed messages.
+    channelCatchUp: solo && tags != null && !broadcast && root == null,
+  );
 }

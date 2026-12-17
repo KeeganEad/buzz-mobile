@@ -4,6 +4,7 @@ class _FeedCard extends HookConsumerWidget {
   const _FeedCard({
     required super.key,
     required this.item,
+    this.swipeId,
     this.openOnStack = false,
     this.preview,
     this.onRetire,
@@ -16,6 +17,7 @@ class _FeedCard extends HookConsumerWidget {
   /// Held by the [_VisibleHomeValue] above while Home is hidden, so a post
   /// that arrives meanwhile neither rebuilds nor animates this card.
   final CatchUpEntry? item;
+  final String? swipeId;
   final Color strokeColor, cardColor;
   final bool openOnStack;
   final bool isSelected;
@@ -42,7 +44,11 @@ class _FeedCard extends HookConsumerWidget {
     final community = ref.watch(relayConfigProvider);
     final viewer = ref.watch(myPubkeyProvider);
     const previewLimit = _previewLimit;
-    final allMessages = item.channelMessages;
+    // A Solo recap retains every message's tags for the swipe, but only
+    // displays the primary message.
+    final allMessages = item.section == 'Solo'
+        ? [_recapEvent(item)]
+        : item.channelMessages;
     final hasMore = allMessages.length > previewLimit;
     final messages = hasMore
         ? allMessages.sublist(allMessages.length - previewLimit)
@@ -579,7 +585,7 @@ class _FeedCard extends HookConsumerWidget {
       child: Padding(
         padding: const EdgeInsets.only(bottom: Grid.half),
         child: InboxReadSwipe(
-          id: item.id,
+          id: swipeId ?? item.id,
           onAction: () => captureSwipe()(),
           captureAction: captureSwipe,
           child: Card(
@@ -626,7 +632,8 @@ bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
   if (!accessible) return true;
   final ids = {
     entry.messageId,
-    ...entry.channelMessages.reversed.take(_previewLimit).map((e) => e.id),
+    if (entry.section != 'Solo')
+      ...entry.channelMessages.reversed.take(_previewLimit).map((e) => e.id),
   };
   return ids.any(
     (id) => ref.watch(
@@ -642,28 +649,20 @@ bool _summaryAlreadyRead(WidgetRef ref, CatchUpEntry item) {
   final reads = ref.read(readStateProvider);
   final overrides = ref.read(inboxLocalStateProvider).unreadBaselines;
   final channel = item.channel.id;
-  final observed = ref
-      .read(channelsProvider.notifier)
-      .observedUnreadEventsByChannel[channel];
   if (item.marks.isEmpty || overrides.containsKey(item.id)) return false;
+  final tagsById = {
+    item.messageId: item.tags,
+    for (final message in item.channelMessages) message.id: message.tags,
+  };
   return item.marks.entries.every((mark) {
     if (overrides.containsKey(mark.key)) return false;
-    final event = observed?[mark.key];
-    // A known event can have no thread even when its card groups replies.
-    final root = event != null
-        ? event.rootId
-        : item.threadId != null &&
-              mark.key != item.replyRootId &&
-              item.section != 'Solo'
-        ? item.replyRootId
-        : null;
-    return !isMessageUnread(
+    return !isPreviewMessageUnread(
       reads,
       channelId: channel,
       messageId: mark.key,
       createdAt: mark.value,
-      threadRootId: root,
-      channelCatchUp: event?.channelCatchUp ?? false,
+      tags: tagsById[mark.key],
+      solo: item.section == 'Solo',
     );
   });
 }

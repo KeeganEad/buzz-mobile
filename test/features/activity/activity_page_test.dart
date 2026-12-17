@@ -1078,7 +1078,7 @@ void main() {
               agentActivity: const [],
             ),
             groups: Provider<List<AttentionGroup>?>(
-              (_) => [(events: messages, soloMarks: const <String, int>{})],
+              (_) => [(events: messages, soloMessages: const <NostrEvent>[])],
             ),
           ),
         );
@@ -1893,6 +1893,16 @@ void main() {
     expect(find.textContaining('Job completed successfully'), findsOneWidget);
   });
 
+  NostrEvent soloMessage(String id, int at) => NostrEvent(
+    id: id,
+    pubkey: 'author',
+    createdAt: at,
+    kind: 9,
+    tags: const [],
+    content: id,
+    sig: '',
+  );
+
   testWidgets('filtered Solo reads only the displayed agent', (tester) async {
     final sender = ValueNotifier('Agents');
     addTearDown(sender.dispose);
@@ -1904,7 +1914,10 @@ void main() {
           (_) => [
             (
               events: [testAgent],
-              soloMarks: {'ag1': testAgent.createdAt, 'person': now - 400},
+              soloMessages: [
+                soloMessage('ag1', testAgent.createdAt),
+                soloMessage('person', now - 400),
+              ],
             ),
           ],
         ),
@@ -1926,7 +1939,10 @@ void main() {
       (ref) => [
         (
           events: [testMention],
-          soloMarks: {'m1': testMention.createdAt, 'older': now - 400},
+          soloMessages: [
+            soloMessage('m1', testMention.createdAt),
+            soloMessage('older', now - 400),
+          ],
         ),
       ],
     );

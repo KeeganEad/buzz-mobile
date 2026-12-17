@@ -290,12 +290,13 @@ class _Channels extends ChannelsNotifier {
   int _revision = 0;
   int dmWindowReads = 0;
   int soloWindowReads = 0;
+  bool observed = true;
   void reload() => state = const AsyncLoading<List<Channel>>();
   void loaded(List<Channel> channels) => state = AsyncData(channels);
   @override
   Map<String, Map<String, ObservedUnreadEvent>>
   get observedUnreadEventsByChannel => ObservedUnreadSnapshot(
-    _records,
+    observed ? _records : const {},
     (_) => _revision,
     admit: (id, events) {
       if (id == 'DM') dmWindowReads++;

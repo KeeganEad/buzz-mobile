@@ -217,9 +217,7 @@ CatchUpEntry? _restoreHomeCard(
     section: section,
     source: source,
     title: sourceCard ? source : primary.content,
-    channelMessages: solo
-        ? [primary]
-        : channel.isDm
+    channelMessages: sourceCard
         ? events
         : [
             for (final event in events)

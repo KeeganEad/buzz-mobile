@@ -629,58 +629,110 @@ void main() {
     },
   );
 
-  testWidgets('Solo swipe reads earlier updates when the selected one dwells', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(951, 669);
-    tester.view.viewPadding = const FakeViewPadding(right: 76);
-    tester.view.padding = tester.view.viewPadding;
-    addTearDown(tester.view.reset);
-    final pane = ConversationPaneController();
-    addTearDown(pane.dispose);
-    final reads = _Reads();
-    const id = 'Walkthrough prep';
-    await _openHome(
+  for (final (broadcast, filtered) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    testWidgets('Solo swipe (broadcast $broadcast, filtered $filtered)', (
       tester,
-      inbox: const [],
-      relay: _ReactionRelay(),
-      reads: () => reads,
-      activityLoad: () async => HomeFeedResponse(
-        mentions: [],
-        needsAction: [],
-        activity: [],
-        agentActivity: [],
-        complete: true,
-      ),
-      page: AdaptiveConversationDestination(
-        controller: pane,
-        preferredListWidth: 375,
-        listToolbarSlots: 1,
-        child: ActivityPage(attentionGroups: attentionGroupsProvider),
-      ),
-    );
-    final row = find.byKey(const ValueKey('inbox-row-Walkthrough prep'));
-    await tester.tap(row);
-    await tester.pumpAndSettle();
-    expect(pane.selectedId, id);
-    final swipe = tester.widget<InboxReadSwipe>(
-      find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
-    );
-    reads.markContextRead(msgContextKey(id), 100);
-    swipe.onAction();
-    await tester.pumpAndSettle();
-    final scope = ProviderScope.containerOf(
-      tester.element(find.byType(ActivityPage)),
-      listen: false,
-    );
-    expect(scope.read(readStateProvider).contexts, {
-      activityContextKey(id): 90,
-      msgContextKey(id): 100,
-    });
-    expect(reads.explicitMessages, {id: 100});
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(951, 669);
+      tester.view.viewPadding = const FakeViewPadding(right: 76);
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
+      final pane = ConversationPaneController();
+      addTearDown(pane.dispose);
+      final reads = _Reads();
+      const id = 'Walkthrough prep';
+      final sender = ValueNotifier(filtered ? 'People' : 'Anyone');
+      addTearDown(sender.dispose);
+      await _openHome(
+        tester,
+        inbox: const [],
+        relay: _ReactionRelay(),
+        reads: () => reads,
+        activityLoad: () async => HomeFeedResponse(
+          mentions: [],
+          needsAction: [],
+          activity: [],
+          agentActivity: [],
+          complete: true,
+        ),
+        page: AdaptiveConversationDestination(
+          controller: pane,
+          preferredListWidth: 375,
+          listToolbarSlots: 1,
+          child: ActivityPage(
+            attentionGroups: attentionGroupsProvider,
+            senderFilter: sender,
+          ),
+        ),
+      );
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(ActivityPage)),
+        listen: false,
+      );
+      final directory = scope.read(channelsProvider.notifier) as _Channels;
+      if (broadcast) {
+        directory.deliver(
+          const ObservedUnreadEvent(
+            id: 'broadcast',
+            createdAt: 95,
+            rootId: null,
+            highPriority: false,
+            countsTowardBadge: false,
+            recapEvent: NostrEvent(
+              id: 'broadcast',
+              kind: 9,
+              createdAt: 95,
+              pubkey: 'someone',
+              tags: [
+                ['h', id],
+                ['e', root, '', 'reply'],
+                ['broadcast', '1'],
+              ],
+              content: 'Broadcast',
+              sig: '',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+      final row = find.byKey(const ValueKey('inbox-row-Walkthrough prep'));
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(pane.selectedId, id);
+      final swipe = tester.widget<InboxReadSwipe>(
+        find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
+      );
+      if (broadcast) {
+        directory.observed = false;
+        reads.markContextRead(activityContextKey(id), 100);
+        swipe.onAction();
+        await tester.pumpAndSettle();
+        if (filtered) {
+          expect(reads.explicitMessages, isEmpty);
+          expect(scope.read(readStateProvider).contexts, {
+            activityContextKey(id): 100,
+          });
+        } else {
+          expect(reads.explicitMessages['broadcast'], 95);
+        }
+        return;
+      }
+      reads.markContextRead(msgContextKey(id), 100);
+      swipe.onAction();
+      await tester.pumpAndSettle();
 
+      expect(scope.read(readStateProvider).contexts, {
+        activityContextKey(id): 90,
+        msgContextKey(id): 100,
+      });
+      expect(reads.explicitMessages, {id: 100});
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
   for (final (selection, count, late) in [
     ('before dwell', 1, 0),
     ('after dwell', 1, 0),
@@ -719,7 +771,12 @@ void main() {
     ('legacy newer own marks', 17, 0),
     ('dm broadcasts', 17, 0),
     ('hidden broadcasts people', 18, 0),
-    ('hidden broadcasts all', 18, 0),
+    ('hidden broadcasts all', 50, 0),
+    ('mixed all', 50, 0),
+    ('mixed all', 18, 982),
+    ('mixed all', 17, 983),
+    ('legacy mixed newer', 17, 983),
+    ('legacy gap people', 19, 0),
     ('legacy newer people', 50, 0),
     ('legacy dm', 2, 0),
     ('legacy mixed', 2, 0),
@@ -731,11 +788,14 @@ void main() {
     ('legacy people', 50, 0),
     ('legacy mentions', 16, 0),
     ('legacy mixed', 50, 0),
+    ('legacy mixed newer', 18, 0),
+    ('legacy mixed newer hidden', 18, 0),
     ('legacy mixed unread', 50, 0),
     ('legacy mixed hidden', 50, 0),
     ('legacy mixed unread', 17, 0),
     ('legacy prefix people', 17, 999),
     ('legacy reverse people', 19, 0),
+    ('legacy reverse all', 19, 0),
     ('legacy mixed people', 2, 0),
     ('legacy mixed mentions', 2, 0),
     ('mixed dwell', 900, 0),
@@ -743,10 +803,14 @@ void main() {
     testWidgets('held thread swipe $selection count $count late $late', (
       tester,
     ) async {
+      final gap = selection == 'legacy gap people';
       final prefix = selection == 'legacy prefix people';
-      final reverse = selection == 'legacy reverse people';
+      final mixedAll =
+          selection == 'mixed all' || selection.startsWith('hidden broadcasts');
+      final reverse = selection.startsWith('legacy reverse');
       final legacy = selection.startsWith('legacy');
       final mixed = selection.startsWith('legacy mixed');
+      final newerMixed = selection.startsWith('legacy mixed newer');
       final ownMark = selection == 'legacy own mark';
       final ownOnly = selection == 'legacy newer own marks';
       bool isRoot(int at) =>
@@ -756,6 +820,8 @@ void main() {
           (selection.endsWith('people') || selection.endsWith('mentions'));
       final unreadReply =
           selection.startsWith('legacy newer') ||
+          newerMixed ||
+          gap ||
           prefix ||
           reverse ||
           selection == 'legacy mixed hidden' ||
@@ -773,11 +839,13 @@ void main() {
       final reads = _Reads();
       final dmGap = selection.contains('dm');
       bool broadcast(int at) =>
-          !prefix && (reverse ? at != 999 : !mixed || at != 1000);
+          !gap && !prefix && (reverse ? at != 999 : !mixed || at != 1000);
       FeedItem reply(int at) => FeedItem(
         id: isRoot(at) ? nestedParentId : 'r$at',
         kind: 9,
-        pubkey: at == 999 && selection == 'refresh' ? 'hidden-agent' : author,
+        pubkey: (gap && at == 983) || (at == 999 && selection == 'refresh')
+            ? 'hidden-agent'
+            : author,
         content: 'Reply $at',
         createdAt: at,
         channelId: dmGap ? manualDm.id : 'mobile',
@@ -789,12 +857,12 @@ void main() {
             const ['e', nestedParentId, '', 'reply'],
           if (selection == 'broadcasts' ||
               selection == 'dm broadcasts' ||
-              (selection.startsWith('hidden broadcasts') && at != 1000) ||
+              (mixedAll && at != 1000) ||
               (legacy && !isRoot(at) && !dmGap && broadcast(at)))
             const ['broadcast', '1'],
         ],
         category:
-            (selection.startsWith('hidden broadcasts') && at != 1000) ||
+            (mixedAll && at != 1000) ||
                 selection == 'legacy mixed mentions' ||
                 (legacy &&
                     !ownOnly &&
@@ -930,14 +998,14 @@ void main() {
         void dwell() => reads.markContextRead('msg:r1000', 1000);
         if (selection != 'before dwell') dwell();
         if (selection == 'manual dwell') {
+          await tester.pumpAndSettle();
           scope.read(inboxLocalStateProvider.notifier).markUnread([
             'r1000',
           ], baseline: 1000);
         }
-        await tester.pumpAndSettle();
+        // Begin before the next frame can refresh the row's callbacks.
         final drag = await tester.startGesture(tester.getCenter(row));
         await drag.moveBy(const Offset(-40, 0));
-        await tester.pump();
         await drag.moveBy(const Offset(-160, 0));
         await tester.pump();
         if (selection == 'before dwell') dwell();
@@ -1002,6 +1070,10 @@ void main() {
       final swipe = tester.widget<InboxReadSwipe>(
         find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
       );
+      if (mixedAll && late != 983) {
+        (scope.read(channelsProvider.notifier) as _Channels).observed = false;
+      }
+      final confirm = swipe.captureAction?.call() ?? swipe.onAction;
       if (selection == 'hidden override' ||
           selection.startsWith('hidden broadcasts')) {
         reads.apply(
@@ -1015,7 +1087,22 @@ void main() {
         );
         reads.hiddenOverride = true;
       }
-      if (late > 0) {
+      if (late > 0 && mixedAll && count == 18) {
+        inbox.value = buildInboxItems([
+          ...shown,
+          FeedItem(
+            id: 'other',
+            kind: 9,
+            pubkey: author,
+            content: 'Elsewhere',
+            createdAt: late,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: const [],
+            category: 'mention',
+          ),
+        ]);
+      } else if (late > 0) {
         (scope.read(channelsProvider.notifier) as _Channels).deliver(
           ObservedUnreadEvent(
             id: 'late',
@@ -1059,7 +1146,7 @@ void main() {
         reads.legacyReplayPending = true;
         reads.markContextRead(
           dmGap ? manualDm.id : 'mobile',
-          ownOnly || prefix ? 950 : 999,
+          ownOnly || prefix || newerMixed || gap ? 950 : 999,
         );
         if (!unreadReply) reads.markContextRead(msgContextKey('r1000'), 1000);
         reads.writes.clear();
@@ -1074,6 +1161,10 @@ void main() {
             isReady: true,
             pubkey: 'reader',
             contexts: previous.contexts,
+            forcedUnreadContexts: {
+              if (selection == 'legacy mixed newer hidden')
+                'msg:hidden': 'mobile',
+            },
             retentionFloor: 100,
             version: previous.version + 1,
             loadPending: true,
@@ -1081,12 +1172,40 @@ void main() {
         );
       }
       if (selection == 'legacy mixed hidden') reads.hiddenOverride = true;
-      swipe.onAction();
+      confirm();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
+      if (gap) {
+        expect(reads.writes, {threadContextKey(nestedParentId): 982});
+        expect(reads.explicitMessages, {
+          for (final e in shown.take(17)) e.id: e.createdAt,
+        });
+        return;
+      }
+      if ((selection == 'mixed all' || newerMixed) && late == 983) {
+        // One thread exception and sixteen channel exceptions share a budget.
+        expect(reads.writes, {threadContextKey(nestedParentId): 1000});
+        expect(reads.explicitMessages, {
+          for (final e in shown.skip(1)) e.id: e.createdAt,
+        });
+        return;
+      }
+      if (selection == 'mixed all') {
+        expect(reads.writes, {
+          'mobile': 999,
+          threadContextKey(nestedParentId): 1000,
+        });
+        expect(reads.explicitMessages, isEmpty);
+        return;
+      }
       if (prefix) {
         expect(reads.writes, {threadContextKey(nestedParentId): 998});
         expect(reads.explicitMessages, {'r1000': 1000});
+        return;
+      }
+      if (selection == 'legacy reverse all') {
+        expect(reads.writes, {'mobile': 1000});
+        expect(reads.explicitMessages, isEmpty);
         return;
       }
       if (reverse) {
@@ -1094,6 +1213,19 @@ void main() {
         expect(reads.explicitMessages, {
           for (final e in shown) e.id: e.createdAt,
         });
+        return;
+      }
+      if (selection == 'legacy mixed newer hidden') {
+        expect(
+          scope.read(readStateProvider).isForcedUnread('msg:hidden'),
+          isTrue,
+        );
+      } else if (newerMixed) {
+        expect(reads.writes, {
+          'mobile': 999,
+          threadContextKey(nestedParentId): 1000,
+        });
+        expect(reads.explicitMessages, isEmpty);
         return;
       }
       if (mixed && unreadReply && count > 17) {
@@ -1110,7 +1242,7 @@ void main() {
         expect(reads.explicitMessages, isEmpty);
         return;
       }
-      if (ownOnly || selection.startsWith('hidden broadcasts')) {
+      if (ownOnly || selection == 'hidden broadcasts people') {
         expect(reads.explicitMessages, {
           for (final e in shown) e.id: e.createdAt,
         });
@@ -1227,7 +1359,8 @@ void main() {
         expect(peer, {for (final e in shown) msgContextKey(e.id): e.createdAt});
         return;
       }
-      if (selection == 'hidden override') {
+      if (selection == 'hidden override' ||
+          selection == 'hidden broadcasts all') {
         expect(
           scope.read(readStateProvider).forcedUnreadContexts,
           contains('msg:hidden'),
@@ -4324,8 +4457,15 @@ void main() {
       expect(pane.selectedId, 'mention-1');
       inbox.value = buildInboxItems([mention(2), mention(1)]);
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('mention-1')), findsNothing);
-      final card = find.byKey(const ValueKey(('card-body', 'mention-2')));
+      final card = find.byKey(const ValueKey(('card-body', 'mention-1')));
+      expect(
+        find.descendant(of: card, matching: find.text('Mention 2')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey(('card-body', 'mention-2'))),
+        findsNothing,
+      );
       expect(
         tester.getSemantics(card).flagsCollection.isSelected,
         ui.Tristate.isTrue,
@@ -4333,6 +4473,18 @@ void main() {
       expect(pane.selectedId, 'mention-1');
       expect(reads.explicitMessages, isEmpty);
       expect(reads.writes, isEmpty);
+      final drag = await tester.startGesture(
+        tester.getCenter(find.text('Mention 2').first),
+      );
+      await drag.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      await drag.moveBy(const Offset(-160, 0));
+      reads.markContextRead('msg:mention-2', 102);
+      await tester.pump();
+      await drag.moveBy(const Offset(-130, 0));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(reads.explicitMessages, {'mention-1': 101, 'mention-2': 102});
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
@@ -4390,6 +4542,65 @@ void main() {
     );
   }
 
+  testWidgets(
+    'Duo Summary dismisses a Solo recap after observed metadata drops out',
+    (tester) async {
+      final reads = _Reads();
+      await _openDuoSummary(tester, reads: reads);
+      final row = find.text('Update in Walkthrough prep');
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(row.first),
+        listen: false,
+      );
+      (scope.read(channelsProvider.notifier) as _Channels).observed = false;
+      reads.markContextRead(activityContextKey('Walkthrough prep'), 100);
+      reads.writes.clear();
+      await tester.drag(row.first, const Offset(-400, 0));
+      await tester.pumpAndSettle();
+      expect(reads.explicitMessages, isEmpty);
+      expect(reads.writes, isEmpty);
+      expect(
+        find.byKey(const ValueKey('source:Walkthrough prep')),
+        findsNothing,
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'Duo Summary distinguishes broadcast and thread reads without observed metadata',
+    (tester) async {
+      FeedItem reply(int at) => FeedItem(
+        id: 'r$at',
+        kind: 9,
+        pubkey: author,
+        content: 'Item $at',
+        createdAt: at,
+        channelId: 'mobile',
+        channelName: 'mobile',
+        tags: [
+          const ['e', root, '', 'reply'],
+          if (at == 100) const ['broadcast', '1'],
+        ],
+        category: 'mention',
+      );
+      final inbox = ValueNotifier(buildInboxItems([reply(101), reply(100)]));
+      addTearDown(inbox.dispose);
+      final reads = _Reads();
+      await _openDuoSummary(tester, inbox: inbox, reads: reads);
+      final row = find.text('Item 101').first;
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      reads.markContextRead(threadContextKey(root), 101);
+      await tester.drag(row, const Offset(-400, 0));
+      await tester.pumpAndSettle();
+      expect(reads.explicitMessages['r100'], 100);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   for (final timing in ['before dwell', 'after dwell', 'manual']) {
     testWidgets('Duo Summary held swipe $timing', (tester) async {
       final reads = _Reads();
@@ -4408,10 +4619,8 @@ void main() {
           'mention',
         ], baseline: 99);
       }
-      await tester.pumpAndSettle();
       final drag = await tester.startGesture(tester.getCenter(row));
       await drag.moveBy(const Offset(-40, 0));
-      await tester.pump();
       await drag.moveBy(const Offset(-160, 0));
       await tester.pump();
       if (timing == 'before dwell') dwell();

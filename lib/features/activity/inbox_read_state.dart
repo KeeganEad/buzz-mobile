@@ -172,13 +172,11 @@ const inboxSwipeExceptionLimit = 16;
   String frontier,
   int through,
   Map<String, int> marks,
-  Map<String, int> individual, {
-  required bool fullRow,
-}) {
+  Map<String, int> individual,
+) {
   final root = item.threadRootId;
   final thread = root != null && frontier == threadContextKey(root);
   final exceptions = <String, int>{};
-  final afterGap = <String, int>{};
   int? latest;
   for (final event in item.groupItems) {
     if (!marks.containsKey(event.id)) continue;
@@ -190,17 +188,10 @@ const inboxSwipeExceptionLimit = 16;
     }
     latest = max(latest ?? event.createdAt, event.createdAt);
     if (event.createdAt > through) {
-      afterGap[event.id] = event.createdAt;
+      exceptions[event.id] = event.createdAt;
     }
   }
-  // For a large swipe, include late arrivals up to the newest displayed
-  // ordinary reply instead of publishing hundreds of message marks.
-  if (fullRow && afterGap.length > inboxSwipeExceptionLimit) {
-    through = latest!;
-  } else {
-    exceptions.addAll(afterGap);
-  }
-  // Solo can have earlier messages only in soloMarks, even
+  // Solo can have earlier messages outside the preview, even
   // after the selected preview has its own receipt.
   final timestamp = !thread
       ? through
