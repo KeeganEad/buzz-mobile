@@ -157,15 +157,10 @@ abstract interface class ShownMessageStore {
 }
 
 /// Opens the shown-message record that the app and background wakes share.
-/// [groupMentionsOffered] says whether any relay enrolled for offers group
-/// mentions; when none does, the ordinary path never reads the group record.
-Future<ShownMessageStore> openShownMessageStore({
-  Future<bool> Function()? groupMentionsOffered,
-}) async {
+Future<ShownMessageStore> openShownMessageStore() async {
   final support = await getApplicationSupportDirectory();
   return DirectoryShownMessageStore(
     Directory('${support.path}/shown_messages'),
-    groupMentionsOffered: groupMentionsOffered,
   );
 }
 
@@ -235,23 +230,23 @@ Future<ShownMessageStore> openShownMessageStore({
 /// message still matches the fetch window after its watermark has aged out,
 /// so they must outlive that.
 class DirectoryShownMessageStore implements ShownMessageStore {
-  DirectoryShownMessageStore(
-    this._root, {
-    DateTime Function()? now,
-    Future<bool> Function()? groupMentionsOffered,
-  }) : _now = now ?? DateTime.now,
-       _groupMentionsOffered = groupMentionsOffered;
+  DirectoryShownMessageStore(this._root, {DateTime Function()? now})
+    : _now = now ?? DateTime.now;
 
   final Directory _root;
   final DateTime Function() _now;
-  final Future<bool> Function()? _groupMentionsOffered;
 
-  /// Each community's group claim marker names, read once for every
-  /// ordinary claim and record that needs them, within [otherRecordCheck] in
-  /// all, and read again at the next [newestShown] or after
-  /// [groupRecordRefresh]. One that can't be read in time is empty.
-  final _groupNames = <String, Future<Set<String>>>{};
-  final _groupNamesRead = <String, Stopwatch>{};
+  /// Each community's group claim marker names, as the last read of the
+  /// group record that has finished found them. The ordinary path never waits
+  /// for a read: one starts at each [newestShown], and in the app after
+  /// [groupRecordRefresh], and a claim or record uses only what one already
+  /// read.
+  final _groupNames = <String, Set<String>>{};
+
+  /// The read of each community's group record in flight, and since when the
+  /// last one started.
+  final _groupReading = <String, Future<void>>{};
+  final _groupReadStarted = <String, Stopwatch>{};
 
   /// How long the app keeps using the group claim names it read before
   /// reading them again.
@@ -449,8 +444,9 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     final newestMessage = _newestMessage(all);
     _floor[community] = newestMessage;
     _pruneBudget[community] = maxPrunedPerWake;
-    // A wake reads the group claims afresh, once, if a claim needs them.
-    _groupNames.remove(community);
+    // Each wake pass reads the group claims afresh, beside its fetch, and
+    // never waits for them.
+    _readGroupNames(community);
     if (newest == null) return null;
     // Every wake starts here, so a wake whose claims all lose, which never
     // lists the directory, still cleans up. The deletes are bounded so a
@@ -560,7 +556,7 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     final accounted = _file(directory, 'a', created, eventId);
     try {
       // Shown as a group mention already: lost, as to any earlier claim.
-      if (await _shownAsGroupMention(community, created, eventId)) {
+      if (_shownAsGroupMention(community, created, eventId)) {
         throw PathExistsException(directory.path, const OSError());
       }
       await _file(directory, 'c', created, eventId).create(exclusive: true);
@@ -650,11 +646,7 @@ class DirectoryShownMessageStore implements ShownMessageStore {
     }
     try {
       // Shown as a group mention already, so recorded.
-      if (!await _shownAsGroupMention(
-        community,
-        _seconds(createdAt),
-        eventId,
-      )) {
+      if (!_shownAsGroupMention(community, _seconds(createdAt), eventId)) {
         await _file(
           directory,
           'c',
@@ -696,50 +688,50 @@ class DirectoryShownMessageStore implements ShownMessageStore {
   }
 
   /// Whether a group claim marker exists for the message, from the group
-  /// claim names read once ([_groupClaimNames]). On the ordinary path, so
-  /// names that couldn't be read count as none, and the path goes on as it
-  /// would with no group mentions.
-  Future<bool> _shownAsGroupMention(
-    String community,
-    int created,
-    String eventId,
-  ) async => (await _groupClaimNames(
-    community,
-  )).contains('c-${_digits(created)}-$eventId');
-
-  /// [community]'s group claim names: one read, within [otherRecordCheck] in
-  /// all, shared by every ordinary claim and record until the next
-  /// [newestShown] or [groupRecordRefresh]. None when no relay offers group
-  /// mentions (nothing is read), when there is no group record, or when the
-  /// read fails or takes longer.
-  Future<Set<String>> _groupClaimNames(String community) {
-    final cached = _groupNames[community];
-    final read = _groupNamesRead[community];
-    if (cached != null && read != null && read.elapsed < groupRecordRefresh) {
-      return cached;
+  /// claim names a read already found. On the ordinary path, so it never
+  /// waits: with no finished read it is false, and the path goes on as main's.
+  /// In the app, a read older than [groupRecordRefresh] starts another, in
+  /// the background.
+  bool _shownAsGroupMention(String community, int created, String eventId) {
+    final started = _groupReadStarted[community];
+    if (started == null || started.elapsed >= groupRecordRefresh) {
+      _readGroupNames(community);
     }
-    Future<Set<String>> list() async {
-      final offered = _groupMentionsOffered;
-      if (offered != null && !await offered()) return <String>{};
+    return _groupNames[community]?.contains('c-${_digits(created)}-$eventId') ??
+        false;
+  }
+
+  /// Reads [community]'s group claim names into [_groupNames], unawaited by
+  /// anything on the ordinary path, unless a read is in flight. A missing
+  /// group record (as with group mentions off) costs a single existence
+  /// check; a read that fails, or takes longer than [otherRecordCheck], leaves
+  /// the names as they were.
+  void _readGroupNames(String community) {
+    if (_groupReading.containsKey(community)) return;
+    _groupReadStarted[community] = Stopwatch()..start();
+    Future<void> read() async {
       final groups = _groups(_directory(community));
-      if (!await groups.exists()) return <String>{};
-      return {
+      if (!await groups.exists()) {
+        _groupNames[community] = <String>{};
+        return;
+      }
+      _groupNames[community] = {
         await for (final entry in groups.list())
           if (entry is File && entry.uri.pathSegments.last.startsWith('c-'))
             entry.uri.pathSegments.last,
       };
     }
 
-    _groupNamesRead[community] = Stopwatch()..start();
-    return _groupNames[community] = list()
-        .timeout(otherRecordCheck, onTimeout: () => <String>{})
-        .catchError((Object _) => <String>{});
+    _groupReading[community] = read()
+        .timeout(otherRecordCheck)
+        .then((_) {}, onError: (Object _) {})
+        .whenComplete(() => _groupReading.remove(community));
   }
 
-  /// Adds a group claim this store made to the names it read.
+  /// Adds a group claim this store made to the names it knows.
   void _noteGroupClaim(String community, int created, String eventId) {
-    _groupNames[community]?.then(
-      (names) => names.add('c-${_digits(created)}-$eventId'),
+    (_groupNames[community] ??= <String>{}).add(
+      'c-${_digits(created)}-$eventId',
     );
   }
 

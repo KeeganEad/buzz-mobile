@@ -1058,25 +1058,27 @@ void main() {
       );
     });
 
-    test('with no relay offering group mentions, the ordinary path never '
-        'reads the group record', () async {
+    test('the ordinary path never waits for the group record: with the '
+        'relay\'s answer held and the group read stalled, the DM shows as '
+        'soon as the answer comes', () async {
       final (:relay, :fresh) = await shownThenFresh();
+      // The relay answers late; the group record never does.
+      const held = Duration(milliseconds: 600);
+      relay.hold = Completer<void>();
+      final answering = Timer(held, () => relay.hold!.complete());
+      addTearDown(answering.cancel);
       final overrides = GroupRecordOverrides(GroupRecordReads.stall);
-      final at = pushWakeClock.add(const Duration(seconds: 1));
+      final clock = Stopwatch()..start();
       final result = await IOOverrides.runWithIOOverrides(
-        () => fixture.wake(
-          at: at,
-          store: DirectoryShownMessageStore(
-            directory,
-            now: () => at,
-            groupMentionsOffered: () async => false,
-          ),
-        ),
+        () => fixture.wake(at: pushWakeClock.add(const Duration(seconds: 1))),
         overrides,
       );
+      clock.stop();
 
       expect(result.notifications.map((n) => n.eventId), [fresh.id]);
-      expect(overrides.reads, 0);
+      // The group read started with the wake, and nothing waited for it.
+      expect(overrides.reads, greaterThan(0));
+      expect(clock.elapsed - held, lessThan(const Duration(milliseconds: 150)));
     });
 
     test('a group record that can\'t be written never costs the ordinary '
