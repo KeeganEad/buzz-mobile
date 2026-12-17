@@ -1081,6 +1081,41 @@ void main() {
       expect(clock.elapsed - held, lessThan(const Duration(milliseconds: 150)));
     });
 
+    test('enrollment and turning push back on never wait for the group '
+        'record', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      final overrides = GroupRecordOverrides(GroupRecordReads.holdCreate);
+      final enrolled = pushWakeClock.subtract(const Duration(minutes: 40));
+      await IOOverrides.runWithIOOverrides(() async {
+        // Enrollment's baseline, then turning push back on, as each records
+        // it, with the group record's creation held.
+        await recordAndroidPushBaseline(
+          () async => fixture.openStore(at: enrolled),
+          relay.communityId,
+          now: () => enrolled,
+        ).timeout(const Duration(seconds: 1));
+        await recordAndroidPushBaseline(
+          () async => fixture.openStore(at: enrolled),
+          relay.communityId,
+          restart: true,
+          now: () => enrolled,
+        ).timeout(const Duration(seconds: 1));
+      }, overrides);
+      expect(overrides.creates, greaterThan(0));
+      final missed = relay.message(
+        dm,
+        friend,
+        'while unreachable',
+        age: const Duration(minutes: 35),
+      );
+
+      expect((await fixture.wake()).notifications.map((n) => n.eventId), [
+        missed.id,
+      ]);
+    });
+
     test('a group record that can\'t be written never costs the ordinary '
         'baseline', () async {
       final relay = fixture.addCommunity();

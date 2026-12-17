@@ -36,6 +36,8 @@ import 'package:flutter/foundation.dart'
 import 'package:nostr/nostr.dart' as nostr;
 
 import '../../helpers/android_push_fakes.dart';
+import '../../helpers/push_wake_fixture.dart'
+    show GroupRecordOverrides, GroupRecordReads;
 import 'community_storage_test.dart';
 
 void main() {
@@ -415,6 +417,46 @@ void main() {
         isTrue,
       );
     });
+
+    test(
+      'turning Android push back on never waits for the group record',
+      () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        final directory = Directory.systemTemp.createTempSync('shown-');
+        addTearDown(() => directory.deleteSync(recursive: true));
+        final store = DirectoryShownMessageStore(directory);
+        final community = Community.create(
+          name: 'Test',
+          relayUrl: 'https://test.example.com',
+        ).copyWith(pushNotificationsEnabled: false);
+        await communityStorage.save(community);
+        container = createContainer(
+          overrides: [
+            shownMessageStoreOpenerProvider.overrideWithValue(
+              () async => store,
+            ),
+          ],
+        );
+        await container.read(communityListProvider.future);
+        final notifier = container.read(communityListProvider.notifier);
+        final overrides = GroupRecordOverrides(GroupRecordReads.holdCreate);
+
+        await IOOverrides.runWithIOOverrides(
+          () => notifier
+              .setPushNotificationsEnabled(community.id, true)
+              .timeout(const Duration(seconds: 1)),
+          overrides,
+        );
+
+        expect(overrides.creates, greaterThan(0));
+        expect(
+          (await communityStorage.loadAll()).single.pushNotificationsEnabled,
+          isTrue,
+        );
+        expect((await store.newestShown(community.id))?.baseline, isTrue);
+      },
+    );
 
     test(
       'a refused opt-out restores push, and Retry after restart uses a newer generation',

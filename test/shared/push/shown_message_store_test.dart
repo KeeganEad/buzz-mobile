@@ -921,6 +921,19 @@ void main() {
         directory,
         now: () => fast,
       ).recordBaseline('community', fast, restart: true);
+      // The floor is written after the baseline, unawaited: let it land.
+      final groups = Directory('${communityPath()}/groups');
+      final landing = Stopwatch()..start();
+      bool landed() => groups.listSync().any(
+        (e) =>
+            e.uri.pathSegments.last.startsWith('f-') &&
+            !e.uri.pathSegments.last.contains(
+              (enrolled.millisecondsSinceEpoch ~/ 1000).toString(),
+            ),
+      );
+      while (!landed() && landing.elapsed < const Duration(seconds: 2)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
       expect((await open().groupProgress('community')).floor, isNull);
       expect(await open().newestShown('community'), isNull);
     });

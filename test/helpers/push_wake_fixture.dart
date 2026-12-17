@@ -949,7 +949,13 @@ class StalledGroupMemoryStore extends SlowShownMessageStore {
 }
 
 /// How [GroupRecordOverrides] answers reads of a group record.
-enum GroupRecordReads { stall, fail }
+enum GroupRecordReads {
+  stall,
+  fail,
+
+  /// Reads answer; creating the group record never does.
+  holdCreate,
+}
 
 /// Every `Directory(path)` made for a group record (the `groups`
 /// subdirectory of a shown-message record) stalls or fails its reads, whether
@@ -959,6 +965,9 @@ final class GroupRecordOverrides extends IOOverrides {
   GroupRecordOverrides(this.mode);
   final GroupRecordReads mode;
   int reads = 0;
+
+  /// How many times creating the group record was held.
+  int creates = 0;
   @override
   Directory createDirectory(String path) {
     final real = super.createDirectory(path);
@@ -980,7 +989,18 @@ class _GroupRecord implements Directory {
       GroupRecordReads.fail => Future.error(
         const FileSystemException('unreadable'),
       ),
+      GroupRecordReads.holdCreate => _real.exists(),
     };
+  }
+
+  @override
+  Future<Directory> create({bool recursive = false}) async {
+    if (_overrides.mode == GroupRecordReads.holdCreate) {
+      _overrides.creates++;
+      await Completer<void>().future;
+    }
+    await _real.create(recursive: recursive);
+    return this;
   }
 
   @override
@@ -993,6 +1013,10 @@ class _GroupRecord implements Directory {
       GroupRecordReads.stall => StreamController<FileSystemEntity>().stream,
       GroupRecordReads.fail => Stream.error(
         const FileSystemException('unreadable'),
+      ),
+      GroupRecordReads.holdCreate => _real.list(
+        recursive: recursive,
+        followLinks: followLinks,
       ),
     };
   }

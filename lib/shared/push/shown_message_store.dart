@@ -513,9 +513,20 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       seconds < now ? seconds : now,
       _baselineId,
     ).create();
-    // Then the floor, in the group mentions' record, after the ordinary
-    // baseline and never at its cost: a failure here is logged and leaves
-    // group reads starting at the baseline instead (see [groupProgress]).
+    // Then the floor, in the group mentions' record, which nothing waits
+    // for: the baseline is done, and enrollment, the lease and the push
+    // switch go on. A failure is logged and leaves group reads starting at
+    // the baseline instead (see [groupProgress]).
+    unawaited(
+      _recordFloor(directory, seconds < now ? seconds : now, restart: restart),
+    );
+  }
+
+  Future<void> _recordFloor(
+    Directory directory,
+    int at, {
+    required bool restart,
+  }) async {
     try {
       final groups = _groups(directory);
       await groups.create(recursive: true);
@@ -524,12 +535,7 @@ class DirectoryShownMessageStore implements ShownMessageStore {
           if (marker.kind == 'f') await _delete(marker.file);
         }
       }
-      await _file(
-        groups,
-        'f',
-        seconds < now ? seconds : now,
-        _baselineId,
-      ).create();
+      await _file(groups, 'f', at, _baselineId).create();
     } on Object catch (error) {
       debugPrint('Group mention floor not recorded: $error');
     }
