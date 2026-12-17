@@ -971,6 +971,7 @@ class ReadStateManager {
         _mergeEvents(events, decrypt: decrypt);
         if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
         _followsLoaded = recovered = true;
+        _legacyReplay = false;
         _applySeedBaseline();
         _retryRefusedReadingClears();
         // Unchanged slots publish nothing, so no echo would announce marks

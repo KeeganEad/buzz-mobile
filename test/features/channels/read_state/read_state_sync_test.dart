@@ -1067,7 +1067,7 @@ void main() {
         );
         await upgraded.flush(foldViewportReads: true);
         upgraded.dispose(flushPending: false);
-        final phone = await device('phone');
+        var phone = await device('phone');
         expect(phone.loadPending, isTrue);
         expect(phone.legacyReplayPending, isTrue);
         final (marks, individual) = inboxSwipeMarks(
@@ -1117,8 +1117,16 @@ void main() {
         phone.markMessagesRead(individual);
         final lastKey = msgContextKey(events.last.id);
         relay.offline = false;
-        await sync(phone, desktop);
+        // Background flush recovers the snapshot before the live relay
+        // signals ready. Restart offline before that second snapshot.
+        await phone.flush();
+        phone.dispose(flushPending: false);
+        relay.offline = true;
+        phone = await device('phone');
+        expect(phone.loadPending, isTrue);
         expect(phone.legacyReplayPending, isFalse);
+        relay.offline = false;
+        await sync(phone, desktop);
         expect((jsonDecode(prefs.getString(key)!) as Map)['local'], {
           if (channelRead) channel: clock - 2,
           lastKey: events.last.createdAt,
