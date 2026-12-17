@@ -152,6 +152,7 @@ void main() {
   TextOutboxDelivery delivery(
     _Relay relay, {
     List<NostrEvent>? accepted,
+    Future<bool> Function(TextOutboxMessage)? soloReady,
     List<ChannelMember> members = const [],
     Future<void> Function(TextOutboxMessage)? prepare,
     Future<List<ChannelMember>> Function(String)? fetchMembers,
@@ -159,6 +160,7 @@ void main() {
   }) => TextOutboxDelivery(
     store: store,
     releaseDraft: (_) async => true,
+    soloReady: soloReady,
     sender: SendMessage(
       signedEventRelay: SignedEventRelay(session: relay, nsec: _keys.nsec),
       fetchMembers: fetchMembers ?? (_) async => members,
@@ -169,6 +171,28 @@ void main() {
     ),
     prepare: prepare,
     showAccepted: (_, event) => accepted?.add(event!),
+  );
+
+  test(
+    'Solo recovery gates only the affected conversation after reopen',
+    () async {
+      await store.enqueue(_scope, 'ordered-first', _draft('first'));
+      await store.enqueue(_scope, 'second', _draft('second'));
+      await store.enqueue(_scope, 'third', _draft('third', channelId: 'other'));
+      reopen();
+      final relay = _Relay([]);
+      var ready = false;
+      final runner = delivery(relay, soloReady: (_) async => ready);
+      expect(await runner.drain(_scope, () => true), isTrue);
+      expect(relay.published.map((m) => m.content), ['third']);
+      ready = true;
+      expect(await runner.drain(_scope, () => true), isFalse);
+      expect(relay.published.map((m) => m.content), [
+        'third',
+        'first',
+        'second',
+      ]);
+    },
   );
 
   test('a DM queued before the app knew its partner keeps the partner '

@@ -133,9 +133,20 @@ Set<int> _unresolvedOpeners(
   };
   final marks = <MentionRange>[];
   var next = 0;
+  var closing = -1;
   for (final m in '@'.allMatches(text)) {
     if (m.start < next) continue;
-    next = (ends[m.start] ?? m.end).clamp(m.end, text.length);
+    // Even without a cached label, preserve the case of an entire
+    // reference label so distinct spellings get distinct Markdown marks.
+    final reference = m.start > 0 && text[m.start - 1] == '[';
+    if (reference && closing < m.start) {
+      closing = text.indexOf(']', m.end);
+      if (closing < 0) closing = text.length;
+    }
+    final fallback = reference && closing > m.end && closing < text.length
+        ? closing
+        : m.end;
+    next = (ends[m.start] ?? fallback).clamp(m.end, text.length);
     marks.add((start: m.start, end: next));
   }
   final excluded = mentionsInsideMarkdownLinks(text, marks);

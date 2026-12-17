@@ -13,7 +13,7 @@ bool _shouldQueueText(WidgetRef ref, String draftKey, String text) {
 /// Claims the open draft for the outbox, and says whether a send of its
 /// text must be queued rather than published now.
 typedef _ComposerOutbox = ({
-  Future<String?> Function(String text) claim,
+  Future<String?> Function(String text, String prefix) claim,
   bool Function(String text) shouldQueue,
   Future<bool?> Function() hasRow,
   VoidCallback Function() cleanup,
@@ -64,6 +64,17 @@ Future<void> _sendTextOnlyDraft({
     focusNode.requestFocus();
   }
 
+  var cleanup = cleanupStoredDraft;
+  Future<String> reserve(String prefix) async {
+    if (!context.mounted || draftChanged()) throw StateError('Draft changed.');
+    final id = await outbox.claim(submittedText, prefix);
+    if (!context.mounted || draftChanged() || id == null) {
+      throw StateError('Couldn’t save the draft to this device.');
+    }
+    cleanup = outbox.cleanup();
+    return id;
+  }
+
   try {
     await addMentionedNonMembers();
     if (onQueueText != null && !context.mounted) return;
@@ -82,7 +93,7 @@ Future<void> _sendTextOnlyDraft({
       String? claimed;
       Future<void> enqueue() async {
         if (!context.mounted || draftChanged()) return;
-        final id = claimed ?? await outbox.claim(submittedText);
+        final id = claimed ?? await outbox.claim(submittedText, '');
         if (!context.mounted || draftChanged()) {
           return;
         }
@@ -106,12 +117,8 @@ Future<void> _sendTextOnlyDraft({
       if (hasRow != true) {
         if (!context.mounted || draftChanged()) return;
         // Give both stores the same identity before either can commit.
-        claimed = await outbox.claim(submittedText);
+        claimed = await reserve('plain-');
         if (!context.mounted || draftChanged()) return;
-        if (claimed == null) {
-          throw StateError('Couldn’t save the draft to this device.');
-        }
-        final cleanup = outbox.cleanup();
         await ComposerSendOrigin.withOfflineOutbox(
           claimed,
           enqueue,
@@ -121,6 +128,11 @@ Future<void> _sendTextOnlyDraft({
           },
           () => onSend(payload.content, outgoing.pubkeys, mediaTags: tags),
           retry: hasRow == false,
+          reserve: (prefix) async {
+            final id = await reserve(prefix);
+            claimed = id;
+            return id;
+          },
         );
       } else {
         await enqueue();
@@ -161,12 +173,13 @@ Future<void> _sendTextOnlyDraft({
           await queueAfterConnectionLoss(null);
         }
       },
+      reserve: soloFollowUps ? reserve : null,
       connectionFallback: onQueueText == null ? null : queueAfterConnectionLoss,
     );
     // A send destination without an optimistic timeline clears on success.
     if (clearedDraftRevision == null) {
       clearSubmittedDraft();
-      if (clearedDraftRevision == null) cleanupStoredDraft();
+      if (clearedDraftRevision == null) cleanup();
     }
   } on ActiveCommunityChangedError {
     restoreClearedDraft();
@@ -224,8 +237,8 @@ _ComposerOutbox _useComposeDraftLifecycle({
   final owner = useMemoized(Object.new, [draftKey, draftIdentity]);
   final currentOwner = useRef(owner)..value = owner;
   final lastDraftIdentity = useRef<String?>(null);
-  final claimOutboxSend = useRef<Future<String?> Function(String)>(
-    (_) async => null,
+  final claimOutboxSend = useRef<Future<String?> Function(String, String)>(
+    (_, _) async => null,
   );
   useEffect(() {
     if (editingQueuedMessage) {
@@ -308,14 +321,14 @@ _ComposerOutbox _useComposeDraftLifecycle({
           );
     }
 
-    claimOutboxSend.value = (text) async {
+    claimOutboxSend.value = (text, prefix) async {
       if (!identical(currentOwner.value, owner) || controller.text != text) {
         return null;
       }
       if (text == prefillText.value) persistDraft(claiming: true);
       return ref
           .read(composeDraftsProvider.notifier)
-          .claimOutboxSend(draftKey, text);
+          .claimOutboxSend(draftKey, text, prefix: prefix);
     };
     void mediaChanged() {
       if (attachments.updating || !attachments.current) return;
@@ -402,7 +415,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
   );
   return (
     cleanup: () => attachments.drafts.cleanupAfterSend(draftKey),
-    claim: (text) => claimOutboxSend.value(text),
+    claim: (text, prefix) => claimOutboxSend.value(text, prefix),
     hasRow: () async {
       final id = ref
           .read(composeDraftsProvider.notifier)

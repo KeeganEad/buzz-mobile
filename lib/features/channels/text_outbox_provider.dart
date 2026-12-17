@@ -20,6 +20,7 @@ import 'channels_provider.dart';
 import 'message_mention_pubkeys.dart';
 import 'send_message_provider.dart';
 import 'text_outbox_delivery.dart';
+import 'solo_queue_store.dart';
 
 /// Whether this client has the native backup-excluded outbox directory.
 final textOutboxSupportedProvider = Provider<bool>(
@@ -186,15 +187,32 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     try {
       final delivery = TextOutboxDelivery(
         store: store,
-        releaseDraft: (message) => ref
-            .read(composeDraftsProvider.notifier)
-            .releaseOutboxDraft(
-              composeDraftKey(
-                message.draft.channelId,
-                threadHeadId: message.draft.parentId,
+        soloReady: (message) async {
+          try {
+            final origin = ref.read(relayConfigProvider).baseUrl;
+            final queue = ref.read(
+              soloQueueStore(
+                '$origin/${scope.pubkey}/${message.draft.channelId}',
               ),
-              message.id,
-            ),
+            );
+            await queue.ensureReady();
+            await queue.pending;
+            return isCurrent() && queue.rows.isEmpty && queue.editing == null;
+          } catch (_) {
+            return false;
+          }
+        },
+        releaseDraft: (message) async {
+          return ref
+              .read(composeDraftsProvider.notifier)
+              .releaseOutboxDraft(
+                composeDraftKey(
+                  message.draft.channelId,
+                  threadHeadId: message.draft.parentId,
+                ),
+                message.id,
+              );
+        },
         sender: ref.read(outboxSendMessageProvider),
         prepare: (message) => verifyImplicitSoloAgents(
           message.draft.implicitSoloAgents,

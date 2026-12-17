@@ -1776,9 +1776,14 @@ void main() {
       },
     );
 
-    for (final inserted in [null, false, true]) {
+    for (final (inserted, online) in [
+      (null, true),
+      (null, false),
+      (false, false),
+      (true, false),
+    ]) {
       testWidgets(
-        'Solo offline retry checks durable outbox row inserted=$inserted',
+        'Solo retry checks durable outbox row inserted=$inserted online=$online',
         (tester) async {
           final root = Directory.systemTemp.createTempSync('solo-retry-');
           addTearDown(() => root.deleteSync(recursive: true));
@@ -1796,7 +1801,11 @@ void main() {
               channels: [_makeCurrentChannel()],
               overrides: [
                 relaySessionProvider.overrideWith(
-                  () => _ConnectedRelay(status: SessionStatus.disconnected),
+                  () => _ConnectedRelay(
+                    status: online
+                        ? SessionStatus.connected
+                        : SessionStatus.disconnected,
+                  ),
                 ),
                 textOutboxScopeProvider.overrideWithValue(scope),
                 textOutboxStoreProvider.overrideWithValue(store),
@@ -1807,6 +1816,7 @@ void main() {
               ),
               uploadService: _testUploadService(nostr.Keys.generate().nsec),
               onSend: (_, _, {mediaTags = const []}) async {
+                if (online) await ComposerSendOrigin.reserveDraft!('solo-');
                 if (++submissions == 1 && inserted != null) {
                   return ComposerSendOrigin.offlineOutbox!();
                 }

@@ -19300,6 +19300,7 @@ void main() {
         'alias',
         'aliasOnly',
         'toolbar',
+        'noProfile',
         'plus',
         'shorter',
       ]) {
@@ -19314,7 +19315,9 @@ void main() {
         final saved = reopen();
         saved.rows.clear();
         saved.editing = null;
-        final toolbarOnly = action == 'toolbar';
+        final noProfile = action == 'noProfile';
+        final toolbarOnly = action == 'toolbar' || noProfile;
+        final profileReply = Completer<bool>();
         final aliasOnly = action == 'aliasOnly';
         final outside = action == 'alias' || aliasOnly;
         final added =
@@ -19385,6 +19388,14 @@ void main() {
               initialStatus: SessionStatus.connected,
             ),
             loadMembers: () => loading.future,
+            userCacheNotifier: toolbarOnly
+                ? _FakeUserCacheNotifier(
+                    {},
+                    preload: (keys) => keys.contains('agent')
+                        ? profileReply.future
+                        : Future.value(true),
+                  )
+                : null,
             soloAgents: [
               if (outside)
                 const AgentDirectoryEntry(
@@ -19437,6 +19448,10 @@ void main() {
           ]);
           await tester.pumpAndSettle();
           await tester.tap(find.text('Plain draft'));
+          while (restored.preparingEdit) {
+            await tester.runAsync(() => Future<void>(() {}));
+            await tester.pump();
+          }
           await tester.pumpAndSettle();
           await tester.enterText(
             field,
@@ -19451,11 +19466,20 @@ void main() {
             if (toolbarOnly) ['carol'],
           ], reason: action);
           expect(restored.rows, hasLength(2));
+          if (noProfile) {
+            profileReply.complete(true);
+            await tester.pumpAndSettle();
+            expect(solo.recipients.last, ['agent']);
+          }
           await tester.pumpWidget(const SizedBox.shrink());
           continue;
         }
         if (removeName) {
           await tester.tap(find.text(original));
+          while (restored.preparingEdit) {
+            await tester.runAsync(() => Future<void>(() {}));
+            await tester.pump();
+          }
           await tester.pumpAndSettle();
           expect(restored.editing!['reserved'], ['other', 'agent']);
           if (action == 'reference') {

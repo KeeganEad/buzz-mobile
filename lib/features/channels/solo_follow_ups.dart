@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../../shared/drafts/compose_drafts_provider.dart';
+import '../../shared/profile/user_cache_provider.dart';
 import 'package:flutter/foundation.dart';
 import 'solo_queue_store.dart';
 import '../../shared/mentions/mention_bindings.dart';
@@ -157,6 +158,37 @@ class _QueueView {
     rows.removeAt(index);
   }
 
+  final _checked = <String>{};
+  final _checking = <String>{};
+  void checkAliases(Set<String> keys) {
+    if (!widget.connected || keys.isEmpty) return;
+    final batch = keys.difference(_checked).difference(_checking);
+    if (batch.isEmpty) return;
+    _checking.addAll(batch);
+    scheduleMicrotask(() async {
+      if (!mounted) return;
+      try {
+        if (await ref
+                .read(userCacheProvider.notifier)
+                .preload(batch.toList()) &&
+            mounted &&
+            widget.connected) {
+          final cache = ref.read(userCacheProvider);
+          _checked.addAll(
+            batch.where(
+              (key) => cache[key]?.displayName?.trim().isNotEmpty != true,
+            ),
+          );
+          store.changed();
+        }
+      } catch (_) {
+        // Keep the reservation until a reconnect or profile update.
+      } finally {
+        _checking.removeAll(batch);
+      }
+    });
+  }
+
   Set<String>? reservations(_Row row) {
     final keys = targets(row);
     if (!identical(row, editing) && row['held'] != true) return keys;
@@ -194,12 +226,15 @@ class _QueueView {
     for (final key in unknown) {
       if (names.known.contains(key) && !toolbar.contains(key)) keys.remove(key);
     }
+    final ambiguous = names.unlocated(row);
+    checkAliases(ambiguous.intersection(names.aliasKeys));
     return keys
       ..addAll(extra)
-      ..addAll(names.unlocated(row));
+      ..addAll(ambiguous.difference(_checked));
   }
 
   bool overlaps(Set<String> keys) =>
+      store.preparingEdit ||
       scheduled.any((r) => reservations(r)?.any(keys.contains) ?? true);
 
   void holdForActivity(Duration duration, [Iterable<String>? agents]) {
@@ -234,12 +269,14 @@ class _QueueView {
     widget = next;
     if (widget.agent != oldWidget.agent ||
         (!oldWidget.connected && widget.connected)) {
+      _checked.clear();
       activityByAgent.clear();
       holdForActivity(typingGrace);
     }
   }
 
   _Row? get nextForAgent {
+    if (store.preparingEdit) return null;
     final earlier = <String>{};
     var pending = false;
     for (final row in scheduled) {
@@ -308,13 +345,28 @@ class _QueueView {
     List<String> mentions, {
     List<List<String>> mediaTags = const [],
   }) async {
-    if (ref.read(followUpBehavior) || ComposerSendOrigin.retryingOfflineDraft) {
-      await store.ready;
-    }
-    final keys = recipients(destination, mentions);
     final offline = ComposerSendOrigin.offlineOutbox;
+    final reserve = ComposerSendOrigin.reserveDraft;
+    var draftId = ComposerSendOrigin.offlineDraftId;
+    final retry = ComposerSendOrigin.retryingOfflineDraft;
+    final possibleOwner =
+        retry &&
+        draftId != null &&
+        !draftId.startsWith('plain-') &&
+        !draftId.startsWith('ordered-');
+    if (ref.read(followUpBehavior) || possibleOwner) {
+      try {
+        await store.ensureReady();
+      } catch (_) {
+        if (possibleOwner || offline == null || reserve == null) rethrow;
+        // The independent outbox must check earlier Solo work before sending.
+        await reserve('ordered-');
+        return offline();
+      }
+    }
+    if (!mounted && offline != null) return;
+    final keys = recipients(destination, mentions);
     final enabled = ref.read(followUpBehavior) && keys.isNotEmpty;
-    final draftId = ComposerSendOrigin.offlineDraftId;
     if (offline != null) {
       if (draftId != null) {
         bool alreadyQueued() =>
@@ -327,11 +379,26 @@ class _QueueView {
         }
         if (alreadyQueued()) throw StateError('Queue save still pending.');
       }
-      if (!enabled || !overlaps(keys)) return offline();
+      if (!enabled ||
+          (!overlaps(keys) && !(retry && widget.connected && blocked(keys)))) {
+        return offline();
+      }
     } else if (!enabled || (!blocked(keys) && !overlaps(keys))) {
       holdForActivity(typingGrace, keys);
       await destination.send(content, mentions, mediaTags: mediaTags);
       return;
+    }
+    if (reserve != null) {
+      draftId = await reserve('solo-');
+      if (store.committedDraftIds.contains(draftId) ||
+          rows.any((r) => r['draftId'] == draftId)) {
+        await store.pending;
+        if (!store.committedDraftIds.contains(draftId)) {
+          throw StateError('Queue save failed.');
+        }
+        ComposerSendOrigin.didInsertLocalMessage();
+        return;
+      }
     }
     final row = <String, dynamic>{
       ...draftFields(content),
@@ -358,7 +425,9 @@ class _QueueView {
       store.submitting.remove(row);
       store.changed();
     }
-    if (offline != null) ComposerSendOrigin.didInsertLocalMessage();
+    if (offline != null || reserve != null) {
+      ComposerSendOrigin.didInsertLocalMessage();
+    }
   }
 
   Future<void> deliver(_Row row, {bool automatic = false}) async {
@@ -367,7 +436,7 @@ class _QueueView {
         widget.connected &&
         rows.contains(row) &&
         !store.submitting.contains(row);
-    if (sending || !available()) return;
+    if (sending || store.preparingEdit || !available()) return;
     if (!canRoute(row)) {
       setState(
         () => error = 'Select the original agent to send this follow-up.',
@@ -391,7 +460,7 @@ class _QueueView {
       ]);
       if (!available() ||
           !canRoute(row) ||
-          (automatic && blocked(targets(row)))) {
+          (automatic && !identical(nextForAgent, row))) {
         return;
       }
       if (row['draftId'] case final String id) {
@@ -400,7 +469,9 @@ class _QueueView {
             .read(composeDraftsProvider.notifier)
             .releaseOutboxDraft(widget.channelId, id);
         if (!released) throw StateError('Couldn’t retire queued draft.');
-        if (!available() || (automatic && blocked(targets(row)))) return;
+        if (!available() || (automatic && !identical(nextForAgent, row))) {
+          return;
+        }
       }
       final journal = QueuedEventJournal(
         row['signed'] == null || (!automatic && row['unconfirmed'] == true)
@@ -486,6 +557,8 @@ class _QueueView {
     final keys = mentions.isEmpty ? targets(row) : recipients(widget, mentions);
     final slot = editSlot;
     final replacement = <String, dynamic>{
+      'draftId': ?row['draftId'],
+      'queueId': ?row['queueId'],
       ...draftFields(content),
       'text': content,
       'mentions': mentions,
@@ -507,18 +580,25 @@ class _QueueView {
       'implicit': ComposerSendOrigin.implicitAgents ?? row['implicit'],
     };
     // Commit both sides of the edit in one index update.
+    store.submitting.add(replacement);
+    store.replacements[replacement] = row;
     rows.insert(slot, replacement);
     final submittedDraft = ComposerSendOrigin.draft;
     if (submittedDraft == null || submittedDraft.text == row['text']) {
       editing = null;
     }
     try {
-      await save();
+      store.changed();
+      await store.save(submission: replacement);
     } catch (_) {
+      row['position'] = rows.indexOf(replacement).clamp(0, rows.length);
       rows.remove(replacement);
       editing ??= row;
-      store.changed();
       rethrow;
+    } finally {
+      store.submitting.remove(replacement);
+      store.replacements.remove(replacement);
+      store.changed();
     }
     if (mounted &&
         (!ref.read(followUpBehavior) || identical(nextForAgent, replacement)) &&
@@ -642,11 +722,36 @@ class _QueueView {
                         edit:
                             store.submitting.contains(row) ||
                                 sending ||
+                                store.preparingEdit ||
+                                store.replacements.isNotEmpty ||
                                 editing != null ||
                                 row['signed'] != null ||
                                 row['sending'] == true
                             ? null
                             : () async {
+                                if (store.preparingEdit ||
+                                    !rows.contains(row)) {
+                                  return;
+                                }
+                                store.preparingEdit = true;
+                                store.changed();
+                                final sources = rows.toList();
+                                try {
+                                  await prepareQueueNames(sources);
+                                } catch (_) {
+                                  error =
+                                      'Couldn’t load queued names. Try again.';
+                                  return;
+                                } finally {
+                                  store.preparingEdit = false;
+                                  store.changed();
+                                }
+                                if (!mounted ||
+                                    !rows.contains(row) ||
+                                    editing != null ||
+                                    sending) {
+                                  return;
+                                }
                                 setState(() {
                                   final position = rows.indexOf(row);
                                   removeRow(row);
@@ -656,7 +761,7 @@ class _QueueView {
                                     'position': position,
                                     'text': row['editText'] ?? row['text'],
                                   };
-                                  rememberQueueNames(editing!, [...rows, row]);
+                                  rememberQueueNames(editing!, sources);
                                   error = null;
                                 });
                                 await save();
@@ -673,6 +778,7 @@ class _QueueView {
                               },
                         send:
                             store.submitting.contains(row) ||
+                                store.preparingEdit ||
                                 row['held'] == true ||
                                 sending ||
                                 !widget.connected
@@ -781,6 +887,7 @@ class QueueNames {
     memberLabels = byName.keys.toList();
     for (final (key, label) in aliases) {
       if (known.contains(key) || label.trim().isEmpty) continue;
+      aliasKeys.add(key);
       aliasLabels.add(foldMentionLabel(label.trim()));
       (byName[foldMentionLabel(label.trim())] ??= {}).add(key);
     }
@@ -790,6 +897,7 @@ class QueueNames {
   final bool loading;
   final byName = <String, Set<String>>{};
   late final List<String> memberLabels;
+  final aliasKeys = <String>{};
   final aliasLabels = <String>{};
   late final lookup = _QueueLookup(memberLabels, aliasLabels);
   final _pending = Expando<_QueueParse>();
@@ -854,13 +962,25 @@ class QueueNames {
       final uncertain = missing.difference(known)
         ..removeAll(located.whereType<String>());
       if (prefixes.isNotEmpty) parse.unlocated = uncertain;
+      // A former typed recipient can return with a different profile name.
+      // A remembered multi-word label can also hide a shorter missing name.
+      final original =
+          (row['mentions'] as List? ?? const []).whereType<String>().toSet()
+            ..removeAll(
+              (row['implicit'] as List? ?? const []).whereType<String>(),
+            );
+      final ambiguousFull = result.partial.any(
+        (name) => remembered.containsKey(name) && name.contains(' '),
+      );
       parse.excluded = result.excluded;
       return {
         for (final label in result.labels) ...{
           ...?byName[label],
           ...?remembered[label],
         },
-        if (result.unresolved) ...uncertain,
+        if (result.unresolved || ambiguousFull) ...uncertain,
+        if ((result.unresolved || prefixes.isNotEmpty) && row['agent'] != null)
+          ...original.intersection(missing).difference(known),
         if (result.unresolved || prefixes.isNotEmpty)
           for (final key in {
             for (final prefix in prefixes) ...?legacy[prefix] as List?,

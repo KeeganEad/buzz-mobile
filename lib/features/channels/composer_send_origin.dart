@@ -20,6 +20,9 @@ class ComposerSendOrigin {
 
   // Let Solo check ordering with the resolved draft and recipient keys
   // before an independent outbox claims a new offline send.
+  static final _reserveKey = Object();
+  static Future<String> Function(String)? get reserveDraft =>
+      Zone.current[_reserveKey] as Future<String> Function(String)?;
   static final _offlineKey = Object();
   static Future<void> Function()? get offlineOutbox =>
       Zone.current[_offlineKey] as Future<void> Function()?;
@@ -33,9 +36,11 @@ class ComposerSendOrigin {
     VoidCallback saved,
     Future<void> Function() submit, {
     required bool retry,
+    Future<String> Function(String)? reserve,
   }) => runZoned(
     submit,
     zoneValues: {
+      _reserveKey: reserve,
       _retryKey: retry,
       _claimKey: id,
       _offlineKey: enqueue,
@@ -84,6 +89,7 @@ class ComposerSendOrigin {
     VoidCallback inserted,
     Future<void> Function() send, {
     Future<void> Function(NostrEvent?)? connectionFallback,
+    Future<String> Function(String)? reserve,
   }) async {
     try {
       await runZoned(
@@ -91,6 +97,7 @@ class ComposerSendOrigin {
         zoneValues: {
           _insertionKey: inserted,
           _connectionFallbackKey: connectionFallback,
+          _reserveKey: reserve,
         },
       );
     } on _ComposerSendQueued {

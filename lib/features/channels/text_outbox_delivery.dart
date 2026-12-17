@@ -18,12 +18,14 @@ final class TextOutboxDelivery {
     required this.releaseDraft,
     required this.sender,
     this.prepare,
+    this.soloReady,
     required this.showAccepted,
   });
 
   final TextOutboxStore store;
   final Future<bool> Function(TextOutboxMessage) releaseDraft;
   final SendMessage sender;
+  final Future<bool> Function(TextOutboxMessage)? soloReady;
 
   /// Checks a row that has never been signed before its first signature.
   final Future<void> Function(TextOutboxMessage)? prepare;
@@ -36,13 +38,25 @@ final class TextOutboxDelivery {
   Future<bool> drain(TextOutboxScope scope, bool Function() isCurrent) async {
     // Startup first removes sends for memberships no longer saved.
     await store.reconciled;
+    final deferred = <String>{};
     for (final message in await store.list(scope)) {
       if (!isCurrent()) return false;
       if (message.status != TextOutboxStatus.pending) continue;
+      // If Solo was unavailable at enqueue, preserve order in that chat
+      // without stopping delivery to independent conversations.
+      final channel = message.draft.channelId;
+      if (deferred.contains(channel)) continue;
+      if (message.id.startsWith('ordered-') && message.signedEvent == null) {
+        if (!await (soloReady?.call(message) ?? Future.value(false))) {
+          deferred.add(channel);
+          continue;
+        }
+        if (!isCurrent()) return false;
+      }
       final retry = await _send(scope, message, isCurrent);
       if (retry) return true;
     }
-    return false;
+    return deferred.isNotEmpty;
   }
 
   Future<bool> _send(

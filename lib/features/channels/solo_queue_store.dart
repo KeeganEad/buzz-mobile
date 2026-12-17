@@ -30,6 +30,47 @@ void saveQueueMentions(QueueRow row, List<QueueMention> ranges) {
   ];
 }
 
+final _legacyCache = Expando<(String, Set<String>)>();
+Set<String> _legacyPrefixes(String text) {
+  final tokens = RegExp(
+    r'@(\S+)',
+  ).allMatches(text).where((m) => opensMentionAt(text, m.start)).toList();
+  final excluded = mentionsInsideMarkdownLinks(text, [
+    for (final m in tokens) (start: m.start, end: m.start + 1),
+  ]);
+  return {
+    for (final (i, m) in tokens.indexed)
+      if (!excluded.contains(i)) foldMentionLabel(m[1]!),
+  };
+}
+
+List<Set<String>> _scanLegacy(List<String> texts) =>
+    texts.map(_legacyPrefixes).toList();
+
+Future<void> prepareQueueNames(List<QueueRow> sources) async {
+  final work = <(QueueRow, String)>[];
+  for (final row in sources) {
+    if (row['reservedRanges'] != null ||
+        (row['mentions'] as List? ?? const []).isEmpty) {
+      continue;
+    }
+    final text = (row['editText'] ?? row['text']) as String;
+    if (_legacyCache[row]?.$1 == text) continue;
+    if (!text.contains('@')) {
+      _legacyCache[row] = (text, <String>{});
+    } else {
+      work.add((row, text));
+    }
+  }
+  if (work.isEmpty) return;
+  final results = await compute(_scanLegacy, [
+    for (final entry in work) entry.$2,
+  ]);
+  for (final (i, entry) in work.indexed) {
+    _legacyCache[entry.$1] = (entry.$2, results[i]);
+  }
+}
+
 // Keep the original spelling as scheduling evidence across select-all edits.
 // These labels never become bindings or delivery addresses.
 void rememberQueueNames(QueueRow row, Iterable<QueueRow> sources) {
@@ -44,16 +85,11 @@ void rememberQueueNames(QueueRow row, Iterable<QueueRow> sources) {
     if (source['reservedRanges'] == null && !identical(row, source)) {
       final keys = (source['mentions'] as List? ?? const []).cast<String>();
       if (keys.isNotEmpty) {
-        final tokens = RegExp(
-          r'@(\S+)',
-        ).allMatches(text).where((m) => opensMentionAt(text, m.start)).toList();
-        final excluded = mentionsInsideMarkdownLinks(text, [
-          for (final m in tokens) (start: m.start, end: m.start + 1),
-        ]);
-        final prefixes = {
-          for (final (i, m) in tokens.indexed)
-            if (!excluded.contains(i)) foldMentionLabel(m[1]!),
-        };
+        final cached = _legacyCache[source];
+        if (cached == null || cached.$1 != text) {
+          throw StateError('Queue source changed while reading names.');
+        }
+        final prefixes = cached.$2;
         if (prefixes.isNotEmpty) groups.add([prefixes.toList(), keys.toList()]);
       }
     }
@@ -178,13 +214,24 @@ class SoloQueueStore extends ChangeNotifier {
     super.dispose();
   }
 
+  bool _restoreFailed = false;
+  Future<void> ensureReady() {
+    if (_restoreFailed && path != null && !_disposed) {
+      _restoreFailed = false;
+      ready = _restore(path!, prefs.getString(oldKey));
+    }
+    return ready;
+  }
+
   Future<void> _restore(String location, String? legacy) async {
     try {
       final data = await _loadOnDisk(location, scope, key(), legacy);
       _apply(data);
+      error = null;
       if (rows.isNotEmpty || editing != null) changed();
     } catch (_) {
-      error = 'Couldn’t load queued follow-ups. Restart the app to retry.';
+      _restoreFailed = true;
+      error = 'Couldn’t load queued follow-ups. Try again.';
       changed();
       rethrow;
     }
@@ -214,6 +261,8 @@ class SoloQueueStore extends ChangeNotifier {
   final Uint8List Function() key;
   String get oldKey => 'solo-follow-ups.v1.$scope';
   final rows = <QueueRow>[];
+  bool preparingEdit = false;
+  final replacements = Map<QueueRow, QueueRow>.identity();
   final submitting = Set<QueueRow>.identity();
   final views = <Object>[];
   QueueRow? editing, delivering;
@@ -238,13 +287,23 @@ class SoloQueueStore extends ChangeNotifier {
     // Online messages have no draft ID. Their unique queueId and frozen
     // content identify the exact record their own write must commit.
     final ids = <String>{};
+    final fallbacks = Map<String, String>.identity();
     final online = Set<String>.identity();
     final provisional = Map<String, String>.identity();
     ({String json, bool held}) encode(QueueRow row, {bool edit = false}) {
       final json = jsonEncode({if (edit) 'edit': true, 'row': row});
+      final prior = replacements[row];
+      if (!identical(row, submission) && prior != null) {
+        fallbacks[json] = jsonEncode({
+          'edit': true,
+          'row': {...prior, 'position': rows.indexOf(row)},
+        });
+      }
       if (row['draftId'] case final String id) {
         ids.add(id);
-        if (!identical(row, submission) && !committedDraftIds.contains(id)) {
+        if (!identical(row, submission) &&
+            submitting.contains(row) &&
+            !committedDraftIds.contains(id)) {
           provisional[json] = id;
         }
       } else if (!identical(row, submission) && submitting.contains(row)) {
@@ -265,6 +324,16 @@ class SoloQueueStore extends ChangeNotifier {
       );
     }
     final operation = pending.then((_) {
+      // A queued cancellation can snapshot a replacement before its
+      // transaction succeeds. Preserve the editor at the surviving slot.
+      if (fallbacks.isNotEmpty) {
+        for (final (i, entry) in snapshot.indexed) {
+          final fallback = fallbacks[entry.json];
+          if (fallback != null && !records.containsKey(entry.json)) {
+            snapshot[i] = (json: fallback, held: true);
+          }
+        }
+      }
       if (online.isNotEmpty) {
         snapshot.removeWhere(
           (entry) =>

@@ -356,6 +356,8 @@ queueProseNames(
     // a member match when checking for missing profile names.
     final memberEnds = <int, int>{};
     final aliasStarts = <int>{};
+    final rememberedEnds = <int, int>{};
+    final found = <MentionRange>[];
     final labels = <String>{};
     // Each saved spelling may become the longest match when its profile
     // loads first. Keep different lengths independent until then.
@@ -377,6 +379,12 @@ queueProseNames(
         if (picked.containsKey(m.start) || !notifies(m.start, m.end)) continue;
         if (identical(source, index)) memberEnds[m.start] = m.end;
         if (identical(source, aliases)) aliasStarts.add(m.start);
+        if (!identical(source, index) && !identical(source, aliases)) {
+          rememberedEnds[m.start] = math.max(
+            rememberedEnds[m.start] ?? 0,
+            m.end,
+          );
+        }
         if ((spans[m.start] ?? 0) < m.end) spans[m.start] = m.end;
         while (cursor < code.length && code[cursor].end <= m.start) {
           cursor++;
@@ -391,12 +399,15 @@ queueProseNames(
       final literal = mentionsInsideMarkdownLinks(text, typed);
       for (final (i, m) in typed.indexed) {
         if (!literal.contains(i)) {
-          labels.add(foldMentionLabel(text.substring(m.start + 1, m.end)));
+          found.add(m);
         }
       }
     }
     for (final entry in memberEnds.entries) {
-      spans[entry.key] = math.max(entry.value, ends[entry.key] ?? 0);
+      spans[entry.key] = math.max(
+        entry.value,
+        math.max(ends[entry.key] ?? 0, rememberedEnds[entry.key] ?? 0),
+      );
     }
     spans.addAll(picked);
     // A following word can extend a name seen in another queued message.
@@ -404,6 +415,17 @@ queueProseNames(
     final internal = RegExp(r'[^\s\p{L}\p{N}]+[\p{L}\p{N}]', unicode: true);
     final more = RegExp(r'[ \t]+\S');
     final pending = _unresolvedOpeners(text, {}, spans, code);
+    for (final m in found) {
+      if (!pending.contains(m.start)) continue;
+      final rememberedEnd = rememberedEnds[m.start];
+      if (rememberedEnd != null &&
+          m.end < rememberedEnd &&
+          !aliasStarts.contains(m.start) &&
+          !RegExp(r'\s').hasMatch(text[m.end])) {
+        continue;
+      }
+      labels.add(foldMentionLabel(text.substring(m.start + 1, m.end)));
+    }
     final excluded = {
       for (final start in ends.keys)
         if (!pending.contains(start)) start,
@@ -423,6 +445,9 @@ queueProseNames(
                 // An inventory name cannot establish a channel member's
                 // spelling, even when the alias reaches the end of the draft.
                 when more.matchAsPrefix(text, end) != null ||
+                    (rememberedEnds.containsKey(start) &&
+                        !memberEnds.containsKey(start) &&
+                        text.substring(start + 1, end).contains(' ')) ||
                     (aliasStarts.contains(start) &&
                         !memberEnds.containsKey(start)))
               foldMentionLabel(text.substring(start + 1, end)),

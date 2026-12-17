@@ -162,7 +162,7 @@ void main() {
         'text': 'Consult @Bo Smith tomorrow',
         'mentions': <String>[],
       };
-      rememberQueueNames(upgraded, [
+      final upgradedSources = <QueueRow>[
         {
           'text': '@Bo Smith second',
           'mentions': ['smith', 'scout'],
@@ -171,7 +171,9 @@ void main() {
           'text': '@Carol third',
           'mentions': ['carol'],
         },
-      ]);
+      ];
+      await prepareQueueNames(upgradedSources);
+      rememberQueueNames(upgraded, upgradedSources);
       final roster = QueueNames([
         ('bo', 'Bo'),
         ('smith', ''),
@@ -275,6 +277,47 @@ void main() {
         expect(lookup.forRow(draft), contains('full'));
         expect(lookup.unlocated(draft), isEmpty);
       }
+      final partialRoster = QueueNames([
+        ('a', ''),
+        ('h', 'Helper'),
+      ], loading: false);
+      expect(
+        partialRoster.forRow({
+          'agent': 'a',
+          'mentions': ['a'],
+          'queueLabels': {'a': 'Alpha'},
+          'text': 'ask @Helper Smith today',
+        }),
+        contains('a'),
+      );
+      expect(
+        QueueNames(
+          [('h', '')],
+          loading: false,
+        ).forRow({'text': '[@Helper]\n\n[@helper]: https://example.org'}),
+        contains('h'),
+      );
+      expect(
+        both.forRow({
+          'text': 'Consult @Bo Smith Jr',
+          'queueLabels': {'jr': 'Bo Smith Jr'},
+        }),
+        containsAll(['jr', 'smith']),
+      );
+      for (final label in ['Helper.Bot', 'Design @Ops']) {
+        final lookup = QueueNames([
+          ('ops', 'Ops'),
+          ('h', 'Helper'),
+          ('full', ''),
+        ], loading: false);
+        expect(
+          lookup.forRow({
+            'text': 'ask @$label',
+            'queueLabels': {'full': label},
+          }),
+          {'full'},
+        );
+      }
       final renamed = QueueNames([
         ('a', 'Former'),
         ('b', 'Helper'),
@@ -289,12 +332,26 @@ void main() {
         {'b'},
       );
       final longCode = <String, dynamic>{'text': 'edit'};
-      rememberQueueNames(longCode, [
+      final legacyRow = <String, dynamic>{
+        'text': '${'code ' * 4000} @First',
+        'mentions': ['one'],
+      };
+      await prepareQueueNames([legacyRow]);
+      final restoredNames = <String, dynamic>{};
+      rememberQueueNames(restoredNames, [legacyRow]);
+      expect(jsonEncode(restoredNames), contains('first'));
+      legacyRow['text'] = '@Second';
+      await prepareQueueNames([legacyRow]);
+      rememberQueueNames(restoredNames, [legacyRow]);
+      expect(jsonEncode(restoredNames), contains('second'));
+      final longCodeSources = <QueueRow>[
         {
           'text': '```\n${List.generate(4980, (i) => '@Foo$i').join(' ')}\n```',
           'mentions': List.generate(20, (i) => 'agent$i'),
         },
-      ]);
+      ];
+      await prepareQueueNames(longCodeSources);
+      rememberQueueNames(longCode, longCodeSources);
       expect(jsonEncode(longCode).length, lessThan(100));
       final ready = Completer<void>();
       row['text'] = '`ping @Sam now` ' * 100 + 'ask @Bo Smith';
@@ -509,6 +566,52 @@ void main() {
     );
   }
 
+  for (final reject in [true, false]) {
+    test(
+      'Solo replacement and overlapping Cancel preserve the editor on failure reject=$reject',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final db = container.read(queueDatabase);
+        SoloQueueStore reopen() =>
+            SoloQueueStore('replace', prefs, () => Uint8List(32), db);
+        final store = reopen();
+        final editor = <String, dynamic>{
+          'text': 'changed',
+          'position': 1,
+          'draftId': 'id',
+        };
+        store.editing = editor;
+        store.rows.add({'text': 'cancel'});
+        await store.save();
+        final replacement = <String, dynamic>{'text': 'sent', 'draftId': 'id'};
+        store.editing = null;
+        store.submitting.add(replacement);
+        store.replacements[replacement] = editor;
+        store.rows.add(replacement);
+        if (reject) {
+          db.execute(
+            "CREATE TEMP TRIGGER reject_edit BEFORE INSERT ON queue_records BEGIN SELECT RAISE(ABORT, 'reject'); END",
+          );
+        }
+        final write = store.save(submission: replacement);
+        final checked = reject ? expectLater(write, throwsA(anything)) : write;
+        final cleanup = store.pending.then(
+          (_) => db.execute('DROP TRIGGER IF EXISTS reject_edit'),
+        );
+        store.rows.removeAt(0);
+        await Future.wait([checked, cleanup, store.save()]);
+        final restored = reopen();
+        expect(restored.committedDraftIds, {'id'});
+        expect(restored.rows.map((row) => row['text']), [if (!reject) 'sent']);
+        expect(restored.editing?['text'], reject ? 'changed' : null);
+        if (reject) expect(restored.editing?['position'], 0);
+      },
+    );
+  }
+
   test(
     'Solo downgrade matches duplicate survivors around holds and open edits',
     () async {
@@ -697,8 +800,43 @@ void main() {
       restore.completeError(StateError('restore failed'));
       await failed;
       expect(enqueued, isFalse);
-      store.ready = Future.value();
+      await ComposerSendOrigin.withOfflineOutbox(
+        'plain-only',
+        () async {
+          enqueued = true;
+        },
+        () => fail('not in Solo'),
+        () => submitMessage('regular', ['agent']),
+        retry: true,
+      );
+      expect(enqueued, isTrue);
       await container.read(followUpBehavior.notifier).setQueued(true);
+      String? marker;
+      await ComposerSendOrigin.withOfflineOutbox(
+        'plain-new',
+        () async {
+          expect(marker, 'ordered-');
+        },
+        () => fail('not in Solo'),
+        () => submitMessage('fresh', ['agent']),
+        retry: false,
+        reserve: (prefix) async {
+          marker = prefix;
+          return 'ordered-new';
+        },
+      );
+      expect(marker, 'ordered-');
+      store.ready = Future.value();
+      await ComposerSendOrigin.withOfflineOutbox(
+        'solo-retry',
+        () async => fail('busy recipient'),
+        () {},
+        () => submitMessage('busy retry', ['agent', 'other']),
+        retry: true,
+      );
+      expect(store.rows.single['text'], 'busy retry');
+      store.rows.clear();
+      await store.save();
       store.rows.add({
         'text': 'uncertain',
         'mentions': ['x'],
@@ -785,6 +923,10 @@ void main() {
       store.changed();
       await tester.pumpAndSettle();
       await tester.tap(find.text('second'));
+      while (store.preparingEdit) {
+        await tester.runAsync(() => Future<void>(() {}));
+        await tester.pump();
+      }
       await tester.pumpAndSettle();
       await submitMessage('revised second', ['idle']);
       await tester.pumpAndSettle();

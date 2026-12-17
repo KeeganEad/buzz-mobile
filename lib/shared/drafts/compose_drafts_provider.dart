@@ -666,13 +666,26 @@ class ComposeDraftsNotifier extends Notifier<List<ComposeDraft>> {
   String? textFor(String key) => draftFor(key)?.text;
 
   /// Gives the current draft a durable send ID that survives a restart.
-  Future<String?> claimOutboxSend(String key, String text) async {
+  Future<String?> claimOutboxSend(
+    String key,
+    String text, {
+    String prefix = '',
+  }) async {
     final draft = draftFor(key);
     if (draft == null || draft.text != text || draft.attachments.isNotEmpty) {
       return null;
     }
-    final id = draft.outboxId ?? const Uuid().v4();
-    if (draft.outboxId == null) {
+    // Fresh offline claims have not entered Solo. Promote them before
+    // persisting either a Solo row or a deferred ordering check.
+    final previous = draft.outboxId;
+    final id = previous == null
+        ? '$prefix${const Uuid().v4()}'
+        : (previous.startsWith('plain-') ||
+                  (previous.startsWith('ordered-') && prefix == 'solo-')) &&
+              prefix.isNotEmpty
+        ? '$prefix${previous.substring(previous.indexOf('-') + 1)}'
+        : previous;
+    if (previous != id) {
       _persist([
         for (final item in state)
           if (item.key == key)

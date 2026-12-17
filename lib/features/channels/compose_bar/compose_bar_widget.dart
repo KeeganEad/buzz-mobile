@@ -985,12 +985,8 @@ class ComposeBar extends HookConsumerWidget {
         _handleComposerHardwareKey(
           event,
           controller,
-          navigateAudience: audiencePicker is _AudiencePicker
-              ? audiencePicker.navigate
-              : null,
-          dismissAudience: audienceOpen.value
-              ? () => audienceOpen.value = false
-              : null,
+          audience: audiencePicker,
+          audienceOpen: audienceOpen,
           inputOwned: iosAttachmentPopover.isActive || isEmojiPickerOpen.value,
           query: (mentionChooser.liveQuery.value, activeQuery()),
           renderedQuery: pickerQuery,
@@ -1004,10 +1000,7 @@ class ComposeBar extends HookConsumerWidget {
               : topMention != null
               ? () => _runComposerAction(() => insertMention(topMention))
               : null,
-          send: () async {
-            if (attachmentSurface.value != _AttachmentSurface.closed) return;
-            if (canSend()) _runComposerAction(() => unawaited(send()));
-          },
+          send: _hardwareSubmit(attachmentSurface, canSend, send),
           format: readOnly ? null : format,
         );
 
