@@ -388,16 +388,25 @@ void _reviewRegressionTests() {
     final container = ProviderContainer(
       overrides: [
         myPubkeyProvider.overrideWithValue('me'),
+        channelsProvider.overrideWith(() => _Channels()),
         relaySessionProvider.overrideWith(() => relay),
         homeAuxObserverProvider.overrideWithValue(relay.observe),
       ],
     );
     addTearDown(container.dispose);
     const target = (channelId: 'room', messageId: 'message');
+    final deleted = container.listen(
+      displayedMessageDeletedProvider(target),
+      (_, _) {},
+    );
+    expect(deleted.read(), isFalse);
+    expect(container.exists(catchUpReactionHistoryProvider(target)), isFalse);
     final history = await container.read(
       catchUpReactionHistoryProvider(target).future,
     );
     expect(history.map((e) => e.id), ['delete']);
+    await container.pump();
+    expect(deleted.read(), isTrue);
   });
 
   test(

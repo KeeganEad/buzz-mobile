@@ -4876,6 +4876,7 @@ void main() {
     WidgetTester tester, {
     required bool deny,
     bool solo = false,
+    bool deleted = false,
   }) async {
     tester.view.physicalSize = const Size(951, 669);
     tester.view.viewPadding = const FakeViewPadding(right: 76);
@@ -4884,11 +4885,17 @@ void main() {
     addTearDown(tester.view.reset);
     final reads = _DuoReads();
     final relay = _SoloRelay();
+    final historyRequest = catchUpReactionHistoryProvider((
+      channelId: 'channel',
+      messageId: 'mention-0',
+    ));
+    final result = Completer<List<NostrEvent>>();
     await tester.pumpWidget(
       await buildHome(
         updatesHidden: deny,
         overrides: [
           readStateProvider.overrideWith(() => reads),
+          if (deleted) historyRequest.overrideWith((ref) => result.future),
           if (solo) relaySessionProvider.overrideWith(() => relay),
         ],
       ),
@@ -4925,6 +4932,11 @@ void main() {
     Finder row(int i) => find.byKey(ValueKey('inbox-row-mention-$i'));
     Finder highlight(int i) =>
         find.byKey(ValueKey('activity-selection-mention-$i'));
+    // Summary already requested the message's reactions before the switch.
+    if (deleted) {
+      final pending = scope.listen(historyRequest, (_, _) {});
+      addTearDown(pending.close);
+    }
     final before = tester.getRect(row(0));
     await tester.tap(row(0));
     await tester.pumpAndSettle();
@@ -4957,6 +4969,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getRect(row(0)), before);
     expect(highlight(0), findsOneWidget);
+    if (deleted) {
+      result.complete([
+        NostrEvent(
+          id: 'delete-0',
+          kind: EventKind.deletion,
+          createdAt: now + 1,
+          pubkey: 'f' * 64,
+          tags: const [
+            ['h', 'channel'],
+            ['e', 'mention-0'],
+          ],
+          content: '',
+          sig: '',
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(row(0), findsNothing);
+      expect(row(1), findsOneWidget);
+      return;
+    }
+    expect(scope.exists(historyRequest), isFalse);
     if (deny) {
       await verifyActivityLiveBudget(tester, scope);
       final timeline = scope.read(channelMessagesProvider('channel').notifier);
@@ -5022,6 +5055,11 @@ void main() {
   testWidgets(
     'Duo keeps the opened unread highlighted as it becomes read',
     (tester) => exerciseHeldActivity(tester, deny: false),
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+  testWidgets(
+    'Duo drops a held Activity row when Summary returns a deletion',
+    (tester) => exerciseHeldActivity(tester, deny: false, deleted: true),
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
   testWidgets(

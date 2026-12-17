@@ -78,6 +78,9 @@ final threadRepliesProvider = FutureProvider.autoDispose
           ? null
           : cache.capture(scope, args.savedPage);
       final claimSave = ref.watch(_claimThreadSaveProvider(args));
+      final preview = ref.watch(
+        channelTimelineSnapshotProvider(args.channelId),
+      );
       final channelProvider = channelMessagesProvider(args.channelId);
       final channelMessages = ref.exists(channelProvider)
           ? ref.read(channelProvider.notifier)
@@ -173,7 +176,23 @@ final threadRepliesProvider = FutureProvider.autoDispose
             );
           }
         }
+        // The opener may be outside the loaded window. An unscoped
+        // kind-5 marker can also name targets outside this thread.
         final events = [...replies, ...aux];
+        final removed = {
+          for (final event in events)
+            if ((event.kind == EventKind.deletion &&
+                    (event.channelId == null ||
+                        event.channelId == args.channelId)) ||
+                (event.kind == EventKind.nip29DeleteEvent &&
+                    event.channelId == args.channelId))
+              for (final tag in event.tags)
+                if (tag.length > 1 && tag.first == 'e') tag[1],
+        };
+        if (removed.isNotEmpty) {
+          removed.retainAll({args.rootId, ...replies.map((e) => e.id)});
+          preview.recordRemoved(removed);
+        }
         if (current && liveWatermark != null && ref.exists(liveProvider)) {
           ref.read(liveProvider.notifier).reconcileRefresh(liveWatermark);
         }

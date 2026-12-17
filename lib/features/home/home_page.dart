@@ -891,7 +891,7 @@ class HomePage extends HookConsumerWidget {
                           1,
                           ActivityPage(
                             previewUnavailable: (ref, id, message) => ref.watch(
-                              previewUnavailableProvider((
+                              displayedMessageDeletedProvider((
                                 channelId: id,
                                 messageId: message,
                               )),

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/pending_local_messages_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
@@ -100,6 +101,43 @@ void main() {
       (threadIdR1, 'typo fixed', true),
     );
   });
+
+  for (final kind in [EventKind.deletion, EventKind.nip29DeleteEvent]) {
+    test(
+      'thread aux removes a deleted opener without a cached timeline (kind $kind)',
+      () async {
+        final session = _FakeRelaySession()
+          ..replies = [
+            NostrEvent(
+              id: 'deleted-opener',
+              kind: kind,
+              pubkey: 'bob',
+              createdAt: 1100,
+              tags: [
+                if (kind == EventKind.nip29DeleteEvent) ...[
+                  ['h', 'chan'],
+                  ['e', threadIdRoot, '', 'reply'],
+                ] else
+                  ['e', threadIdRoot],
+                ['e', 'outside-thread'],
+              ],
+              content: '',
+              sig: '',
+            ),
+          ];
+        final container = ProviderContainer(
+          overrides: [relaySessionProvider.overrideWith(() => session)],
+        );
+        addTearDown(container.dispose);
+        final preview = container.read(channelTimelineSnapshotProvider('chan'));
+        await container.read(threadRepliesProvider(args).future);
+        expect(preview.deleted(threadIdRoot), isTrue);
+        expect(preview.deleted('outside-thread'), isFalse);
+        expect(container.exists(channelMessagesProvider('chan')), isFalse);
+        expect(session.queryCount, 1);
+      },
+    );
+  }
 
   test('aux events neither end a scan page nor move its cursor', () async {
     // The relay sends a page's reply-marked rows, of any kind, before the aux

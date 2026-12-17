@@ -806,6 +806,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
                 )
                 .toSet()
           : targets;
+      _previewSnapshot?.recordRemoved(affectedTargets);
       final reconciled = affectedTargets.intersection(reconciledTargetIds);
       _retireDeferredDeletionTargets(reconciled);
       _rememberDeletionTargets(reconciled);
@@ -814,10 +815,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       _refreshDeletedSummaries(affectedTargets, before);
       _confirmIndexedLocalReplies(affectedTargets);
     }
-    final updated =
-        events ?? state.value ?? _lastKnownMessages ?? const <NostrEvent>[];
-    _lastKnownMessages = updated;
-    state = AsyncData(updated);
+    events ??= state.value ?? _lastKnownMessages ?? const <NostrEvent>[];
+    _lastKnownMessages = events;
+    state = AsyncData(events);
     _notifySummaryListeners();
   }
 
@@ -902,7 +902,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       ..removeAll(_localReplyRoots.keys)
       ..removeAll(provisionalReplyIds);
     _rememberDeletionTargets(missing);
-    _previewSnapshot?._recordRemoved(missing);
+    _previewSnapshot?.recordRemoved(missing);
     _retireDeferredDeletionTargets(missing);
     _updateWindowStore(
       (store) => ChannelWindowStore(

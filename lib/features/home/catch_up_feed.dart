@@ -180,6 +180,9 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
       }
       final index = ref.watch(_homeAuxIndexProvider);
       final snapshotScope = ref.read(homeFeedSnapshotScopeProvider);
+      final preview = ref.read(
+        channelTimelineSnapshotProvider(target.channelId),
+      );
       final keep = ref.keepAlive();
       index.reading++;
       try {
@@ -209,7 +212,7 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
             )) {
           pruneHomeFeedTargets(ref, {target.messageId});
         }
-        return [
+        final result = [
           ...targeted.values,
           for (final event in [...batch, ...index.pendingDeletes.values])
             if ((event.kind == EventKind.deletion ||
@@ -224,6 +227,11 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
                 ))
               event,
         ];
+        // A restored card can start watching before this request exists.
+        if (result.any((event) => _deletesMessage(event, target.messageId))) {
+          preview.recordRemoved({target.messageId});
+        }
+        return result;
       } catch (_) {
         keep.close();
         rethrow;
@@ -425,6 +433,11 @@ final catchUpParentDeletedProvider = Provider.autoDispose
           ),
     );
 
+bool _deletesMessage(NostrEvent event, String id) =>
+    (event.kind == EventKind.deletion ||
+        event.kind == EventKind.nip29DeleteEvent) &&
+    event.tags.any((tag) => tag.length > 1 && tag.first == 'e' && tag[1] == id);
+
 /// Top-level previews use message-specific evidence without starting a
 /// thread preview index for the entire loaded conversation.
 final displayedMessageDeletedProvider = Provider.autoDispose
@@ -442,14 +455,7 @@ final displayedMessageDeletedProvider = Provider.autoDispose
         return true;
       }
       bool deletesParent(NostrEvent event) =>
-          (event.kind == EventKind.deletion ||
-              event.kind == EventKind.nip29DeleteEvent) &&
-          event.tags.any(
-            (tag) =>
-                tag.length > 1 &&
-                tag.first == 'e' &&
-                tag[1] == target.messageId,
-          );
+          _deletesMessage(event, target.messageId);
       final live = ref.watch(
         _messageLiveAuxProvider(
           target,

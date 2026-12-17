@@ -59,13 +59,13 @@ class ChannelTimelineSnapshot extends ValueNotifier<List<NostrEvent>?> {
     while (_confirmed.length > 8192) {
       _confirmed.remove(_confirmed.keys.first);
     }
-    _recordRemoved(missing);
+    recordRemoved(missing);
     _recordHistory(page.aux);
   }
 
   void _recordHistory(Iterable<NostrEvent> page) {
     if (_retired) return;
-    _recordRemoved({
+    recordRemoved({
       for (final event in page)
         if (event.kind == EventKind.deletion ||
             event.kind == EventKind.nip29DeleteEvent)
@@ -74,7 +74,8 @@ class ChannelTimelineSnapshot extends ValueNotifier<List<NostrEvent>?> {
     });
   }
 
-  void _recordRemoved(Set<String> targets) {
+  /// Only publish removals verified for this channel and query scope.
+  void recordRemoved(Set<String> targets) {
     if (_retired || targets.isEmpty) return;
     final before = _deleted.length;
     _deleted.addAll(targets);

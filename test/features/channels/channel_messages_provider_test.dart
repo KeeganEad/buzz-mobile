@@ -4748,6 +4748,10 @@ void main() {
       [deletion],
       scopedTargetIds: {'$threadIdRoot-reply'},
     );
+    final preview = container.read(channelTimelineSnapshotProvider(_channelId));
+    expect(preview.deleted('$threadIdRoot-reply'), isTrue);
+    expect(preview.deleted('$threadIdOtherRoot-reply'), isTrue);
+    expect(preview.deleted('outside-channel'), isFalse);
     expect(notifier.cachedThreadReplyIds(threadIdOtherRoot), isEmpty);
     expect(notifier.threadSummaries[threadIdOtherRoot]?.descendantCount, 0);
     expect(
