@@ -20,6 +20,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final reduceMotion = reduceMotionOf(context);
     final rail = strip;
     final size = MediaQuery.sizeOf(context);
     final book = rail == null ? null : bookDivisionOf(context);
@@ -61,10 +62,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
 
     return TweenAnimationBuilder<double>(
       tween: Tween(end: book?.center.dx ?? left + width),
-      duration:
-          rail != null &&
-              dragWidth.value == null &&
-              !MediaQuery.disableAnimationsOf(context)
+      duration: rail != null && dragWidth.value == null && !reduceMotion
           ? const Duration(milliseconds: 240)
           : Duration.zero,
       curve: Curves.easeInOutCubic,
@@ -114,7 +112,9 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
                       child: Center(
                         child: AnimatedOpacity(
                           opacity: dragWidth.value == null ? 0 : 1,
-                          duration: const Duration(milliseconds: 120),
+                          duration: reduceMotion
+                              ? Duration.zero
+                              : const Duration(milliseconds: 120),
                           child: Container(
                             width: 5,
                             height: 44,

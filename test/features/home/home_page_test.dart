@@ -2358,6 +2358,24 @@ void main() {
     control.owner!.performAction(control.id, ui.SemanticsAction.increase);
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(divider).dx, 399);
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pump();
+    for (final (action, width) in [
+      (ui.SemanticsAction.decrease, 375.0),
+      (ui.SemanticsAction.increase, 399.0),
+    ]) {
+      control.owner!.performAction(control.id, action);
+      await tester.pump();
+      expect(tester.getTopLeft(divider).dx, width);
+      expect(tester.getSize(find.byType(SearchPage)).width, width);
+    }
+    final grip = find.descendant(
+      of: divider,
+      matching: find.byType(AnimatedOpacity),
+    );
+    expect(tester.widget<AnimatedOpacity>(grip).duration, Duration.zero);
     await restart();
     expect(tester.getTopLeft(divider).dx, 399);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));

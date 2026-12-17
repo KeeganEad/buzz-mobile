@@ -17,6 +17,7 @@ import 'bottom_up_page_route.dart';
 import 'covered_route_keyboard_insets.dart';
 import 'ios_navigation_metrics.dart';
 import 'duo_workspace_scaffold.dart';
+import 'reduce_motion.dart';
 
 import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
@@ -617,10 +618,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
             );
             return TweenAnimationBuilder<Offset>(
               tween: Tween(end: Offset(listWidth, detailLeft)),
-              duration:
-                  workspace == null &&
-                      wide &&
-                      !MediaQuery.disableAnimationsOf(context)
+              duration: workspace == null && wide && !reduceMotionOf(context)
                   ? const Duration(milliseconds: 240)
                   : Duration.zero,
               curve: Curves.easeInOutCubic,
