@@ -212,12 +212,7 @@ bool _startsSelectedMention(List<_ComposerMention> mentions, int start) =>
 ///
 /// `placed` is every mention that notifies, chip or typed name, with where
 /// it starts in [text], for rules that read where a tag sits.
-({
-  List<MentionCandidate> recipients,
-  Map<int, int> nameEnds,
-  List<({int start, String pubkey})> placed,
-})
-_resolveComposerMentions(
+_ResolvedMentions _resolveComposerMentions(
   String text,
   List<_ComposerMention> mentions, {
   required bool mentionsInvalid,

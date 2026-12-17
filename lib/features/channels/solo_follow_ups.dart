@@ -535,6 +535,7 @@ class _QueueView {
                                   removeRow(row);
                                   editing = {
                                     ...row,
+                                    'reserved': targets(row).toList(),
                                     'position': position,
                                     'text': row['editText'] ?? row['text'],
                                   };

@@ -19184,8 +19184,7 @@ void main() {
         'position': 0,
         'agent': 'other',
         'implicit': ['other'],
-        'mentions': ['other'],
-        'reserved': ['other', 'agent'],
+        'mentions': ['other', 'agent'],
         'media': [],
       };
       saved.rows.add({
@@ -19221,6 +19220,7 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Keep queued'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 9));
@@ -19232,6 +19232,14 @@ void main() {
       held.dispose();
       expect(solo.recipients, isEmpty);
       expect(restored.rows, hasLength(2));
+      loading.complete([]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Please ask @Helper'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Keep queued'));
+      await tester.pumpAndSettle();
+      expect(restored.rows.first['reserved'], ['other', 'agent']);
+      expect(solo.recipients, isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

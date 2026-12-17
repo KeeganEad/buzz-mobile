@@ -8233,6 +8233,7 @@ void main() {
         WidgetTester tester,
         List<(String query, String name)> people, {
         bool opening = false,
+        bool decline = false,
       }) async {
         await _expandComposer(tester);
         var text = opening ? '' : 'hello';
@@ -8247,14 +8248,22 @@ void main() {
           text = text.replaceFirst('@$query', '@$name');
         }
         await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-        await _inviteOutside(tester);
+        if (decline) {
+          await tester.pumpAndSettle();
+          await tester.tap(find.widgetWithText(TextButton, 'Do nothing'));
+        } else {
+          await _inviteOutside(tester);
+        }
         await tester.pumpAndSettle();
       }
 
-      for (final solo in [false, true]) {
+      for (final (solo, decline) in [
+        (false, false),
+        (true, false),
+        (true, true),
+      ]) {
         testWidgets(
-          'only a pending invite (Solo=$solo) is demoted to a reference: someone '
-          'who joined meanwhile keeps the tag',
+          'only the outside name becomes a reference (Solo=$solo, decline=$decline)',
           (tester) async {
             const ned = UserProfile(
               pubkey:
@@ -8280,7 +8289,16 @@ void main() {
                 audience: solo ? audience : null,
                 uploadService: _testUploadService(signer.nsec),
                 currentPubkey: signer.public,
-                members: [member(signer.public)],
+                members: [
+                  member(signer.public),
+                  if (decline)
+                    ChannelMember(
+                      pubkey: maryJane.pubkey,
+                      displayName: 'Mary Jane',
+                      role: 'member',
+                      joinedAt: DateTime(2026),
+                    ),
+                ],
                 channels: [_makeCurrentChannel()],
                 searchPeople: (query) async => [
                   if (maryJane.displayName!.startsWith(query)) maryJane,
@@ -8310,14 +8328,16 @@ void main() {
               ),
             );
 
-            await mentionAndSend(tester, [
-              ('Ned', 'Ned Nest'),
-              ('Mary J', 'Mary Jane'),
-            ], opening: solo);
+            await mentionAndSend(
+              tester,
+              [('Ned', 'Ned Nest'), ('Mary J', 'Mary Jane')],
+              opening: solo,
+              decline: decline,
+            );
 
             expect(
               publishedEvents.where((event) => event['kind'] == 9000),
-              hasLength(2),
+              hasLength(decline ? 0 : 2),
             );
             if (solo) expect(sentMentionPubkeys, isNot(contains('a')));
             expect(sentMentionPubkeys, contains(maryJane.pubkey));
@@ -8329,7 +8349,7 @@ void main() {
             );
             expect(
               find.widgetWithText(SnackBar, addRequestedMessage),
-              findsOneWidget,
+              decline ? findsNothing : findsOneWidget,
             );
           },
         );

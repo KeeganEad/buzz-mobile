@@ -188,14 +188,13 @@ extension on _ResolvedChannelDetailPage {
             row['resolving'] = true;
             return;
           }
-          // During cold restore the toolbar may be ready before typed
-          // names can resolve. Only a complete roster can release a saved
-          // recipient. New picks still reserve their place immediately.
+          // A loaded roster can still be empty or missing profile names.
+          // Keep known targets while free text could still name them,
+          // including the first edit of a row with no reservation yet.
           final previous = (row['reserved'] as List?)?.cast<String>();
-          if (previous != null &&
-              (row['text'] as String).contains('@') &&
-              ref.read(channelMembersProvider(channel.id)).asData == null) {
-            resolved = <String>{...previous, ...resolved}.toList();
+          if ((row['text'] as String).contains('@')) {
+            final saved = previous ?? (row['mentions'] as List).cast<String>();
+            resolved = <String>{...saved, ...resolved}.toList();
           }
           final pending = row.remove('resolving') == true;
           if (!pending && listEquals(previous, resolved)) {
@@ -214,6 +213,7 @@ extension on _ResolvedChannelDetailPage {
         },
         onToolbarChanged: (next) {
           if (!identical(store.editing, row)) return;
+          row['resolving'] = true;
           row['implicit'] = next;
           saveSelection();
         },
@@ -239,7 +239,15 @@ extension on _ResolvedChannelDetailPage {
           editText == null && personalChat && selectedAssistant == null
           ? () async => await openAssistantPicker?.call()
           : null,
-      onQueuedEditChanged: onEditChanged,
+      onQueuedEditChanged: onEditChanged == null
+          ? null
+          : (value) {
+              final row = ref.read(soloQueueStore(queueScope)).editing;
+              if (row != null && row['text'] != value && audience != null) {
+                row['resolving'] = true;
+              }
+              onEditChanged(value);
+            },
       removeEmptyEdit: removeEmptyEdit,
       queuedEditText: editText,
       queuedBindings: editText == null

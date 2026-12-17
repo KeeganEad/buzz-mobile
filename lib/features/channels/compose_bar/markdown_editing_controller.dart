@@ -25,6 +25,9 @@ class _MarkdownEditingController extends TextEditingController {
   /// bubble draws a pill.
   final bool portableProse;
 
+  Future<_Preview>? pendingPreview;
+  (_PreviewInput, _ResolvedMentions?)? preview;
+
   /// Picked mentions bound to their recipients, in text order. The editor
   /// stores the literal `@Label` the relay receives; each binding is carried
   /// across edits by position, so two namesakes can both read `@Sam` and

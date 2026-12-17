@@ -64,24 +64,17 @@ class ComposerAudience {
   );
 }
 
-/// Every tag in the draft, people and other agents included: as on desktop,
-/// any tag that opens the draft decides who it goes to.
-List<_ComposerMention> _audienceMentions(
-  _MarkdownEditingController controller,
-  _MemberMentions Function() members,
-) {
-  return _previewAudience((
-    controller.text,
-    controller.mentions,
-    controller.mentionsInvalid,
-    members(),
-  ));
-}
+typedef _ResolvedMentions = ({
+  List<MentionCandidate> recipients,
+  Map<int, int> nameEnds,
+  List<({int start, String pubkey})> placed,
+});
 
+typedef _Preview = ({List<_ComposerMention> tags, _ResolvedMentions? result});
 typedef _PreviewInput = (String, List<_ComposerMention>, bool, _MemberMentions);
-List<_ComposerMention> _previewAudience(_PreviewInput input) {
+_Preview _previewAudience(_PreviewInput input) {
   final (text, chips, invalid, roster) = input;
-  if (!text.contains('@')) return chips;
+
   try {
     final result = _resolveComposerMentions(
       text,
@@ -99,21 +92,24 @@ List<_ComposerMention> _previewAudience(_PreviewInput input) {
         }
       },
     );
-    return [
-      ...chips,
-      for (final tag in result.placed)
-        if (!chips.any((m) => m.start == tag.start))
-          _ComposerMention(
-            start: tag.start,
-            end: result.nameEnds[tag.start]!,
-            candidate: result.recipients.firstWhere(
-              (c) => c.pubkey.toLowerCase() == tag.pubkey,
+    return (
+      result: result,
+      tags: [
+        ...chips,
+        for (final tag in result.placed)
+          if (!chips.any((m) => m.start == tag.start))
+            _ComposerMention(
+              start: tag.start,
+              end: result.nameEnds[tag.start]!,
+              candidate: result.recipients.firstWhere(
+                (c) => c.pubkey.toLowerCase() == tag.pubkey,
+              ),
             ),
-          ),
-    ];
+      ],
+    );
   } on FormatException {
     // Send reports ambiguous names and invalid saved bindings.
-    return chips;
+    return (tags: chips, result: null);
   }
 }
 
@@ -130,10 +126,10 @@ void _toggleAudienceAgent({
   required _MarkdownEditingController controller,
   required ComposerAudience audience,
   required String pubkey,
-  required _MemberMentions Function() members,
+  required List<_ComposerMention> tags,
 }) {
   final agentKeys = {for (final a in audience.agents) a.pubkey};
-  final tags = _audienceMentions(controller, members);
+
   final typed = _typedTags(tags);
   final now = soloAudience(controller.text, typed, audience.toolbar);
   final shownAgents = now.recipients.where(agentKeys.contains).toList();
@@ -154,16 +150,13 @@ void _toggleAudienceAgent({
     return;
   }
   final shown = shownAgents.where((key) => key != pubkey).toList();
+  var remaining = tags;
   if (typed.any((tag) => tag.pubkey == pubkey)) {
-    _removeAudienceTags(controller, pubkey, tags);
+    remaining = _removeAudienceTags(controller, pubkey, tags);
   }
   // Whatever the text says now, the draft goes to what the stack showed, less
   // this agent: once no tag opens the text, the toolbar holds the rest.
-  final after = soloAudience(
-    controller.text,
-    _typedTags(_audienceMentions(controller, members)),
-    const [],
-  );
+  final after = soloAudience(controller.text, _typedTags(remaining), const []);
   if (!after.opensWithTag || audience.toolbar.contains(pubkey)) {
     final typedLeft = after.recipients.toSet();
     audience.onToolbarChanged(
@@ -215,7 +208,7 @@ void _insertAudienceTag(
   );
 }
 
-void _removeAudienceTags(
+List<_ComposerMention> _removeAudienceTags(
   _MarkdownEditingController controller,
   String pubkey,
   List<_ComposerMention> tags,
@@ -225,25 +218,26 @@ void _removeAudienceTags(
       ? controller.selection.extentOffset
       : text.length;
   final kept = <_ComposerMention>[];
+  final remaining = <_ComposerMention>[];
+  final live = {for (final tag in tags) tag.start};
+  final bound = {for (final tag in controller.bindings) tag.start};
   var shift = 0;
   for (final m in [
     ...controller.bindings,
     for (final tag in tags)
-      if (tag.pubkey == pubkey &&
-          !controller.bindings.any((m) => m.start == tag.start))
-        tag,
+      if (!bound.contains(tag.start)) tag,
   ]..sort((a, b) => a.start.compareTo(b.start))) {
     final start = m.start - shift;
     final end = m.end - shift;
-    if (m.pubkey != pubkey || !tags.any((tag) => tag.start == m.start)) {
-      kept.add(
-        _ComposerMention(
-          start: start,
-          end: end,
-          candidate: m.candidate,
-          legacy: m.legacy,
-        ),
+    if (m.pubkey != pubkey || !live.contains(m.start)) {
+      final shifted = _ComposerMention(
+        start: start,
+        end: end,
+        candidate: m.candidate,
+        legacy: m.legacy,
       );
+      if (bound.contains(m.start)) kept.add(shifted);
+      if (live.contains(m.start)) remaining.add(shifted);
       continue;
     }
     // The tag and one space after it.
@@ -265,6 +259,7 @@ void _removeAudienceTags(
     mentions: kept,
     sameDraft: true,
   );
+  return remaining;
 }
 
 /// The agents the stack shows for the draft as it stands.
@@ -289,34 +284,54 @@ List<String> _audienceRecipients(
   List<String> outgoing,
   List<String> toolbar,
 ) {
-  final notifying = outgoing.toSet();
-  final route = soloAudience(draft, [
-    for (final tag in typed)
-      if (notifying.contains(tag.pubkey)) tag,
-  ], toolbar);
-  return <String>{
-    ...route.recipients,
-    // People and other tags the rule doesn't route still hear the message.
-    ...outgoing,
-  }.toList();
+  // A declined opening mention still overrides the toolbar.
+  final route = soloAudience(draft, typed, toolbar);
+  return <String>{if (!route.opensWithTag) ...toolbar, ...outgoing}.toList();
 }
 
 (ValueNotifier<bool>, ObjectRef<ComposerAudience?>) _useAudienceState(
   ComposerAudience? audience,
 ) => (useState(false), useRef(audience)..value = audience);
 
-// Don't copy the roster to a worker for every keystroke in a long paste.
-Future<List<_ComposerMention>>? _useDeferredPreview(_PreviewInput? input) {
-  final job = useMemoized(
-    () => input == null ? null : Completer<List<_ComposerMention>>(),
-    [input],
-  );
+// Case-fold representatives are isolate-local. Rebuild the index from
+// raw names in the worker that also folds the text.
+_Preview _workerPreview(
+  (String, List<_ComposerMention>, bool, List<MentionCandidate>) data,
+) => _previewAudience((data.$1, data.$2, data.$3, _MemberMentions(data.$4)));
+
+Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
+  final running = useRef<Future<void>?>(null);
+  final job = useMemoized(() => input == null ? null : Completer<_Preview>(), [
+    input,
+  ]);
   useEffect(() {
     if (job == null || input == null) return null;
-    final timer = Timer(const Duration(milliseconds: 100), () {
-      job.complete(compute(_previewAudience, input));
+    var current = true;
+    final timer = Timer(const Duration(milliseconds: 60), () async {
+      // Coalesce input during a parse. Only the newest revision starts.
+      await running.value;
+      if (!current) return;
+      final (text, chips, invalid, roster) = input;
+      if (text.length <= 1024) {
+        job.complete(Future.sync(() => _previewAudience(input)));
+        return;
+      }
+      final work = compute(_workerPreview, (
+        text,
+        chips,
+        invalid,
+        roster.candidates,
+      ));
+      running.value = work.then<void>((_) {}, onError: (Object _) {});
+      job.complete(work);
     });
-    return timer.cancel;
+    return () {
+      current = false;
+      timer.cancel();
+      if (!job.isCompleted) {
+        job.complete((tags: const <_ComposerMention>[], result: null));
+      }
+    };
   }, [job]);
   return job?.future;
 }
@@ -335,7 +350,8 @@ Future<List<_ComposerMention>>? _useDeferredPreview(_PreviewInput? input) {
   required ObjectRef<ComposerAudience?> latest,
   required _MarkdownEditingController controller,
 }) {
-  final active = TickerMode.valuesOf(useContext()).enabled;
+  final context = useContext();
+  final active = TickerMode.valuesOf(context).enabled;
   final queryActive = query.$1 != null || query.$2 != null;
   // The query the picker was opened over, which it keeps covering.
   final coveredQuery = useRef<(String?, String?)?>(null);
@@ -382,17 +398,26 @@ Future<List<_ComposerMention>>? _useDeferredPreview(_PreviewInput? input) {
     () => roster == null ? null : (text, chips, invalid, roster),
     [text, chips, invalid, roster],
   );
-  // Parse long drafts off the UI isolate. useFuture drops results from superseded revisions.
-  final pending = _useDeferredPreview(text.length > 1024 ? input : null);
-  final resolved = useFuture(pending, preserveState: false);
-  final tags = useMemoized(
-    () => input == null
-        ? chips
-        : pending == null
-        ? _previewAudience(input)
-        : resolved.data,
-    [input, chips, pending, resolved.data],
+  // Picked chips already carry their identity. Plain text without
+  // Markdown needs no document parse and can update immediately.
+  final defer =
+      input != null &&
+      (text.length > 1024 ||
+          text.contains('`') ||
+          text.contains(']') ||
+          text.contains('~~~') ||
+          text.contains('://'));
+  final immediate = useMemoized(
+    () => input == null || defer ? null : _previewAudience(input),
+    [input, defer],
   );
+  final pending = _useDeferredPreview(defer ? input : null);
+  final resolved = useFuture(pending, preserveState: false);
+  final result = immediate ?? resolved.data;
+  final tags = input == null ? chips : result?.tags;
+  controller.pendingPreview =
+      resolved.connectionState == ConnectionState.waiting ? pending : null;
+  controller.preview = input == null ? null : (input, result?.result);
   if (audience == null) return (null, null);
   audience.onQueueAudience?.call(
     tags == null
@@ -403,7 +428,13 @@ Future<List<_ComposerMention>>? _useDeferredPreview(_PreviewInput? input) {
       ? <String>[]
       : _audienceSelected(controller, audience, tags);
   void toggle(String pubkey) {
-    if (tags == null || text != controller.text) return;
+    if (tags == null ||
+        text != controller.text ||
+        chips != controller.mentions ||
+        invalid != controller.mentionsInvalid ||
+        (roster != null && roster != members())) {
+      return;
+    }
     final current = latest.value;
     if (current == null || !current.agents.any((a) => a.pubkey == pubkey)) {
       return;
@@ -411,7 +442,7 @@ Future<List<_ComposerMention>>? _useDeferredPreview(_PreviewInput? input) {
     _toggleAudienceAgent(
       controller: controller,
       audience: current,
-      members: members,
+      tags: tags,
       pubkey: pubkey,
     );
   }
@@ -451,7 +482,13 @@ Future<List<_ComposerMention>>? _useDeferredPreview(_PreviewInput? input) {
                   child: Center(
                     child: resolved.hasError
                         ? const Icon(Icons.error_outline)
-                        : const CircularProgressIndicator.adaptive(),
+                        : Semantics(
+                            label: 'Checking recipients',
+                            child: BuzzAgentIcon(
+                              size: Grid.sm,
+                              color: context.colors.onSurfaceVariant,
+                            ),
+                          ),
                   ),
                 )
               : _AudienceStack(
@@ -499,20 +536,17 @@ _audienceRoute(
     if (_legacyUpload(retry)) {
       // Older rows have no record of recipients resolved from plain text.
       // A matching name today cannot establish the original identity.
-      // The old parser marked entire names. Marking only @ can turn
-      // prose into a reference link when labels differ only by case.
-      // Without the original names, only trust saved bindings and code.
-      List<TextRange>? code;
+      // Even a name starting inside code can consume its closing
+      // delimiter. Only a saved binding proves who that name addressed.
       for (final match in '@'.allMatches(draft)) {
         final at = match.start;
-        if (!opensMentionAt(draft, at) ||
+        if (match.end == draft.length ||
+            draft[match.end].trim().isEmpty ||
+            !opensMentionAt(draft, at) ||
             retry!.mentions.any((m) => m.start <= at && m.end > at)) {
           continue;
         }
-        code ??= controller._styledCodeRanges(draft);
-        if (!code.any((span) => span.start < at && at < span.end)) {
-          return false;
-        }
+        return false;
       }
       if (placed.isNotEmpty && outgoing.pubkeys.isEmpty) return false;
       final saved = retry!.soloDestination!;
@@ -540,7 +574,7 @@ _audienceRoute(
       return false;
     }
     return outgoing.pubkeys.isNotEmpty ||
-        (audience.agents.isEmpty && audience.toolbar.isEmpty);
+        (placed.isEmpty && audience.agents.isEmpty && audience.toolbar.isEmpty);
   };
 }
 
@@ -627,5 +661,33 @@ void _missingAudience(
     );
   } else {
     open.value = true;
+  }
+}
+
+extension _AudiencePreviewCache on _MarkdownEditingController {
+  Future<bool> finishPreview() async {
+    final pending = pendingPreview;
+    final snapshot = preview;
+    if (pending == null || snapshot == null) return false;
+    final completed = await pending;
+    if (preview?.$1 != snapshot.$1 ||
+        text != snapshot.$1.$1 ||
+        mentions != snapshot.$1.$2 ||
+        mentionsInvalid != snapshot.$1.$3) {
+      return false;
+    }
+    preview = (snapshot.$1, completed.result);
+    pendingPreview = null;
+    return true;
+  }
+
+  _ResolvedMentions? currentPreview(_MemberMentions roster) {
+    final cached = preview;
+    if (cached == null ||
+        cached.$1 != (text, mentions, mentionsInvalid, roster) ||
+        mentions.any((m) => m.candidate.requiresRevalidation)) {
+      return null;
+    }
+    return cached.$2;
   }
 }

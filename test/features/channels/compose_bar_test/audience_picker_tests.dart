@@ -46,7 +46,7 @@ void audiencePickerTests() {
         store.save(
           key: 'channel-1',
           channelId: 'channel-1',
-          text: tagged ? 'ask @Bo hi' : 'dev@example.org `code @override`',
+          text: tagged ? 'ask @Bo hi' : 'dev@example.org meet @ 5pm @',
           mentions: [
             if (tagged) ComposeDraftMention(start: 4, end: 7, pubkey: bo),
           ],
@@ -73,6 +73,8 @@ void audiencePickerTests() {
         'see [@Bob]\n\n[@bob]: https://example.org/bob',
         'ask @(QA) Bo about this',
         'ask @Carol hi',
+        'see `ask @D`Angelo today',
+        'see [@Bo](x)',
         'plain after switch',
       ]) {
         if (!text.contains('@')) {
@@ -210,8 +212,88 @@ void audiencePickerTests() {
     expect(find.textContaining('Recipients changed'), findsOneWidget);
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
+    await tester.pump(mentionSearchDebounce * 2);
     expect(drafts.draftFor('channel-1')!.soloToolbar, ['a', 'b']);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Solo worker, picker and Send agree on case-insensitive names', (
+    tester,
+  ) async {
+    final bo = 'b' * 64;
+    final ada = 'a' * 64;
+    final audience = ValueNotifier<ComposerAudience?>(null);
+    addTearDown(audience.dispose);
+    List<String>? reserved;
+    List<String>? sent;
+    void pick(List<String> keys) => audience.value = ComposerAudience(
+      agents: [
+        ComposerAudienceAgent(pubkey: ada, label: 'Ada'),
+        ComposerAudienceAgent(pubkey: bo, label: 'Ωmega'),
+      ],
+      toolbar: keys,
+      onToolbarChanged: pick,
+      onQueueAudience: (keys) => reserved = keys,
+    );
+    pick([ada]);
+    await tester.pumpWidget(
+      _buildComposeBar(
+        channels: [_makeCurrentChannel()],
+        audience: audience,
+        members: [
+          ChannelMember(
+            pubkey: bo,
+            displayName: 'Ωmega',
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ],
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        onSend: (_, keys, {mediaTags = const []}) async {
+          sent = keys;
+        },
+      ),
+    );
+    await _expandComposer(tester);
+    final sample = '`@ωmega` ' * 150;
+    await tester.enterText(find.byType(TextField), 'ask @ωmega now $sample');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await _pumpUntilUpload(tester, () => reserved != null);
+    expect(reserved, [ada, bo]);
+    await tester.tap(find.byKey(const ValueKey('composer-audience')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('audience-row-$bo')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await _pumpUntilUpload(tester, () => reserved != null);
+    expect(reserved, [ada]);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'ask now $sample',
+    );
+    await tester.tap(find.byKey(const ValueKey('composer-audience')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField),
+      '@ωmega hi ${'word ' * 225}',
+    );
+    await tester.pump();
+    expect(reserved, isNull);
+    await tester.pump(const Duration(milliseconds: 100));
+    await _pumpUntilUpload(tester, () => reserved != null);
+    expect(reserved, [bo]);
+    await tester.tap(find.byKey(const ValueKey('composer-audience')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<AppMenuRow>(find.byKey(ValueKey('audience-row-$bo')))
+          .selected,
+      isTrue,
+    );
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(sent, [bo]);
   });
 
   testWidgets('Solo resolves pasted names and replaces unavailable picks', (
@@ -297,6 +379,7 @@ void audiencePickerTests() {
     await tester.enterText(find.byType(TextField), '${'[' * 7200} @Bo hi');
     await tester.pump();
     await tester.enterText(find.byType(TextField), 'see ~~~ @Bo hi ~~~ now');
+    await tester.pump();
     await tester.pumpAndSettle();
     await tap(stack);
     expect(tester.widget<AppMenuRow>(bob).selected, isTrue);

@@ -186,6 +186,9 @@ Map<String, String> _commit(
         ids.add(id);
       }
     }
+    // Keep the original visible order once. Older clients may remove
+    // predecessors without updating the held positions.
+    if (slots.isNotEmpty) slots.first.add(ids);
     db.execute('INSERT OR REPLACE INTO queue_holds(scope,slots) VALUES(?,?)', [
       scope,
       jsonEncode(slots),
@@ -251,8 +254,21 @@ _QueueData _load(
       scope,
     ]);
     if (holds.isNotEmpty) {
-      for (final slot in jsonDecode(holds.single['slots'] as String) as List) {
-        ids.insert((slot[0] as int).clamp(0, ids.length), slot[1]);
+      final slots = jsonDecode(holds.single['slots'] as String) as List;
+      final original = slots.isNotEmpty && slots.first.length > 2
+          ? slots.first[2] as List
+          : null;
+      final surviving = ids.toSet();
+      var cursor = 0;
+      var removed = 0;
+      for (final (index, slot) in slots.indexed) {
+        final position = slot[0] as int;
+        while (original != null &&
+            cursor < position - index &&
+            cursor < original.length) {
+          if (!surviving.contains(original[cursor++])) removed++;
+        }
+        ids.insert((position - removed).clamp(0, ids.length), slot[1]);
       }
     }
     for (final id in ids) {

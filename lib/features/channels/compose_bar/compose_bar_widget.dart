@@ -534,8 +534,16 @@ class ComposeBar extends HookConsumerWidget {
           : interactionLocked || isSending.value || uploadingCount.value > 0) {
         return;
       }
+      if (retry == null && controller.pendingPreview != null) {
+        final revision = draftRevision.value;
+        if (await controller.finishPreview() &&
+            context.mounted &&
+            revision == draftRevision.value) {
+          await send();
+        }
+        return;
+      }
       final input = retry == null ? controller : _retryInput(retry);
-      // A draft saved by an earlier Buzz yields to member names first.
       input.settleLegacyMentions(memberMentions, complete: false);
       final draft = input.text;
       final mentions = input.mentions;
@@ -553,43 +561,36 @@ class ComposeBar extends HookConsumerWidget {
       final originalText = input.value;
       final originalBindings = input.bindings;
       final cleanupStoredDraft = attachments.drafts.cleanupAfterSend(draftKey);
-      // Resolved before any await: see
-      // `_reportSendCancelledByCommunitySwitch`.
       final messenger = ScaffoldMessenger.maybeOf(context);
 
-      // The recipients: every chip, then typed names the fallback resolves.
-      final List<MentionCandidate> selectedMentions;
-      final Map<int, int> nameEnds;
-      final List<({int start, String pubkey})> placed;
+      final _ResolvedMentions resolved;
       try {
-        (
-          recipients: selectedMentions,
-          :nameEnds,
-          :placed,
-        ) = _resolveComposerMentions(
-          draft,
-          mentions,
-          mentionsInvalid: invalid,
-          members: memberMentions(),
-          code: () => input._styledCodeRanges(draft),
-          restoredCandidates: buildMentionCandidates(
-            members: membersAsync.asData?.value ?? const [],
-            relayAgents: relayAgents ?? const [],
-            sharedChannelIds: _readSharedChannelIds(ref),
-            userCache: userCache,
-            ownerByAgentPubkey: agentOwners ?? const {},
-            currentPubkey: currentPubkey,
-            ownedAgents: ownedAgents,
-            offerOwnedAgents: offerOwnedAgents,
-            // Reuse ordinary search-result classification, not membership as
-            // permission. Persisted keys/flags themselves prove no role.
-            searchResults: [
-              for (final m in mentions)
-                if (m.candidate.requiresRevalidation)
-                  ?userCache[m.candidate.pubkey],
-            ],
-          ),
-        );
+        resolved =
+            input.currentPreview(memberMentions()) ??
+            _resolveComposerMentions(
+              draft,
+              mentions,
+              mentionsInvalid: invalid,
+              members: memberMentions(),
+              code: () => input._styledCodeRanges(draft),
+              restoredCandidates: buildMentionCandidates(
+                members: membersAsync.asData?.value ?? const [],
+                relayAgents: relayAgents ?? const [],
+                sharedChannelIds: _readSharedChannelIds(ref),
+                userCache: userCache,
+                ownerByAgentPubkey: agentOwners ?? const {},
+                currentPubkey: currentPubkey,
+                ownedAgents: ownedAgents,
+                offerOwnedAgents: offerOwnedAgents,
+                // Reuse ordinary search-result classification, not membership as
+                // permission. Persisted keys/flags themselves prove no role.
+                searchResults: [
+                  for (final m in mentions)
+                    if (m.candidate.requiresRevalidation)
+                      ?userCache[m.candidate.pubkey],
+                ],
+              ),
+            );
       } on FormatException catch (error) {
         messenger?.showFeedbackSnackBar(
           SnackBar(content: Text(error.message)),
@@ -599,6 +600,7 @@ class ComposeBar extends HookConsumerWidget {
       } finally {
         if (retry != null) input.dispose();
       }
+      final (recipients: selectedMentions, :nameEnds, :placed) = resolved;
       // Namesakes of different keys are told apart on the wire; the
       // composer itself never showed the key.
       final text = _qualifiedMentionContent(
@@ -1077,8 +1079,6 @@ class ComposeBar extends HookConsumerWidget {
         !attachments.hasMedia &&
         !attachments.drafts.cameraOpen(draftKey);
     final turns = _useDictationTurns(voiceNote, reducedMotion);
-    // After the draft hooks: hydrating a saved draft notifies during this
-    // build, which cannot schedule another, so select the text once it is in.
     final draftText = useListenableSelector(controller, () => controller.text);
     return _ComposerDockFrame(
       expansionAnimation: composerExpansionController,

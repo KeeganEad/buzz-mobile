@@ -110,6 +110,17 @@ void main() {
         SoloQueueStore(scope, prefs, () => key, db).rows.map((r) => r['text']),
         ['unfinished', 'legacy'],
       );
+      reopened.rows.insert(0, {...legacy, 'text': 'independent'});
+      await reopened.save();
+      // An older writer delivered only the independent predecessor.
+      db.execute('UPDATE queue_order SET ids=? WHERE scope=?', [
+        jsonEncode(ids),
+        scope,
+      ]);
+      expect(
+        SoloQueueStore(scope, prefs, () => key, db).rows.map((r) => r['text']),
+        ['unfinished', 'legacy'],
+      );
     },
   );
   testWidgets(
