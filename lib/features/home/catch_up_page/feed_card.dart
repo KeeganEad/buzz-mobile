@@ -450,6 +450,7 @@ class _FeedCard extends HookConsumerWidget {
     final active = pane?.selectedId;
     final isSelected =
         active != null &&
+        DuoToolbarScope.showsAdjacentConversationOf(context) &&
         (item.messageId == active || item.marks.containsKey(active));
     final cardShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(40),

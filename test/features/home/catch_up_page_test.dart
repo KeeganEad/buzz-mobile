@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui show Tristate;
 
+import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
 
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
@@ -3232,9 +3233,9 @@ void main() {
   testWidgets('Duo covers staged work with a centered Updates conversation', (
     tester,
   ) async {
-    final pane = await _openDuoInbox(tester);
+    final pane = await _openDuoInbox(tester, showPlaceholder: true);
     pane.open(
-      'staged',
+      'Walkthrough prep',
       (_) => HookBuilder(
         builder: (context) {
           usePinPopGuard(context, () => true, lostWhenCovered: () => false);
@@ -3243,13 +3244,21 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Select a conversation'), findsOneWidget);
+    final card = find.byKey(
+      const ValueKey(('card-body', 'source:Walkthrough prep')),
+    );
+    expect(
+      tester.getSemantics(card).flagsCollection.isSelected,
+      ui.Tristate.isFalse,
+    );
     await tapDuoUpdate(tester, 'Update in Walkthrough prep');
     await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('conversation-backdrop-fade')),
       findsOneWidget,
     );
-    expect(pane.selectedId, 'staged');
+    expect(pane.selectedId, 'Walkthrough prep');
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(pane.holdsWork, isTrue);
@@ -4272,6 +4281,7 @@ void main() {
 
 Future<ConversationPaneController> _openDuoInbox(
   WidgetTester tester, {
+  bool showPlaceholder = false,
   Widget page = const CatchUpPage(segmentControl: SizedBox(height: 48)),
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -4283,11 +4293,15 @@ Future<ConversationPaneController> _openDuoInbox(
   addTearDown(pane.dispose);
   await _openHome(
     tester,
-    page: AdaptiveConversationDestination(
-      controller: pane,
-      preferredListWidth: 375,
-      listToolbarSlots: 1,
-      child: page,
+    page: Builder(
+      builder: (context) => AdaptiveConversationPane(
+        strip: FoldGeometry.of(context).strip,
+        showPlaceholder: showPlaceholder,
+        controller: pane,
+        preferredListWidth: 375,
+        listToolbarSlots: 1,
+        list: page,
+      ),
     ),
     timeline: const [],
   );
