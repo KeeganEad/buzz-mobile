@@ -76,6 +76,11 @@ class _GroupReads {
   /// follows, though it finds no change from that partial read.
   Set<String>? savedIds;
 
+  /// The effective groups the kept unread evidence was last judged with, so a
+  /// change to the installed groups that leaves them as they were judges
+  /// nothing again. Null until the thread-follow listener starts.
+  Set<String>? judgedWith;
+
   /// Forgets everything, for another community or identity: nothing counted
   /// or queued for one carries into the next.
   void reset() {
@@ -83,6 +88,7 @@ class _GroupReads {
     _unionOf = _unionWith = _union = null;
     groupsKnown = false;
     savedIds = null;
+    judgedWith = null;
     noticesLiveAt = null;
     notices = 0;
     noticesRead = 0;
@@ -405,12 +411,12 @@ extension _ChannelGroupReads on ChannelsNotifier {
       // groups it was judged with are gone, so it is judged again, and shown
       // so, here. (When they changed, the listener does it.)
       if (hadSaved &&
-          !setEquals(before, installed) &&
           setEquals(
             providerBefore,
             _lifecycleRef.read(myMentionableGroupsProvider),
-          )) {
-        _rejudgeGroupMentions();
+          ) &&
+          _mentionGroupsChanged(fallback: before)) {
+        _rejudgeGroupMentionsIfNamed();
         state = state.whenData((channels) => List<Channel>.of(channels));
       }
       // Saved when the groups became known too, though they are none: the

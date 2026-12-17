@@ -45,6 +45,8 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   /// starts once the channel list has loaded, so it never builds read state
   /// ahead of the community it belongs to.
   void _listenThreadFollows() {
+    // What the kept evidence is judged with from here on.
+    _groups.judgedWith = _mentionGroups();
     ref.listen(threadFollowsProvider, _onThreadFollowsChanged);
     ref.listen(channelMutesProvider.select(_mutedChannelKey), (previous, next) {
       if (previous == null) return;
@@ -61,13 +63,32 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     // Joining or leaving a group changes which kept messages
     // mention the viewer: each is judged again, both ways, from the event
     // kept. Listening also keeps the groups read while the channel list
-    // lives.
+    // lives. A change to the installed groups that leaves the effective set
+    // as it was (a read installing what was saved) judges nothing again and
+    // publishes nothing.
     ref.listen(myMentionableGroupsProvider, (previous, next) {
       if (previous == null || identical(previous, next)) return;
-      _rejudgeGroupMentions();
+      if (!_mentionGroupsChanged()) return;
+      _rejudgeGroupMentionsIfNamed();
       // Admission reads the groups too (see [_admittedObserved]).
       state = state.whenData((channels) => List<Channel>.of(channels));
     });
+  }
+
+  /// Whether the effective groups differ from those the kept evidence was last
+  /// judged with, remembering them as what it now is judged with.
+  /// [fallback] stands for them before any were remembered.
+  bool _mentionGroupsChanged({Set<String>? fallback}) {
+    final now = _mentionGroups();
+    final last = _groups.judgedWith ?? fallback;
+    _groups.judgedWith = now;
+    return last == null || !setEquals(last, now);
+  }
+
+  /// Judges the kept evidence again when some of it names a group: with none,
+  /// the groups change nothing it is judged by.
+  void _rejudgeGroupMentionsIfNamed() {
+    if (_groups.observedNamesGroup) _rejudgeGroupMentions();
   }
 
   /// Judges again every kept unread message that names a group, with the
@@ -80,23 +101,32 @@ extension _ChannelThreadFollows on ChannelsNotifier {
     final myPk = ref.read(myPubkeyProvider);
     final channels = state.value;
     if (myPk == null || channels == null) return;
-    final byId = {for (final channel in channels) channel.id: channel};
+    // Copies are made only of what holds a group event, since recording
+    // changes the maps it reads.
+    List<(String, List<NostrEvent>)>? named;
     for (final MapEntry(key: channelId, value: events)
-        in _observedUnreadEventsByChannel.entries.toList()) {
-      final channel = byId[channelId];
-      if (channel == null) continue;
-      var holdsGroupEvent = false;
-      for (final observed in events.values.toList()) {
+        in _observedUnreadEventsByChannel.entries) {
+      List<NostrEvent>? groupEvents;
+      for (final observed in events.values) {
         final event = observed.recapEvent ?? observed.activityEvent;
         if (event == null || readGroupMentionTags(event.tags).isEmpty) continue;
-        holdsGroupEvent = true;
+        (groupEvents ??= []).add(event);
+      }
+      if (groupEvents != null) (named ??= []).add((channelId, groupEvents));
+    }
+    if (named == null) return;
+    final byId = {for (final channel in channels) channel.id: channel};
+    for (final (channelId, groupEvents) in named) {
+      final channel = byId[channelId];
+      if (channel == null) continue;
+      for (final event in groupEvents) {
         _recordUnreadEvent(channel, event, myPk, rejudge: true);
       }
       // Recording stamps a channel only when the kept entry changes, and a
       // DM's never does (it is always high priority), yet what counts of it
       // can still change; readers keyed on the revision, like Updates' cached
       // window, would keep the old answer.
-      if (holdsGroupEvent) _observedUnreadRevisions.touch(channelId);
+      _observedUnreadRevisions.touch(channelId);
     }
   }
 

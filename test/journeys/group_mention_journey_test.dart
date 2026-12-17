@@ -4026,6 +4026,61 @@ void main() {
     );
   }
 
+  // A launch whose saved groups are the ones the first read installs has
+  // nothing to judge again: the kept post that names the group was judged with
+  // them, and the list, which is not read again, is not published again.
+  testWidgets('a first read that installs the groups already saved judges '
+      'nothing again and publishes no list', (tester) async {
+    final first = await startWithSlowGroups(tester);
+    first.slowRoster.complete();
+    await first.app.settle(const Duration(seconds: 3));
+    final app = first.app;
+    await app.quit();
+    expect(savedGroupIds(await SharedPreferences.getInstance()), [_eng]);
+    // A post naming eng waits in another channel; the saved groups
+    // make it a mention at once.
+    app.relay.seed([
+      engPost(app.relay, first.avery, _random, first.clock + 20),
+    ]);
+    bool readsRosters(Map<String, dynamic> filter) =>
+        (filter['kinds'] as List?)?.contains(39002) == true &&
+        (filter['#t'] as List?)?.contains('group') == true;
+    final slowRoster = app.relay.delayQuery(readsRosters);
+    final before = app.relay.queries.length;
+    await app.launch();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    await app.openTab('Messages');
+    for (var i = 0; i < 150; i++) {
+      final held = [
+        for (final query in app.relay.queries.skip(before)) ...query,
+      ].any(readsRosters);
+      if (held) break;
+      await app.settle(const Duration(milliseconds: 100));
+    }
+    await app.settle(const Duration(milliseconds: 500));
+    String? random() => app.badges.entries
+        .where((entry) => entry.key.startsWith('random'))
+        .map((entry) => entry.value)
+        .firstOrNull;
+    expect(container.read(channelGroupsProvider), isEmpty);
+    expect(random(), 'Needs your attention');
+    var published = 0;
+    final subscription = container.listen(
+      channelsProvider,
+      (_, _) => published++,
+    );
+    addTearDown(subscription.close);
+    slowRoster.complete();
+    await app.settle(const Duration(seconds: 1));
+    expect(container.read(channelGroupsProvider), contains(_eng));
+    expect(random(), 'Needs your attention');
+    expect(published, 0);
+    await app.quit();
+  });
+
   // A list an earlier build saved with `group_ids` is read as before, the
   // field ignored on purpose: the groups start unknown, and are saved in
   // their own store once read.
