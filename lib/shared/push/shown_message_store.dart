@@ -144,11 +144,17 @@ abstract interface class ShownMessageStore {
   /// nothing else. The app calls it for each message it receives live, which
   /// says nothing about the messages before it, so unlike [claim] it never
   /// moves [newestShown]: a wake still fetches what the app never received.
+  ///
+  /// With [groupOnly], the message is a group mention no ordinary filter
+  /// selects, recorded as a group claim with `groupOnly` is: kept as long as a
+  /// group read can reach it, and counted against the group-only cap, not the
+  /// ordinary one.
   Future<void> recordShown(
     String community,
     String eventId,
-    DateTime createdAt,
-  );
+    DateTime createdAt, {
+    bool groupOnly = false,
+  });
 }
 
 /// Opens the shown-message record that the app and background wakes share.
@@ -749,8 +755,9 @@ class DirectoryShownMessageStore implements ShownMessageStore {
   Future<void> recordShown(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async {
+    DateTime createdAt, {
+    bool groupOnly = false,
+  }) async {
     _checkEventId(eventId);
     final creating = _created[community] ??= _directory(
       community,
@@ -763,6 +770,20 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       if (identical(_created[community], creating)) _created.remove(community);
       rethrow;
     }
+    // Group-only: its `o` marker first, so no trim ever counts the record
+    // against the ordinary cap.
+    final only = groupOnly
+        ? _file(directory, 'o', _seconds(createdAt), eventId)
+        : null;
+    var marked = false;
+    if (only != null) {
+      try {
+        await only.create(exclusive: true);
+        marked = true;
+      } on PathExistsException {
+        // Already a group-only claim.
+      }
+    }
     try {
       await _file(
         directory,
@@ -771,7 +792,8 @@ class DirectoryShownMessageStore implements ShownMessageStore {
         eventId,
       ).create(exclusive: true);
     } on PathExistsException {
-      // A wake claimed it first.
+      // A wake claimed it first, and its claim says what kind it is.
+      if (marked) await _delete(only!);
     }
     final since = _sinceTrim[community];
     if (since != null && since < maxPrunedPerWake - 1) {

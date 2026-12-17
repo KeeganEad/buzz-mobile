@@ -98,6 +98,7 @@ void main() {
         isForeground: () => foreground,
         openStore: () async => fixture.openStore(),
         reporter: const NoopDiagnosticReporter(),
+        groupMentions: true,
       )..observe(mention);
       await recording.idle;
       foreground = false;
@@ -115,6 +116,80 @@ void main() {
       // And once nothing ordinary is waiting, still no banner for it.
       expect((await fixture.wake()).notifications, isEmpty);
     });
+
+    for (final groupMentions in [false, true]) {
+      test(
+        'group mentions seen in the app ${groupMentions ? 'count against '
+                  'their own cap' : 'are not recorded with group mentions off'}'
+        ', and never take an ordinary record\'s place',
+        () async {
+          const kept = DirectoryShownMessageStore.maxRecorded;
+          final relay = fixture.addCommunity();
+          relay.groupMentions = groupMentions;
+          final room = relay.channel();
+          final friend = relay.person('Friend');
+          final eng = relay.group(
+            'eng',
+            joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+          );
+          // The ordinary records at their cap, the oldest a DM from ten
+          // minutes ago.
+          final store = fixture.openStore();
+          final dm = pushWakeClock.subtract(const Duration(minutes: 10));
+          await store.recordShown(relay.communityId, _hex(1), dm);
+          for (var n = 2; n <= kept; n++) {
+            await store.recordShown(
+              relay.communityId,
+              _hex(n),
+              pushWakeClock.subtract(Duration(milliseconds: (kept - n) * 200)),
+            );
+          }
+          // Group mentions seen in the app.
+          final recording = ForegroundShownRecorder(
+            communityId: relay.communityId,
+            myPubkey: relay.me.pubkey,
+            subscriptions: relay.community.pushSubscriptionState.authoritative,
+            isForeground: () => true,
+            openStore: () async => fixture.openStore(),
+            reporter: const NoopDiagnosticReporter(),
+            groupMentions: groupMentions,
+          );
+          final mentions = [
+            for (var i = 0; i < 20; i++)
+              relay.message(
+                room,
+                friend,
+                '@eng $i',
+                extraTags: [
+                  ['g', eng],
+                ],
+                age: Duration(seconds: 30 - i),
+              ),
+          ];
+          for (final mention in mentions) {
+            recording.observe(mention);
+          }
+          await recording.idle;
+          await (fixture.openStore() as DirectoryShownMessageStore)
+              .trimRecorded(relay.communityId);
+
+          // The DM is still recorded.
+          expect(await store.isShown(relay.communityId, _hex(1), dm), isTrue);
+          final recorded = [
+            for (final mention in mentions)
+              await store.isShown(
+                relay.communityId,
+                mention.id,
+                DateTime.fromMillisecondsSinceEpoch(
+                  mention.createdAt * 1000,
+                  isUtc: true,
+                ),
+              ),
+          ];
+          expect(recorded.every((shown) => shown == groupMentions), isTrue);
+        },
+      );
+    }
 
     test('does not notify on the first wake, which still looks back one '
         'reorder window from now', () async {
@@ -3409,3 +3484,5 @@ class _CountingGroupReads extends SlowShownMessageStore {
     return super.groupProgress(community);
   }
 }
+
+String _hex(int n) => n.toRadixString(16).padLeft(64, '0');

@@ -431,8 +431,9 @@ class _RecordingStore implements ShownMessageStore {
   Future<void> recordShown(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async {
+    DateTime createdAt, {
+    bool groupOnly = false,
+  }) async {
     if (fail-- > 0) throw StateError('storage full');
     claims.add(eventId);
   }
@@ -488,6 +489,7 @@ class _CommunityStore implements ShownMessageStore {
   Future<void> recordShown(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async => claims.add('$community $eventId');
+    DateTime createdAt, {
+    bool groupOnly = false,
+  }) async => claims.add('$community $eventId');
 }

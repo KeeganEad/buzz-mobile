@@ -11,6 +11,7 @@ import '../relay/nostr_models.dart';
 import '../relay/app_lifecycle_provider.dart';
 import '../relay/relay_provider.dart';
 import '../relay/relay_session.dart';
+import 'push_relay_capability_provider.dart';
 import 'push_subscription.dart';
 import 'push_wake_eligibility.dart';
 import 'push_wake_groups.dart'
@@ -49,6 +50,7 @@ class ForegroundShownRecorder {
     required bool Function() isForeground,
     required Future<ShownMessageStore> Function() openStore,
     required this.reporter,
+    this.groupMentions = false,
   }) : _isForeground = isForeground,
        _openStore = openStore;
 
@@ -56,6 +58,11 @@ class ForegroundShownRecorder {
   final String myPubkey;
   final List<BuzzPushSubscription> subscriptions;
   final DiagnosticReporter reporter;
+
+  /// Whether the relay offers group mentions. Only then does a wake look for
+  /// them, so only then is a group mention recorded; otherwise this records
+  /// exactly what it did before group mentions.
+  final bool groupMentions;
   final bool Function() _isForeground;
   final Future<ShownMessageStore> Function() _openStore;
 
@@ -89,10 +96,14 @@ class ForegroundShownRecorder {
     if (!_isForeground()) return;
     if (event.pubkey.toLowerCase() == myPubkey.toLowerCase()) return;
     if (event.channelId == null) return;
-    if (!subscriptions.any((s) => pushSubscriptionMatches(s, event)) &&
-        !_groupMention(event)) {
-      return;
-    }
+    final ordinary = subscriptions.any(
+      (s) => pushSubscriptionMatches(s, event),
+    );
+    // A message only the group rule selects is recorded as group-only, so it
+    // counts against the group-only cap and never takes an ordinary record's
+    // place.
+    final groupOnly = !ordinary && groupMentions && _groupMention(event);
+    if (!ordinary && !groupOnly) return;
     final id = event.id;
     if (!_eventId.hasMatch(id)) return;
     if (!_handled.add(id)) return;
@@ -105,6 +116,7 @@ class ForegroundShownRecorder {
     recording = _record(
       id,
       createdAt,
+      groupOnly: groupOnly,
     ).whenComplete(() => _pending.remove(recording));
     _pending.add(recording);
   }
@@ -118,11 +130,19 @@ class ForegroundShownRecorder {
     );
   }
 
-  Future<void> _record(String id, DateTime createdAt) async {
+  Future<void> _record(
+    String id,
+    DateTime createdAt, {
+    required bool groupOnly,
+  }) async {
     final opening = _store == null ? _opening ??= _openStore() : null;
     try {
       final store = _store ??= await opening!;
-      await store.recordShown(communityId, id, createdAt);
+      if (groupOnly) {
+        await store.recordShown(communityId, id, createdAt, groupOnly: true);
+      } else {
+        await store.recordShown(communityId, id, createdAt);
+      }
     } catch (error, stackTrace) {
       if (identical(_opening, opening)) _opening = null;
       // A later delivery of the same message tries again.
@@ -169,6 +189,11 @@ final foregroundShownRecorderProvider = Provider.autoDispose<void>((ref) {
     // Read at each delivery: the provider outlives the foreground by turns.
     isForeground: () => ref.read(appForegroundProvider),
     openStore: ref.watch(shownMessageStoreOpenerProvider),
+    groupMentions: ref.watch(
+      currentRelayPushDescriptorProvider.select(
+        (descriptor) => descriptor.value?.mentionableGroups ?? false,
+      ),
+    ),
     reporter: SignerDiagnosticReporter(
       ref.read(diagnosticReporterProvider),
       signer: myPubkey,

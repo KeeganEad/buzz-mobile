@@ -607,6 +607,7 @@ class _MemoryShownStore implements ShownMessageStore {
   Future<void> recordShown(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) => throw UnimplementedError();
+    DateTime createdAt, {
+    bool groupOnly = false,
+  }) => throw UnimplementedError();
 }
