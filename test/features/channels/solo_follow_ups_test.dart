@@ -472,6 +472,43 @@ void main() {
       resumed.dispose();
     },
   );
+  for (final reject in [true, false]) {
+    test(
+      'Cancel preserves only committed online submissions (reject=$reject)',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final container = ProviderContainer();
+        addTearDown(container.dispose);
+        final db = container.read(queueDatabase);
+        SoloQueueStore reopen() =>
+            SoloQueueStore('online', prefs, () => Uint8List(32), db);
+        final store = reopen();
+        store.rows.add({'text': 'cancel me'});
+        await store.save();
+        final row = <String, dynamic>{'text': 'online'};
+        store.submitting.add(row);
+        store.rows.add(row);
+        if (reject) {
+          db.execute(
+            "CREATE TEMP TRIGGER reject_online BEFORE INSERT ON queue_records BEGIN SELECT RAISE(ABORT, 'reject'); END",
+          );
+        }
+        final write = store.save(submission: row);
+        final checked = reject ? expectLater(write, throwsA(anything)) : write;
+        final cleanup = store.pending.then(
+          (_) => db.execute('DROP TRIGGER IF EXISTS reject_online'),
+        );
+        store.rows.removeAt(0);
+        final cancel = store.save();
+        await Future.wait([checked, cleanup, cancel]);
+        expect(reopen().rows.map((row) => row['text']), [
+          if (!reject) 'online',
+        ]);
+      },
+    );
+  }
+
   test(
     'Solo downgrade matches duplicate survivors around holds and open edits',
     () async {

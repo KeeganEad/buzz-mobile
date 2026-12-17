@@ -224,7 +224,7 @@ class SoloQueueStore extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> save({String? submittingDraftId}) {
+  Future<void> save({QueueRow? submission}) {
     // Main copies unknown row fields into its appended editor. Persist a
     // random identity so its original slot survives unrelated deletions.
     final seen = <String>{};
@@ -235,17 +235,20 @@ class SoloQueueStore extends ChangeNotifier {
       }
     }
     // A later save (for example Cancel) may snapshot an optimistic send.
-    // Only its own submission may introduce a draft ID. Keep the association
-    // with each encoded entry so rollback also applies to waiting snapshots.
+    // Online messages have no draft ID. Their unique queueId and frozen
+    // content identify the exact record their own write must commit.
     final ids = <String>{};
+    final online = Set<String>.identity();
     final provisional = Map<String, String>.identity();
     ({String json, bool held}) encode(QueueRow row, {bool edit = false}) {
       final json = jsonEncode({if (edit) 'edit': true, 'row': row});
       if (row['draftId'] case final String id) {
         ids.add(id);
-        if (id != submittingDraftId && !committedDraftIds.contains(id)) {
+        if (!identical(row, submission) && !committedDraftIds.contains(id)) {
           provisional[json] = id;
         }
+      } else if (!identical(row, submission) && submitting.contains(row)) {
+        online.add(json);
       }
       return (
         json: json,
@@ -262,6 +265,12 @@ class SoloQueueStore extends ChangeNotifier {
       );
     }
     final operation = pending.then((_) {
+      if (online.isNotEmpty) {
+        snapshot.removeWhere(
+          (entry) =>
+              online.contains(entry.json) && !records.containsKey(entry.json),
+        );
+      }
       if (provisional.isNotEmpty) {
         snapshot.removeWhere((entry) {
           final id = provisional[entry.json];
