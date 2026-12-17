@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'solo_queue_store.dart';
 import '../../shared/mentions/mention_bindings.dart';
 import 'queued_event_journal.dart';
@@ -142,12 +143,24 @@ class _QueueView {
     rows.removeAt(index);
   }
 
-  bool overlaps(Set<String> keys) => scheduled.any((r) {
-    if (targets(r).any(keys.contains)) return true;
-    if (!identical(r, editing) && r['held'] != true) return false;
+  Set<String>? reservations(_Row row) {
+    final keys = targets(row);
+    if (!identical(row, editing) && row['held'] != true) return keys;
+    if (identical(row, editing) && row['resolving'] == true) return null;
     final names = widget.queueNames;
-    return names != null && (names.forRow(r)?.any(keys.contains) ?? true);
-  });
+    if (names == null) return keys;
+    final extra = names.forRow(
+      row,
+      onReady: () {
+        if (mounted && identical(widget.queueNames, names)) store.changed();
+      },
+    );
+    if (extra == null) return null;
+    return keys..addAll(extra);
+  }
+
+  bool overlaps(Set<String> keys) =>
+      scheduled.any((r) => reservations(r)?.any(keys.contains) ?? true);
 
   void holdForActivity(Duration duration, [Iterable<String>? agents]) {
     if (!ref.read(followUpBehavior) && rows.isEmpty) return;
@@ -189,16 +202,8 @@ class _QueueView {
   _Row? get nextForAgent {
     final earlier = <String>{};
     for (final row in scheduled) {
-      if (identical(row, editing) && row['resolving'] == true) return null;
-      final keys = targets(row);
-      if (identical(row, editing) || row['held'] == true) {
-        final names = widget.queueNames;
-        if (names != null) {
-          final extra = names.forRow(row);
-          if (extra == null) return null;
-          keys.addAll(extra);
-        }
-      }
+      final keys = reservations(row);
+      if (keys == null) return null;
       final held =
           identical(row, editing) ||
           row['held'] == true ||
@@ -395,10 +400,6 @@ class _QueueView {
     if (row == null) return;
     final keys = mentions.isEmpty ? targets(row) : recipients(widget, mentions);
     final slot = editSlot;
-    final immediate =
-        !ref.read(followUpBehavior) ||
-        (!blocked(keys) &&
-            !rows.take(slot).any((r) => targets(r).any(keys.contains)));
     final replacement = <String, dynamic>{
       ...draftFields(content),
       'text': content,
@@ -434,8 +435,8 @@ class _QueueView {
       store.changed();
       rethrow;
     }
-    if (immediate &&
-        mounted &&
+    if (mounted &&
+        (!ref.read(followUpBehavior) || identical(nextForAgent, replacement)) &&
         (mentions.isNotEmpty || widget.agent == replacement['agent']) &&
         rows.contains(replacement)) {
       await deliver(replacement);
@@ -668,22 +669,50 @@ class QueueNames {
   final bool loading;
   final byName = <String, Set<String>>{};
   late final index = MentionLabelIndex(byName.keys);
-  Set<String>? forRow(QueueRow row) {
+  final _pending = Expando<_QueueParse>();
+  Set<String>? forRow(QueueRow row, {VoidCallback? onReady}) {
     final text = row['text'] as String;
     if (!text.contains('@')) return {};
-    final ranges = queueMentions(row);
-    final result = <String>{};
     if (loading &&
         '@'.allMatches(text).any((m) => opensMentionAt(text, m.start))) {
       return null;
     }
-    final notifies = typedMentionFilter(text);
-    for (final m in mentionOccurrences(text, const [], known: index)) {
-      if (ranges.any((r) => r.start == m.start && r.end >= m.end)) continue;
-      if (notifies(m.start, m.end)) {
-        result.addAll(byName[foldMentionLabel(m.label)]!);
-      }
+    final ranges = row['reservedRanges'];
+    final cached = _pending[row];
+    if (cached != null &&
+        cached.text == text &&
+        identical(cached.ranges, ranges)) {
+      return cached.keys;
     }
-    return result;
+    final ends = <int, int>{};
+    for (final m in queueMentions(row)) {
+      if ((ends[m.start] ?? 0) < m.end) ends[m.start] = m.end;
+    }
+    final parse = _QueueParse(text, ranges);
+    _pending[row] = parse;
+    Set<String> keys(Set<String> labels) => {
+      for (final label in labels) ...byName[label]!,
+    };
+    if (text.length <= 1024) {
+      return parse.keys = keys(queueProseNames(text, index, ends));
+    }
+    compute(_parseQueueNames, (text, byName.keys.toList(), ends)).then((
+      labels,
+    ) {
+      if (!identical(_pending[row], parse)) return;
+      parse.keys = keys(labels);
+      onReady?.call();
+    });
+    return null;
   }
 }
+
+class _QueueParse {
+  _QueueParse(this.text, this.ranges);
+  final String text;
+  final Object? ranges;
+  Set<String>? keys;
+}
+
+Set<String> _parseQueueNames((String, List<String>, Map<int, int>) input) =>
+    queueProseNames(input.$1, MentionLabelIndex(input.$2), input.$3);

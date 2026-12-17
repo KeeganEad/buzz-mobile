@@ -334,3 +334,35 @@ String _qualifiedMentionContent(
   }
   return content;
 }
+
+// Recheck held drafts against a refreshed directory with the same literal
+// exclusions as Send. A longer name can supersede a partial roster match.
+Set<String> queueProseNames(
+  String text,
+  MentionLabelIndex index,
+  Map<int, int> ends,
+) {
+  final editor = _MarkdownEditingController();
+  try {
+    final code = text.contains('`')
+        ? editor._styledCodeRanges(text)
+        : const <TextRange>[];
+    final notifies = typedMentionFilter(text);
+    final typed = [
+      for (final m in mentionOccurrences(text, const [], known: index))
+        if ((ends[m.start] ?? 0) < m.end &&
+            notifies(m.start, m.end) &&
+            !code.any((r) => r.start < m.start && m.end < r.end))
+          m,
+    ];
+    final literal = mentionsInsideMarkdownLinks(text, [
+      for (final m in typed) (start: m.start, end: m.end),
+    ]);
+    return {
+      for (final (i, m) in typed.indexed)
+        if (!literal.contains(i)) foldMentionLabel(m.label),
+    };
+  } finally {
+    editor.dispose();
+  }
+}

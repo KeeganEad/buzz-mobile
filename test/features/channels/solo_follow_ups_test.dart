@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:buzz/shared/settings/follow_up_behavior.dart';
 import 'dart:typed_data';
 import 'dart:convert';
@@ -48,20 +49,31 @@ class _Activity extends ObserverRelayNotifier {
 }
 
 void main() {
-  test('Solo queue checks unresolved and longer names before delivery', () {
-    final row = <String, dynamic>{'text': 'ask @Bo Smith and @Sam'};
-    saveQueueMentions(row, [(start: 4, end: 7, pubkey: 'short')]);
-    expect(QueueNames([], loading: true).forRow(row), isNull);
-    final names = QueueNames([
-      ('short', 'Bo'),
-      ('long', 'Bo Smith'),
-      ('one', 'Sam'),
-      ('two', 'Sam'),
-    ], loading: false);
-    expect(names.forRow(row), {'long', 'one', 'two'});
-    row['text'] = 'ask @Bo Smith and @unknown';
-    expect(names.forRow(row), {'long'});
-  });
+  test(
+    'Solo queue checks unresolved and longer names before delivery',
+    () async {
+      final row = <String, dynamic>{'text': 'ask @Bo Smith and @Sam'};
+      saveQueueMentions(row, [(start: 4, end: 7, pubkey: 'short')]);
+      expect(QueueNames([], loading: true).forRow(row), isNull);
+      final names = QueueNames([
+        ('short', 'Bo'),
+        ('long', 'Bo Smith'),
+        ('one', 'Sam'),
+        ('two', 'Sam'),
+      ], loading: false);
+      expect(names.forRow(row), {'long', 'one', 'two'});
+      row['text'] = 'ask @Bo Smith and @unknown';
+      expect(names.forRow(row), {'long'});
+      row['text'] =
+          'Example `ping @Sam now` and [ask @Sam now](https://example.org)';
+      expect(names.forRow(row), isEmpty);
+      final ready = Completer<void>();
+      row['text'] = '`ping @Sam now` ' * 100 + 'ask @Bo Smith';
+      expect(names.forRow(row, onReady: ready.complete), isNull);
+      await ready.future;
+      expect(names.forRow(row), {'long'});
+    },
+  );
   test(
     'migrates the old queue and restores large edits with independent encrypted rows',
     () async {
@@ -152,6 +164,31 @@ void main() {
         'legacy',
       ]);
       reduced.dispose();
+      reopened.rows
+        ..clear()
+        ..add({...legacy, 'text': 'B'});
+      reopened.editing = {...legacy, 'text': 'A revised', 'position': 0};
+      await reopened.save();
+      // The old client sees B alone and writes its active edit in queue_order.
+      final oldEdit = jsonEncode({
+        'edit': true,
+        'row': {...legacy, 'text': 'B revised', 'position': 0},
+      });
+      db.execute('UPDATE queue_records SET chunks=? WHERE scope=? AND id=?', [
+        jsonEncode([nip44Encrypt(key, base64Encode(utf8.encode(oldEdit)))]),
+        scope,
+        reopened.records[jsonEncode({'row': reopened.rows.single})],
+      ]);
+      final both = SoloQueueStore(scope, prefs, () => key, db);
+      await both.save();
+      both.dispose();
+      final recovered = SoloQueueStore(scope, prefs, () => key, db);
+      expect(recovered.editing!['text'], 'B revised');
+      expect(recovered.rows.single['text'], 'A revised');
+      expect(recovered.rows.single['held'], true);
+      expect(recovered.editing!['position'], 1);
+      expect(db.select('SELECT ids FROM queue_order').single['ids'], '[]');
+      recovered.dispose();
     },
   );
   testWidgets(
@@ -178,6 +215,7 @@ void main() {
             home: Scaffold(
               body: SoloFollowUps(
                 scope: 'ordered',
+                queueNames: QueueNames([('idle', 'Helper')], loading: false),
                 channelId: 'chat',
                 agent: 'agent',
                 agents: const {'agent', 'c', 'd'},
@@ -288,6 +326,21 @@ void main() {
       await tester.tap(find.text('Keep queued'));
       await tester.pumpAndSettle();
       expect(store.rows.map((r) => r['text']), ['first', 'second']);
+      store.rows.first.addAll({
+        'text': 'ask @Helper',
+        'reserved': ['scout'],
+      });
+      store.changed();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('second'));
+      await tester.pumpAndSettle();
+      await submitMessage('revised second', ['idle']);
+      await tester.pumpAndSettle();
+      expect(sent, isNot(contains('revised second')));
+      store.rows.first['text'] = 'Example `ping @Helper now`';
+      store.changed();
+      await tester.pumpAndSettle();
+      expect(sent.last, 'revised second');
     },
   );
 

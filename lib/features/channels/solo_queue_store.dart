@@ -340,7 +340,19 @@ _QueueData _load(
       records[json] = id as String;
       final entry = jsonDecode(json);
       if (entry['edit'] == true) {
+        // A downgrade can leave another edit in the visible index.
+        // Recover the earlier editor in its original slot as a hold.
+        if (editing != null) {
+          final held = {...editing, 'held': true}..remove('editText');
+          final slot = (held.remove('position') as int? ?? rows.length).clamp(
+            0,
+            rows.length,
+          );
+          rows.insert(slot, held);
+        }
+        final replacing = editing != null;
         editing = entry['row'] as QueueRow;
+        if (replacing) editing['position'] = rows.length;
         if (editing.containsKey('position') && editing['position'] is int) {
           editing['position'] = (editing['position'] as int).clamp(
             0,
