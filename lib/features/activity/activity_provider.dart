@@ -90,8 +90,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   // The chunks the relay refused for good (see [_GroupClose.permanent]), kept
   // until their group ids or the relay's descriptor change.
   final Set<String> _refusedGroupChunks = {};
-  // The chunks the relay just refused for want of a subscription slot, read
-  // by the pass that opened them.
+  // The chunks the relay refused for want of a subscription slot: read by the
+  // pass that opened them, or else by the next one for a CLOSED that came
+  // after the open call had returned.
   final Set<String> _capacityRefusedGroupChunks = {};
   // What the parked chunks were refused for, and why the feed is rebuilding:
   // a change of the DM list alone leaves them parked, anything else (a new
@@ -437,7 +438,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         if (!desired.containsKey(key)) key,
     ];
     _refusedGroupChunks.retainAll(desired.keys);
-    _capacityRefusedGroupChunks.clear();
+    _capacityRefusedGroupChunks.retainAll(desired.keys);
     // The periodic read covers the groups the relay can follow live, whether
     // or not their REQs are open yet.
     _updateGroupRecovery(generation);
@@ -449,9 +450,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ...entries.where((entry) => entry.value.any(_mentionableNow)),
       ...entries.where((entry) => !entry.value.any(_mentionableNow)),
     ]) {
+      // A refusal that came after an earlier pass returned (the relay's
+      // CLOSED outlasts the open call) is consumed here, before the chunk is
+      // opened again.
+      final refusedBefore = _capacityRefusedGroupChunks.remove(key);
       if (_groupSubscriptions.containsKey(key) ||
           _refusedGroupChunks.contains(key)) {
         continue;
+      }
+      if (refusedBefore && chunk.any(_mentionableNow)) {
+        _stopChunkWithoutMentionableGroup(desired);
       }
       // A chunk's REQ is only opened where the relay will take it.
       while (_groupSubscriptions.length >= cap && stale.isNotEmpty) {

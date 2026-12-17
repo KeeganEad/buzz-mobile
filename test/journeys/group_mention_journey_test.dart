@@ -6845,11 +6845,18 @@ void main() {
   // opens is the group mentionable now, though one that is off sorts first:
   // when it is on at launch, and when it is turned on while the other holds
   // the slot.
-  for (final onAtLaunch in [true, false]) {
+  for (final (onAtLaunch, closeDelay) in [
+    (true, Duration.zero),
+    (false, Duration.zero),
+    // The refusal comes after the REQ call has returned, so the group looks
+    // open: the refusal is kept for the next pass.
+    (false, const Duration(milliseconds: 600)),
+  ]) {
     testWidgets(
       'a group REQ refused for the connection’s cap leaves the live slot to '
       'the group that is mentionable'
-      '${onAtLaunch ? '' : ' once it is turned on'}',
+      '${onAtLaunch ? '' : ' once it is turned on'}'
+      '${closeDelay > Duration.zero ? ' with the refusals late' : ''}',
       (tester) async {
         final relayKeys = nostr.Keys.generate();
         final avery = nostr.Keys.generate();
@@ -6906,6 +6913,7 @@ void main() {
             // Eng, which is off, sorts before ops.
             assert(_eng.compareTo(_ops) < 0);
             app.relay.liveMentionSubscriptionLimit = 1;
+            app.relay.liveMentionCloseDelay = closeDelay;
             app.relay.seed([
               group(_eng, 'eng', on: false),
               group(_ops, 'ops', on: onAtLaunch),

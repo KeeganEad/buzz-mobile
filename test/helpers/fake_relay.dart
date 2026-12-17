@@ -132,6 +132,11 @@ class FakeRelay {
   /// filter) one connection may hold, as on the relay.
   int liveMentionSubscriptionLimit = 4;
 
+  /// How long the relay takes to send the CLOSED for a refused marked REQ.
+  /// A client's subscribe call returns after 500 ms, so a longer delay
+  /// reaches only the subscription's onClosed callback.
+  Duration liveMentionCloseDelay = Duration.zero;
+
   /// Answers the next REQ with a filter [match] accepts with CLOSED [message]
   /// instead of admitting it.
   void refuseReq(
@@ -366,7 +371,16 @@ class FakeRelay {
                 ? liveMentionTooManySubscriptions
                 : _liveMentionGroupsRefusal(filters.single);
             if (reason != null) {
-              scheduleMicrotask(() => socket._reply(['CLOSED', subId, reason]));
+              if (liveMentionCloseDelay > Duration.zero) {
+                Timer(
+                  liveMentionCloseDelay,
+                  () => socket._reply(['CLOSED', subId, reason]),
+                );
+              } else {
+                scheduleMicrotask(
+                  () => socket._reply(['CLOSED', subId, reason]),
+                );
+              }
               return;
             }
           }
