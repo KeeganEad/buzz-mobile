@@ -572,8 +572,8 @@ void main() {
   });
 
   test('unreadable legacy outbox cannot have ordered predecessors', () async {
-    await store.enqueue(_scope, 'ordinary', _draft('legacy'));
-    reopen();
+    // A database from main has neither positive nor empty sidecars.
+    expect(directory.listSync(), isEmpty);
     await File(
       p.join(directory.path, 'outbox.sqlite'),
     ).writeAsString('damaged');

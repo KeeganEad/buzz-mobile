@@ -625,12 +625,18 @@ Future<T> _runOnDisk<T>(
       db.execute(
         'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
       );
+      // Main never creates ordered rows. Mark existing preview databases
+      // on first readable open and new orders before the creating write.
+      if (!possible.existsSync() &&
+          (mayAddOrder ||
+              db
+                  .select(
+                    'SELECT 1 FROM outbox WHERE $_orderedPredicate LIMIT 1',
+                  )
+                  .isNotEmpty)) {
+        possible.writeAsStringSync('1', flush: true);
+      }
       if (mayAddOrder) {
-        // Main never creates ordered rows. Establish positive evidence
-        // before the first transaction that could create one.
-        if (!possible.existsSync()) {
-          possible.writeAsStringSync('1', flush: true);
-        }
         if (legacy.existsSync()) legacy.deleteSync();
         if (empty != null && empty.existsSync()) empty.deleteSync();
       }
