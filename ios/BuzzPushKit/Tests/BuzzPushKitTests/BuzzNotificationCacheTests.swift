@@ -57,6 +57,66 @@ struct BuzzNotificationCacheTests {
     #expect(try cache.metadata(scope: scope, kind: 0, author: first.pubkey)?.event.id == removal.id)
   }
 
+  @Test("Group mentions never push the ordinary messages' newest out of the shown record")
+  func groupMentionsKeepTheirOwnNewest() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let now = 1_700_000_000
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now)) },
+      isCurrent: { $0 == scope })
+    func message(_ n: Int, at createdAt: Int) throws -> VerifiedNostrEvent {
+      try signedEvent(privateKey: key, createdAt: createdAt, kind: 9, content: "\(n)")
+    }
+    // One ordinary message, then more group mentions than the record keeps.
+    _ = try cache.claimFirstUnpresented([(try message(0, at: now - 60), scope)], scopes: [scope])
+    for n in 1...(BuzzNotificationCache.maximumPresentedMessages + 10) {
+      _ = try cache.claimFirstUnpresented(
+        [(try message(n, at: now - 30 + n % 30), scope)], scopes: [scope], groupMentions: true)
+    }
+    // The ordinary message's reorder window still rejects an older one.
+    let old = try message(-1, at: now - 60 - BuzzNotificationCache.presentationReorderWindow - 1)
+    #expect(try cache.claimFirstUnpresented([(old, scope)], scopes: [scope]) == nil)
+  }
+
+  @Test("The viewer's groups are remembered per sign-in and relay key")
+  func groupMemoryBelongsToOneSignInAndKey() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = try scope("login-one")
+    let second = try scope("login-two")
+    let cache = BuzzNotificationCache(directory: root, isCurrent: { _ in true })
+    let memory = BuzzNotificationCache.GroupMemory(key: "relay-a", asOf: 1_000, joined: ["eng": 900])
+    cache.saveGroupMemory(memory, scope: first)
+    #expect(cache.groupMemory(scope: first, key: "relay-a") == memory)
+    // Another relay key, or another sign-in, inherits nothing.
+    #expect(cache.groupMemory(scope: first, key: "relay-b") == nil)
+    #expect(cache.groupMemory(scope: second, key: "relay-a") == nil)
+  }
+
+  @Test("With only group mentions shown, entries no read can reach are still pruned")
+  func groupOnlyEntriesArePruned() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let now = 1_700_000_000
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now)) },
+      isCurrent: { $0 == scope })
+    let old = try signedEvent(privateKey: key, createdAt: now - 2 * 3600, kind: 9, content: "old")
+    let fresh = try signedEvent(privateKey: key, createdAt: now, kind: 9, content: "fresh")
+    // Shown when it was new.
+    let then = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now - 2 * 3600)) },
+      isCurrent: { $0 == scope })
+    _ = try then.claimFirstUnpresented([(old, scope)], scopes: [scope], groupMentions: true)
+    #expect(then.isPresented(old, scope: scope))
+    _ = try cache.claimFirstUnpresented([(fresh, scope)], scopes: [scope], groupMentions: true)
+    #expect(!cache.isPresented(old, scope: scope))
+    #expect(cache.isPresented(fresh, scope: scope))
+  }
+
   @Test("Two cache objects preserve each other's records and data survives reopening")
   func multipleInstances() throws {
     let root = try directory()

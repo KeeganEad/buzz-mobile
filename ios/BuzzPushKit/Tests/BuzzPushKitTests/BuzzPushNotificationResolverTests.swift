@@ -128,6 +128,742 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     XCTAssertEqual(URLProtocolStub.requests.count, 1)
   }
 
+  func testGroupOnlyMentionResolvesThroughTheMentionLease() throws {
+    try assertGroupOnlyMention(.readable)
+  }
+
+  /// A group read that fails, including one past the size limit, one the
+  /// relay refuses (it accepts only the ordinary query) and a busy roster read,
+  /// leaves the direct mention the ordinary read found exactly as it was and
+  /// withholds the group-only one.
+  func testGroupOnlyMentionWithAFailedGroupReadIsWithheld() throws {
+    for failure in [
+      GroupRead.unreadableRoster, .oversizedRoster, .oversizedGroupMessages, .refused, .busyRoster,
+    ] {
+      URLProtocolStub.reset()
+      try assertGroupOnlyMention(failure)
+    }
+  }
+
+  private enum GroupRead {
+    case readable, unreadableRoster, oversizedRoster, oversizedGroupMessages, refused, busyRoster
+  }
+
+  private func assertGroupOnlyMention(_ groupRead: GroupRead) throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    let groupID = "223e4567-e89b-42d3-a456-426614174001"
+    func relayEvent(_ kind: Int, _ tags: [[String]]) throws -> VerifiedNostrEvent {
+      try Self.signedEvent(
+        privateKey: Self.relayPrivateKey, createdAt: Self.now - 600, kind: kind, tags: tags)
+    }
+    let joined = try relayEvent(
+      44100, [["p", Self.ownPubkey], ["h", groupID], ["t", "group"]])
+    let metadata = try relayEvent(
+      39000,
+      [["d", groupID], ["t", "group"], ["t", "mentionable"], ["handle", "eng"], ["mentionable"]])
+    let roster = try relayEvent(39002, [["d", groupID], ["t", "group"], ["p", Self.ownPubkey]])
+    let mention = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now, kind: 9,
+      tags: [["h", Self.channelID], ["g", groupID]], content: "@eng ship it")
+    let direct = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now - 60, kind: 9,
+      tags: [["h", Self.channelID], ["p", Self.ownPubkey]], content: "direct ping")
+    // Group state signed by someone else counts for nothing.
+    let forged = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now - 600, kind: 44100,
+      tags: [["p", Self.ownPubkey], ["h", "323e4567-e89b-42d3-a456-426614174002"], ["t", "group"]])
+    let lock = NSLock()
+    var bodies: [String] = []
+    URLProtocolStub.handler = { request in
+      let body = String(decoding: Self.body(of: request), as: UTF8.self)
+      lock.lock()
+      bodies.append(body)
+      lock.unlock()
+      let events: [VerifiedNostrEvent]
+      var oversized = false
+      if Self.asksAboutGroups(body) {
+        if groupRead == .refused { return Self.response(request, status: 400, data: Data()) }
+        if body.contains("39002") {
+          if groupRead == .busyRoster { return Self.response(request, status: 503, data: Data()) }
+          // The reach read asks for the named groups' metadata and rosters.
+          events = groupRead == .unreadableRoster ? [metadata] : [metadata, roster]
+          oversized = groupRead == .oversizedRoster
+        } else if body.contains("#g") {
+          events = [metadata, mention]
+          oversized = groupRead == .oversizedGroupMessages
+        } else {
+          events = [joined, forged]
+        }
+      } else if body.contains("#p") {
+        // The ordinary read.
+        events = [direct]
+      } else {
+        events = []
+      }
+      // Valid JSON, but past the limit, so it would decode if read in full.
+      var data =
+        oversized
+        ? Data(repeating: 0x20, count: BuzzPushNotificationResolver.maximumQueryResponseBytes)
+        : Data()
+      data.append(try JSONEncoder().encode(events))
+      return Self.response(request, status: 200, data: data)
+    }
+    let community = PushLeaseCommunity(
+      id: "community-id", name: "Community", relayUrl: "https://relay.example",
+      relayMetadataPubkey: relayPubkey, relayMentionableGroups: true, pubkey: Self.ownPubkey,
+      policies: [
+        PushResolutionPolicy(
+          filter: PushLeaseFilter(kinds: [9, 40002, 45001, 45003], pTags: [Self.ownPubkey]),
+          suppress: PushLeaseSuppression(pTagsMax: 20))
+      ],
+      notificationSessionID: "test-session")
+    let snapshot = try snapshotData([community])
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
+    // A fresh cache instance per push models a fresh extension process.
+    func push() -> String? {
+      resolve(makeResolver(communitiesData: snapshot,
+        cacheOverride: BuzzNotificationCache(directory: root, now: { now }, isCurrent: { $0 == scope }),
+        now: now))?.body
+    }
+    func groupReads() -> [String] {
+      lock.lock()
+      defer { lock.unlock() }
+      return bodies.filter(Self.asksAboutGroups)
+    }
+
+    // What the ordinary read found shows first, and no group state is read
+    // for it, whatever the group reads would do.
+    XCTAssertEqual(push(), "direct ping", "\(groupRead)")
+    XCTAssertEqual(groupReads(), [], "\(groupRead)")
+
+    // The next push finds nothing new there, so it looks for group mentions.
+    let second = push()
+    guard groupRead == .readable else {
+      // A group-only mention whose reach can't be counted doesn't show.
+      XCTAssertNil(second, "\(groupRead)")
+      return
+    }
+    XCTAssertEqual(second, "@eng ship it")
+    XCTAssertTrue(groupReads().contains { $0.contains("#g") && $0.contains(groupID) })
+    // The `#g` read starts where group reads start: here the floor of the scope's
+    // first group read, a reorder window back.
+    let starts: [Int] = try groupReads().filter { $0.contains("#g") }.flatMap { body -> [Int] in
+      let filters = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [[String: Any]] ?? []
+      return filters.filter { $0["#g"] != nil }.compactMap { $0["since"] as? Int }
+    }
+    XCTAssertEqual(starts, [Self.now - BuzzNotificationCache.presentationReorderWindow])
+    XCTAssertFalse(groupReads().contains { $0.contains("323e4567") && $0.contains("#g") })
+
+    // A later push finds it shown, and reads no rosters for it.
+    let rosterReads = groupReads().filter { $0.contains("39002") }.count
+    XCTAssertNil(push())
+    XCTAssertEqual(groupReads().filter { $0.contains("39002") }.count, rosterReads)
+    // Its groups were remembered: it read only the notices since the last read,
+    // less the reorder window; the first read had no such start.
+    let noticeStarts: [Int?] = try groupReads().filter { $0.contains("44100") }.map {
+      (body: String) -> Int? in
+      let filters = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [[String: Any]] ?? []
+      return filters.first?["since"] as? Int
+    }
+    XCTAssertEqual(
+      noticeStarts, [nil, Self.now - BuzzNotificationCache.presentationReorderWindow])
+  }
+
+  /// Whether a request body asks about groups rather than messages to the user.
+  static func asksAboutGroups(_ body: String) -> Bool {
+    body.contains("44100") || body.contains("#g") || body.contains("\"#t\"")
+  }
+
+  /// A cancel (the notification delivered or expired) or a sign-out while the
+  /// wake reads ends it, unlike a failed read: no later request is signed with
+  /// the old key and nothing is claimed, so a later push still shows the
+  /// message.
+  func testInvalidationStopsLaterReadsAndClaims() throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    let groupID = "223e4567-e89b-42d3-a456-426614174001"
+    func relayEvent(_ kind: Int, _ tags: [[String]]) throws -> VerifiedNostrEvent {
+      try Self.signedEvent(
+        privateKey: Self.relayPrivateKey, createdAt: Self.now - 600, kind: kind, tags: tags)
+    }
+    let groupState = [
+      try relayEvent(44100, [["p", Self.ownPubkey], ["h", groupID], ["t", "group"]]),
+      try relayEvent(
+        39000,
+        [["d", groupID], ["t", "group"], ["t", "mentionable"], ["handle", "eng"], ["mentionable"]]),
+      try relayEvent(39002, [["d", groupID], ["t", "group"], ["p", Self.ownPubkey]]),
+    ]
+    let mention = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now, kind: 9,
+      tags: [["h", Self.channelID], ["g", groupID]], content: "@eng ship it")
+    let direct = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now - 60, kind: 9,
+      tags: [["h", Self.channelID], ["p", Self.ownPubkey]], content: "direct ping")
+    let community = PushLeaseCommunity(
+      id: "community-id", name: "Community", relayUrl: "https://relay.example",
+      relayMetadataPubkey: relayPubkey, relayMentionableGroups: true, pubkey: Self.ownPubkey,
+      policies: [
+        PushResolutionPolicy(
+          filter: PushLeaseFilter(kinds: [9], pTags: [Self.ownPubkey]),
+          suppress: PushLeaseSuppression(pTagsMax: 20))
+      ],
+      notificationSessionID: "test-session")
+    let snapshot = try snapshotData([community])
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
+
+    enum Invalidation { case cancel, signOut }
+    for (invalidation, during) in [
+      (Invalidation.cancel, "ordinary"), (.cancel, "#g"), (.signOut, "#g"),
+    ] {
+      URLProtocolStub.reset()
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+      let lock = NSLock()
+      var key = Self.privateKey
+      var bodies: [String] = []
+      var resolver: BuzzPushNotificationResolver?
+      var armed = true
+      let shown = during == "ordinary" ? [direct] : [direct, mention]
+      URLProtocolStub.handler = { request in
+        let body = String(decoding: Self.body(of: request), as: UTF8.self)
+        lock.lock()
+        bodies.append(body)
+        let trigger = armed && (during == "ordinary" ? body.contains("#p") : body.contains("#g"))
+        if trigger {
+          armed = false
+          if invalidation == .signOut { key = Self.profilePrivateKey }
+        }
+        let current = resolver
+        lock.unlock()
+        if trigger, invalidation == .cancel { current?.cancel() }
+        let events: [VerifiedNostrEvent]
+        if body.contains("44100") {
+          events = [groupState[0]]
+        } else if body.contains("#g") {
+          events = [groupState[1], mention]
+        } else if body.contains("39002") {
+          events = groupState
+        } else if body.contains("#p"), during == "ordinary" {
+          events = [direct]
+        } else {
+          events = []
+        }
+        return Self.response(request, status: 200, data: try JSONEncoder().encode(events))
+      }
+      let configuration = URLSessionConfiguration.ephemeral
+      configuration.protocolClasses = [URLProtocolStub.self]
+      func push() -> String? {
+        let made = BuzzPushNotificationResolver(
+          session: URLSession(configuration: configuration), loadCommunitiesData: { snapshot },
+          loadPrivateKey: { _ in
+            lock.lock()
+            defer { lock.unlock() }
+            return key
+          },
+          notificationCache: BuzzNotificationCache(
+            directory: root, now: { now }, isCurrent: { $0 == scope }),
+          now: { now })
+        lock.lock()
+        resolver = made
+        lock.unlock()
+        return resolve(made)?.body
+      }
+
+      XCTAssertNil(push(), "\(invalidation) during \(during)")
+      lock.lock()
+      XCTAssertFalse(
+        bodies.contains { $0.contains("39002") }, "\(invalidation) during \(during)")
+      key = Self.privateKey
+      lock.unlock()
+      // Nothing was claimed, so the next push shows it.
+      XCTAssertEqual(push(), shown.last?.content, "\(invalidation) during \(during)")
+    }
+  }
+
+  /// Group mentions keep their own start, from one set of shown entries:
+  /// - one waiting behind an ordinary message shown first, older than that
+  ///   message's reorder window, still shows on the next push, once;
+  /// - one older than a wake can be, or than the scope's first push, never does;
+  /// - a direct mention that also names the group shows once, however far
+  ///   ordinary messages move on, since its entry lasts as long as a group read
+  ///   can reach it.
+  func testGroupMentionsKeepTheirOwnStartFromOneShownRecord() throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    let groupID = "223e4567-e89b-42d3-a456-426614174001"
+    func relayEvent(_ kind: Int, _ tags: [[String]]) throws -> VerifiedNostrEvent {
+      try Self.signedEvent(
+        privateKey: Self.relayPrivateKey, createdAt: Self.now - 3 * 3600, kind: kind, tags: tags)
+    }
+    let groupState = [
+      try relayEvent(44100, [["p", Self.ownPubkey], ["h", groupID], ["t", "group"]]),
+      try relayEvent(
+        39000,
+        [["d", groupID], ["t", "group"], ["t", "mentionable"], ["handle", "eng"], ["mentionable"]]),
+      try relayEvent(39002, [["d", groupID], ["t", "group"], ["p", Self.ownPubkey]]),
+    ]
+    func message(_ content: String, secondsAgo: Int, tags: [[String]]) throws -> VerifiedNostrEvent {
+      try Self.signedEvent(
+        privateKey: Self.profilePrivateKey, createdAt: Self.now - secondsAgo, kind: 9,
+        tags: [["h", Self.channelID]] + tags, content: content)
+    }
+    let lock = NSLock()
+    var groupMentions: [VerifiedNostrEvent] = []
+    var directs: [VerifiedNostrEvent] = []
+    URLProtocolStub.handler = { request in
+      let body = String(decoding: Self.body(of: request), as: UTF8.self)
+      lock.lock()
+      defer { lock.unlock() }
+      let events: [VerifiedNostrEvent]
+      if body.contains("44100") {
+        events = [groupState[0]]
+      } else if body.contains("#g") {
+        events = [groupState[1]] + groupMentions
+      } else if body.contains("39002") {
+        events = groupState
+      } else if body.contains("#p") {
+        events = directs
+      } else {
+        events = []
+      }
+      return Self.response(request, status: 200, data: try JSONEncoder().encode(events))
+    }
+    func community(enabledAt: Int? = nil) -> PushLeaseCommunity {
+      PushLeaseCommunity(
+        id: "community-id", name: "Community", relayUrl: "https://relay.example",
+        relayMetadataPubkey: relayPubkey, relayMentionableGroups: true,
+        pushEnabledAt: enabledAt, pubkey: Self.ownPubkey,
+        policies: [
+          PushResolutionPolicy(
+            filter: PushLeaseFilter(kinds: [9], pTags: [Self.ownPubkey]),
+            suppress: PushLeaseSuppression(pTagsMax: 20))
+        ],
+        notificationSessionID: "test-session")
+    }
+    var snapshot = try snapshotData([community()])
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community()))
+    func scenario(
+      _ name: String, mentions: [VerifiedNostrEvent], direct: [VerifiedNostrEvent] = []
+    ) {
+      lock.lock()
+      groupMentions = mentions
+      directs = direct
+      lock.unlock()
+      _ = name
+    }
+    func pusher() -> (Int) -> String? {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+      return { secondsFromNow in
+        let now = Date(timeIntervalSince1970: TimeInterval(Self.now + secondsFromNow))
+        return self.resolve(self.makeResolver(communitiesData: snapshot,
+          cacheOverride: BuzzNotificationCache(
+            directory: root, now: { now }, isCurrent: { $0 == scope }),
+          now: now))?.body
+      }
+    }
+    let ancient = try message("@eng ancient", secondsAgo: 2 * 3600, tags: [["g", groupID]])
+    let waiting = try message("@eng waiting", secondsAgo: 20 * 60, tags: [["g", groupID]])
+    let direct = try message("direct ping", secondsAgo: 60, tags: [["p", Self.ownPubkey]])
+
+    // Waiting behind a DM: the phone has been in use, and was then unreachable.
+    var push = pusher()
+    scenario("in use", mentions: [ancient])
+    XCTAssertNil(push(-40 * 60), "older than a wake can be")
+    scenario("waiting", mentions: [waiting, ancient], direct: [direct])
+    XCTAssertEqual(push(0), "direct ping")
+    XCTAssertEqual(push(0), "@eng waiting")
+    XCTAssertNil(push(0))
+
+    // When push was turned on, as the app says, starts group reads: a waiting
+    // mention after it shows even on the scope's first pushes, and one from
+    // before it, as one sent while push was off, never does.
+    snapshot = try snapshotData([community(enabledAt: Self.now - 30 * 60)])
+    push = pusher()
+    let beforeOn = try message("@eng before on", secondsAgo: 40 * 60, tags: [["g", groupID]])
+    scenario("enabled", mentions: [waiting, beforeOn], direct: [direct])
+    XCTAssertEqual(push(0), "direct ping")
+    XCTAssertEqual(push(0), "@eng waiting", "after push was turned on")
+    XCTAssertNil(push(0), "before push was turned on")
+
+    // A time the app gave from a clock running fast counts for nothing, and so
+    // does a floor the extension wrote then: its first push since corrects it.
+    snapshot = try snapshotData([community(enabledAt: Self.now + 2 * 3600)])
+    push = pusher()
+    let recent = try message("@eng recent", secondsAgo: 10 * 60, tags: [["g", groupID]])
+    scenario("fast clock", mentions: [])
+    XCTAssertNil(push(2 * 3600))
+    scenario("corrected", mentions: [recent])
+    XCTAssertEqual(push(0), "@eng recent")
+
+    // From an app that doesn't say, the scope's first push starts group reads:
+    // a mention from before it never shows.
+    snapshot = try snapshotData([community()])
+    push = pusher()
+    let whileOff = try message("@eng while off", secondsAgo: 40 * 60, tags: [["g", groupID]])
+    scenario("turned on", mentions: [whileOff], direct: [direct])
+    XCTAssertEqual(push(0), "direct ping")
+    XCTAssertNil(push(0), "sent before the first push")
+
+    // A direct mention that also names the group, shown 20 minutes before a DM
+    // moves ordinary messages on, isn't shown again through the group.
+    push = pusher()
+    let both = try message(
+      "@me @eng look", secondsAgo: 21 * 60, tags: [["p", Self.ownPubkey], ["g", groupID]])
+    scenario("both, early", mentions: [both], direct: [both])
+    XCTAssertEqual(push(-20 * 60), "@me @eng look")
+    scenario("then a DM", mentions: [both], direct: [direct, both])
+    XCTAssertEqual(push(0), "direct ping")
+    XCTAssertNil(push(60), "shown already")
+  }
+
+  /// A wake cancelled during the claim, at any of the cache's scope checks up
+  /// to the last one, just before its write, records nothing, so the next wake
+  /// still shows the message. Checks are counted from the relay's answer, after
+  /// the floor setup the first push does on a fresh cache. The claim checks the
+  /// scope as it reads what was shown (before and after) and as it writes
+  /// (before and after the update): four checks, and only a cancel after the
+  /// fourth lets the claim through.
+  func testCancelDuringTheClaimRecordsNothing() throws {
+    let message = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now - 60, kind: 9,
+      tags: [["h", Self.channelID]], content: "hello")
+    let lock = NSLock()
+    var target: BuzzPushNotificationResolver?
+    var armed: BuzzPushNotificationResolver?
+    URLProtocolStub.handler = { request in
+      // From the relay's answer on, the claim's checks are counted.
+      lock.lock()
+      armed = target
+      lock.unlock()
+      return Self.response(request, status: 200, data: try JSONEncoder().encode([message]))
+    }
+    let snapshot = try snapshotData([community()])
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community()))
+    let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
+    var recordsNothing: [Int] = []
+    for check in 1...8 {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+      var checks = 0
+      var fired = false
+      // The wake is cancelled at the `check`th scope check, as an expiry can.
+      let cache = BuzzNotificationCache(
+        directory: root, now: { now },
+        isCurrent: { candidate in
+          lock.lock()
+          var resolver: BuzzPushNotificationResolver?
+          if let current = armed {
+            checks += 1
+            if checks == check {
+              resolver = current
+              armed = nil
+              target = nil
+              fired = true
+            }
+          }
+          lock.unlock()
+          resolver?.cancel()
+          return candidate == scope
+        })
+      let first = makeResolver(communitiesData: snapshot, cacheOverride: cache, now: now)
+      lock.lock()
+      target = first
+      armed = nil
+      lock.unlock()
+      let result = resolve(first)
+      lock.lock()
+      let didFire = fired
+      target = nil
+      armed = nil
+      lock.unlock()
+      XCTAssertTrue(didFire, "check \(check)")
+      let next = resolve(
+        makeResolver(communitiesData: snapshot, cacheOverride: cache, now: now))?.body
+      guard result == nil, next == "hello" else { break }
+      recordsNothing.append(check)
+    }
+    // Every check of the claim, the last included, records nothing.
+    XCTAssertEqual(recordsNothing, [1, 2, 3, 4])
+  }
+
+
+  /// A group mention judged not to notify (past the lease's limit) is remembered:
+  /// a later push reads no rosters for it.
+  func testAQuietGroupMentionReadsNoRostersAgain() throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    let groupID = "223e4567-e89b-42d3-a456-426614174001"
+    func relayEvent(_ kind: Int, _ tags: [[String]]) throws -> VerifiedNostrEvent {
+      try Self.signedEvent(
+        privateKey: Self.relayPrivateKey, createdAt: Self.now - 3 * 3600, kind: kind, tags: tags)
+    }
+    let crowd: [[String]] = (0..<21).map { (n: Int) -> [String] in
+      ["p", String(format: "%064x", n + 100)]
+    }
+    let groupState = [
+      try relayEvent(44100, [["p", Self.ownPubkey], ["h", groupID], ["t", "group"]]),
+      try relayEvent(
+        39000,
+        [["d", groupID], ["t", "group"], ["t", "mentionable"], ["handle", "eng"], ["mentionable"]]),
+      try relayEvent(39002, [["d", groupID], ["t", "group"], ["p", Self.ownPubkey]] + crowd),
+    ]
+    let mention = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now - 60, kind: 9,
+      tags: [["h", Self.channelID], ["g", groupID]], content: "@eng everyone")
+    let lock = NSLock()
+    var rosterReads = 0
+    URLProtocolStub.handler = { request in
+      let body = String(decoding: Self.body(of: request), as: UTF8.self)
+      let events: [VerifiedNostrEvent]
+      if body.contains("44100") {
+        events = [groupState[0]]
+      } else if body.contains("#g") {
+        events = [groupState[1], mention]
+      } else if body.contains("39002") {
+        lock.lock()
+        rosterReads += 1
+        lock.unlock()
+        events = groupState
+      } else if body.contains("#h") {
+        // A channel lease's ordinary read.
+        events = [mention]
+      } else {
+        events = []
+      }
+      return Self.response(request, status: 200, data: try JSONEncoder().encode(events))
+    }
+    func community(channelLease: Bool = false) -> PushLeaseCommunity {
+      PushLeaseCommunity(
+        id: "community-id", name: "Community", relayUrl: "https://relay.example",
+        relayMetadataPubkey: relayPubkey, relayMentionableGroups: true,
+        pushEnabledAt: Self.now - 3600, pubkey: Self.ownPubkey,
+        policies: [
+          PushResolutionPolicy(
+            filter: PushLeaseFilter(kinds: [9], pTags: [Self.ownPubkey]),
+            suppress: PushLeaseSuppression(pTagsMax: 20))
+        ] + (channelLease ? [PushResolutionPolicy(filter: PushLeaseFilter(kinds: [9], hTags: [Self.channelID]))] : []),
+        notificationSessionID: "test-session")
+    }
+    var snapshot = try snapshotData([community()])
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community()))
+    let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
+    func push() -> String? {
+      resolve(makeResolver(communitiesData: snapshot,
+        cacheOverride: BuzzNotificationCache(directory: root, now: { now }, isCurrent: { $0 == scope }),
+        now: now))?.body
+    }
+
+    XCTAssertNil(push(), "past the limit")
+    XCTAssertNil(push())
+    lock.lock()
+    XCTAssertEqual(rosterReads, 1)
+    lock.unlock()
+    // Judged quiet as a group mention, never shown: an ordinary filter that
+    // selects it later still shows it, as main would.
+    snapshot = try snapshotData([community(channelLease: true)])
+    XCTAssertEqual(push(), mention.content)
+  }
+
+  /// A group read that stalls ends at the group phase's total deadline: the push
+  /// resolves to nothing, as main's would, within it.
+  func testAStalledGroupReadEndsAtTheGroupDeadline() throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    // The notice read answers only once the test is over.
+    let release = DispatchSemaphore(value: 0)
+    addTeardownBlock { release.signal() }
+    URLProtocolStub.handler = { request in
+      let body = String(decoding: Self.body(of: request), as: UTF8.self)
+      if body.contains("44100") { _ = release.wait(timeout: .now() + 10) }
+      return Self.response(request, status: 200, data: Data("[]".utf8))
+    }
+    let community = PushLeaseCommunity(
+      id: "community-id", name: "Community", relayUrl: "https://relay.example",
+      relayMetadataPubkey: relayPubkey, relayMentionableGroups: true, pubkey: Self.ownPubkey,
+      policies: [PushResolutionPolicy(filter: PushLeaseFilter(kinds: [9], pTags: [Self.ownPubkey]))],
+      notificationSessionID: "test-session")
+    let resolver = makeResolver(communitiesData: try snapshotData([community]))
+    let completed = expectation(description: "resolver completed")
+    var result: BuzzPushResolution?
+    let started = Date()
+    var elapsed: TimeInterval = 0
+    resolver.resolve {
+      result = $0
+      elapsed = Date().timeIntervalSince(started)
+      completed.fulfill()
+    }
+    wait(for: [completed], timeout: 6)
+    XCTAssertNil(result)
+    XCTAssertLessThan(elapsed, BuzzPushNotificationResolver.groupReadSeconds + 1)
+    release.signal()
+  }
+
+  /// The group phase's deadline is armed before any community's setup: a cache read
+  /// held by group setup can't keep the push past it, and the push then resolves to
+  /// nothing without touching the cache again.
+  func testHeldGroupCacheWorkEndsAtTheGroupDeadline() throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    URLProtocolStub.handler = { request in
+      Self.response(request, status: 200, data: Data("[]".utf8))
+    }
+    let community = PushLeaseCommunity(
+      id: "community-id", name: "Community", relayUrl: "https://relay.example",
+      relayMetadataPubkey: relayPubkey, relayMentionableGroups: true,
+      pushEnabledAt: Self.now - 3600, pubkey: Self.ownPubkey,
+      policies: [PushResolutionPolicy(filter: PushLeaseFilter(kinds: [9], pTags: [Self.ownPubkey]))],
+      notificationSessionID: "test-session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    let release = DispatchSemaphore(value: 0)
+    addTeardownBlock { release.signal() }
+    let lock = NSLock()
+    var held = false
+    // The ordinary claim's read of what was shown checks the scope twice; the
+    // third check is the group setup's cache read, which is held.
+    var checks = 0
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(Self.now)) },
+      isCurrent: { candidate in
+        lock.lock()
+        checks += 1
+        let hold = checks == 3 && !held
+        if hold { held = true }
+        lock.unlock()
+        if hold { _ = release.wait(timeout: .now() + 10) }
+        return candidate == scope
+      })
+    let resolver = makeResolver(
+      communitiesData: try snapshotData([community]), cacheOverride: cache,
+      now: Date(timeIntervalSince1970: TimeInterval(Self.now)))
+    let completed = expectation(description: "resolver completed")
+    var result: BuzzPushResolution?
+    let started = Date()
+    var elapsed: TimeInterval = 0
+    resolver.resolve {
+      result = $0
+      elapsed = Date().timeIntervalSince(started)
+      completed.fulfill()
+    }
+    wait(for: [completed], timeout: 8)
+    lock.lock()
+    let didHold = held
+    lock.unlock()
+    XCTAssertTrue(didHold)
+    XCTAssertNil(result)
+    XCTAssertLessThan(elapsed, BuzzPushNotificationResolver.groupReadSeconds + 1)
+    release.signal()
+  }
+
+  /// Group memory written while the clock ran fast is dropped and the notices read
+  /// again, so a join before the correction still counts.
+  func testGroupMemoryFromAFastClockIsReadAgain() throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    let groupID = "223e4567-e89b-42d3-a456-426614174001"
+    func relayEvent(_ kind: Int, _ tags: [[String]]) throws -> VerifiedNostrEvent {
+      try Self.signedEvent(
+        privateKey: Self.relayPrivateKey, createdAt: Self.now - 1800, kind: kind, tags: tags)
+    }
+    let groupState = [
+      try relayEvent(44100, [["p", Self.ownPubkey], ["h", groupID], ["t", "group"]]),
+      try relayEvent(
+        39000,
+        [["d", groupID], ["t", "group"], ["t", "mentionable"], ["handle", "eng"], ["mentionable"]]),
+      try relayEvent(39002, [["d", groupID], ["t", "group"], ["p", Self.ownPubkey]]),
+    ]
+    let mention = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now - 60, kind: 9,
+      tags: [["h", Self.channelID], ["g", groupID]], content: "@eng ship it")
+    let lock = NSLock()
+    var noticeFilters: [[String: Any]] = []
+    URLProtocolStub.handler = { request in
+      let body = Self.body(of: request)
+      let text = String(decoding: body, as: UTF8.self)
+      let events: [VerifiedNostrEvent]
+      if text.contains("44100") {
+        let filters = (try? JSONSerialization.jsonObject(with: body)) as? [[String: Any]] ?? []
+        lock.lock()
+        noticeFilters += filters
+        lock.unlock()
+        events = [groupState[0]]
+      } else if text.contains("#g") {
+        events = [groupState[1], mention]
+      } else if text.contains("39002") {
+        events = groupState
+      } else {
+        events = []
+      }
+      return Self.response(request, status: 200, data: try JSONEncoder().encode(events))
+    }
+    let community = PushLeaseCommunity(
+      id: "community-id", name: "Community", relayUrl: "https://relay.example",
+      relayMetadataPubkey: relayPubkey, relayMentionableGroups: true,
+      pushEnabledAt: Self.now - 3600, pubkey: Self.ownPubkey,
+      policies: [PushResolutionPolicy(filter: PushLeaseFilter(kinds: [9], pTags: [Self.ownPubkey]))],
+      notificationSessionID: "test-session")
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
+    let cache = BuzzNotificationCache(directory: root, now: { now }, isCurrent: { $0 == scope })
+    // Remembered two hours ahead, with no groups yet.
+    cache.saveGroupMemory(.init(key: relayPubkey, asOf: Self.now + 7200, joined: [:]), scope: scope)
+
+    let result = resolve(
+      makeResolver(communitiesData: try snapshotData([community]), cacheOverride: cache, now: now))
+
+    XCTAssertEqual(result?.body, mention.content)
+    lock.lock()
+    defer { lock.unlock() }
+    XCTAssertEqual(noticeFilters.count, 1)
+    XCTAssertNil(noticeFilters.first?["since"])
+  }
+
+  /// Without the relay's key, or on a relay that doesn't advertise group
+  /// mentions, the wake sends exactly main's one request.
+  func testWithoutGroupMentionsTheWakeReadsAsBefore() throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    for (key, offered) in [(nil, true), (relayPubkey, nil), (relayPubkey, false)] as [(String?, Bool?)] {
+      URLProtocolStub.reset()
+      let lock = NSLock()
+      var bodies: [Data] = []
+      URLProtocolStub.handler = { request in
+        lock.lock()
+        bodies.append(Self.body(of: request))
+        lock.unlock()
+        return Self.response(request, status: 200, data: Data("[]".utf8))
+      }
+      let community = PushLeaseCommunity(
+        id: "community-id", name: "Community", relayUrl: "https://relay.example",
+        relayMetadataPubkey: key, relayMentionableGroups: offered, pubkey: Self.ownPubkey,
+        policies: [
+          PushResolutionPolicy(
+            filter: PushLeaseFilter(kinds: [9], pTags: [Self.ownPubkey]),
+            suppress: PushLeaseSuppression(pTagsMax: 20))
+        ],
+        notificationSessionID: "test-session")
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+      let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community))
+      let cache = BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })
+      XCTAssertNil(
+        resolve(makeResolver(communitiesData: try snapshotData([community]), cacheOverride: cache)))
+      // Nothing about group mentions is recorded either: no floor.
+      XCTAssertNil(cache.groupStart(scope: scope, enabledAt: nil))
+      lock.lock()
+      defer { lock.unlock() }
+      let expected = try JSONSerialization.data(
+        withJSONObject: community.policies.map { $0.filter.queryFilter(since: nil, limit: 10) })
+      XCTAssertEqual(bodies.count, 1, "\(String(describing: key)) \(String(describing: offered))")
+      XCTAssertEqual(
+        try bodies.map { try JSONSerialization.jsonObject(with: $0) as? NSArray },
+        [try JSONSerialization.jsonObject(with: expected) as? NSArray])
+    }
+  }
+
   func testResolveReturnsNilForNon2xxRelayResponse() throws {
     URLProtocolStub.handler = { request in
       Self.response(request, status: 503, data: Data())
@@ -404,6 +1140,33 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       )
     )
   }
+
+  /// The ordinary read is main's, with no byte cap: an answer past the group
+  /// reads' limit, as large older messages make it, still shows the newest
+  /// message with its preview and reply target.
+  func testTheOrdinaryReadHasNoByteCap() throws {
+    let newest = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now, kind: 9,
+      tags: [["h", Self.channelID]], content: "the newest one")
+    URLProtocolStub.handler = { request in
+      // Valid JSON, but past the group reads' limit.
+      var data = Data(
+        repeating: 0x20, count: BuzzPushNotificationResolver.maximumQueryResponseBytes + 1)
+      data.append(try JSONEncoder().encode([newest]))
+      return Self.response(request, status: 200, data: data)
+    }
+
+    let result = try XCTUnwrap(
+      resolve(makeResolver(communitiesData: try snapshotData([community()]))))
+
+    XCTAssertEqual(result.body, "the newest one")
+    XCTAssertEqual(
+      result.navigationTarget,
+      BuzzPushNavigationTarget(
+        eventID: newest.id, communityID: "community-id", channelID: Self.channelID))
+    XCTAssertNotNil(result.replyContext)
+  }
+
 
   /// A push carries no event reference. Each push must show a message not shown before,
   /// including after the extension process restarts, instead of the newest match again.

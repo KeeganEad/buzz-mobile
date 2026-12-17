@@ -14,6 +14,14 @@ public struct PushLeaseCommunity: Codable, Equatable, Sendable {
   public let relayUrl: String
   /// Relay NIP-11 `self` key used to verify NIP-29 channel metadata.
   public let relayMetadataPubkey: String?
+  /// Whether the relay reads and pushes group mentions (NIP-11
+  /// `buzz-mentionable-groups`). A wake looks for group mentions only then;
+  /// nil, as in a snapshot that predates it, is no.
+  public let relayMentionableGroups: Bool?
+  /// When the app last turned push on for the community (Unix seconds), the
+  /// floor group mention reads never reach back before. Nil from an app that
+  /// predates it: the extension then uses its own first push.
+  public let pushEnabledAt: Int?
   public let pubkey: String?
   /// Identity of this local sign-in, renewed after account removal.
   public var notificationSessionID: String?
@@ -24,6 +32,8 @@ public struct PushLeaseCommunity: Codable, Equatable, Sendable {
     name: String,
     relayUrl: String,
     relayMetadataPubkey: String? = nil,
+    relayMentionableGroups: Bool? = nil,
+    pushEnabledAt: Int? = nil,
     pubkey: String?,
     policies: [PushResolutionPolicy],
     notificationSessionID: String? = nil
@@ -32,6 +42,8 @@ public struct PushLeaseCommunity: Codable, Equatable, Sendable {
     self.name = name
     self.relayUrl = relayUrl
     self.relayMetadataPubkey = relayMetadataPubkey
+    self.relayMentionableGroups = relayMentionableGroups
+    self.pushEnabledAt = pushEnabledAt
     self.pubkey = pubkey
     self.policies = policies
     self.notificationSessionID = notificationSessionID
@@ -149,6 +161,13 @@ extension VerifiedNostrEvent {
     return tags.reduce(into: 0) { count, tag in
       if countsAsTag(tag, named: name, workflow: workflow) { count += 1 }
     }
+  }
+
+  /// The people the `p` tags mention (lowercase), without a workflow
+  /// message's owner attribution, as the relay reads them.
+  public var mentionedReaders: Set<String> {
+    let workflow = isWorkflow
+    return Set(tags.filter { countsAsTag($0, named: "p", workflow: workflow) }.map { $0[1].lowercased() })
   }
 
   public func hasAnyTag(named name: String, values: [String]) -> Bool {

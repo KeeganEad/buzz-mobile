@@ -66,6 +66,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   // content plus JSON escaping, tags, and envelopes.
   // Each record still passes the cache's separate content and signature checks.
   static let maximumPresentationResponseBytes = 2 * 1_024 * 1_024
+  // Each group mention `/query` read has the same limit; the ordinary read is left
+  // as main has it. The extension has about 24 MB, and each community has one group
+  // read in flight, so its buffer and decoded events stay a few MB. 2 MB holds 500
+  // group notices with room to spare, and about 29,000 roster entries across the
+  // reach read's groups. A read past it fails like any other failed group read.
+  static let maximumQueryResponseBytes = 2 * 1_024 * 1_024
 
   private let session: URLSession
   private let makeRetrySession: () -> URLSession
@@ -117,28 +123,80 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     let group = DispatchGroup()
     let lock = NSLock()
     var candidates: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)] = []
+    var read: [(PushLeaseCommunity, BuzzRelayAssertion?)] = []
     for community in communities {
       group.enter()
-      query(community) { messages, assertion in
+      query(community) { messages, assertion, answered in
         lock.lock()
         candidates += messages.map { ($0, community, assertion) }
+        if answered { read.append((community, assertion)) }
         lock.unlock()
         group.leave()
       }
     }
     group.notify(queue: .global(qos: .userInitiated)) {
-      let newestFirst = candidates.sorted {
-        $0.0.createdAt == $1.0.createdAt ? $0.0.id < $1.0.id : $0.0.createdAt > $1.0.createdAt
-      }
-      guard let newest = self.firstUnpresented(newestFirst, communities: communities) else {
+      // Once the notification was delivered or expired (cancel), its generic
+      // text has gone out, so nothing is claimed: a claim now would hide the
+      // message from every later push.
+      guard !self.cancelled else {
         completion(nil)
         return
       }
-      self.assertionLock.lock()
-      self.resolvedAssertion = newest.2
-      self.assertionLock.unlock()
-      self.resolvePresentation(event: newest.0, community: newest.1, completion: completion)
+      // What the ordinary filters found comes first, so group mentions never
+      // delay or cost it.
+      if let newest = self.firstUnpresented(Self.newestFirst(candidates), communities: communities)
+      {
+        self.present(newest, completion: completion)
+        return
+      }
+      // Nothing of theirs shows, so look for group mentions on the relays that
+      // answered and offer them.
+      self.groupMentions(read) { found in
+        // Nothing found claims nothing, so it never waits on the cache.
+        guard !found.isEmpty, !self.cancelled,
+          let newest = self.firstUnpresented(
+            Self.newestFirst(found), communities: communities, groupMentions: true)
+        else {
+          completion(nil)
+          return
+        }
+        self.present(newest, completion: completion)
+      }
     }
+  }
+
+  /// Whether `cancel()` ran: the notification was delivered or expired.
+  private var cancelled: Bool {
+    retryLock.lock()
+    defer { retryLock.unlock() }
+    return isCancelled
+  }
+
+  /// Whether a later request or claim for `community` may still go ahead: not
+  /// cancelled, the same account key, and its assertion still current. A sign-out,
+  /// a cancel or an expiry ends the community's reads, unlike a failed read.
+  private func stillValid(
+    _ community: PushLeaseCommunity, privateKey: String, assertion: BuzzRelayAssertion?
+  ) -> Bool {
+    !cancelled && matchingPrivateKey(for: community) == privateKey && isCurrent(assertion)
+  }
+
+  private static func newestFirst(
+    _ candidates: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)]
+  ) -> [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)] {
+    candidates.sorted {
+      $0.0.createdAt == $1.0.createdAt ? $0.0.id < $1.0.id : $0.0.createdAt > $1.0.createdAt
+    }
+  }
+
+  private func present(
+    _ newest: (VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?),
+    completion: @escaping (BuzzPushResolution?) -> Void
+  ) {
+    assertionLock.lock()
+    resolvedAssertion = newest.2
+    assertionLock.unlock()
+    resolvePresentation(event: newest.0, community: newest.1, completion: completion)
   }
 
   /// The push doesn't say which event it is for, so take the newest message not yet
@@ -146,11 +204,20 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// The claim is made before presentation: if presenting then fails or expires, that
   /// push shows the generic text and the message isn't offered again, which is better
   /// than repeating a message in later notifications.
+  ///
+  /// A candidate is claimed only while the wake still holds: not cancelled, the same
+  /// account, and its assertion still current, checked as the claim is written.
+  /// `groupMentions` candidates were bounded by where group reads start instead of
+  /// the other messages' reorder window.
   private func firstUnpresented(
     _ newestFirst: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)],
-    communities: [PushLeaseCommunity]
+    communities: [PushLeaseCommunity],
+    groupMentions: Bool = false
   ) -> (VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)? {
-    guard let notificationCache else { return newestFirst.first }
+    func holds(_ candidate: (VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)) -> Bool {
+      !cancelled && matchingPrivateKey(for: candidate.1) != nil && isCurrent(candidate.2)
+    }
+    guard let notificationCache else { return newestFirst.first(where: holds) }
     let candidates = newestFirst.compactMap { event, community, assertion in
       BuzzNotificationCacheScope(community: community).map {
         (candidate: (event, community, assertion), scope: $0)
@@ -161,12 +228,22 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       // community with nothing shown yet can't surface its old messages.
       return try notificationCache.claimFirstUnpresented(
         candidates.map { (event: $0.candidate.0, scope: $0.scope) },
-        scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:))
+        scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:)),
+        groupMentions: groupMentions,
+        commit: { index, write in
+          // Under the lock cancel() takes, so a cancel lands wholly before this
+          // check, and nothing is written, or after the write.
+          self.retryLock.lock()
+          defer { self.retryLock.unlock() }
+          guard holds(candidates[index].candidate) else { return false }
+          try write()
+          return true
+        }
       ).map { candidates[$0].candidate }
     } catch {
       // Unusable storage must not hide new messages; it can only fail to dedupe them.
       NSLog("Notification dedupe unavailable: %@", String(describing: error))
-      return candidates.first?.candidate
+      return candidates.first { holds($0.candidate) }?.candidate
     }
   }
 
@@ -186,12 +263,15 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     return key
   }
 
+  /// Reads `community`'s ordinary filters (each lease's, ten events each), as
+  /// main does, and answers with the messages they select, the assertion used,
+  /// and whether the relay answered.
   private func query(
     _ community: PushLeaseCommunity,
-    completion: @escaping ([VerifiedNostrEvent], BuzzRelayAssertion?) -> Void
+    completion: @escaping ([VerifiedNostrEvent], BuzzRelayAssertion?, Bool) -> Void
   ) {
     guard let privateKey = accountPrivateKey(for: community), community.pubkey?.isEmpty == false else {
-      completion([], nil)
+      completion([], nil, false)
       return
     }
     guard
@@ -202,7 +282,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         withJSONObject: community.policies.map { $0.filter.queryFilter(since: nil, limit: 10) }
       )
     else {
-      completion([], nil)
+      completion([], nil, false)
       return
     }
     withFederatedIdentity(relayURL: relayURL, privateKey: privateKey) {
@@ -222,7 +302,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
         let data, let events = try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
       else {
-        completion([], assertion)
+        completion([], assertion, false)
         return
       }
       completion(
@@ -234,8 +314,214 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
               }
           },
           community: community
-        ), assertion)
+        ), assertion, true)
     }
+  }
+
+  /// Longest the group mention reads may take, from the first. Each read is
+  /// also short and not retried.
+  /// Two seconds, as Android's wake has before its generic notification: a push
+  /// whose ordinary read found nothing shows its banner at most this much later
+  /// than main's, far inside the extension's roughly 30 s, and the ordinary read
+  /// before it keeps main's own time.
+  static let groupReadSeconds: TimeInterval = 2
+  static let groupRequestSeconds: TimeInterval = 4
+  /// How old the remembered groups' last read may get before an unchanged read is
+  /// saved again.
+  static let groupMemoryRefreshSeconds = 5 * 60
+  /// How long the relay keeps a wake deliverable after its message was sent
+  /// (`EVENT_USEFUL_SECS` in its push runtime). No wake is for an older message.
+  static let deliveryWindowSeconds = 3600
+
+  /// The group mentions (see PushWakeGroups) of each community in `read`
+  /// whose relay offers them and publishes its key, read in their own
+  /// requests, all at once, under one total deadline: at it, whatever hasn't
+  /// answered counts for nothing. A community whose reads fail or run out of
+  /// time has none.
+  private func groupMentions(
+    _ read: [(PushLeaseCommunity, BuzzRelayAssertion?)],
+    completion: @escaping ([(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)]) -> Void
+  ) {
+    let deadline = DispatchTime.now() + Self.groupReadSeconds
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var found: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)] = []
+    var finished = false
+    func finish() {
+      lock.lock()
+      guard !finished else {
+        lock.unlock()
+        return
+      }
+      finished = true
+      let result = found
+      lock.unlock()
+      completion(result)
+    }
+    // Armed before any community's setup, which reads the cache, so nothing it
+    // waits on can hold the push past the deadline.
+    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline) { finish() }
+    for (community, assertion) in read {
+      group.enter()
+      DispatchQueue.global(qos: .userInitiated).async {
+        self.groupMentions(community, assertion: assertion, deadline: deadline) { events in
+          lock.lock()
+          if !finished { found += events.map { ($0, community, assertion) } }
+          lock.unlock()
+          group.leave()
+        }
+      }
+    }
+    group.notify(queue: .global(qos: .userInitiated)) { finish() }
+  }
+
+  private func groupMentions(
+    _ community: PushLeaseCommunity, assertion: BuzzRelayAssertion?, deadline: DispatchTime,
+    completion: @escaping ([VerifiedNostrEvent]) -> Void
+  ) {
+    guard community.relayMentionableGroups == true,
+      let key = community.relayMetadataPubkey,
+      let mine = community.pubkey?.lowercased(), !mine.isEmpty,
+      let privateKey = matchingPrivateKey(for: community),
+      let relayURL = community.relayURL,
+      let url = URL(string: "/query", relativeTo: relayURL)
+    else {
+      completion([])
+      return
+    }
+    let leases = community.policies.filter { PushWakeGroups.isMentionLease($0, mine: mine) }
+    guard !leases.isEmpty else {
+      completion([])
+      return
+    }
+    // Group state counts only when the relay signed it.
+    let authority = PushWakeGroupAuthority(key: key)
+    let scope = BuzzNotificationCacheScope(community: community)
+    // Without the app's push enable time, the first group read for a scope
+    // starts its group mention reads. Only here: a push on a relay without group
+    // mentions never touches the cache before its first request.
+    if let scope, community.pushEnabledAt == nil {
+      notificationCache?.recordFloors([scope])
+    }
+    // Group mentions keep their own start: no earlier than the relay keeps a wake
+    // deliverable, the floor, or the newest group mention shown less the reorder
+    // window. Other messages shown since don't move it. The floor is when the app
+    // turned push on, if it said; a time ahead of the clock counts for nothing.
+    let now = Int(self.now().timeIntervalSince1970)
+    // One read of the cache: the start, the remembered groups and what was shown.
+    let cached = scope.flatMap {
+      notificationCache?.groupRead(scope: $0, key: authority.key, enabledAt: community.pushEnabledAt)
+    }
+    let oldest = max(
+      now - Self.deliveryWindowSeconds,
+      cached?.start ?? community.pushEnabledAt.flatMap { $0 <= now ? $0 : nil } ?? .min)
+    func read(_ filters: [[String: Any]], then: @escaping ([VerifiedNostrEvent]?) -> Void) {
+      let left = Double(deadline.uptimeNanoseconds) / 1e9
+        - Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+      // Never signed with a key or assertion that is no longer current.
+      guard left > 0.1, self.stillValid(community, privateKey: privateKey, assertion: assertion),
+        let body = try? JSONSerialization.data(withJSONObject: filters)
+      else {
+        then(nil)
+        return
+      }
+      sendBounded(
+        url: url, body: body, privateKey: privateKey, federatedIdentity: assertion?.header,
+        timeout: min(Self.groupRequestSeconds, left)
+      ) { result in
+        then(self.decode(result, community: community, assertion: assertion))
+      }
+    }
+    // The viewer's groups, from its join and leave notices: only those since the
+    // last read, less the reorder window, when its groups are remembered.
+    let memory = cached?.memory
+    let window = BuzzNotificationCache.presentationReorderWindow
+    read([PushWakeGroups.noticeFilter(mine: mine, since: memory.map { $0.asOf - window })]) {
+      notices in
+      guard let notices else {
+        completion([])
+        return
+      }
+      let joined = PushWakeGroups(
+        notices: notices, authority: authority, known: memory?.joined ?? [:])
+      // Saved only when the groups changed or the last read is getting old, so
+      // most pushes don't rewrite the cache. An older start only reads more notices.
+      if let scope, memory?.joined != joined.joined || now - (memory?.asOf ?? .min) > Self.groupMemoryRefreshSeconds,
+        self.stillValid(community, privateKey: privateKey, assertion: assertion)
+      {
+        self.notificationCache?.saveGroupMemory(
+          .init(key: authority.key, asOf: now, joined: joined.joined), scope: scope)
+      }
+      guard joined.hasCandidates else {
+        completion([])
+        return
+      }
+      // Which are mentionable, and each mention lease's messages naming them.
+      // From the start only, so nothing older is downloaded.
+      read([joined.metadataFilter] + leases.map { joined.query(for: $0, limit: 50, since: oldest) }) {
+        more in
+        guard let more else {
+          completion([])
+          return
+        }
+        let groups = joined.withMetadata(more, authority: authority)
+        // Read once: the messages shown, or judged quiet, need no rosters read again.
+        let presented = cached?.presented ?? []
+        let candidates = Self.messages(
+          events: more.filter { event in
+            event.createdAt >= oldest
+              && leases.contains { groups.matches(event: event, policy: $0) }
+          }, community: community
+        ).filter { event in
+          !presented.contains(event.id) && event.hasValidIDAndSignature()
+        }
+        guard !candidates.isEmpty else {
+          completion([])
+          return
+        }
+        // Who each reaches, from the named groups' newest metadata and rosters.
+        read(PushWakeGroups.reachFilters(PushWakeGroups.mentionedGroups(candidates))) { records in
+          guard let records else {
+            completion([])
+            return
+          }
+          let reach = PushWakeGroups.reach(records, authority: authority)
+          var found: [VerifiedNostrEvent] = []
+          var quiet: [VerifiedNostrEvent] = []
+          for event in candidates {
+            let verdicts = Set(
+              leases.filter { groups.matches(event: event, policy: $0) }.map {
+                groups.verdict(event, policy: $0, reach: reach, mine: mine)
+              })
+            if verdicts.contains(.notify) {
+              found.append(event)
+            } else if !verdicts.contains(.unknown) {
+              quiet.append(event)
+            }
+          }
+          // A message judged quiet is remembered, so later pushes read no rosters
+          // for it.
+          if let scope, !quiet.isEmpty,
+            self.stillValid(community, privateKey: privateKey, assertion: assertion)
+          {
+            self.notificationCache?.rememberQuiet(quiet, scope: scope)
+          }
+          completion(found)
+        }
+      }
+    }
+  }
+
+  /// The response as events, when the account and its assertion are still current
+  /// and the relay answered with success within the size limit.
+  private func decode(
+    _ result: Result<Data, Error>, community: PushLeaseCommunity,
+    assertion: BuzzRelayAssertion?
+  ) -> [VerifiedNostrEvent]? {
+    guard matchingPrivateKey(for: community) != nil, isCurrent(assertion),
+      case .success(let data) = result
+    else { return nil }
+    return try? JSONDecoder().decode([VerifiedNostrEvent].self, from: data)
   }
 
   /// Runs `attempt` with the relay's NIP-FI assertion, if any. A hosted relay is tried without
@@ -289,10 +575,6 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     return assertionIssuer?.isCurrent(assertion) ?? false
   }
 
-  /// Sends one signed `/query`. A timeout or dropped connection is retried once on a new
-  /// session, because the failed attempt may have used a pooled connection that went stale
-  /// when the network path changed. Each attempt is signed afresh so the relay's NIP-98
-  /// replay guard accepts it. `canRetry` rechecks the account first; nil means no retry.
   public func cancel() {
     retryLock.lock()
     isCancelled = true
@@ -302,6 +584,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     sessions.forEach { $0.invalidateAndCancel() }
   }
 
+  /// Sends one signed ordinary `/query`, as main does. A timeout or dropped connection is retried once on a new
+  /// session, because the failed attempt may have used a pooled connection that went stale
+  /// when the network path changed. Each attempt is signed afresh so the relay's NIP-98
+  /// replay guard accepts it. `canRetry` rechecks the account first; nil means no retry.
   private func send(
     url: URL, body: Data, privateKey: String, federatedIdentity: String?, session: URLSession,
     canRetry: (() -> Bool)?,
@@ -352,6 +638,36 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     // A redirect would forward the federated identity header to its target, so it is refused.
     task.delegate = BuzzRedirectRefusal.shared
     task.resume()
+  }
+
+  /// Sends one signed group mention `/query`, reading at most
+  /// `maximumQueryResponseBytes`; a larger, non-2xx or challenged response fails, and
+  /// nothing is retried. The transfer refuses redirects for a signed request, which
+  /// would otherwise forward its proof and federated identity header to the target.
+  private func sendBounded(
+    url: URL, body: Data, privateKey: String, federatedIdentity: String?,
+    timeout: TimeInterval, completion: @escaping (Result<Data, Error>) -> Void
+  ) {
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.httpBody = body
+    request.timeoutInterval = timeout
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    guard
+      let auth = try? NostrHTTPAuth.authorizationHeader(
+        url: url, method: "POST", body: body, privateKeyHex: privateKey
+      )
+    else {
+      completion(.failure(URLError(.userAuthenticationRequired)))
+      return
+    }
+    request.setValue(auth, forHTTPHeaderField: "Authorization")
+    if let federatedIdentity {
+      request.setValue(federatedIdentity, forHTTPHeaderField: "Nostr-Federated-Identity")
+    }
+    BuzzNotificationDownload.start(
+      request: request, session: session, maximumBytes: Self.maximumQueryResponseBytes,
+      completion: completion)
   }
 
   private func resolvePresentation(

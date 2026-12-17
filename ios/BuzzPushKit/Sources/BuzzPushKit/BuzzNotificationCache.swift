@@ -63,6 +63,8 @@ public struct BuzzNotificationAvatar: Codable, Equatable, Sendable {
 /// Failures callers must report; revoked accounts must never use stale cache results.
 public enum BuzzNotificationCacheError: Error {
   case revoked, invalidRecord, oversizedRecord, corruptStore
+  /// The write's commit check said no: the claim it would record no longer holds.
+  case withdrawn
 }
 
 /// Extension-owned metadata storage. Each operation reads current disk state under
@@ -84,6 +86,27 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     /// Messages already shown in a notification, newest first. Optional so stores
     /// written before it existed still decode.
     var presented: [PresentedMessage]?
+    /// The first time this extension resolved a push for the scope, less the reorder
+    /// window: no shown message moves it. Group mention reads use it when the app
+    /// didn't say when push was turned on. Nil in stores written before it.
+    var floor: Int?
+    /// The viewer's groups as group mention reads last found them, so the next
+    /// reads only the notices since then. Nil in stores written before it.
+    var groups: GroupMemory?
+  }
+
+  /// The viewer's groups (`joined`, each with the time it joined) as of `asOf`,
+  /// from notices the relay signed with `key`.
+  public struct GroupMemory: Codable, Equatable, Sendable {
+    public let key: String
+    public let asOf: Int
+    public let joined: [String: Int]
+
+    public init(key: String, asOf: Int, joined: [String: Int]) {
+      self.key = key
+      self.asOf = asOf
+      self.joined = joined
+    }
   }
 
   private struct PresentedMessage: Codable {
@@ -94,6 +117,14 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     /// `createdAt` capped at the time it was shown, so a future-dated event can't hold
     /// back later messages.
     let watermark: Int
+    /// True for a group mention, whose newest one is where group reads continue
+    /// from. Nil for any other.
+    var group: Bool? = nil
+    var isGroup: Bool { group == true }
+    /// True for a group mention judged not to notify, kept only so later pushes
+    /// read no rosters for it: never shown, and no progress of any read.
+    var quiet: Bool? = nil
+    var isQuiet: Bool { quiet == true }
   }
 
   /// How far before the newest shown message a message may be and still be shown.
@@ -292,9 +323,24 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// can't claim against a stale view, and only a claim writes. A revoked scope is
   /// skipped. Broken storage must not hide messages, so a candidate whose store can't
   /// be read or written is returned without being recorded.
+  ///
+  /// `groupMentions` candidates have already been bounded by ``groupStart(scope:)``, so
+  /// they are held only to what was shown, not to the reorder window of other messages,
+  /// which is measured against those messages alone; an event shown either way is never
+  /// shown again, since the shown entries are one set kept for
+  /// ``retentionSeconds``. A candidate is recorded only through `commit`, which runs under the
+  /// lock as the very last step, after every other check, and is given the write
+  /// itself: it writes only while the claim still holds (the wake not cancelled, its
+  /// session current) and says whether it did, so a wake invalidated at any point
+  /// before claims nothing.
   public func claimFirstUnpresented(
     _ candidates: [(event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)],
-    scopes: [BuzzNotificationCacheScope]
+    scopes: [BuzzNotificationCacheScope],
+    groupMentions: Bool = false,
+    commit: @escaping (Int, () throws -> Void) throws -> Bool = { _, write in
+      try write()
+      return true
+    }
   ) throws -> Int? {
     try locked {
       var shown: [String: Result<[PresentedMessage], Error>] = [:]
@@ -304,8 +350,13 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         shown[scope.directoryName] = result
         return result
       }
-      let newestShown = (scopes + candidates.map(\.scope))
-        .compactMap { try? presented($0).get().map(\.watermark).max() }.max()
+      let newestShown =
+        groupMentions
+        ? nil
+        : (scopes + candidates.map(\.scope))
+          .compactMap { scope in
+            try? presented(scope).get().filter { !$0.isGroup }.map(\.watermark).max()
+          }.max()
       let now = Int(now().timeIntervalSince1970)
       for (index, candidate) in candidates.enumerated() {
         let watermark = min(candidate.event.createdAt, now)
@@ -316,19 +367,30 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           NSLog("Notification dedupe unavailable: %@", String(describing: error))
           return index
         case .success(let entries):
-          guard !entries.contains(where: { $0.id == candidate.event.id }) else { continue }
+          // A group mention judged quiet was never shown: an ordinary filter that
+          // selects it later still may.
+          guard
+            !entries.contains(where: {
+              $0.id == candidate.event.id && (groupMentions || !$0.isQuiet)
+            })
+          else { continue }
           if let newestShown, watermark < Self.presentationCutoff(after: newestShown) {
             continue
           }
         }
         do {
-          try unlockedAccess(candidate.scope, write: true) { state in
+          try unlockedAccess(
+            candidate.scope, write: true, commit: { write in try commit(index, write) }
+          ) { state in
             state.presented =
               [PresentedMessage(
                 id: candidate.event.id, createdAt: candidate.event.createdAt,
-                watermark: watermark)] + (state.presented ?? [])
+                watermark: watermark, group: groupMentions ? true : nil)]
+              + (state.presented ?? [])
           }
         } catch BuzzNotificationCacheError.revoked {
+          continue
+        } catch BuzzNotificationCacheError.withdrawn {
           continue
         } catch {
           NSLog("Notification dedupe not recorded: %@", String(describing: error))
@@ -338,6 +400,92 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       return nil
     }
   }
+
+  /// Whether `event` is already presented in `scope`. A read only: it records
+  /// nothing, and a store that can't be read answers false.
+  public func isPresented(_ event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope) -> Bool {
+    (try? access(scope) { $0.presented ?? [] })?.contains { $0.id == event.id } ?? false
+  }
+
+  /// What a group mention read needs from `scope`, from one read of the store: where
+  /// it starts (the later of the floor and the newest group mention shown less the
+  /// reorder window; the floor is `enabledAt`, when the app turned push on, if it gave
+  /// one, and the scope's own otherwise), the viewer's groups remembered with the relay
+  /// key `key`, and the ids already shown or judged quiet. Anything dated after now,
+  /// written while the clock ran fast, counts for nothing. A store that can't be read
+  /// gives none of it.
+  public func groupRead(
+    scope: BuzzNotificationCacheScope, key: String, enabledAt: Int?
+  ) -> (start: Int?, memory: GroupMemory?, presented: Set<String>) {
+    let now = Int(now().timeIntervalSince1970)
+    func valid(_ time: Int?) -> Int? { time.flatMap { $0 <= now ? $0 : nil } }
+    let state = try? access(scope) { state in
+      (
+        floor: state.floor,
+        newest: state.presented?.filter { $0.isGroup && !$0.isQuiet }.map(\.watermark).max(),
+        memory: state.groups,
+        presented: Set((state.presented ?? []).map(\.id))
+      )
+    }
+    let floor = valid(enabledAt) ?? valid(state?.floor)
+    let start = [floor, state?.newest.map(Self.presentationCutoff(after:))].compactMap { $0 }.max()
+    let memory = state?.memory.flatMap { $0.key == key && $0.asOf <= now ? $0 : nil }
+    return (start, memory, state?.presented ?? [])
+  }
+
+  /// Where group mention reads for `scope` start; see ``groupRead(scope:key:enabledAt:)``.
+  public func groupStart(scope: BuzzNotificationCacheScope, enabledAt: Int?) -> Int? {
+    groupRead(scope: scope, key: "", enabledAt: enabledAt).start
+  }
+
+  /// The viewer's groups remembered for `scope` with the relay key `key`; nil when none
+  /// were, for another key, or dated after now. The scope is the sign-in, so another
+  /// viewer never inherits them.
+  public func groupMemory(scope: BuzzNotificationCacheScope, key: String) -> GroupMemory? {
+    groupRead(scope: scope, key: key, enabledAt: nil).memory
+  }
+
+  /// Saves `memory` for `scope`. A store that can't be written forgets it.
+  public func saveGroupMemory(_ memory: GroupMemory, scope: BuzzNotificationCacheScope) {
+    _ = try? access(scope, write: true) { $0.groups = memory }
+  }
+
+  /// Remembers `events`, group mentions judged not to notify, so later pushes read no
+  /// rosters for them; ``isPresented(_:scope:)`` then answers true. A store that can't
+  /// be written forgets them.
+  public func rememberQuiet(_ events: [VerifiedNostrEvent], scope: BuzzNotificationCacheScope) {
+    let now = Int(now().timeIntervalSince1970)
+    _ = try? access(scope, write: true) { state in
+      let known = Set((state.presented ?? []).map(\.id))
+      state.presented =
+        events.filter { !known.contains($0.id) }.map {
+          PresentedMessage(
+            id: $0.id, createdAt: $0.createdAt, watermark: min($0.createdAt, now),
+            group: true, quiet: true)
+        } + (state.presented ?? [])
+    }
+  }
+
+  /// How long a shown entry is kept: the longest look-back any read has, which is how
+  /// long the relay keeps a wake deliverable (`EVENT_USEFUL_SECS` in its push runtime).
+  public static let retentionSeconds = 3600
+
+  /// Records each of `scopes`' fallback floor, the first time it is seen, as now less
+  /// the reorder window. A floor dated after now, written while the clock ran fast,
+  /// is replaced. A scope that can't be written gets none.
+  public func recordFloors(_ scopes: [BuzzNotificationCacheScope]) {
+    let now = Int(now().timeIntervalSince1970)
+    for scope in scopes {
+      _ = try? locked {
+        if let floor = try unlockedAccess(scope, { $0.floor }), floor <= now { return }
+        try unlockedAccess(scope, write: true) {
+          $0.floor = Self.presentationCutoff(after: now)
+        }
+      }
+    }
+  }
+
+
 
   /// Deletes abandoned sign-ins on the extension's next execution.
   public func removeRevokedScopes(keeping scopes: [BuzzNotificationCacheScope]) throws {
@@ -380,9 +528,14 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     try locked { try unlockedAccess(scope, write: write, operation) }
   }
 
-  /// ``access(_:write:_:)`` for a caller that already holds the lock.
+  /// ``access(_:write:_:)`` for a caller that already holds the lock. A `commit`
+  /// is given the final write, and throws `withdrawn` unless it ran it.
   private func unlockedAccess<T>(
     _ scope: BuzzNotificationCacheScope, write: Bool = false,
+    commit: (() throws -> Void) throws -> Bool = { publish in
+      try publish()
+      return true
+    },
     _ operation: (inout State) throws -> T
   ) throws -> T {
     guard isCurrent(scope) else { throw BuzzNotificationCacheError.revoked }
@@ -414,19 +567,30 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       let profileAuthors = Set(
         state.metadata.filter { $0.event.kind == 0 }.map { $0.event.pubkey })
       state.avatarRequests = state.avatarRequests?.filter { profileAuthors.contains($0.key) }
-      if let presented = state.presented, let newest = presented.map(\.watermark).max() {
+      if let presented = state.presented {
         // The age check rejects anything older than the window, so those entries can
-        // go. A future-dated entry stays while the relay may still rank it first.
-        let cutoff = Self.presentationCutoff(after: newest)
+        // go, unless a group mention read can still reach them: one set of shown
+        // entries serves both reads, and lasts as long as the longest look-back. A
+        // future-dated entry stays while the relay may still rank it first.
+        // With no ordinary entry, only the group reads' look-back bounds them.
+        let cutoff = min(
+          presented.filter { !$0.isGroup }.map(\.watermark).max()
+            .map(Self.presentationCutoff(after:)) ?? .max,
+          Int(now().timeIntervalSince1970) - Self.retentionSeconds)
         // Entries are newest claim first, so ties keep the most recent claims.
         let current = Array(presented.filter { $0.createdAt >= cutoff }.enumerated())
-        func newestIDs(by key: (PresentedMessage) -> Int) -> [String] {
-          current.sorted {
+        // Each kind keeps its own newest entries, so group mentions never push the
+        // ordinary messages' newest out, nor the other way round.
+        func newestIDs(by key: (PresentedMessage) -> Int, group: Bool) -> [String] {
+          current.filter { $0.element.isGroup == group }.sorted {
             key($0.element) == key($1.element)
               ? $0.offset < $1.offset : key($0.element) > key($1.element)
           }.prefix(Self.maximumPresentedMessages).map(\.element.id)
         }
-        let retained = Set(newestIDs(by: \.watermark)).union(newestIDs(by: \.createdAt))
+        let retained = Set(
+          [false, true].flatMap { group in
+            newestIDs(by: \.watermark, group: group) + newestIDs(by: \.createdAt, group: group)
+          })
         state.presented = current.map(\.element).filter { retained.contains($0.id) }
       }
       let encoder = JSONEncoder()
@@ -441,8 +605,11 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         }
         data = try encoder.encode(state)
       }
-      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      try data.write(to: file, options: .atomic)
+      let publish = {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: file, options: .atomic)
+      }
+      guard try commit(publish) else { throw BuzzNotificationCacheError.withdrawn }
     }
     return result
   }
