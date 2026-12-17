@@ -19297,6 +19297,7 @@ void main() {
         'multi',
         'added',
         'alias',
+        'aliasOnly',
         'toolbar',
         'plus',
         'shorter',
@@ -19313,7 +19314,8 @@ void main() {
         saved.rows.clear();
         saved.editing = null;
         final toolbarOnly = action == 'toolbar';
-        final outside = action == 'alias';
+        final aliasOnly = action == 'aliasOnly';
+        final outside = action == 'alias' || aliasOnly;
         final added =
             action == 'added' || action == 'plus' || toolbarOnly || outside;
         final fullName = action == 'plus' ? 'Bo++' : 'Bo Smith';
@@ -19394,7 +19396,7 @@ void main() {
                   pubkey: 'agent',
                   displayName: 'Helper',
                 ),
-              if (added)
+              if (added && !aliasOnly)
                 const AgentDirectoryEntry(pubkey: 'short', displayName: 'Bo'),
               const AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
             ],
@@ -19416,7 +19418,7 @@ void main() {
         if (added) {
           loading.complete([
             for (final (key, label) in [
-              ('short', 'Bo'),
+              if (!aliasOnly) ('short', 'Bo'),
               if (toolbarOnly) ('carol', 'Carol'),
               ('agent', null),
               ('other', 'Scout'),

@@ -249,17 +249,9 @@ class _QueueView {
           row['held'] == true ||
           row['unconfirmed'] == true ||
           (row['sending'] == true && row['signed'] == null);
-      // A toolbar pick has no typed spelling to compare with an earlier
-      // partial name. Its inventory alias need not be its member name.
-      final toolbar = row['implicit'] as List? ?? const [];
-      final uncertain =
-          partial &&
-          keys.any(
-            (key) =>
-                missingProfile(key) &&
-                (toolbar.contains(key) ||
-                    !(row['text'] as String).contains('@')),
-          );
+      // Apply the same recipient check as overlaps, including rows
+      // added after the hold. Text alone cannot identify the recipient.
+      final uncertain = partial && keys.any(missingProfile);
       if (!held &&
           !uncertain &&
           canRoute(row) &&

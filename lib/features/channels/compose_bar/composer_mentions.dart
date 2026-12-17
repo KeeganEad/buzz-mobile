@@ -354,6 +354,7 @@ queueProseNames(
     // Inventory may contribute additional keys, but must never extend
     // a member match when checking for missing profile names.
     final memberEnds = <int, int>{};
+    final aliasStarts = <int>{};
     final labels = <String>{};
     for (final source in [index, ?aliases, ?remembered]) {
       final notifies = typedMentionFilter(text);
@@ -364,6 +365,7 @@ queueProseNames(
         // An invalid boundary can be part of a longer name such as Bo++.
         if (!notifies(m.start, m.end)) continue;
         if (identical(source, index)) memberEnds[m.start] = m.end;
+        if (identical(source, aliases)) aliasStarts.add(m.start);
         if ((spans[m.start] ?? 0) < m.end) spans[m.start] = m.end;
         if ((ends[m.start] ?? 0) >= m.end) {
           continue;
@@ -405,7 +407,11 @@ queueProseNames(
       partial: {
         for (final start in pending)
           if (spans[start] case final end?
-              when more.matchAsPrefix(text, end) != null)
+              // An inventory name cannot establish a channel member's
+              // spelling, even when the alias reaches the end of the draft.
+              when more.matchAsPrefix(text, end) != null ||
+                  (aliasStarts.contains(start) &&
+                      !memberEnds.containsKey(start)))
             foldMentionLabel(text.substring(start + 1, end)),
       },
     );

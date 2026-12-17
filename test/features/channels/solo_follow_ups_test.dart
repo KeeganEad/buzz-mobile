@@ -502,7 +502,12 @@ void main() {
             home: Scaffold(
               body: SoloFollowUps(
                 scope: 'ordered',
-                queueNames: QueueNames([('idle', 'Helper')], loading: false),
+                queueNames: QueueNames([
+                  ('idle', 'Helper'),
+                  ('short', 'Bo'),
+                  ('smith', ''),
+                  ('carol', 'Carol'),
+                ], loading: false),
                 channelId: 'chat',
                 agent: 'agent',
                 agents: const {'agent', 'c', 'd'},
@@ -646,6 +651,48 @@ void main() {
       await tester.pump(const Duration(seconds: 9));
       await tester.pumpAndSettle();
       expect(sent.last, 'after refresh');
+      store.rows.first.addAll({
+        'text': 'Consult @Bo Smith tomorrow',
+        'reserved': ['scout', 'short'],
+        'reservedUnknown': [],
+      });
+      store.changed();
+      await tester.pumpAndSettle();
+      const chip = '@Bo Smith second';
+      await ComposerSendOrigin.withDraft(
+        chip,
+        [
+          {'start': 0, 'end': 9, 'pubkey': 'smith', 'label': 'Bo Smith'},
+        ],
+        chip,
+        () => submitMessage(chip, ['smith']),
+        schedulingRanges: [
+          [0, 9, 'smith'],
+        ],
+      );
+      expect(store.rows.last['text'], chip);
+      await tester.pumpAndSettle();
+      expect(sent, isNot(contains(chip)));
+      store.rows.removeWhere((r) => r['text'] == chip);
+      const email = 'Send to dev@example.org';
+      store.rows.addAll([
+        {'text': email, 'agent': 'smith', 'mentions': [], 'media': []},
+        {
+          'text': 'Independent',
+          'agent': 'carol',
+          'mentions': ['carol'],
+          'media': [],
+        },
+      ]);
+      store.changed();
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(sent.last, 'Independent');
+      expect(sent, isNot(contains(email)));
+      store.rows.first['text'] = 'Consult tomorrow';
+      store.changed();
+      await tester.pumpAndSettle();
+      expect(sent.last, email);
     },
   );
 
