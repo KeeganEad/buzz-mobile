@@ -434,17 +434,15 @@ class ActivityPage extends HookConsumerWidget {
             ? null
             : (frontier, latest, false);
       }
-      // A broadcast or root mention sits in the thread row but needs
-      // its own mark. Never advance a channel timestamp for that row.
+      // A broadcast group may include its root. A lone mention stays exact.
       final root = item.threadRootId;
       final dm = isDm(id);
       final threadOnly = usesThreadScope(item, id);
-      if (!threadOnly && !dm) {
-        if (seed == null ||
-            root != null ||
-            !item.groupItems.every((e) => isChannelSentReply(e.tags))) {
-          return null;
-        }
+      if (!threadOnly &&
+          !dm &&
+          (seed == null ||
+              !item.groupItems.any((e) => isChannelSentReply(e.tags)))) {
+        return null;
       }
       bool hidden(FeedItem e) =>
           e.channelId == id &&
@@ -540,7 +538,7 @@ class ActivityPage extends HookConsumerWidget {
         // Only a genuinely unread candidate can advance a legacy seed.
         // Keep seed-only reads exact, even when newer receipts came from dwell.
         final dm = id != null && isDm(id);
-        final root = dm ? null : item.threadRootId;
+        final root = item.threadRootId;
         bool grouped(FeedItem e) =>
             marks.containsKey(e.id) &&
             inboxTimestampCovers(e, dm: dm, root: root);
@@ -598,16 +596,19 @@ class ActivityPage extends HookConsumerWidget {
         // Bound ambiguous replay and extra writes protecting hidden marks.
         final hiddenOverride =
             id != null &&
-            (item.threadRootId != null || dm || legacyThrough != null) &&
+            (root != null || dm || legacyThrough != null) &&
             notifier.coversUndisplayedMark(
               id,
-              usesThreadScope(item, id)
-                  ? threadContextKey(item.threadRootId!)
-                  : id,
+              usesThreadScope(item, id) ? threadContextKey(root!) : id,
               displayed,
             );
+        bool ambiguous(FeedItem e) =>
+            legacyThrough != null &&
+            e.createdAt <= legacyThrough &&
+            marks.containsKey(e.id) &&
+            inboxTimestampCovers(e, dm: dm, root: null);
         final gapCount = exactOnly && !hiddenOverride
-            ? marks.length
+            ? item.groupItems.where(ambiguous).length
             : hiddenOverride || legacyThrough != null
             ? item.groupItems.where(grouped).length
             : 0;

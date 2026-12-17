@@ -609,6 +609,8 @@ void main() {
     ('dm manual', 17, 0),
     ('floor only', 17, 0),
     ('legacy newer', 50, 0),
+    ('legacy newer root', 18, 0),
+    ('legacy newer own marks', 17, 0),
     ('dm broadcasts', 17, 0),
     ('hidden broadcasts people', 18, 0),
     ('hidden broadcasts all', 18, 0),
@@ -634,6 +636,9 @@ void main() {
       final legacy = selection.startsWith('legacy');
       final mixed = selection.startsWith('legacy mixed');
       final ownMark = selection == 'legacy own mark';
+      final ownOnly = selection == 'legacy newer own marks';
+      bool isRoot(int at) =>
+          selection == 'legacy newer root' && at == 1001 - count;
       final filteredMixed =
           mixed &&
           (selection.endsWith('people') || selection.endsWith('mentions'));
@@ -653,7 +658,7 @@ void main() {
       final reads = _Reads();
       final dmGap = selection.contains('dm');
       FeedItem reply(int at) => FeedItem(
-        id: 'r$at',
+        id: isRoot(at) ? nestedParentId : 'r$at',
         kind: 9,
         pubkey: at == 999 && selection == 'refresh' ? 'hidden-agent' : author,
         content: 'Reply $at',
@@ -661,19 +666,21 @@ void main() {
         channelId: dmGap ? manualDm.id : 'mobile',
         channelName: 'mobile',
         tags: [
-          if (!(selection == 'dm gap' && at == 999) &&
+          if (!isRoot(at) &&
+              !(selection == 'dm gap' && at == 999) &&
               !(selection == 'dm manual all' && at == 998))
             const ['e', nestedParentId, '', 'reply'],
           if (selection == 'broadcasts' ||
               selection == 'dm broadcasts' ||
               (selection.startsWith('hidden broadcasts') && at != 1000) ||
-              (legacy && !dmGap && (!mixed || at != 1000)))
+              (legacy && !isRoot(at) && !dmGap && (!mixed || at != 1000)))
             const ['broadcast', '1'],
         ],
         category:
             (selection.startsWith('hidden broadcasts') && at != 1000) ||
                 selection == 'legacy mixed mentions' ||
                 (legacy &&
+                    !ownOnly &&
                     !dmGap &&
                     (!mixed || at != 1000) &&
                     !(ownMark && at == 998)) ||
@@ -895,7 +902,10 @@ void main() {
       }
       if (legacy) {
         reads.legacyReplayPending = true;
-        reads.markContextRead(dmGap ? manualDm.id : 'mobile', 999);
+        reads.markContextRead(
+          dmGap ? manualDm.id : 'mobile',
+          ownOnly ? 950 : 999,
+        );
         if (!unreadReply) reads.markContextRead(msgContextKey('r1000'), 1000);
         reads.writes.clear();
       }
@@ -918,12 +928,12 @@ void main() {
       swipe.onAction();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
-      if (selection.startsWith('legacy newer')) {
+      if (selection.startsWith('legacy newer') && !ownOnly) {
         expect(reads.writes, {'mobile': 1000});
         expect(reads.explicitMessages, isEmpty);
         return;
       }
-      if (selection.startsWith('hidden broadcasts')) {
+      if (ownOnly || selection.startsWith('hidden broadcasts')) {
         expect(reads.explicitMessages, {
           for (final e in shown) e.id: e.createdAt,
         });
