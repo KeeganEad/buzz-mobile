@@ -279,6 +279,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     } catch {
       // Unusable storage must not hide new messages; it can only fail to dedupe them.
       NSLog("Notification dedupe unavailable: %@", String(describing: error))
+      // Not past the deadline, though: nothing is presented after it.
+      if let deadline, uptime() >= deadline { return nil }
       return candidates.first { holds($0.candidate) }?.candidate
     }
   }

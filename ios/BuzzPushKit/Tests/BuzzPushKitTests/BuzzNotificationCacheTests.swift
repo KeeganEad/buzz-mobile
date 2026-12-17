@@ -129,6 +129,34 @@ struct BuzzNotificationCacheTests {
     #expect(read.presented.contains(mention.id))
   }
 
+  @Test("A claim whose time runs out during an unreadable read returns nothing")
+  func expiryDuringAnUnreadableReadReturnsNothing() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let now = 1_700_000_000
+    let directory = root.appendingPathComponent(scope.directoryName, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data("not json".utf8).write(to: directory.appendingPathComponent("metadata.json"))
+    var expired = false
+    // The time runs out as the corrupt record is read.
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now)) },
+      isCurrent: { candidate in
+        expired = true
+        return candidate == scope
+      })
+    let message = try signedEvent(privateKey: key, createdAt: now - 10, kind: 9, content: "m")
+    #expect(
+      try cache.claimFirstUnpresented(
+        [(message, scope)], scopes: [scope], groupMentions: true, expired: { expired }) == nil)
+    // With time left, unreadable storage still returns it, undeduped.
+    try Data("not json".utf8).write(to: directory.appendingPathComponent("metadata.json"))
+    #expect(
+      try cache.claimFirstUnpresented(
+        [(message, scope)], scopes: [scope], groupMentions: true, expired: { false }) == 0)
+  }
+
   @Test("A claim scan ends at its deadline, and a later wake claims what it left")
   func claimScanEndsAtTheDeadline() throws {
     let root = try directory()

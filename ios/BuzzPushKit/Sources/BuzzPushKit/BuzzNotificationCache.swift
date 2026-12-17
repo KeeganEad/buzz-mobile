@@ -401,6 +401,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           continue
         case .failure(let error):
           NSLog("Notification dedupe unavailable: %@", String(describing: error))
+          // Unreadable storage returns the candidate undeduped, but not once
+          // the claim's time is up: nothing may be presented after it.
+          if isExpired() { return nil }
           return index
         case .success(let entries):
           guard !entries.contains(where: { $0.id == candidate.event.id }) else { continue }
