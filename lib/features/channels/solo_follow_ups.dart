@@ -178,8 +178,22 @@ class _QueueView {
     return keys..addAll(extra);
   }
 
-  bool overlaps(Set<String> keys) =>
-      scheduled.any((r) => reservations(r)?.any(keys.contains) ?? true);
+  bool partialHold(_Row row) =>
+      (identical(row, editing) || row['held'] == true) &&
+      (widget.queueNames?.hasPartial(row) ?? false);
+
+  bool missingProfile(String key) {
+    final names = widget.queueNames;
+    return names != null &&
+        names.missing.contains(key) &&
+        !names.known.contains(key);
+  }
+
+  bool overlaps(Set<String> keys) => scheduled.any(
+    (row) =>
+        (reservations(row)?.any(keys.contains) ?? true) ||
+        (partialHold(row) && keys.any(missingProfile)),
+  );
 
   void holdForActivity(Duration duration, [Iterable<String>? agents]) {
     if (!ref.read(followUpBehavior) && rows.isEmpty) return;
@@ -221,6 +235,7 @@ class _QueueView {
   _Row? get nextForAgent {
     final earlier = <String>{};
     var pending = false;
+    var partial = false;
     for (final row in scheduled) {
       final keys = reservations(row);
       if (keys == null) {
@@ -234,12 +249,25 @@ class _QueueView {
           row['held'] == true ||
           row['unconfirmed'] == true ||
           (row['sending'] == true && row['signed'] == null);
+      // A toolbar pick has no typed spelling to compare with an earlier
+      // partial name. Its inventory alias need not be its member name.
+      final toolbar = row['implicit'] as List? ?? const [];
+      final uncertain =
+          partial &&
+          keys.any(
+            (key) =>
+                missingProfile(key) &&
+                (toolbar.contains(key) ||
+                    !(row['text'] as String).contains('@')),
+          );
       if (!held &&
+          !uncertain &&
           canRoute(row) &&
           !blocked(keys) &&
           !keys.any(earlier.contains)) {
         return row;
       }
+      partial = partial || partialHold(row);
       earlier.addAll(keys);
     }
     return null;
@@ -727,6 +755,11 @@ class QueueNames {
   final aliasLabels = <String>{};
   late final lookup = _QueueLookup(memberLabels, aliasLabels);
   final _pending = Expando<_QueueParse>();
+  bool hasPartial(QueueRow row) {
+    final parsed = _pending[row];
+    return parsed != null && parsed.text == row['text'] && parsed.partial;
+  }
+
   Set<int> excluded(QueueRow row) => _pending[row]?.excluded ?? const {};
   Set<String>? forRow(
     QueueRow row, {
@@ -772,6 +805,7 @@ class QueueNames {
 
       final legacy = row['legacyPrefixes'] as Map?;
       final whitespace = RegExp(r'[ \t]');
+      parse.partial = result.partial.isNotEmpty;
       parse.excluded = result.excluded;
       return {
         for (final label in result.labels) ...{
@@ -848,6 +882,7 @@ class _QueueParse {
   final String text;
   final Object? ranges;
   Set<String>? keys;
+  bool partial = false;
   Set<int> excluded = const {};
 }
 

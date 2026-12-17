@@ -351,6 +351,9 @@ queueProseNames(
         ? editor._styledCodeRanges(text)
         : const <TextRange>[];
     final spans = {...ends};
+    // Inventory may contribute additional keys, but must never extend
+    // a member match when checking for missing profile names.
+    final memberEnds = <int, int>{};
     final labels = <String>{};
     for (final source in [index, ?aliases, ?remembered]) {
       final notifies = typedMentionFilter(text);
@@ -360,6 +363,7 @@ queueProseNames(
       for (final m in occurrences) {
         // An invalid boundary can be part of a longer name such as Bo++.
         if (!notifies(m.start, m.end)) continue;
+        if (identical(source, index)) memberEnds[m.start] = m.end;
         if ((spans[m.start] ?? 0) < m.end) spans[m.start] = m.end;
         if ((ends[m.start] ?? 0) >= m.end) {
           continue;
@@ -381,6 +385,7 @@ queueProseNames(
         }
       }
     }
+    spans.addAll(memberEnds);
     // A following word can extend a name seen in another queued message.
     // Internal punctuation may instead be part of an unknown single token.
     final internal = RegExp(r'[^\s\p{L}\p{N}]+[\p{L}\p{N}]', unicode: true);

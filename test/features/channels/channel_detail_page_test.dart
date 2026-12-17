@@ -19296,6 +19296,8 @@ void main() {
         'reference',
         'multi',
         'added',
+        'alias',
+        'toolbar',
         'plus',
         'shorter',
       ]) {
@@ -19310,7 +19312,10 @@ void main() {
         final saved = reopen();
         saved.rows.clear();
         saved.editing = null;
-        final added = action == 'added' || action == 'plus';
+        final toolbarOnly = action == 'toolbar';
+        final outside = action == 'alias';
+        final added =
+            action == 'added' || action == 'plus' || toolbarOnly || outside;
         final fullName = action == 'plus' ? 'Bo++' : 'Bo Smith';
         if (added) {
           saved.rows.add({
@@ -19336,11 +19341,29 @@ void main() {
           };
         }
         saved.rows.add({
-          'text': added ? '@$fullName second' : 'Second for Helper',
+          'text': added && !toolbarOnly
+              ? '@$fullName second'
+              : 'Second for Helper',
+          if (toolbarOnly) ...{
+            'implicit': ['agent'],
+            'reservedRanges': [],
+            'agents': ['agent'],
+          },
           'agent': 'agent',
           'mentions': ['agent'],
           'media': [],
         });
+        if (toolbarOnly) {
+          saved.rows.add({
+            'text': 'Independent',
+            'agent': 'carol',
+            'mentions': ['carol'],
+            'implicit': ['carol'],
+            'agents': ['carol'],
+            'reservedRanges': [],
+            'media': [],
+          });
+        }
         await saved.save();
         saved.dispose();
         final restored = reopen();
@@ -19356,7 +19379,17 @@ void main() {
             ),
             loadMembers: () => loading.future,
             soloAgents: [
-              if (!added)
+              if (outside)
+                const AgentDirectoryEntry(
+                  pubkey: 'outside',
+                  displayName: 'Bo Smith Jr',
+                ),
+              if (toolbarOnly)
+                const AgentDirectoryEntry(
+                  pubkey: 'carol',
+                  displayName: 'Carol',
+                ),
+              if (!added || toolbarOnly)
                 const AgentDirectoryEntry(
                   pubkey: 'agent',
                   displayName: 'Helper',
@@ -19367,6 +19400,10 @@ void main() {
             ],
             extraOverrides: [
               soloQueueStore(scope).overrideWithValue(queueStore),
+              if (toolbarOnly)
+                meAssistantOwnershipProvider.overrideWith(
+                  (ref, key) async => true,
+                ),
               meSendMessageProvider.overrideWithValue(solo),
               textOutboxSupportedProvider.overrideWithValue(false),
             ],
@@ -19380,6 +19417,7 @@ void main() {
           loading.complete([
             for (final (key, label) in [
               ('short', 'Bo'),
+              if (toolbarOnly) ('carol', 'Carol'),
               ('agent', null),
               ('other', 'Scout'),
             ])
@@ -19393,13 +19431,18 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(find.text('Plain draft'));
           await tester.pumpAndSettle();
-          await tester.enterText(field, 'Consult @$fullName tomorrow');
+          await tester.enterText(
+            field,
+            outside ? 'Consult @Bo Smith Jr' : 'Consult @$fullName tomorrow',
+          );
           await tester.pumpAndSettle();
           await tester.tap(find.text('Keep queued'));
           await tester.pumpAndSettle();
           await tester.pump(const Duration(seconds: 10));
           await tester.pumpAndSettle();
-          expect(solo.recipients, isEmpty);
+          expect(solo.recipients, [
+            if (toolbarOnly) ['carol'],
+          ], reason: action);
           expect(restored.rows, hasLength(2));
           await tester.pumpWidget(const SizedBox.shrink());
           continue;
