@@ -337,51 +337,69 @@ String _qualifiedMentionContent(
 
 // Recheck held drafts against a refreshed directory with the same literal
 // exclusions as Send. A longer name can supersede a partial roster match.
-({Set<String> labels, bool unresolved}) queueProseNames(
+({Set<String> labels, bool unresolved, Set<String> partial, Set<int> excluded})
+queueProseNames(
   String text,
   MentionLabelIndex index,
-  Map<int, int> ends,
-) {
+  Map<int, int> ends, [
+  MentionLabelIndex? fallback,
+]) {
   final editor = _MarkdownEditingController();
   try {
     final code = text.contains('`')
         ? editor._styledCodeRanges(text)
         : const <TextRange>[];
-    final notifies = typedMentionFilter(text);
-    final occurrences = mentionOccurrences(text, const [], known: index);
-    // Replacing a whole draft drops its saved ranges. A short match may
-    // still prefix a missing profile's longer name until profiles load.
-    final continuation = RegExp(r'[ -]+[\p{L}\p{N}_]', unicode: true);
-    final possiblePrefixes = {
-      for (final m in occurrences)
-        if (continuation.matchAsPrefix(text, m.end) != null) m.start: m.end,
+    final spans = {...ends};
+    final labels = <String>{};
+    for (final source in [index, ?fallback]) {
+      final notifies = typedMentionFilter(text);
+      final occurrences = mentionOccurrences(text, const [], known: source);
+      final typed = <MentionRange>[];
+      var cursor = 0;
+      for (final m in occurrences) {
+        if ((spans[m.start] ?? 0) < m.end) spans[m.start] = m.end;
+        if ((ends[m.start] ?? 0) >= m.end || !notifies(m.start, m.end)) {
+          continue;
+        }
+        while (cursor < code.length && code[cursor].end <= m.start) {
+          cursor++;
+        }
+        if (cursor < code.length &&
+            code[cursor].start < m.start &&
+            m.end < code[cursor].end) {
+          continue;
+        }
+        typed.add((start: m.start, end: m.end));
+      }
+      final literal = mentionsInsideMarkdownLinks(text, typed);
+      for (final (i, m) in typed.indexed) {
+        if (!literal.contains(i)) {
+          labels.add(foldMentionLabel(text.substring(m.start + 1, m.end)));
+        }
+      }
+    }
+    // A word after whitespace is only evidence for a previous recipient.
+    // Internal punctuation may instead be part of an unknown single token.
+    final internal = RegExp(r'[^\s\p{L}\p{N}]+[\p{L}\p{N}]', unicode: true);
+    final more = RegExp(r'[ \t]+\S');
+    final pending = _unresolvedOpeners(text, {}, spans, code);
+    final excluded = {
+      for (final start in ends.keys)
+        if (!pending.contains(start)) start,
     };
-    final typed = [
-      for (final m in occurrences)
-        if ((ends[m.start] ?? 0) < m.end &&
-            notifies(m.start, m.end) &&
-            !code.any((r) => r.start < m.start && m.end < r.end))
-          m,
-    ];
-    final literal = mentionsInsideMarkdownLinks(text, [
-      for (final m in typed) (start: m.start, end: m.end),
-    ]);
     return (
-      labels: {
-        for (final (i, m) in typed.indexed)
-          if (!literal.contains(i)) foldMentionLabel(m.label),
+      labels: labels,
+      excluded: excluded,
+      unresolved: pending.any((start) {
+        final end = spans[start];
+        return end == null || internal.matchAsPrefix(text, end) != null;
+      }),
+      partial: {
+        for (final start in pending)
+          if (spans[start] case final end?
+              when more.matchAsPrefix(text, end) != null)
+            foldMentionLabel(text.substring(start + 1, end)),
       },
-      unresolved: _unresolvedOpeners(
-        text,
-        {
-          for (final start in ends.keys)
-            if (!possiblePrefixes.containsKey(start)) start,
-          for (final m in occurrences)
-            if (!possiblePrefixes.containsKey(m.start)) m.start,
-        },
-        possiblePrefixes,
-        code,
-      ).isNotEmpty,
     );
   } finally {
     editor.dispose();

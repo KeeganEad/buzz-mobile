@@ -19288,10 +19288,20 @@ void main() {
       final db = storage.read(queueDatabase);
       SoloQueueStore reopen() =>
           SoloQueueStore(scope, _testPrefs, () => Uint8List(32), db);
-      for (final action in ['legacy', 'delete', 'code', 'double', 'shorter']) {
-        final shorter = action == 'shorter';
+      for (final action in [
+        'legacy',
+        'delete',
+        'code',
+        'double',
+        'reference',
+        'multi',
+        'shorter',
+      ]) {
+        final shorter = action == 'shorter' || action == 'multi';
         final removeName = action != 'legacy' && !shorter;
-        final storedText = shorter
+        final storedText = action == 'multi'
+            ? 'ping @Helper Smith now'
+            : shorter
             ? 'ping @Helper-bot now'
             : 'Please ask @Helper';
         final fence = action == 'double' ? '``' : '`';
@@ -19305,7 +19315,7 @@ void main() {
             'text': storedText,
             if (shorter)
               'reservedRanges': [
-                [5, 16, 'agent'],
+                [5, action == 'multi' ? 18 : 16, 'agent'],
               ],
             'position': 0,
             'agent': 'other',
@@ -19353,7 +19363,14 @@ void main() {
           await tester.tap(find.text(original));
           await tester.pumpAndSettle();
           expect(restored.editing!['reserved'], ['other', 'agent']);
-          if (action == 'code' || action == 'double') {
+          if (action == 'reference') {
+            await tester.enterText(field, '[$original');
+            await tester.pumpAndSettle();
+            await tester.enterText(
+              field,
+              '[$original]\n\n[$original]: https://example.org',
+            );
+          } else if (action == 'code' || action == 'double') {
             await tester.enterText(field, '$fence$original');
             await tester.pumpAndSettle();
             expect(restored.editing!['reserved'], ['other', 'agent']);
@@ -19423,6 +19440,20 @@ void main() {
           ]);
           await tester.pumpAndSettle();
           await tester.tap(find.text(storedText));
+          if (action == 'multi') {
+            for (var i = 0; i < 24; i++) {
+              await tester.pump();
+            }
+            expect(queueMentions(restored.editing!), hasLength(2));
+            await tester.tap(find.text('Keep queued'));
+            await tester.pumpAndSettle();
+            await restored.pending;
+            final check = reopen();
+            expect(queueMentions(check.rows.first), hasLength(2));
+            check.dispose();
+            await tester.pumpWidget(const SizedBox.shrink());
+            continue;
+          }
           await tester.pumpAndSettle();
           await tester.tap(find.text('Keep queued'));
           await tester.pumpAndSettle();
@@ -19431,16 +19462,25 @@ void main() {
             expect(queueMentions(restored.rows.first).single.end, 16);
             await tester.tap(find.text(storedText));
             await tester.pumpAndSettle();
-            await tester.enterText(field, 'Consult @Helper Smith tomorrow');
-            await tester.pumpAndSettle();
-            expect(queueMentions(restored.editing!), [
-              (start: 8, end: 15, pubkey: 'short'),
-            ]);
-            await tester.tap(find.text('Keep queued'));
-            await tester.pumpAndSettle();
-            await tester.pump(const Duration(seconds: 10));
-            await tester.pumpAndSettle();
-            expect(restored.rows, hasLength(2));
+            var current = storedText;
+            for (final separator in [' ', '.']) {
+              final next = 'Consult @Helper${separator}Smith tomorrow';
+              if (current != storedText) {
+                await tester.tap(find.text(current));
+                await tester.pumpAndSettle();
+              }
+              current = next;
+              await tester.enterText(field, next);
+              await tester.pumpAndSettle();
+              expect(queueMentions(restored.editing!), [
+                (start: 8, end: 15, pubkey: 'short'),
+              ]);
+              await tester.tap(find.text('Keep queued'));
+              await tester.pumpAndSettle();
+              await tester.pump(const Duration(seconds: 10));
+              await tester.pumpAndSettle();
+              expect(restored.rows, hasLength(2));
+            }
           }
           expect(solo.recipients, isEmpty);
         }

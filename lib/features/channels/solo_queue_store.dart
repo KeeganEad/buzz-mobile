@@ -29,6 +29,26 @@ void saveQueueMentions(QueueRow row, List<QueueMention> ranges) {
   ];
 }
 
+// Keep the original spelling as scheduling evidence across select-all edits.
+// These labels never become bindings or delivery addresses.
+void rememberQueueNames(QueueRow row, Iterable<QueueRow> sources) {
+  final labels = <String, dynamic>{
+    ...?row['queueLabels'] as Map<String, dynamic>?,
+  };
+  for (final source in sources) {
+    final text = (source['editText'] ?? source['text']) as String;
+    for (final m in queueMentions(source)) {
+      if (m.start >= 0 &&
+          m.end <= text.length &&
+          m.end > m.start + 1 &&
+          text[m.start] == '@') {
+        labels[m.pubkey] = text.substring(m.start + 1, m.end);
+      }
+    }
+  }
+  if (labels.isNotEmpty) row['queueLabels'] = labels;
+}
+
 void moveQueueMentions(
   QueueRow row,
   String text,
@@ -39,6 +59,7 @@ void moveQueueMentions(
   final old = row['text'] as String;
   final ranges = queueMentions(row);
   if (ranges.isEmpty) return;
+  rememberQueueNames(row, [row]);
   if (cuts.isNotEmpty) {
     var i = 0, shift = 0;
     final kept = <QueueMention>[];
@@ -171,6 +192,15 @@ class SoloQueueStore extends ChangeNotifier {
   }
 
   Future<void> save() {
+    // Main copies unknown row fields into its appended editor. Persist a
+    // random identity so its original slot survives unrelated deletions.
+    final seen = <String>{};
+    for (final row in rows) {
+      if (row['queueId'] == null || !seen.add(row['queueId'] as String)) {
+        row['queueId'] = const Uuid().v4();
+        seen.add(row['queueId'] as String);
+      }
+    }
     final snapshot = [
       for (final row in rows)
         (json: jsonEncode({'row': row}), held: row['held'] == true),
@@ -260,7 +290,13 @@ Map<String, String> _commit(
     }
     // Keep the original visible order once. Older clients may remove
     // predecessors without updating the held positions.
-    if (slots.isNotEmpty) slots.first.add(ids);
+    if (slots.isNotEmpty) {
+      slots.first.add(ids);
+      slots.first.add([
+        for (final item in snapshot)
+          if (!item.held) jsonDecode(item.json)['row']['queueId'],
+      ]);
+    }
     db.execute('INSERT OR REPLACE INTO queue_holds(scope,slots) VALUES(?,?)', [
       scope,
       jsonEncode(slots),
@@ -326,6 +362,7 @@ _QueueData _load(
       scope,
     ]);
     int? missingPosition;
+    final positionsByKey = <String, int>{};
     if (holds.isNotEmpty) {
       final slots = jsonDecode(holds.single['slots'] as String) as List;
       final original = slots.isNotEmpty && slots.first.length > 2
@@ -374,6 +411,18 @@ _QueueData _load(
           }
         }
       }
+      if (slots.isNotEmpty && slots.first.length > 3) {
+        final keys = slots.first[3] as List;
+        var position = 0, hold = 0;
+        for (final (i, key) in keys.indexed) {
+          while (hold < slots.length && slots[hold][0] <= i + hold) {
+            hold++;
+            position++;
+          }
+          if (key is String) positionsByKey[key] = position;
+          if (surviving.contains(i)) position++;
+        }
+      }
       var cursor = 0;
       var removed = 0;
       for (final (index, slot) in slots.indexed) {
@@ -406,11 +455,11 @@ _QueueData _load(
         final replacing = editing != null;
         editing = entry['row'] as QueueRow;
         if (!editing.containsKey('position')) {
-          // Main appends the editor without a slot. Keep it before any
-          // possible successor, after the recovered leading holds.
+          // Unpositioned legacy editors were appended on submission.
           editing['position'] =
+              positionsByKey[editing['queueId']] ??
               missingPosition ??
-              rows.takeWhile((r) => r['held'] == true).length;
+              rows.length;
         } else if (replacing) {
           editing['position'] = rows.length;
         }
@@ -430,6 +479,7 @@ _QueueData _load(
       ((data is List ? data : data['rows']) as List).cast<QueueRow>(),
     );
     editing = data is Map ? data['draft'] as QueueRow? : null;
+    if (editing != null) editing['position'] ??= rows.length;
   }
   return (rows: rows, editing: editing, records: records);
 }

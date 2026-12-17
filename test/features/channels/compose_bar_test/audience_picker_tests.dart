@@ -323,7 +323,8 @@ void audiencePickerTests() {
     );
     await tester.tap(find.byKey(const ValueKey('composer-audience')));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '@ωmega hi $sample');
+    final fenced = '~~~\n@ωmega example\n~~~\n' * 100;
+    await tester.enterText(find.byType(TextField), '@ωmega hi\n$fenced');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     await _pumpUntilUpload(tester, () => reserved != null);

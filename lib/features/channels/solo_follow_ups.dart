@@ -161,6 +161,16 @@ class _QueueView {
     // Legacy rows have no span for some saved names. Once the directory
     // can identify them, reserve only those still present in the text.
     final toolbar = row['implicit'] as List? ?? const [];
+    final excluded = names.excluded(row);
+    final retained = <String>{};
+    for (final m in queueMentions(row)) {
+      if (!excluded.contains(m.start)) retained.add(m.pubkey);
+    }
+    for (final m in queueMentions(row)) {
+      if (!retained.contains(m.pubkey) && !toolbar.contains(m.pubkey)) {
+        keys.remove(m.pubkey);
+      }
+    }
     final unknown = row['reservedUnknown'] as List? ?? const [];
     for (final key in unknown) {
       if (names.known.contains(key) && !toolbar.contains(key)) keys.remove(key);
@@ -583,6 +593,7 @@ class _QueueView {
                                     'position': position,
                                     'text': row['editText'] ?? row['text'],
                                   };
+                                  rememberQueueNames(editing!, [...rows, row]);
                                   error = null;
                                 });
                                 await save();
@@ -716,6 +727,7 @@ class QueueNames {
   final aliasLabels = <String>{};
   late final lookup = _QueueLookup(memberLabels, aliasLabels);
   final _pending = Expando<_QueueParse>();
+  Set<int> excluded(QueueRow row) => _pending[row]?.excluded ?? const {};
   Set<String>? forRow(
     QueueRow row, {
     VoidCallback? onReady,
@@ -740,19 +752,50 @@ class QueueNames {
     }
     final parse = _QueueParse(text, ranges);
     _pending[row] = parse;
-    Set<String> keys(({Set<String> labels, bool unresolved}) result) => {
-      for (final label in result.labels) ...byName[label]!,
-      if (result.unresolved) ...missing.difference(known),
-    };
+    final remembered = <String, Set<String>>{};
+    for (final entry in (row['queueLabels'] as Map? ?? const {}).entries) {
+      if (!missing.contains(entry.key) || known.contains(entry.key)) continue;
+      (remembered[foldMentionLabel(entry.value as String)] ??= {}).add(
+        entry.key as String,
+      );
+    }
+    final input = (text, ends, remembered.keys.toList());
+    Set<String> keys(_QueueResult result) {
+      bool possiblePrefix(String key) {
+        final previous = (row['queueLabels'] as Map?)?[key] as String?;
+        if (previous == null) return true;
+        final label = foldMentionLabel(previous);
+        return result.partial.any(
+          (prefix) => label.length > prefix.length && label.startsWith(prefix),
+        );
+      }
+
+      parse.excluded = result.excluded;
+      return {
+        for (final label in result.labels) ...{
+          ...?byName[label],
+          ...?remembered[label],
+        },
+        if (result.unresolved)
+          ...missing.difference(known)
+        else if (result.partial.isNotEmpty)
+          for (final key in row['mentions'] as List? ?? const [])
+            if (missing.contains(key) &&
+                !known.contains(key) &&
+                possiblePrefix(key as String))
+              key,
+      };
+    }
+
     if (text.length <= 1024 &&
         (text.length < 256 || !text.contains(RegExp(r'`|~~~|\]|://')))) {
-      return parse.keys = keys(lookup.parse(text, ends));
+      return parse.keys = keys(lookup.parse(input));
     }
     void enqueue() {
       if (_disposed || !identical(_pending[row], parse)) return;
       if (_batch.isEmpty) scheduleMicrotask(_flush);
       _batch.add((
-        (text, ends),
+        input,
         (result) {
           if (_disposed || !identical(_pending[row], parse)) return;
           parse.keys = keys(result);
@@ -799,28 +842,34 @@ class _QueueParse {
   final String text;
   final Object? ranges;
   Set<String>? keys;
+  Set<int> excluded = const {};
 }
 
-typedef _QueueInput = (String, Map<int, int>);
-typedef _QueueResult = ({Set<String> labels, bool unresolved});
+typedef _QueueInput = (String, Map<int, int>, List<String>);
+typedef _QueueResult = ({
+  Set<String> labels,
+  bool unresolved,
+  Set<String> partial,
+  Set<int> excluded,
+});
 
 // Match inventory separately so a longer alias cannot mask Send's
 // channel member match or resolve a missing profile on its behalf.
 class _QueueLookup {
-  _QueueLookup(List<String> names, Set<String> inventory)
+  _QueueLookup(List<String> names, this.inventory)
     : members = MentionLabelIndex(names),
       aliases = inventory.isEmpty ? null : MentionLabelIndex(inventory);
 
+  final Set<String> inventory;
   final MentionLabelIndex members;
   final MentionLabelIndex? aliases;
 
-  _QueueResult parse(String text, Map<int, int> ends) {
-    final result = queueProseNames(text, members, ends);
-    final inventory = aliases;
-    if (inventory != null) {
-      result.labels.addAll(queueProseNames(text, inventory, ends).labels);
-    }
-    return result;
+  _QueueResult parse(_QueueInput input) {
+    final (text, ends, labels) = input;
+    final fallback = labels.isEmpty
+        ? aliases
+        : MentionLabelIndex([...inventory, ...labels]);
+    return queueProseNames(text, members, ends, fallback);
   }
 }
 
@@ -828,5 +877,5 @@ List<_QueueResult> _parseQueueNames(
   (List<String>, Set<String>, List<_QueueInput>) input,
 ) {
   final lookup = _QueueLookup(input.$1, input.$2);
-  return [for (final (text, ends) in input.$3) lookup.parse(text, ends)];
+  return [for (final item in input.$3) lookup.parse(item)];
 }

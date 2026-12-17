@@ -142,6 +142,30 @@ void main() {
       expect(withAlias.forRow(row), {'bo', 'outside'});
       saveQueueMentions(row, [(start: 8, end: 11, pubkey: 'bo')]);
       expect(incomplete.forRow(row), {'smith'});
+      final directory = QueueNames(
+        [('bo', 'Bo'), ('carol', ''), ('design', 'Design @Ops')],
+        loading: false,
+        aliases: const [('helper', 'Helper')],
+      );
+      expect(directory.forRow({'text': 'ask @Helper'}), {'helper'});
+      expect(directory.forRow({'text': 'ask @Design @Ops.'}), {'design'});
+      expect(
+        directory.forRow({
+          'text': 'ask @Bo today',
+          'mentions': ['bo', 'carol'],
+          'queueLabels': {'carol': 'Carol'},
+          'reservedRanges': [
+            [4, 7, 'bo'],
+          ],
+        }),
+        isEmpty,
+      );
+      for (final punctuation in ['.', '/', '+', '-']) {
+        expect(
+          incomplete.forRow({'text': 'ask @Bo${punctuation}Smith today'}),
+          contains('smith'),
+        );
+      }
       final ready = Completer<void>();
       row['text'] = '`ping @Sam now` ' * 100 + 'ask @Bo Smith';
       expect(names.forRow(row, onReady: ready.complete), isNull);
@@ -212,7 +236,11 @@ void main() {
       expect(after.first, before.first);
       expect(after.last, isNot(before.last));
       final reopened = SoloQueueStore(scope, prefs, () => key, db);
-      expect(reopened.rows.single, legacy);
+      expect(reopened.rows.single, {
+        ...legacy,
+        'queueId': store.rows.single['queueId'],
+      });
+      expect(reopened.editing!['position'], 1);
       expect(reopened.editing!['text'], 'changed');
       reopened.editing = null;
       reopened.rows.insert(0, {...legacy, 'held': true, 'text': 'unfinished'});
@@ -384,6 +412,31 @@ void main() {
       final opened = reopen();
       expect(opened.editing!['position'], 3);
       opened.dispose();
+      db.execute('UPDATE queue_order SET ids=?', [
+        jsonEncode([order[1], 'older']),
+      ]);
+      final drained = reopen();
+      expect(drained.editing!['position'], 2);
+      drained.dispose();
+      // Two original rows are gone. The edit belongs before the hold,
+      // even though main appended it after the last visible row.
+      final moved = jsonEncode({
+        'edit': true,
+        'row': {...store.rows[1], 'text': 'prerequisite revised'},
+      });
+      db.execute('UPDATE queue_records SET chunks=? WHERE id=?', [
+        jsonEncode([
+          nip44Encrypt(Uint8List(32), base64Encode(utf8.encode(moved))),
+        ]),
+        'older',
+      ]);
+      db.execute('UPDATE queue_order SET ids=?', [
+        jsonEncode([order.last, 'older']),
+      ]);
+      final early = reopen();
+      expect(early.editing!['position'], 0);
+      expect(early.rows.first['text'], 'hold');
+      early.dispose();
       restored.dispose();
       store.dispose();
     },

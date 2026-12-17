@@ -97,7 +97,6 @@ Set<int> _unresolvedOpeners(
   for (final match in '@'.allMatches(text)) {
     final start = match.start;
     if (start < consumed ||
-        resolved.contains(start) ||
         match.end == text.length ||
         text[match.end].trim().isEmpty ||
         !opensMentionAt(text, start)) {
@@ -106,6 +105,7 @@ Set<int> _unresolvedOpeners(
     final end = saved[start] ?? match.end;
     if (end > text.length || end <= start) continue;
     consumed = end;
+    if (resolved.contains(start)) continue;
     while (cursor < code.length && code[cursor].end <= start) {
       cursor++;
     }
@@ -116,10 +116,17 @@ Set<int> _unresolvedOpeners(
     }
     candidates.add((start: start, end: end));
   }
-  final literal = mentionsInsideMarkdownLinks(text, candidates);
+  // Replacing different lengths in a reference and its definition
+  // breaks Markdown's label equality. Mark every opener uniformly.
+  if (candidates.isEmpty) return {};
+  final marks = [
+    for (final m in '@'.allMatches(text)) (start: m.start, end: m.end),
+  ];
+  final excluded = mentionsInsideMarkdownLinks(text, marks);
+  final literal = {for (final i in excluded) marks[i].start};
   return {
-    for (final (i, m) in candidates.indexed)
-      if (!literal.contains(i)) m.start,
+    for (final m in candidates)
+      if (!literal.contains(m.start)) m.start,
   };
 }
 
@@ -158,7 +165,11 @@ _Preview _previewAudience(_PreviewInput input, Map<int, int> saved) {
     };
     return (
       code: code,
-      unresolved: _unresolvedOpeners(text, starts, saved, code),
+      unresolved: _unresolvedOpeners(text, starts, {
+        ...result.nameEnds,
+        ...saved,
+        for (final chip in chips) chip.start: chip.end,
+      }, code),
       result: result,
       tags: [
         ...chips,
@@ -880,7 +891,7 @@ Future<bool> _replaceAudienceDraft(
   List<_ComposerMention>? live;
   if (value.text.length > 1024 &&
       mentions.isNotEmpty &&
-      value.text.contains(RegExp(r'`|\]|://'))) {
+      value.text.contains(RegExp(r'`|~~~|\]|://'))) {
     live = await compute(_classifyAudienceDraft, (value.text, mentions));
     if (controller.audienceDisposed ||
         before != controller.value ||
