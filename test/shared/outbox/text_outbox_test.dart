@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -176,22 +179,57 @@ void main() {
   test(
     'Solo recovery gates only the affected conversation after reopen',
     () async {
-      await store.enqueue(_scope, 'ordered-first', _draft('first'));
-      await store.enqueue(_scope, 'second', _draft('second'));
+      SharedPreferences.setMockInitialValues({});
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final queue = SoloQueueStore(
+        'chat',
+        await SharedPreferences.getInstance(),
+        () => Uint8List(32),
+        container.read(queueDatabase),
+      );
+      addTearDown(queue.dispose);
+      queue.rows.add({
+        'held': true,
+        'text': 'A',
+        'mentions': [_reference],
+        'media': [],
+      });
+      await queue.save();
+      await store.enqueue(
+        _scope,
+        'ordered-B',
+        _draft('B', recipients: [_reference]),
+      );
+      reopen();
+      expect(await store.hasOrderedSend(_scope, 'channel'), isTrue);
+      expect(await store.hasOrderedSend(_scope, 'other'), isFalse);
+      await store.enqueue(
+        _scope,
+        'ordered-C',
+        _draft('C', recipients: [_reference]),
+      );
       await store.enqueue(_scope, 'third', _draft('third', channelId: 'other'));
       reopen();
       final relay = _Relay([]);
-      var ready = false;
-      final runner = delivery(relay, soloReady: (_) async => ready);
+      final runner = delivery(
+        relay,
+        soloReady: (_) => queue.readyForOrderedOutbox(),
+        members: [
+          ChannelMember(
+            pubkey: _reference,
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ],
+      );
       expect(await runner.drain(_scope, () => true), isTrue);
       expect(relay.published.map((m) => m.content), ['third']);
-      ready = true;
+      queue.rows.clear();
+      await queue.save();
       expect(await runner.drain(_scope, () => true), isFalse);
-      expect(relay.published.map((m) => m.content), [
-        'third',
-        'first',
-        'second',
-      ]);
+      expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+      expect(relay.published.map((m) => m.content), ['third', 'B', 'C']);
     },
   );
 

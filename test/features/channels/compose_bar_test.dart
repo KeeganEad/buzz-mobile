@@ -1857,6 +1857,7 @@ void main() {
             expect(drafts.draftFor(key), isNull);
             return;
           }
+          await _pumpUntilUpload(tester, () => ids.isNotEmpty);
           await tester.pumpAndSettle();
           expect(drafts.draftFor(key)?.outboxId, ids.single);
           if (inserted) {

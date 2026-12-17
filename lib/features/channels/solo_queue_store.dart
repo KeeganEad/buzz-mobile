@@ -206,6 +206,12 @@ class SoloQueueStore extends ChangeNotifier {
       ready.catchError((Object _) {});
     }
   }
+  Future<bool> readyForOrderedOutbox() async {
+    await ensureReady();
+    await pending;
+    return rows.isEmpty && editing == null;
+  }
+
   Future<void> ready = Future.value();
   bool _disposed = false;
   @override

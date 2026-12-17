@@ -195,9 +195,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                 '$origin/${scope.pubkey}/${message.draft.channelId}',
               ),
             );
-            await queue.ensureReady();
-            await queue.pending;
-            return isCurrent() && queue.rows.isEmpty && queue.editing == null;
+            return await queue.readyForOrderedOutbox() && isCurrent();
           } catch (_) {
             return false;
           }

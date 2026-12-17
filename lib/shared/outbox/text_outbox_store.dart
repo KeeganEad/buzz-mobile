@@ -209,6 +209,18 @@ final class TextOutboxStore {
     scope: scope,
   );
 
+  // Keep subsequent text in commit order until this conversation's
+  // recovery backlog drains, including across a reconnect or restart.
+  Future<bool> hasOrderedSend(TextOutboxScope scope, String channelId) => _run(
+    (db) =>
+        db?.select(
+          'SELECT 1 FROM outbox WHERE community_id = ? AND pubkey = ? '
+          "AND channel_id = ? AND status = 'pending' AND id GLOB 'ordered-*' LIMIT 1",
+          [scope.communityId, scope.pubkey, channelId],
+        ).isNotEmpty ??
+        false,
+  );
+
   /// Reads the scope in original commit order.
   Future<List<TextOutboxMessage>> list(TextOutboxScope scope) => _run(
     (db) => [

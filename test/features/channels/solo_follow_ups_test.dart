@@ -1,3 +1,5 @@
+import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
 import 'dart:async';
 import 'package:buzz/shared/settings/follow_up_behavior.dart';
 import 'dart:typed_data';
@@ -16,6 +18,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+const compactKey = '1234567890abcdef';
+
+class _Profiles extends UserCacheNotifier {
+  int checks = 0;
+  @override
+  Map<String, UserProfile> build() => const {
+    compactKey: UserProfile(pubkey: compactKey, displayName: '12345678…cdef'),
+  };
+  @override
+  Future<bool> preload(List<String> pubkeys) async {
+    checks++;
+    return true;
+  }
+}
 
 class _Sync extends Fake implements MeSync {
   @override
@@ -725,9 +742,11 @@ void main() {
     (tester) async {
       SharedPreferences.setMockInitialValues({'solo-queue-follow-ups': true});
       final prefs = await SharedPreferences.getInstance();
+      final profiles = _Profiles();
       final activity = _Activity();
       final container = ProviderContainer(
         overrides: [
+          userCacheProvider.overrideWith(() => profiles),
           savedPrefsProvider.overrideWithValue(prefs),
           meSyncProvider.overrideWithValue(_Sync()),
           observerRelayProvider.overrideWith(() => activity),
@@ -744,12 +763,17 @@ void main() {
             home: Scaffold(
               body: SoloFollowUps(
                 scope: 'ordered',
-                queueNames: QueueNames([
-                  ('idle', 'Helper'),
-                  ('short', 'Bo'),
-                  ('smith', ''),
-                  ('carol', 'Carol'),
-                ], loading: false),
+                queueNames: QueueNames(
+                  [
+                    (compactKey, '12345678…cdef'),
+                    ('idle', 'Helper'),
+                    ('short', 'Bo'),
+                    ('smith', ''),
+                    ('carol', 'Carol'),
+                  ],
+                  loading: false,
+                  aliases: const [(compactKey, 'Scout')],
+                ),
                 channelId: 'chat',
                 agent: 'agent',
                 agents: const {'agent', 'c', 'd'},
@@ -781,6 +805,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(builds, before);
       final store = container.read(soloQueueStore('ordered'));
+      store.rows.add({
+        'held': true,
+        'text': 'ask @Bo Smith tomorrow',
+        'mentions': ['agent'],
+        'agent': 'agent',
+        'media': [],
+      });
+      store.changed();
+      for (var i = 0; i < 12; i++) {
+        await tester.pump();
+      }
+      expect(profiles.checks, 1);
+      final settled = builds;
+      for (var i = 0; i < 12; i++) {
+        await tester.pump();
+      }
+      expect(builds, settled);
       await container.read(followUpBehavior.notifier).setQueued(false);
       final restore = Completer<void>();
       store.ready = restore.future;
@@ -827,6 +868,23 @@ void main() {
       );
       expect(marker, 'ordered-');
       store.ready = Future.value();
+      marker = null;
+      await ComposerSendOrigin.withOfflineOutbox(
+        'plain-next',
+        () async {
+          expect(marker, 'ordered-');
+        },
+        () => fail('must follow fresh'),
+        () => submitMessage('next', ['agent']),
+        retry: false,
+        behindRecovery: true,
+        reserve: (prefix) async {
+          marker = prefix;
+          return 'ordered-next';
+        },
+      );
+      expect(store.rows.single['held'], true);
+      store.rows.clear();
       await ComposerSendOrigin.withOfflineOutbox(
         'solo-retry',
         () async => fail('busy recipient'),

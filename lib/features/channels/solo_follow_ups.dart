@@ -174,12 +174,14 @@ class _QueueView {
             mounted &&
             widget.connected) {
           final cache = ref.read(userCacheProvider);
+          final before = _checked.length;
           _checked.addAll(
             batch.where(
-              (key) => cache[key]?.displayName?.trim().isNotEmpty != true,
+              (key) =>
+                  QueueNames.missingName(key, cache[key]?.displayName ?? ''),
             ),
           );
-          store.changed();
+          if (_checked.length != before) store.changed();
         }
       } catch (_) {
         // Keep the reservation until a reconnect or profile update.
@@ -378,6 +380,10 @@ class _QueueView {
           return;
         }
         if (alreadyQueued()) throw StateError('Queue save still pending.');
+      }
+      if (ComposerSendOrigin.behindRecovery) {
+        await reserve!('ordered-');
+        return offline();
       }
       if (!enabled ||
           (!overlaps(keys) && !(retry && widget.connected && blocked(keys)))) {
@@ -867,17 +873,19 @@ class _QueueView {
 // directory again before dispatch, including longer names missing from a
 // partial channel roster. These keys never become delivery instructions.
 class QueueNames {
+  static bool missingName(String key, String label) =>
+      label.trim().isEmpty ||
+      label == key ||
+      (key.length > 12 &&
+          label == '${key.substring(0, 8)}…${key.substring(key.length - 4)}');
+
   QueueNames(
     Iterable<(String, String)> names, {
     required this.loading,
     Iterable<(String, String)> aliases = const [],
   }) {
     for (final (key, label) in names) {
-      if (label.trim().isEmpty ||
-          label == key ||
-          (key.length > 12 &&
-              label ==
-                  '${key.substring(0, 8)}…${key.substring(key.length - 4)}')) {
+      if (missingName(key, label)) {
         missing.add(key);
         continue;
       }

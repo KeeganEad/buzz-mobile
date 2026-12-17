@@ -16,6 +16,7 @@ typedef _ComposerOutbox = ({
   Future<String?> Function(String text, String prefix) claim,
   bool Function(String text) shouldQueue,
   Future<bool?> Function() hasRow,
+  Future<bool> Function() behindRecovery,
   VoidCallback Function() cleanup,
 });
 
@@ -88,7 +89,11 @@ Future<void> _sendTextOnlyDraft({
       return;
     }
     final tags = [...payload.mediaTags, ...outgoing.referenceTags];
-    if (onQueueText != null && outbox.shouldQueue(submittedText)) {
+    final behindRecovery =
+        onQueueText != null && soloFollowUps && await outbox.behindRecovery();
+    if (onQueueText != null && (!context.mounted || draftChanged())) return;
+    if (onQueueText != null &&
+        (behindRecovery || outbox.shouldQueue(submittedText))) {
       var committed = false;
       String? claimed;
       Future<void> enqueue() async {
@@ -128,6 +133,7 @@ Future<void> _sendTextOnlyDraft({
           },
           () => onSend(payload.content, outgoing.pubkeys, mediaTags: tags),
           retry: hasRow == false,
+          behindRecovery: behindRecovery,
           reserve: (prefix) async {
             final id = await reserve(prefix);
             claimed = id;
@@ -416,6 +422,13 @@ _ComposerOutbox _useComposeDraftLifecycle({
   return (
     cleanup: () => attachments.drafts.cleanupAfterSend(draftKey),
     claim: (text, prefix) => claimOutboxSend.value(text, prefix),
+    behindRecovery: () async {
+      final scope = ref.read(textOutboxScopeProvider);
+      return scope != null &&
+          await ref
+              .read(textOutboxStoreProvider)
+              .hasOrderedSend(scope, channelId);
+    },
     hasRow: () async {
       final id = ref
           .read(composeDraftsProvider.notifier)
