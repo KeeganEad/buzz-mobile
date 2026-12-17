@@ -551,6 +551,27 @@ BuzzPushLeaseDescriptor _descriptorFor(String executorPubkey) =>
 /// A shown-message record in memory: widget tests run on a fake clock, which
 /// real file I/O never completes under.
 class _MemoryShownStore implements ShownMessageStore {
+  @override
+  Future<ShownGroupProgress> groupProgress(String community) async =>
+      (floor: null, newestGroupMention: null);
+
+  @override
+  Future<String?> readGroupMemory(String community) async => null;
+
+  @override
+  Future<void> writeGroupMemory(
+    String community,
+    String memory, {
+    bool Function(String? current)? replaces,
+  }) async {}
+
+  @override
+  Future<bool> isShown(
+    String community,
+    String eventId,
+    DateTime createdAt,
+  ) async => false;
+
   final _baselines = <String, DateTime>{};
 
   @override
@@ -574,8 +595,13 @@ class _MemoryShownStore implements ShownMessageStore {
   }
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) =>
-      throw UnimplementedError();
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    bool groupMention = false,
+    bool groupOnly = false,
+  }) => throw UnimplementedError();
 
   @override
   Future<void> recordShown(

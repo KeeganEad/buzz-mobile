@@ -6,10 +6,14 @@ import 'dart:typed_data';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/push/foreground_shown_recorder.dart';
 import 'package:buzz/shared/push/push_avatar_cache.dart';
+import 'package:buzz/shared/push/push_wake_groups.dart'
+    show PushWakeGroupMemory, pushWakeUnknownRetry;
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 
 import 'package:buzz/shared/push/push_wake_runner.dart';
+import 'package:buzz/shared/push/android_push_wake.dart'
+    show pushWakeChannelPayload;
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -234,9 +238,9 @@ void main() {
       expect((await fixture.wake()).notifications, isEmpty);
       expect(messageQueries(relay).length - before, 1);
 
-      final cutoff =
-          pushWakeClock.millisecondsSinceEpoch ~/ 1000 -
-          shownMessageReorderWindow.inSeconds;
+      // Watermarks older than the reorder window go; what was shown stays
+      // only as long as some read can still reach it.
+      final seconds = pushWakeClock.millisecondsSinceEpoch ~/ 1000;
       final markers = [
         for (final entry in directory.listSync(recursive: true))
           if (entry is File) entry.uri.pathSegments.last,
@@ -245,7 +249,13 @@ void main() {
       for (final marker in markers) {
         expect(
           int.parse(marker.split('-')[1]),
-          greaterThanOrEqualTo(cutoff),
+          greaterThanOrEqualTo(
+            seconds -
+                (marker.startsWith('c-')
+                        ? shownMessageRetention
+                        : shownMessageReorderWindow)
+                    .inSeconds,
+          ),
           reason: marker,
         );
       }
@@ -411,6 +421,1278 @@ void main() {
     expect(unnamed.conversationTitle, isNull);
   });
 
+  test('a mention of a group the user is in notifies like a mention, from '
+      'when they joined', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    // A DM lease too: a group mention in a channel is still a mention.
+    final dm = relay.dmChannel();
+    final friend = relay.person('Friend');
+    final joined = pushWakeClock.subtract(const Duration(minutes: 10));
+    // Added again later while already in it: the join time stays.
+    final eng = relay.group(
+      'eng',
+      joinedAt: joined,
+      readdedAt: pushWakeClock.subtract(const Duration(minutes: 2)),
+    );
+    final design = relay.group(
+      'design',
+      mentionable: false,
+      joinedAt: joined,
+      others: List.generate(30, (_) => nostr.Keys.generate().public),
+    );
+    final legacy = relay.group(
+      'legacy',
+      mentionable: false,
+      labelOnly: true,
+      joinedAt: joined,
+    );
+    final ops = relay.group('ops');
+    final left = relay.group(
+      'left',
+      joinedAt: joined,
+      leftAt: joined.add(const Duration(minutes: 1)),
+    );
+    final gone = relay.group('gone', joinedAt: joined, leaveNoticeLost: true);
+    final crowd = relay.group(
+      'crowd',
+      joinedAt: joined,
+      others: List.generate(20, (_) => nostr.Keys.generate().public),
+    );
+    // A group the user isn't in, whose members still count: with the user,
+    // 21 people.
+    final others = relay.group(
+      'others',
+      others: List.generate(20, (_) => nostr.Keys.generate().public),
+    );
+    List<List<String>> g(String id) => [
+      ['g', id],
+    ];
+
+    final mention = relay.message(
+      room,
+      friend,
+      '@eng ship it',
+      extraTags: g(eng),
+    );
+    // Not notifying: a group that isn't mentionable (with or without the
+    // relay's label), one the user isn't in or has left (even when only its
+    // newest roster says so), one whose members
+    // pass the lease's limit, one that does with another group's members,
+    // and a mention from before the user joined.
+    relay.message(room, friend, '@design look', extraTags: g(design));
+    relay.message(room, friend, '@legacy look', extraTags: g(legacy));
+    relay.message(room, friend, '@ops look', extraTags: g(ops));
+    relay.message(room, friend, '@left look', extraTags: g(left));
+    relay.message(room, friend, '@gone look', extraTags: g(gone));
+    relay.message(room, friend, '@crowd look', extraTags: g(crowd));
+    relay.message(
+      room,
+      friend,
+      '@eng @others look',
+      extraTags: [...g(eng), ...g(others)],
+    );
+    relay.message(
+      room,
+      friend,
+      '@eng old news',
+      extraTags: g(eng),
+      at: joined.subtract(const Duration(minutes: 1)),
+    );
+    final direct = relay.message(dm, friend, 'hi');
+    // A mention of the user that also names a group that isn't mentionable:
+    // that group reaches nobody, so the mention shows.
+    final named = relay.message(
+      room,
+      friend,
+      'look @design',
+      mention: relay.me,
+      extraTags: g(design),
+    );
+
+    // The ordinary filters' messages come first: their wake reads no group
+    // state at all.
+    final first = await fixture.wake();
+
+    expect(first.incomplete, isFalse);
+    expect(
+      {for (final n in first.notifications) n.eventId: n.category},
+      {
+        direct.id: PushWakeCategory.directMessage,
+        named.id: PushWakeCategory.mention,
+      },
+    );
+    expect(
+      relay.queries.where(FakePushRelay.asksAboutGroups),
+      isEmpty,
+      reason: 'group reads wait until nothing else shows',
+    );
+
+    // The group mention's own wake finds nothing else new, so it looks for
+    // group mentions. A group past the limit is known to be quiet, so the
+    // wake is complete.
+    final second = await fixture.wake();
+
+    expect(second.incomplete, isFalse);
+    expect(
+      {for (final n in second.notifications) n.eventId: n.category},
+      {mention.id: PushWakeCategory.mention},
+    );
+    expect(second.notifications.single.target.channelId, room.id);
+    expect(second.notifications.single.title, 'Friend');
+  });
+
+  test('group reads never cost what the ordinary filters find', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final dm = relay.dmChannel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(minutes: 10)),
+    );
+    final mention = relay.message(
+      room,
+      friend,
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+    const short = PushWakeTimeouts(
+      request: Duration(milliseconds: 300),
+      metadata: Duration(milliseconds: 100),
+      total: Duration(milliseconds: 800),
+    );
+
+    // A DM on the first page shows, named, though every group read would
+    // stall: none is sent.
+    relay.groupsStall = true;
+    final direct = relay.message(dm, friend, 'hi');
+    final withDm = await fixture.wake(timeouts: short);
+    expect(withDm.incomplete, isFalse);
+    expect(withDm.notifications.map((n) => (n.eventId, n.title)), [
+      (direct.id, 'Friend'),
+    ]);
+    expect(relay.queries.where(FakePushRelay.asksAboutGroups), isEmpty);
+
+    // With nothing else new, a stalled group read ends inside the budget
+    // and finds nothing: the wake is as main's, complete and not busy, so no
+    // generic notification stays.
+    final stalled = await fixture.wake(timeouts: short);
+    expect(stalled.notifications, isEmpty);
+    expect(stalled.incomplete, isFalse);
+    expect(stalled.relayBusy, isFalse);
+
+    // So is one on a relay that accepts only the ordinary query, one whose
+    // roster read is turned away busy, and one missing the roster.
+    relay.groupsStall = false;
+    relay.groupStatus = 400;
+    final refused = await fixture.wake();
+    expect(refused.notifications, isEmpty);
+    expect(refused.incomplete, isFalse);
+    relay.groupStatus = null;
+    relay.rosterStatus = 503;
+    final busy = await fixture.wake();
+    expect(busy.notifications, isEmpty);
+    expect(busy.incomplete, isFalse);
+    expect(busy.relayBusy, isFalse);
+    relay.rosterStatus = null;
+    relay.withoutRosters = true;
+    final unread = await fixture.wake();
+    expect(unread.notifications, isEmpty);
+    expect(unread.incomplete, isFalse);
+
+    // A mention whose roster couldn't be read waits before it is tried
+    // again, then shows once the relay answers.
+    relay.withoutRosters = false;
+    relay.queries.clear();
+    expect((await fixture.wake()).notifications, isEmpty);
+    expect(
+      relay.queries
+          .expand((q) => q)
+          .where((f) => (f['kinds'] as List).contains(39002)),
+      isEmpty,
+    );
+    final retry = pushWakeClock.add(pushWakeUnknownRetry);
+    expect(
+      (await fixture.wake(at: retry)).notifications.map((n) => n.eventId),
+      [mention.id],
+    );
+
+    // A later wake finds it shown already, so it reads no rosters for it.
+    relay.queries.clear();
+    final again = await fixture.wake(at: retry.add(const Duration(minutes: 1)));
+    expect(again.notifications, isEmpty);
+    expect(again.incomplete, isFalse);
+    expect(
+      relay.queries
+          .expand((q) => q)
+          .where((f) => (f['kinds'] as List).contains(39002)),
+      isEmpty,
+    );
+  });
+
+  test('a full page of group mentions the user can\'t be notified for '
+      'pages on to one it can', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final joined = pushWakeClock.subtract(const Duration(minutes: 30));
+    final eng = relay.group('eng', joinedAt: joined);
+    // Inside the first wake's look-back.
+    final wanted = relay.message(
+      room,
+      friend,
+      '@eng the real one',
+      extraTags: [
+        ['g', eng],
+      ],
+      at: pushWakeClock.subtract(const Duration(minutes: 12)),
+    );
+    // Newer, and a whole page of them, each also naming a group whose
+    // members take it past the lease's limit.
+    final crowd = relay.group(
+      'crowd',
+      others: List.generate(20, (_) => nostr.Keys.generate().public),
+    );
+    for (var i = 0; i < pushWakeMessagePageSize; i++) {
+      relay.message(
+        room,
+        friend,
+        '@eng @crowd noise $i',
+        extraTags: [
+          ['g', eng],
+          ['g', crowd],
+        ],
+        at: pushWakeClock.subtract(Duration(minutes: 10, seconds: i)),
+      );
+    }
+
+    final result = await fixture.wake();
+
+    expect(result.notifications.map((n) => n.eventId), [wanted.id]);
+  });
+
+  test(
+    'a group mention waiting behind an ordinary message still shows',
+    () async {
+      // The phone was unreachable for half an hour: a group mention from 20
+      // minutes ago and a DM from a minute ago are both waiting.
+      final relay = fixture.addCommunity();
+      relay.groupMentions = true;
+      final room = relay.channel();
+      final dm = relay.dmChannel();
+      final friend = relay.person('Friend');
+      final eng = relay.group(
+        'eng',
+        joinedAt: pushWakeClock.subtract(const Duration(hours: 2)),
+      );
+      await fixture.openStore().recordBaseline(
+        relay.communityId,
+        pushWakeClock.subtract(const Duration(minutes: 30)),
+      );
+      final mention = relay.message(
+        room,
+        friend,
+        '@eng ship it',
+        extraTags: [
+          ['g', eng],
+        ],
+        age: const Duration(minutes: 20),
+      );
+      final direct = relay.message(
+        dm,
+        friend,
+        'hi',
+        age: const Duration(minutes: 1),
+      );
+
+      expect((await fixture.wake()).notifications.map((n) => n.eventId), [
+        direct.id,
+      ]);
+      // The DM moved the ordinary record past the group mention's reorder
+      // window; the group mentions' own record still reaches it.
+      final second = await fixture.wake();
+      expect(second.notifications.map((n) => n.eventId), [mention.id]);
+      expect(second.incomplete, isFalse);
+      // Shown once.
+      expect((await fixture.wake()).notifications, isEmpty);
+    },
+  );
+
+  test('a direct mention that also names a group shows once, however '
+      'far ordinary messages move on', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final dm = relay.dmChannel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 2)),
+    );
+    final both = relay.message(
+      room,
+      friend,
+      '@me @eng look',
+      mention: relay.me,
+      extraTags: [
+        ['g', eng],
+      ],
+      age: const Duration(minutes: 21),
+    );
+    final early = pushWakeClock.subtract(const Duration(minutes: 20));
+    expect(
+      (await fixture.wake(at: early)).notifications.map((n) => n.eventId),
+      [both.id],
+    );
+    // A DM 19 minutes later moves the ordinary messages' window past it.
+    final direct = relay.message(
+      dm,
+      friend,
+      'hi',
+      age: const Duration(minutes: 1),
+    );
+    expect((await fixture.wake()).notifications.map((n) => n.eventId), [
+      direct.id,
+    ]);
+
+    // The group read still reaches it, and finds it shown.
+    final later = await fixture.wake(
+      at: pushWakeClock.add(const Duration(minutes: 1)),
+    );
+    expect(later.notifications, isEmpty);
+    expect(later.incomplete, isFalse);
+  });
+
+  test('hours of only group mentions after one ordinary message keep the '
+      'record bounded and show each once', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final dm = relay.dmChannel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 2)),
+    );
+    final direct = relay.message(
+      dm,
+      friend,
+      'hi',
+      age: const Duration(minutes: 1),
+    );
+    expect((await fixture.wake()).notifications.map((n) => n.eventId), [
+      direct.id,
+    ]);
+    // Then only group mentions, one every half hour for four hours. The
+    // ordinary read still starts at the DM, so it reads it on every wake.
+    for (var i = 1; i <= 8; i++) {
+      final at = pushWakeClock.add(Duration(minutes: 30 * i));
+      final mention = relay.message(
+        room,
+        friend,
+        '@eng $i',
+        extraTags: [
+          ['g', eng],
+        ],
+        at: at,
+      );
+      final woke = await fixture.wake(at: at.add(const Duration(minutes: 1)));
+      expect(woke.notifications.map((n) => n.eventId), [
+        mention.id,
+      ], reason: '$i');
+    }
+
+    // What no read can reach any more is gone: the DM's record stays while
+    // the ordinary read still starts there, and only the group mentions of
+    // the last hour and its reorder window remain.
+    final record = Directory(
+      '${directory.path}/${sha256.convert(relay.communityId.codeUnits)}',
+    );
+    final claims = [
+      for (final entry in record.listSync())
+        if (entry is File && entry.uri.pathSegments.last.startsWith('c-'))
+          entry.uri.pathSegments.last,
+    ];
+    expect(claims, hasLength(1 + 3));
+    expect(claims.where((name) => name.endsWith(direct.id)), hasLength(1));
+    // And none shows again.
+    expect(
+      (await fixture.wake(
+        at: pushWakeClock.add(const Duration(hours: 4, minutes: 2)),
+      )).notifications,
+      isEmpty,
+    );
+  });
+
+  test('turning push back on starts group mentions there too', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final dm = relay.dmChannel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 2)),
+    );
+    // Sent while push was off.
+    relay.message(
+      room,
+      friend,
+      '@eng while off',
+      extraTags: [
+        ['g', eng],
+      ],
+      age: const Duration(minutes: 40),
+    );
+    await fixture.openStore().recordBaseline(
+      relay.communityId,
+      pushWakeClock.subtract(const Duration(minutes: 5)),
+      restart: true,
+    );
+    final direct = relay.message(
+      dm,
+      friend,
+      'hi',
+      age: const Duration(minutes: 1),
+    );
+    expect((await fixture.wake()).notifications.map((n) => n.eventId), [
+      direct.id,
+    ]);
+    // The DM passed the baseline, but group mentions still start from it.
+    final next = await fixture.wake();
+    expect(next.notifications, isEmpty);
+    expect(next.incomplete, isFalse);
+
+    // So they do once a later message has moved the ordinary record past the
+    // baseline's reorder window, and the baseline itself is gone.
+    final then = pushWakeClock.add(const Duration(minutes: 12));
+    final again = relay.message(dm, friend, 'still there?', at: then);
+    expect(
+      (await fixture.wake(
+        at: then.add(const Duration(minutes: 1)),
+      )).notifications.map((n) => n.eventId),
+      [again.id],
+    );
+    final last = await fixture.wake(at: then.add(const Duration(minutes: 2)));
+    expect(last.notifications, isEmpty);
+    expect(last.incomplete, isFalse);
+  });
+
+  test('a busy relay on a later page of group mentions leaves the wake as '
+      'main', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(minutes: 30)),
+    );
+    final crowd = relay.group(
+      'crowd',
+      others: List.generate(20, (_) => nostr.Keys.generate().public),
+    );
+    // A full page of group mentions past the limit, so the wake reads on.
+    for (var i = 0; i < pushWakeMessagePageSize; i++) {
+      relay.message(
+        room,
+        friend,
+        '@eng @crowd noise $i',
+        extraTags: [
+          ['g', eng],
+          ['g', crowd],
+        ],
+        at: pushWakeClock.subtract(Duration(minutes: 10, seconds: i)),
+      );
+    }
+    relay.laterGroupPageStatus = 503;
+
+    final result = await fixture.wake();
+
+    expect(result.notifications, isEmpty);
+    expect(result.incomplete, isFalse);
+    expect(result.relayBusy, isFalse);
+  });
+
+  test('ordinary messages come first across the whole wake', () async {
+    // Community A has a DM. Community B has nothing ordinary, and its group
+    // reads stall, or answer with twenty newer group mentions.
+    final a = fixture.addCommunity();
+    final dm = a.dmChannel();
+    final alice = a.person('Alice');
+    final b = fixture.addCommunity();
+    b.groupMentions = true;
+    final bob = b.person('Bob');
+    final eng = b.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    final rooms = [b.channel(), b.channel(), b.channel()];
+    final mentions = [
+      for (var i = 0; i < 20; i++)
+        b.message(
+          rooms[i % 3],
+          bob,
+          '@eng $i',
+          extraTags: [
+            ['g', eng],
+          ],
+          age: Duration(seconds: 30 - i),
+        ),
+    ];
+    final direct = a.message(dm, alice, 'hi', age: const Duration(minutes: 1));
+    const short = PushWakeTimeouts(
+      request: Duration(milliseconds: 300),
+      metadata: Duration(milliseconds: 100),
+      total: Duration(milliseconds: 800),
+    );
+
+    // B's group reads would stall: none starts, since A has an ordinary
+    // message to show, and the wake answers with it, complete.
+    b.groupsStall = true;
+    final first = await fixture.wake(timeouts: short);
+    expect(first.notifications.map((n) => n.eventId), [direct.id]);
+    expect(first.incomplete, isFalse);
+    expect(b.queries.where(FakePushRelay.asksAboutGroups), isEmpty);
+
+    // With nothing ordinary left, the next wake looks for B's group mentions.
+    b.groupsStall = false;
+    final second = await fixture.wake();
+    expect(second.notifications.map((n) => n.eventId).toSet(), {
+      for (final m in mentions) m.id,
+    });
+  });
+
+  test('a relay whose group mention lookup stalls never makes a clean wake '
+      'incomplete', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentionsLookupStalls = true;
+    relay.channel();
+    final result = await fixture.wake();
+    expect(result.notifications, isEmpty);
+    expect(result.incomplete, isFalse);
+    expect(relay.queries.where(FakePushRelay.asksAboutGroups), isEmpty);
+  });
+
+  test('a short pass still looks for group mentions, naming what it finds '
+      'by key when names would not fit', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    final mention = relay.message(
+      room,
+      friend,
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+    // As a rerun with 1.2 s left: less than the names lookup's 1.5 s.
+    final result = await fixture.wake(
+      timeouts: const PushWakeTimeouts(total: Duration(milliseconds: 1200)),
+    );
+    expect(result.notifications.map((n) => n.eventId), [mention.id]);
+    expect(result.incomplete, isFalse);
+  });
+
+  test('group reads end before the generic notification would show', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    relay.message(
+      room,
+      friend,
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+    relay.groupsStall = true;
+    final clock = Stopwatch()..start();
+    final result = await fixture.wake(
+      timeouts: const PushWakeTimeouts(
+        untilGeneric: Duration(milliseconds: 300),
+      ),
+    );
+    clock.stop();
+    // Long before the five-second budget: the generic notification never
+    // had to show for a wake main would have answered empty.
+    expect(clock.elapsed, lessThan(const Duration(milliseconds: 1500)));
+    expect(result.notifications, isEmpty);
+    expect(result.incomplete, isFalse);
+  });
+
+  group('the whole group phase ends before the generic notification', () {
+    const generic = PushWakeTimeouts(untilGeneric: Duration(milliseconds: 500));
+    late FakePushRelay relay;
+    late FakePerson friend;
+    late NostrEvent mention;
+    setUp(() {
+      relay = fixture.addCommunity();
+      relay.groupMentions = true;
+      final room = relay.channel();
+      friend = relay.person('Friend');
+      final eng = relay.group(
+        'eng',
+        joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+      );
+      mention = relay.message(
+        room,
+        friend,
+        '@eng ship it',
+        extraTags: [
+          ['g', eng],
+        ],
+      );
+    });
+
+    test('a stalled group memory read leaves the wake as main', () async {
+      final clock = Stopwatch()..start();
+      final result = await fixture.wake(
+        timeouts: generic,
+        store: StalledGroupMemoryStore(fixture.openStore()),
+      );
+      clock.stop();
+      expect(clock.elapsed, lessThan(const Duration(milliseconds: 1500)));
+      expect(result.notifications, isEmpty);
+      expect(result.incomplete, isFalse);
+    });
+
+    test('a group claim that stalls is reported, and shown no more', () async {
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      final held = HeldClaimShownMessageStore(
+        fixture.openStore(),
+        mention.id,
+        release.future,
+      );
+      final clock = Stopwatch()..start();
+      final result = await fixture.wake(timeouts: generic, store: held);
+      clock.stop();
+      // Answered before the generic notification, nothing to show, but a
+      // claim it stopped waiting for: the generic notification stands in for
+      // it.
+      expect(clock.elapsed, lessThan(const Duration(milliseconds: 1000)));
+      expect(held.entered, isTrue);
+      expect(result.notifications, isEmpty);
+      expect(result.incomplete, isFalse);
+      expect(result.unreported, isTrue);
+
+      // The claim lands, so the message is recorded as shown, and a store
+      // opened afresh doesn't show it again.
+      release.complete();
+      expect(await held.recorded, isTrue);
+      final reopened = await fixture.wake();
+      expect(reopened.notifications, isEmpty);
+      expect(reopened.unreported, isFalse);
+    });
+
+    test(
+      'a slow names lookup leaves a found group mention its short key',
+      () async {
+        relay.slowProfiles = true;
+        final clock = Stopwatch()..start();
+        final result = await fixture.wake(timeouts: generic);
+        clock.stop();
+        expect(clock.elapsed, lessThan(const Duration(milliseconds: 1000)));
+        expect(result.notifications.map((n) => (n.eventId, n.title)), [
+          (mention.id, shortPubkey(friend.pubkey)),
+        ]);
+        expect(result.incomplete, isFalse);
+      },
+    );
+  });
+
+  test(
+    'a wake that couldn\'t read everywhere looks for no group mentions',
+    () async {
+      final down = fixture.addCommunity();
+      down.dmChannel();
+      down.unreachable = true;
+      final relay = fixture.addCommunity();
+      relay.groupMentions = true;
+      final room = relay.channel();
+      final friend = relay.person('Friend');
+      final eng = relay.group(
+        'eng',
+        joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+      );
+      relay.message(
+        room,
+        friend,
+        '@eng ship it',
+        extraTags: [
+          ['g', eng],
+        ],
+      );
+
+      final result = await fixture.wake();
+
+      // As main: the unreachable community fails, so the generic fallback
+      // stays, and no group mention replaces it.
+      expect(result.failedCommunityIds, [down.communityId]);
+      expect(result.notifications, isEmpty);
+      expect(relay.queries.where(FakePushRelay.asksAboutGroups), isEmpty);
+    },
+  );
+
+  test('group memory written while the clock ran fast is read again', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(minutes: 30)),
+    );
+    final mention = relay.message(
+      room,
+      friend,
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+    // Remembered two hours ahead, with no groups yet.
+    final fast = pushWakeClock.add(const Duration(hours: 2));
+    await fixture.openStore().writeGroupMemory(
+      relay.communityId,
+      PushWakeGroupMemory(
+        viewer: relay.me.pubkey,
+        key: relay.relayKey.public,
+        asOf: fast.millisecondsSinceEpoch ~/ 1000,
+      ).toJson(fast.millisecondsSinceEpoch ~/ 1000),
+    );
+
+    final result = await fixture.wake();
+
+    expect(result.notifications.map((n) => n.eventId), [mention.id]);
+    final notices = [for (final query in relay.queries) ...query].singleWhere(
+      (f) => (f['kinds'] as List).contains(EventKind.memberAddedNotification),
+    );
+    expect(notices.containsKey('since'), isFalse);
+  });
+
+  test(
+    'a scan that finishes late never replaces a newer wake\'s memory',
+    () async {
+      final relay = fixture.addCommunity();
+      relay.groupMentions = true;
+      relay.group(
+        'eng',
+        joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+      );
+      int seconds(DateTime at) => at.millisecondsSinceEpoch ~/ 1000;
+      // An older wake whose first save stalls.
+      var clock = pushWakeClock;
+      final writing = Completer<void>();
+      final release = Completer<void>();
+      final held = _HeldGroupMemoryWrite(
+        fixture.openStore(),
+        writing: writing,
+        release: release.future,
+      );
+      final older = fixture.groupStage(store: held, now: () => clock)(
+        const Duration(seconds: 5),
+        null,
+      );
+      await writing.future;
+
+      // A newer wake reads and saves meanwhile.
+      final later = pushWakeClock.add(const Duration(minutes: 2));
+      await fixture.wake(at: later);
+      clock = later.add(const Duration(minutes: 1));
+      release.complete();
+      await older;
+
+      final kept = PushWakeGroupMemory.read(
+        await fixture.openStore().readGroupMemory(relay.communityId),
+        viewer: relay.me.pubkey,
+        key: relay.relayKey.public,
+        now: seconds(clock),
+      );
+      expect(kept.asOf, seconds(later));
+    },
+  );
+
+  test(
+    'group reads remember the viewer\'s groups and what didn\'t notify',
+    () async {
+      final relay = fixture.addCommunity();
+      relay.groupMentions = true;
+      final room = relay.channel();
+      final friend = relay.person('Friend');
+      final eng = relay.group(
+        'eng',
+        joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+      );
+      final crowd = relay.group(
+        'crowd',
+        joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+        others: List.generate(20, (_) => nostr.Keys.generate().public),
+      );
+      // Past the limit: quiet.
+      relay.message(
+        room,
+        friend,
+        '@crowd look',
+        extraTags: [
+          ['g', crowd],
+        ],
+      );
+      expect((await fixture.wake()).notifications, isEmpty);
+      List<Map<String, dynamic>> filters() => [
+        for (final query in relay.queries) ...query,
+      ];
+      final firstNotices = filters().singleWhere(
+        (f) => (f['kinds'] as List).contains(EventKind.memberAddedNotification),
+      );
+      expect(firstNotices.containsKey('since'), isFalse);
+
+      // The next wake reads only the newer notices, from its last read less the
+      // reorder window, and no rosters for the message judged quiet.
+      relay.queries.clear();
+      final later = pushWakeClock.add(const Duration(minutes: 3));
+      // Joined just now, and mentioned since.
+      final ops = relay.group(
+        'ops',
+        joinedAt: pushWakeClock.add(const Duration(minutes: 1)),
+      );
+      final opsMention = relay.message(
+        room,
+        friend,
+        '@ops now',
+        extraTags: [
+          ['g', ops],
+        ],
+        at: pushWakeClock.add(const Duration(minutes: 2)),
+      );
+      // And the remembered group still notifies.
+      final engMention = relay.message(
+        room,
+        friend,
+        '@eng now',
+        extraTags: [
+          ['g', eng],
+        ],
+        at: pushWakeClock.add(const Duration(minutes: 2, seconds: 1)),
+      );
+      final second = await fixture.wake(at: later);
+      expect(second.notifications.map((n) => n.eventId).toSet(), {
+        opsMention.id,
+        engMention.id,
+      });
+      final notices = filters().singleWhere(
+        (f) => (f['kinds'] as List).contains(EventKind.memberAddedNotification),
+      );
+      expect(
+        notices['since'],
+        pushWakeClock.millisecondsSinceEpoch ~/ 1000 -
+            shownMessageReorderWindow.inSeconds,
+      );
+      final rosters = filters().singleWhere(
+        (f) => (f['kinds'] as List).contains(39002),
+      );
+      expect(rosters['#d'], isNot(contains(crowd)));
+      // Messages read and judged on the last wake aren't read again: the
+      // group messages start a reorder window before that scan.
+      final groupMessages = filters().firstWhere((f) => f.containsKey('#g'));
+      expect(
+        groupMessages['since'],
+        pushWakeClock.millisecondsSinceEpoch ~/ 1000 -
+            shownMessageReorderWindow.inSeconds,
+      );
+    },
+  );
+
+  test(
+    'a joined run keeps ordinary messages first, named, with their time',
+    () async {
+      // Community A gets DMs; community B offers group mentions, with twenty
+      // newer ones waiting across three rooms.
+      final a = fixture.addCommunity();
+      final dm = a.dmChannel();
+      final alice = a.person('Alice');
+      final b = fixture.addCommunity();
+      b.groupMentions = true;
+      final bob = b.person('Bob');
+      final eng = b.group(
+        'eng',
+        joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+      );
+      final rooms = [b.channel(), b.channel(), b.channel()];
+      final mentions = [
+        for (var i = 0; i < 20; i++)
+          b.message(
+            rooms[i % 3],
+            bob,
+            '@eng $i',
+            extraTags: [
+              ['g', eng],
+            ],
+            age: Duration(seconds: 30 - i),
+          ),
+      ];
+
+      // A wake that finds nothing ordinary runs the group stage, whose reads
+      // stall. A DM arrives and its wake joins: it preempts the stage, so its
+      // rerun gets the time main gives it, and the DM shows named.
+      b.groupsStall = true;
+      final runner = fixture.runner();
+      final clock = Stopwatch()..start();
+      final first = runner.wake();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      final dmFirst = a.message(
+        dm,
+        alice,
+        'are you there?',
+        age: Duration.zero,
+      );
+      final joined = runner.wake();
+      final preempted = await first;
+      clock.stop();
+      expect(identical(await joined, preempted), isTrue);
+      expect(preempted.notifications.map((n) => (n.eventId, n.title)), [
+        (dmFirst.id, 'Alice'),
+      ]);
+      expect(preempted.interrupted, isFalse);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
+
+      // Another DM, whose wake is joined while the first pass reads: pass one
+      // claims it, and the group stage doesn't run, so no group mention can
+      // push it out of the cap.
+      b.groupsStall = false;
+      final second = a.message(dm, alice, 'hello?', age: Duration.zero);
+      a.hold = Completer<void>();
+      final secondRunner = fixture.runner();
+      final run = secondRunner.wake();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final rejoined = secondRunner.wake();
+      a.hold!.complete();
+      final both = await run;
+      await rejoined;
+      expect(both.notifications.map((n) => n.eventId), [second.id]);
+      expect(both.notifications.single.title, 'Alice');
+
+      // With nothing ordinary left, a later wake shows the group mentions.
+      final later = await fixture.runner().wake();
+      expect(later.notifications.map((n) => n.eventId).toSet(), {
+        for (final m in mentions) m.id,
+      });
+      expect(later.notifications.every((n) => n.group), isTrue);
+
+      // And every final cap keeps ordinary notifications first.
+      final capped = capPushWakeNotifications([
+        ...later.notifications,
+        ...both.notifications,
+      ]);
+      expect(capped.first.eventId, second.id);
+      expect(capped, hasLength(pushWakeMaxNotifications));
+    },
+  );
+
+  test('a group mention claimed before a rerun that can\'t read everywhere '
+      'keeps the generic notification main would show', () async {
+    final a = fixture.addCommunity();
+    final dm = a.dmChannel();
+    final alice = a.person('Alice');
+    final b = fixture.addCommunity();
+    b.groupMentions = true;
+    final eng = b.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    final mention = b.message(
+      b.channel(),
+      b.person('Bob'),
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+    // The group stage claims the mention, then waits on its sender's name.
+    b.slowProfiles = true;
+    final runner = fixture.runner();
+    final run = runner.wake();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // A DM's wake joins, and its rerun can't reach A.
+    a.message(dm, alice, 'are you there?', age: Duration.zero);
+    a.unreachable = true;
+    final joined = runner.wake();
+    final result = await run;
+    expect(identical(await joined, result), isTrue);
+
+    // The claimed mention is shown, by its short key.
+    expect(result.notifications.map((n) => (n.eventId, n.group)), [
+      (mention.id, true),
+    ]);
+    expect(result.failedCommunityIds, [a.communityId]);
+    // The ordinary passes alone found nothing and couldn't read everywhere,
+    // where main shows the generic notification: the native handler shows
+    // it as main does, beside the mention.
+    expect(result.ordinaryIncomplete, isTrue);
+    expect(result.relayBusy, isFalse);
+    expect(pushWakeChannelPayload(result)['ordinaryIncomplete'], isTrue);
+  });
+
+  test(
+    'with group mentions off, the group stage costs a wake nothing',
+    () async {
+      final relay = fixture.addCommunity();
+      relay.channel();
+      final withStage = Stopwatch()..start();
+      final result = await fixture.wake();
+      withStage.stop();
+      final asked = [...relay.queries];
+      relay.queries.clear();
+      final withoutStage = Stopwatch()..start();
+      final ordinary = await resolvePushWake(
+        store: fixture.openStore(),
+        loadCommunities: () async => [relay.community],
+        httpClient: fixture.client,
+        now: () => pushWakeClock,
+      );
+      withoutStage.stop();
+      // The same requests and the same answer as main's wake alone, and no
+      // measurable time added.
+      expect(asked, relay.queries);
+      expect(result.notifications, ordinary.notifications);
+      expect(result.incomplete, ordinary.incomplete);
+      expect(
+        (withStage.elapsed - withoutStage.elapsed).abs(),
+        lessThan(const Duration(milliseconds: 100)),
+      );
+    },
+  );
+
+  test('serial pushes: a stalled group read holds the next push for at most '
+      'the group stage\'s time', () async {
+    // Firebase hands the service one push at a time: the second push's wake
+    // starts only once the first returns.
+    final a = fixture.addCommunity();
+    final dm = a.dmChannel();
+    final alice = a.person('Alice');
+    final b = fixture.addCommunity();
+    b.groupMentions = true;
+    final eng = b.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    b.message(
+      b.channel(),
+      b.person('Bob'),
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+    b.groupsStall = true;
+    final runner = fixture.runner();
+
+    final clock = Stopwatch()..start();
+    final first = await runner.wake(untilGeneric: const Duration(seconds: 2));
+    final secondStarts = clock.elapsed;
+    final direct = a.message(dm, alice, 'hi', age: Duration.zero);
+    final second = await runner.wake(untilGeneric: const Duration(seconds: 2));
+
+    expect(first.notifications, isEmpty);
+    expect(first.incomplete, isFalse);
+    // Main's empty wake, plus at most the group stage's own time.
+    expect(
+      secondStarts,
+      lessThan(pushWakeGroupStageMax + const Duration(milliseconds: 300)),
+    );
+    expect(second.notifications.map((n) => (n.eventId, n.title)), [
+      (direct.id, 'Alice'),
+    ]);
+  });
+
+  for (final missing in [false, true]) {
+    test('a roster read that ${missing ? 'lacks the roster' : 'fails'} keeps '
+        'the scan\'s progress and waits its retry', () async {
+      final relay = fixture.addCommunity();
+      relay.groupMentions = true;
+      final room = relay.channel();
+      final friend = relay.person('Friend');
+      final eng = relay.group(
+        'eng',
+        joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+      );
+      final mention = relay.message(
+        room,
+        friend,
+        '@eng ship it',
+        extraTags: [
+          ['g', eng],
+        ],
+        // Old enough that a scan moved on to the next wake would start after it,
+        // though still within the relay's delivery window.
+        age: const Duration(minutes: 35),
+      );
+      List<Map<String, dynamic>> filters() => [
+        for (final query in relay.queries) ...query,
+      ];
+      bool rosters(Map<String, dynamic> f) =>
+          (f['kinds'] as List).contains(39002);
+      Map<String, dynamic> notices() => filters().singleWhere(
+        (f) => (f['kinds'] as List).contains(EventKind.memberAddedNotification),
+      );
+
+      if (missing) {
+        relay.withoutRosters = true;
+      } else {
+        relay.rosterStatus = 503;
+      }
+      expect((await fixture.wake()).notifications, isEmpty);
+      expect(filters().where(rosters), hasLength(1));
+
+      // The notices it read are kept, so the next reads only the newer ones,
+      // and the mention waits its retry: no roster read for it yet.
+      relay.rosterStatus = null;
+      relay.withoutRosters = false;
+      relay.queries.clear();
+      final soon = pushWakeClock.add(const Duration(minutes: 1));
+      expect((await fixture.wake(at: soon)).notifications, isEmpty);
+      expect(notices()['since'], isNotNull);
+      expect(filters().where(rosters), isEmpty);
+
+      // After its retry, the mention, still within the scan, shows.
+      final retry = pushWakeClock.add(pushWakeUnknownRetry);
+      expect(
+        (await fixture.wake(at: retry)).notifications.map((n) => n.eventId),
+        [mention.id],
+      );
+    });
+  }
+
+  test('the group stage\'s budget never takes the rerun reserve', () {
+    const second = Duration(seconds: 1);
+    // At most its own short budget.
+    expect(pushWakeGroupStageBudget(left: second * 5), pushWakeGroupStageMax);
+    // The reserve and its answer margin stay for a rerun, as the avatar read
+    // leaves them, even with no generic notification to come.
+    expect(
+      pushWakeGroupStageBudget(
+        left: const Duration(milliseconds: 1500),
+        reserve: second,
+      ),
+      const Duration(milliseconds: 400),
+    );
+    expect(
+      pushWakeGroupStageBudget(
+        left: const Duration(milliseconds: 1050),
+        reserve: second,
+      ),
+      Duration.zero,
+    );
+    // And it ends a margin before the generic notification still to come.
+    expect(
+      pushWakeGroupStageBudget(
+        left: second * 5,
+        untilGeneric: const Duration(milliseconds: 400),
+      ),
+      const Duration(milliseconds: 300),
+    );
+  });
+
+  test('on a relay without group mentions, a wake reads exactly as '
+      'before', () async {
+    // The relay doesn't advertise group mentions, though it holds a
+    // mentionable group the user is in and a mention of it.
+    final relay = fixture.addCommunity();
+    final room = relay.channel();
+    final dm = relay.dmChannel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(minutes: 10)),
+    );
+    relay.message(
+      room,
+      friend,
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+    final direct = relay.message(dm, friend, 'hi');
+
+    final result = await fixture.wake();
+
+    expect(result.notifications.map((n) => n.eventId), [direct.id]);
+    // Main's two requests: the message fetch, one filter per lease, and the
+    // names of what shows.
+    final since =
+        pushWakeClock.millisecondsSinceEpoch ~/ 1000 -
+        shownMessageReorderWindow.inSeconds;
+    expect(relay.queries, [
+      [
+        for (final subscription
+            in relay.community.pushSubscriptionState.authoritative)
+          {
+            ...subscription.filter.toJson(),
+            'since': since,
+            'limit': pushWakeMessagePageSize,
+            'consistency': 'strong',
+          },
+      ],
+      [
+        {
+          'kinds': [EventKind.profile],
+          'authors': [friend.pubkey],
+          'limit': 1,
+        },
+      ],
+    ]);
+  });
+
+  test('without mentionable groups, a wake reads no member list', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      mentionable: false,
+      joinedAt: pushWakeClock.subtract(const Duration(minutes: 10)),
+    );
+    relay.message(
+      room,
+      friend,
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+
+    expect((await fixture.wake()).notifications, isEmpty);
+    // No roster is read: no message named a group the user is notified for.
+    expect(
+      relay.queries
+          .expand((query) => query)
+          .where((filter) => (filter['kinds'] as List).contains(39002)),
+      isEmpty,
+    );
+  });
+
   test('a channel title is taken only from the relay key', () async {
     final relay = fixture.addCommunity();
     final friend = relay.person('Friend');
@@ -507,6 +1789,37 @@ void main() {
 
       expect(avatarOf(result, 'Friend'), 'saved');
       expect(avatarOf(result, 'Stranger'), isNull);
+    });
+
+    test('a healthy community keeps its names and avatar while another '
+        'community stalls', () async {
+      final relay = fixture.addCommunity();
+      final dm = relay.dmChannel();
+      final picture = 'https://${relay.host}/media/${'cd' * 32}.png';
+      await PushAvatarCache(
+        fixture.avatarDirectory(relay.community),
+      ).write(pushAvatarCacheKey(picture)!, bytes('saved'));
+      final direct = relay.message(
+        dm,
+        relay.person('Friend', picture: picture),
+        'hi',
+      );
+      // Another community, with group mentions, never answers, so the wake
+      // runs out its budget waiting on it.
+      final stalled = fixture.addCommunity();
+      stalled.groupMentions = true;
+      stalled.dmChannel();
+      stalled.silent = true;
+
+      final result = await fixture.wake(
+        timeouts: const PushWakeTimeouts(total: Duration(seconds: 1)),
+      );
+
+      // Named and pictured as on main: its lookups never waited for the
+      // stalled community.
+      expect(result.notifications.map((n) => n.eventId), [direct.id]);
+      expect(avatarOf(result, 'Friend'), 'saved');
+      expect(result.failedCommunityIds, [stalled.communityId]);
     });
 
     test(
@@ -1766,4 +3079,29 @@ void main() {
       expect(result.notifications.map((n) => n.eventId), [delayed.id]);
     });
   });
+}
+
+/// Holds the first group memory write until [release], saying when it starts.
+class _HeldGroupMemoryWrite extends SlowShownMessageStore {
+  _HeldGroupMemoryWrite(
+    ShownMessageStore inner, {
+    required this.writing,
+    required this.release,
+  }) : super(inner, Duration.zero);
+
+  final Completer<void> writing;
+  final Future<void> release;
+
+  @override
+  Future<void> writeGroupMemory(
+    String community,
+    String memory, {
+    bool Function(String? current)? replaces,
+  }) async {
+    if (!writing.isCompleted) {
+      writing.complete();
+      await release;
+    }
+    return super.writeGroupMemory(community, memory, replaces: replaces);
+  }
 }

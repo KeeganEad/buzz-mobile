@@ -83,6 +83,7 @@ Map<String, Object?> pushWakeChannelPayload(PushWakeResult result) {
     'incomplete': result.incomplete,
     'unreported': result.unreported,
     'relayBusy': result.relayBusy,
+    'ordinaryIncomplete': result.ordinaryIncomplete,
   };
 }
 
@@ -129,6 +130,18 @@ Future<void> runAndroidPushWake() async {
         avatars: _savedAvatars(),
         timeouts: timeouts,
       ),
+      groupStage: (budget, preempted) {
+        final relays = _enrolledRelays();
+        return findPushWakeGroupMentions(
+          store: store,
+          relayHeaders: relayHeaders,
+          relayMetadataKey: relays.metadataKey,
+          relayGroupMentions: relays.groupMentions,
+          avatars: _savedAvatars(),
+          budget: budget,
+          preempted: preempted,
+        );
+      },
     ),
   );
   androidPushWakeChannel.setMethodCallHandler(
@@ -190,6 +203,47 @@ Future<String?> Function(Community) _enrolledRelayMetadataKey() {
     keys ??= readAndroidPushRelayMetadataKeys(store, gatewayUrl: gatewayUrl);
     return (await keys!)[origin];
   };
+}
+
+/// What the foreground app learned about each community's relay when it last
+/// enrolled for it: the key the relay signs its channel metadata with, and
+/// whether it reads and pushes group mentions. Null for a relay it hasn't
+/// enrolled for, or one that advertised neither, so the wake shows no
+/// relay-signed channel titles for it and reads it as before group mentions.
+/// A build with no push gateway never enrolls, so it knows none.
+///
+/// The stored state is read once per wake, on the first lookup, and both
+/// answers for every community come from that one read.
+({
+  Future<String?> Function(Community) metadataKey,
+  Future<bool> Function(Community) groupMentions,
+})
+_enrolledRelays() {
+  if (!Env.pushGatewayConfigured) {
+    return (metadataKey: (_) async => null, groupMentions: (_) async => false);
+  }
+  final store = SecureAndroidPushStateStore.readOnly();
+  final gatewayUrl = Uri.parse(Env.pushGatewayUrl);
+  Future<AndroidPushRelayOrigins>? origins;
+  Future<({String? metadataKey, bool groupMentions})?> lookup(
+    Community community,
+  ) async {
+    final String origin;
+    try {
+      origin = canonicalBuzzPushRelayOrigin(community.relayUrl);
+    } on FormatException {
+      // A relay URL with no origin never had a grant.
+      return null;
+    }
+    origins ??= readAndroidPushRelayOrigins(store, gatewayUrl: gatewayUrl);
+    return (await origins!)[origin];
+  }
+
+  return (
+    metadataKey: (community) async => (await lookup(community))?.metadataKey,
+    groupMentions: (community) async =>
+        (await lookup(community))?.groupMentions ?? false,
+  );
 }
 
 /// The avatars the open app saved, under the community's directory in the

@@ -380,6 +380,27 @@ void main() {
 }
 
 class _RecordingStore implements ShownMessageStore {
+  @override
+  Future<ShownGroupProgress> groupProgress(String community) async =>
+      (floor: null, newestGroupMention: null);
+
+  @override
+  Future<String?> readGroupMemory(String community) async => null;
+
+  @override
+  Future<void> writeGroupMemory(
+    String community,
+    String memory, {
+    bool Function(String? current)? replaces,
+  }) async {}
+
+  @override
+  Future<bool> isShown(
+    String community,
+    String eventId,
+    DateTime createdAt,
+  ) async => false;
+
   _RecordingStore(this.claims, {this.fail = 0});
 
   final List<String> claims;
@@ -398,8 +419,13 @@ class _RecordingStore implements ShownMessageStore {
   }) => throw UnimplementedError('the app records no baseline here');
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) =>
-      throw UnimplementedError('the app never claims');
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    bool groupMention = false,
+    bool groupOnly = false,
+  }) => throw UnimplementedError('the app never claims');
 
   @override
   Future<void> recordShown(
@@ -413,6 +439,27 @@ class _RecordingStore implements ShownMessageStore {
 }
 
 class _CommunityStore implements ShownMessageStore {
+  @override
+  Future<ShownGroupProgress> groupProgress(String community) async =>
+      (floor: null, newestGroupMention: null);
+
+  @override
+  Future<String?> readGroupMemory(String community) async => null;
+
+  @override
+  Future<void> writeGroupMemory(
+    String community,
+    String memory, {
+    bool Function(String? current)? replaces,
+  }) async {}
+
+  @override
+  Future<bool> isShown(
+    String community,
+    String eventId,
+    DateTime createdAt,
+  ) async => false;
+
   _CommunityStore(this.claims);
 
   /// Each record, as `community id`.
@@ -429,8 +476,13 @@ class _CommunityStore implements ShownMessageStore {
   }) => throw UnimplementedError('the app records no baseline here');
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) =>
-      throw UnimplementedError('the app never claims');
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    bool groupMention = false,
+    bool groupOnly = false,
+  }) => throw UnimplementedError('the app never claims');
 
   @override
   Future<void> recordShown(

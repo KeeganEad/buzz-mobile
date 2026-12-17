@@ -7,6 +7,7 @@ import 'package:buzz/shared/push/push_avatar_cache.dart';
 import 'package:buzz/shared/push/push_subscription.dart';
 import 'package:buzz/shared/push/push_wake_avatars.dart';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
+import 'package:buzz/shared/push/push_wake_runner.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:http/http.dart' as http;
@@ -66,29 +67,91 @@ class PushWakeFixture {
   ShownMessageStore openStore({DateTime? at}) =>
       DirectoryShownMessageStore(directory, now: () => at ?? pushWakeClock);
 
-  /// A wake at [at], [pushWakeClock] by default.
+  Future<String?> _relayKey(Community community) async =>
+      relays.firstWhere((r) => r.communityId == community.id).relayKey.public;
+
+  /// As the relay advertises group mentions (NIP-11), and the phone recorded
+  /// at enrollment.
+  Future<bool> _groupMentions(Community community) async {
+    final relay = relays.firstWhere((r) => r.communityId == community.id);
+    if (relay.groupMentionsLookupStalls) await Completer<void>().future;
+    return relay.groupMentions;
+  }
+
+  /// The group stage over these relays, as the headless handler wires it.
+  PushWakeGroupStage groupStage({
+    DateTime? at,
+    ShownMessageStore? store,
+    PushWakeTimeouts timeouts = const PushWakeTimeouts(),
+    DateTime Function()? now,
+  }) =>
+      (budget, preempted) => findPushWakeGroupMentions(
+        store: store ?? openStore(at: at),
+        loadCommunities: () async => [for (final r in relays) r.community],
+        relayMetadataKey: _relayKey,
+        relayGroupMentions: _groupMentions,
+        avatars: avatars,
+        httpClient: client,
+        budget: budget,
+        preempted: preempted,
+        request: timeouts.request,
+        metadata: timeouts.metadata,
+        avatarTime: timeouts.avatars,
+        now: now ?? () => at ?? pushWakeClock,
+      );
+
+  /// A wake at [at], [pushWakeClock] by default: main's ordinary pass, then,
+  /// as the runner does once its passes found nothing, the group stage, which
+  /// keeps [groupReserve] of the budget as the runner keeps its reserve.
   Future<PushWakeResult> wake({
     DateTime? at,
     ShownMessageStore? store,
     PushWakeTimeouts timeouts = const PushWakeTimeouts(),
     Future<List<Community>> Function()? loadCommunities,
     Future<String?> Function(Community community)? relayMetadataKey,
-  }) => resolvePushWake(
-    store: store ?? openStore(at: at),
-    loadCommunities:
-        loadCommunities ?? () async => [for (final r in relays) r.community],
-    // By default the phone knows each relay's key, as it does once enrolled.
-    relayMetadataKey:
-        relayMetadataKey ??
-        (community) async => relays
-            .firstWhere((relay) => relay.communityId == community.id)
-            .relayKey
-            .public,
-    avatars: avatars,
-    httpClient: client,
-    timeouts: timeouts,
-    now: () => at ?? pushWakeClock,
-  );
+    Duration groupReserve = Duration.zero,
+  }) async {
+    final clock = Stopwatch()..start();
+    final shown = store ?? openStore(at: at);
+    final ordinary = await resolvePushWake(
+      store: shown,
+      loadCommunities:
+          loadCommunities ?? () async => [for (final r in relays) r.community],
+      // By default the phone knows each relay's key, as it does once enrolled.
+      relayMetadataKey: relayMetadataKey ?? _relayKey,
+      avatars: avatars,
+      httpClient: client,
+      timeouts: timeouts,
+      now: () => at ?? pushWakeClock,
+    );
+    final generic = timeouts.untilGeneric;
+    return withPushWakeGroupMentions(
+      ordinary,
+      stage: groupStage(at: at, store: shown, timeouts: timeouts),
+      budget: pushWakeGroupStageBudget(
+        left: timeouts.total - clock.elapsed,
+        untilGeneric: generic == null ? null : generic - clock.elapsed,
+        reserve: groupReserve,
+      ),
+    );
+  }
+
+  /// A runner over these relays, as the headless handler builds it.
+  PushWakeRunner runner({DateTime? at, ShownMessageStore? store}) {
+    final shown = store ?? openStore(at: at);
+    return PushWakeRunner(
+      (timeouts) => resolvePushWake(
+        store: shown,
+        loadCommunities: () async => [for (final r in relays) r.community],
+        relayMetadataKey: _relayKey,
+        avatars: avatars,
+        httpClient: client,
+        timeouts: timeouts,
+        now: () => at ?? pushWakeClock,
+      ),
+      groupStage: groupStage(at: at, store: shown),
+    );
+  }
 }
 
 class FakeChannel {
@@ -115,6 +178,15 @@ class FakePushRelay {
   final nostr.Keys relayKey = nostr.Keys.generate();
   final events = <NostrEvent>[];
   final queries = <List<Map<String, dynamic>>>[];
+
+  /// Whether the relay advertises group mentions (NIP-11
+  /// `buzz-mentionable-groups`), as the phone recorded when it enrolled. Off,
+  /// as on a relay that predates them, unless a journey turns it on.
+  bool groupMentions = false;
+
+  /// The phone's lookup of [groupMentions] never answers, as a record read
+  /// that stalls.
+  bool groupMentionsLookupStalls = false;
   final _channels = <FakeChannel>[];
   final _muted = <String>{};
   var _sequence = 0;
@@ -138,6 +210,37 @@ class FakePushRelay {
   /// Never answers queries for profiles, as a metadata lookup slower than
   /// any budget.
   bool slowProfiles = false;
+
+  /// Answers a request that asks about groups (`#g`, `#t` or group notices)
+  /// with this status, as a relay that accepts only ordinary queries, or a
+  /// busy one, would.
+  int? groupStatus;
+
+  /// Answers a request for group rosters (kind 39002) with this status.
+  int? rosterStatus;
+
+  /// Answers a later page of group mentions (`#g` with `until`) with this
+  /// status.
+  int? laterGroupPageStatus;
+
+  /// Never answers a request that asks about groups.
+  bool groupsStall = false;
+
+  /// Leaves group rosters (kind 39002) out of every answer, as a relay
+  /// missing one would.
+  bool withoutRosters = false;
+
+  /// Whether [filters] ask about groups rather than messages to the user.
+  static bool asksAboutGroups(List<Map<String, dynamic>> filters) =>
+      filters.any(
+        (f) =>
+            f.containsKey('#g') ||
+            f.containsKey('#t') ||
+            ((f['kinds'] as List?)?.contains(
+                  EventKind.memberAddedNotification,
+                ) ??
+                false),
+      );
 
   /// Answers every filter as if it had no `authors`, as a relay that doesn't
   /// honour them would.
@@ -191,6 +294,96 @@ class FakePushRelay {
   }
 
   void mute(FakeChannel channel) => _muted.add(channel.id);
+
+  /// A group with its relay-signed metadata and roster. The app user is in
+  /// it when [joinedAt] is given (its join notice is then), is added again
+  /// at [readdedAt] while still in it, and leaves it at [leftAt]. With
+  /// [leaveNoticeLost] it has left, but the relay published only the new
+  /// roster, not the leave notice. [mentionable] groups carry the relay's `["t", "mentionable"]`
+  /// label and bare `["mentionable"]` flag; a [labelOnly] one carries the
+  /// label alone, as an older channel may.
+  String group(
+    String handle, {
+    bool mentionable = true,
+    bool labelOnly = false,
+    DateTime? joinedAt,
+    DateTime? readdedAt,
+    DateTime? leftAt,
+    bool leaveNoticeLost = false,
+    List<String> others = const [],
+  }) {
+    final id = const Uuid().v4();
+    int seconds(DateTime at) => at.millisecondsSinceEpoch ~/ 1000;
+    List<List<String>> notice() => [
+      ['p', me.pubkey],
+      ['h', id],
+      ['t', 'group'],
+    ];
+    events
+      ..add(
+        _sign(
+          kind: 39000,
+          tags: [
+            ['d', id],
+            ['name', handle],
+            ['t', 'group'],
+            if (mentionable || labelOnly) ['t', 'mentionable'],
+            ['handle', handle],
+            if (mentionable) ['mentionable'],
+          ],
+          content: '',
+          author: relayKey,
+        ),
+      )
+      ..add(
+        _sign(
+          kind: 39002,
+          tags: [
+            ['d', id],
+            ['t', 'group'],
+            if (joinedAt != null && leftAt == null && !leaveNoticeLost)
+              ['p', me.pubkey],
+            for (final pubkey in others) ['p', pubkey],
+          ],
+          content: '',
+          author: relayKey,
+        ),
+      );
+    if (joinedAt != null) {
+      events.add(
+        _sign(
+          kind: EventKind.memberAddedNotification,
+          tags: notice(),
+          content: '',
+          author: relayKey,
+          createdAt: seconds(joinedAt),
+        ),
+      );
+    }
+    if (readdedAt != null) {
+      events.add(
+        _sign(
+          kind: EventKind.memberAddedNotification,
+          tags: notice(),
+          content: '',
+          author: relayKey,
+          createdAt: seconds(readdedAt),
+        ),
+      );
+    }
+    if (leftAt != null) {
+      events.add(
+        _sign(
+          kind: EventKind.memberRemovedNotification,
+          tags: notice(),
+          content: '',
+          author: relayKey,
+          createdAt: seconds(leftAt),
+        ),
+      );
+    }
+    return id;
+  }
 
   /// A person with a profile. A [forged] profile carries a signature that
   /// isn't its author's, as an untrusted relay could serve.
@@ -281,6 +474,20 @@ class FakePushRelay {
     queries.add(filters);
     if (silent) await Completer<void>().future;
     await hold?.future;
+    if (asksAboutGroups(filters)) {
+      if (groupsStall) await Completer<void>().future;
+      final rosters = filters.any(
+        (f) => (f['kinds'] as List?)?.contains(39002) ?? false,
+      );
+      final laterPage = filters.any(
+        (f) => f.containsKey('#g') && f.containsKey('until'),
+      );
+      final status =
+          (rosters ? rosterStatus : null) ??
+          (laterPage ? laterGroupPageStatus : null) ??
+          groupStatus;
+      if (status != null) return http.Response('refused', status);
+    }
     final hostile = hostileResponse;
     if (hostile != null) return hostile();
     if (slowProfiles &&
@@ -289,12 +496,16 @@ class FakePushRelay {
     }
     final result = <String, NostrEvent>{};
     for (final filter in filters) {
-      final matches = events.where((e) => _matches(filter, e)).toList()
-        ..sort(
-          (a, b) => a.createdAt != b.createdAt
-              ? b.createdAt.compareTo(a.createdAt)
-              : a.id.compareTo(b.id),
-        );
+      final matches =
+          events
+              .where((e) => !(withoutRosters && e.kind == 39002))
+              .where((e) => _matches(filter, e))
+              .toList()
+            ..sort(
+              (a, b) => a.createdAt != b.createdAt
+                  ? b.createdAt.compareTo(a.createdAt)
+                  : a.id.compareTo(b.id),
+            );
       for (final event in matches.take(filter['limit'] as int)) {
         result[event.id] = event;
       }
@@ -359,11 +570,37 @@ class SlowShownMessageStore implements ShownMessageStore {
   Future<bool> claim(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async {
+    DateTime createdAt, {
+    bool groupMention = false,
+    bool groupOnly = false,
+  }) async {
     await Future<void>.delayed(delay);
-    return _inner.claim(community, eventId, createdAt);
+    return _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      groupMention: groupMention,
+    );
   }
+
+  @override
+  Future<bool> isShown(String community, String eventId, DateTime createdAt) =>
+      _inner.isShown(community, eventId, createdAt);
+
+  @override
+  Future<ShownGroupProgress> groupProgress(String community) =>
+      _inner.groupProgress(community);
+
+  @override
+  Future<String?> readGroupMemory(String community) =>
+      _inner.readGroupMemory(community);
+
+  @override
+  Future<void> writeGroupMemory(
+    String community,
+    String memory, {
+    bool Function(String? current)? replaces,
+  }) => _inner.writeGroupMemory(community, memory, replaces: replaces);
 
   @override
   Future<void> recordShown(
@@ -404,17 +641,48 @@ class HeldClaimShownMessageStore implements ShownMessageStore {
   Future<bool> claim(
     String community,
     String eventId,
-    DateTime createdAt,
-  ) async {
+    DateTime createdAt, {
+    bool groupMention = false,
+    bool groupOnly = false,
+  }) async {
     if (eventId != this.eventId) {
-      return _inner.claim(community, eventId, createdAt);
+      return _inner.claim(
+        community,
+        eventId,
+        createdAt,
+        groupMention: groupMention,
+      );
     }
     entered = true;
     await release;
-    final won = await _inner.claim(community, eventId, createdAt);
+    final won = await _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      groupMention: groupMention,
+    );
     _recorded.complete(won);
     return won;
   }
+
+  @override
+  Future<bool> isShown(String community, String eventId, DateTime createdAt) =>
+      _inner.isShown(community, eventId, createdAt);
+
+  @override
+  Future<ShownGroupProgress> groupProgress(String community) =>
+      _inner.groupProgress(community);
+
+  @override
+  Future<String?> readGroupMemory(String community) =>
+      _inner.readGroupMemory(community);
+
+  @override
+  Future<void> writeGroupMemory(
+    String community,
+    String memory, {
+    bool Function(String? current)? replaces,
+  }) => _inner.writeGroupMemory(community, memory, replaces: replaces);
 
   @override
   Future<void> recordShown(
@@ -445,12 +713,42 @@ class FailingShownMessageStore implements ShownMessageStore {
   }) => _inner.recordBaseline(community, at, restart: restart);
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) {
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    bool groupMention = false,
+    bool groupOnly = false,
+  }) {
     if (community == this.community && succeed-- <= 0) {
       throw const FileSystemException('No space left on device');
     }
-    return _inner.claim(community, eventId, createdAt);
+    return _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      groupMention: groupMention,
+    );
   }
+
+  @override
+  Future<bool> isShown(String community, String eventId, DateTime createdAt) =>
+      _inner.isShown(community, eventId, createdAt);
+
+  @override
+  Future<ShownGroupProgress> groupProgress(String community) =>
+      _inner.groupProgress(community);
+
+  @override
+  Future<String?> readGroupMemory(String community) =>
+      _inner.readGroupMemory(community);
+
+  @override
+  Future<void> writeGroupMemory(
+    String community,
+    String memory, {
+    bool Function(String? current)? replaces,
+  }) => _inner.writeGroupMemory(community, memory, replaces: replaces);
 
   @override
   Future<void> recordShown(
@@ -481,12 +779,42 @@ class StalledShownMessageStore implements ShownMessageStore {
   }) => _inner.recordBaseline(community, at, restart: restart);
 
   @override
-  Future<bool> claim(String community, String eventId, DateTime createdAt) {
+  Future<bool> claim(
+    String community,
+    String eventId,
+    DateTime createdAt, {
+    bool groupMention = false,
+    bool groupOnly = false,
+  }) {
     if (community == this.community && succeed-- <= 0) {
       return Completer<bool>().future;
     }
-    return _inner.claim(community, eventId, createdAt);
+    return _inner.claim(
+      community,
+      eventId,
+      createdAt,
+      groupMention: groupMention,
+    );
   }
+
+  @override
+  Future<bool> isShown(String community, String eventId, DateTime createdAt) =>
+      _inner.isShown(community, eventId, createdAt);
+
+  @override
+  Future<ShownGroupProgress> groupProgress(String community) =>
+      _inner.groupProgress(community);
+
+  @override
+  Future<String?> readGroupMemory(String community) =>
+      _inner.readGroupMemory(community);
+
+  @override
+  Future<void> writeGroupMemory(
+    String community,
+    String memory, {
+    bool Function(String? current)? replaces,
+  }) => _inner.writeGroupMemory(community, memory, replaces: replaces);
 
   @override
   Future<void> recordShown(
@@ -494,4 +822,15 @@ class StalledShownMessageStore implements ShownMessageStore {
     String eventId,
     DateTime createdAt,
   ) => _inner.recordShown(community, eventId, createdAt);
+}
+
+/// A store whose group memory reads never answer, as storage that stalls on
+/// that one file.
+class StalledGroupMemoryStore extends SlowShownMessageStore {
+  StalledGroupMemoryStore(ShownMessageStore inner)
+    : super(inner, Duration.zero);
+
+  @override
+  Future<String?> readGroupMemory(String community) =>
+      Completer<String?>().future;
 }

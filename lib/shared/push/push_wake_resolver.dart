@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max, min;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -19,8 +20,12 @@ import '../relay/thread_reference.dart' show isBroadcastReply;
 import '../utils/string_utils.dart';
 import 'notification_body.dart';
 import 'push_wake_avatars.dart';
+import 'push_subscription.dart' show BuzzPushSubscription;
 import 'push_wake_eligibility.dart';
+import 'push_wake_groups.dart';
 import 'shown_message_store.dart';
+
+part 'push_wake_group_stage.dart';
 
 /// Most notifications one wake returns. The newest are kept, so a phone that
 /// was offline for a day gets a screenful, not hundreds.
@@ -102,6 +107,7 @@ class PushWakeNotification {
     required this.target,
     this.sender,
     this.avatar,
+    this.group = false,
   });
 
   final String eventId;
@@ -129,6 +135,10 @@ class PushWakeNotification {
   /// cache the open app fills, or null when the sender has none there.
   final Uint8List? avatar;
 
+  /// Whether the optional group stage found it, rather than the ordinary
+  /// wake. Every final cap keeps ordinary notifications first.
+  final bool group;
+
   PushWakeNotification named({
     String? title,
     String? conversationTitle,
@@ -145,6 +155,7 @@ class PushWakeNotification {
     target: target,
     sender: sender ?? this.sender,
     avatar: avatar,
+    group: group,
   );
 }
 
@@ -156,6 +167,7 @@ class PushWakeResult {
     this.interrupted = false,
     this.unreported = false,
     this.relayBusy = false,
+    this.ordinaryIncomplete = false,
   });
 
   /// Every eligible unshown message, newest first, within the caps.
@@ -181,19 +193,29 @@ class PushWakeResult {
   /// notification beside them until a later wake reads it.
   final bool relayBusy;
 
+  /// Whether the ordinary passes alone found nothing and could not look
+  /// everywhere: where main's wake, which had no group mentions, shows its
+  /// generic notification. The caller then shows it as main does, whatever
+  /// group mentions it also posts.
+  final bool ordinaryIncomplete;
+
   /// Whether the wake could not look everywhere. With no [notifications] the
   /// caller shows its generic notification, so the wake is never silent.
   bool get incomplete => interrupted || failedCommunityIds.isNotEmpty;
 }
 
 /// Sorts newest first and applies [pushWakeMaxPerConversation] and
-/// [pushWakeMaxNotifications].
+/// [pushWakeMaxNotifications]. Group stage notifications
+/// ([PushWakeNotification.group]) come after every ordinary one, so they only
+/// fill what room the ordinary notifications leave.
 List<PushWakeNotification> capPushWakeNotifications(
   Iterable<PushWakeNotification> notifications,
 ) {
   final newestFirst = notifications.toList()
     ..sort(
-      (a, b) => a.createdAt != b.createdAt
+      (a, b) => a.group != b.group
+          ? (a.group ? 1 : 0) - (b.group ? 1 : 0)
+          : a.createdAt != b.createdAt
           ? b.createdAt.compareTo(a.createdAt)
           : a.eventId.compareTo(b.eventId),
     );

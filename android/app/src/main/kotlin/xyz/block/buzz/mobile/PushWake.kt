@@ -215,20 +215,21 @@ internal object PushWake {
                 notifier.postConversations(notifications, avatars, silent = genericShown)
                 log("posted count=${notifications.size}")
             }
-            when {
-                // A message claimed but never returned can't be named, and no
-                // later wake finds it, so the generic notification stands in
-                // for it, beside any named ones, until the user clears it.
-                map["unreported"] == true -> {
-                    val silent = genericShown || notifications.isNotEmpty()
+            val fallback = genericFallback(
+                posted = notifications.isNotEmpty(),
+                incomplete = map["incomplete"] == true,
+                ordinaryIncomplete = map["ordinaryIncomplete"] == true,
+                unreported = map["unreported"] == true,
+                relayBusy = map["relayBusy"] == true,
+            )
+            when (fallback) {
+                GenericFallback.KEEP_LOST, GenericFallback.KEEP_LOST_QUIETLY -> {
+                    val silent = genericShown || fallback == GenericFallback.KEEP_LOST_QUIETLY
                     if (notifier.keepGeneric(genericShown, silent)) genericShown = true
                 }
-                notifications.isEmpty() && map["incomplete"] == true -> showGeneric()
-                // A busy relay turned a community away, so it may have a
-                // message no named notification covers. The generic stays,
-                // silently, until a later wake reads that community.
-                map["relayBusy"] == true -> showGeneric(silent = true)
-                else -> removeGeneric()
+                GenericFallback.SHOW -> showGeneric()
+                GenericFallback.SHOW_QUIETLY -> showGeneric(silent = true)
+                GenericFallback.REMOVE -> removeGeneric()
             }
         }
 
@@ -258,4 +259,36 @@ internal object PushWake {
             log("finished_$why")
         }
     }
+}
+
+/** What a wake's result does with the generic notification. */
+internal enum class GenericFallback { KEEP_LOST, KEEP_LOST_QUIETLY, SHOW, SHOW_QUIETLY, REMOVE }
+
+/**
+ * The generic notification after a wake that [posted] named notifications or not.
+ *
+ * - [unreported]: a message claimed but never returned can't be named, and no
+ *   later wake finds it, so the generic notification stands in for it, beside any
+ *   named ones, until the user clears it; quietly beside them, unless the ordinary
+ *   wake alone would have shown it.
+ * - [ordinaryIncomplete]: the ordinary wake found nothing and couldn't look
+ *   everywhere, where a wake without group mentions shows the generic
+ *   notification, with its sound, so it does whatever group mentions are posted.
+ * - [incomplete] with nothing posted: the same fallback.
+ * - [relayBusy]: a busy relay turned a community away, so it may have a message no
+ *   named notification covers. The generic stays, quietly, until a later wake
+ *   reads that community.
+ */
+internal fun genericFallback(
+    posted: Boolean,
+    incomplete: Boolean,
+    ordinaryIncomplete: Boolean,
+    unreported: Boolean,
+    relayBusy: Boolean,
+): GenericFallback = when {
+    unreported ->
+        if (posted && !ordinaryIncomplete) GenericFallback.KEEP_LOST_QUIETLY else GenericFallback.KEEP_LOST
+    ordinaryIncomplete || (!posted && incomplete) -> GenericFallback.SHOW
+    relayBusy -> GenericFallback.SHOW_QUIETLY
+    else -> GenericFallback.REMOVE
 }

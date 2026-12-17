@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:crypto/crypto.dart';
@@ -84,6 +86,83 @@ void main() {
 
   setUp(() => directory = Directory.systemTemp.createTempSync('shown-'));
   tearDown(() => directory.deleteSync(recursive: true));
+
+  test(
+    'a group memory write compares with what is there under its lock',
+    () async {
+      final store = open();
+      await store.writeGroupMemory('community', 'old');
+      // Another isolate holds the lock while it writes a newer record.
+      final lock = File(
+        '${directory.listSync().whereType<Directory>().single.path}'
+        '/group-memory.lock',
+      )..createSync();
+      String? seen;
+      final writing = store.writeGroupMemory(
+        'community',
+        'mine',
+        replaces: (current) {
+          seen = current;
+          return current == 'old';
+        },
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(seen, isNull, reason: 'waits for the lock');
+      // The other isolate's own write, done while it holds the lock.
+      File(
+        lock.path.replaceFirst('group-memory.lock', 'group-memory.json'),
+      ).writeAsStringSync('newer');
+      lock.deleteSync();
+      await writing;
+
+      expect(seen, 'newer');
+      expect(await store.readGroupMemory('community'), 'newer');
+    },
+  );
+
+  test('a group memory writer whose lock was taken over writes nothing, and '
+      'leaves the new holder\'s lock', () async {
+    final root = directory.path;
+    await open().writeGroupMemory('community', 'old');
+    final community = directory.listSync().whereType<Directory>().single.path;
+    final lock = File('$community/group-memory.lock');
+    final memory = File('$community/group-memory.json');
+
+    // A stalls just before its rename, holding the lock past its age.
+    final stalled = Completer<void>();
+    final resume = Completer<void>();
+    DirectoryShownMessageStore.debugBeforeGroupMemoryRename = () async {
+      DirectoryShownMessageStore.debugBeforeGroupMemoryRename = null;
+      stalled.complete();
+      await resume.future;
+    };
+    addTearDown(
+      () => DirectoryShownMessageStore.debugBeforeGroupMemoryRename = null,
+    );
+    final a = open().writeGroupMemory('community', 'A');
+    await stalled.future;
+    lock.setLastModifiedSync(
+      DateTime.now().subtract(const Duration(seconds: 10)),
+    );
+
+    // B, in another isolate, takes the lock over and holds it.
+    final b = Isolate.run(_takeOverGroupMemory(root, community));
+    while (!File('$community/b-holds').existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final bToken = lock.readAsStringSync();
+
+    // A resumes: its token is gone, so it writes nothing, and B's lock stays.
+    resume.complete();
+    await a;
+    expect(memory.readAsStringSync(), 'old');
+    expect(lock.readAsStringSync(), bToken);
+
+    File('$community/b-go').createSync();
+    await b;
+    expect(memory.readAsStringSync(), 'B');
+    expect(lock.existsSync(), isFalse);
+  });
 
   test('of concurrent claims for one message exactly one wins', () async {
     final at = now.subtract(const Duration(minutes: 1));
@@ -309,7 +388,8 @@ void main() {
   });
 
   group('stale records', () {
-    final stale = now.subtract(const Duration(minutes: 30));
+    // Older than any wake reads, so no read can reach them.
+    final stale = now.subtract(const Duration(minutes: 90));
     Iterable<String> files() => [
       for (final entry in directory.listSync(recursive: true))
         if (entry is File) entry.uri.pathSegments.last,
@@ -392,7 +472,11 @@ void main() {
         final later = now.add(const Duration(hours: 5));
         final wake = DirectoryShownMessageStore(directory, now: () => later);
         await wake.newestShown('community');
-        expect(left(ids), 3 * budget);
+        // With a watermark before them, the next fetch still reaches back to
+        // them, so they stay; with none, no read can reach them any more, so
+        // the wake starts pruning them, a budget at a time.
+        final kept = watermark ? 3 * budget : 2 * budget;
+        expect(left(ids), kept);
         final overrides = _StuckOverrides();
         final won = await IOOverrides.runWithIOOverrides(
           () => Future.wait([
@@ -410,7 +494,7 @@ void main() {
           overrides.listed.where((name) => name.startsWith('c-')),
           isEmpty,
         );
-        expect(left(ids), 3 * budget);
+        expect(left(ids), kept);
         // A recorded message not yet pruned still stops a claim.
         final unpruned = ids.firstWhere(
           (n) => files().any((name) => name.endsWith(_id(n))),
@@ -529,6 +613,95 @@ void main() {
         _StuckOverrides(_id(2)),
       );
       expect(won, isFalse);
+    });
+  });
+
+  group('group mentions', () {
+    Iterable<String> files() => [
+      for (final entry in directory.listSync(recursive: true))
+        if (entry is File) entry.uri.pathSegments.last,
+    ];
+
+    test('in a community that shows only them are pruned on every wake, '
+        'once no read can reach them', () async {
+      final enrolled = now.subtract(const Duration(hours: 3));
+      await DirectoryShownMessageStore(
+        directory,
+        now: () => enrolled,
+      ).recordBaseline('community', enrolled);
+      // Group mentions shown over the hours since, each as it arrived.
+      for (var n = 1; n <= 12; n++) {
+        final at = enrolled.add(Duration(minutes: 15 * n));
+        expect(
+          await DirectoryShownMessageStore(
+            directory,
+            now: () => at,
+          ).claim('community', _id(n), at, groupMention: true),
+          isTrue,
+        );
+      }
+
+      await open().newestShown('community');
+
+      final claims = files().where((name) => name.startsWith('c-')).toList()
+        ..sort();
+      // Only what a read can still reach: within the hour and its reorder
+      // window. The newest group mention is kept for the group start, and the
+      // floor stays.
+      expect(claims, [
+        for (var n = 7; n <= 12; n++)
+          'c-${_name(enrolled.add(Duration(minutes: 15 * n)), n)}',
+      ]);
+      expect(files().where((name) => name.startsWith('g-')), hasLength(2));
+      expect((await open().groupProgress('community')).floor, enrolled);
+    });
+
+    test('one no ordinary read can return follows the group reads alone; '
+        'one it can stays while the ordinary read reaches it', () async {
+      // One ordinary message long ago, so the ordinary read starts there.
+      final long = now.subtract(const Duration(hours: 4));
+      expect(
+        await DirectoryShownMessageStore(
+          directory,
+          now: () => long,
+        ).claim('community', _id(1), long),
+        isTrue,
+      );
+      final shown = now.subtract(const Duration(hours: 2));
+      final store = DirectoryShownMessageStore(directory, now: () => shown);
+      expect(
+        await store.claim(
+          'community',
+          _id(2),
+          shown,
+          groupMention: true,
+          groupOnly: true,
+        ),
+        isTrue,
+      );
+      expect(
+        await store.claim('community', _id(3), shown, groupMention: true),
+        isTrue,
+      );
+
+      await open().newestShown('community');
+
+      final claims = files().where((name) => name.startsWith('c-')).toSet();
+      expect(claims, {'c-${_name(long, 1)}', 'c-${_name(shown, 3)}'});
+      expect(files().where((name) => name.startsWith('o-')), isEmpty);
+    });
+
+    test('a floor written while the clock ran fast is retired with its '
+        'baseline', () async {
+      final fast = now.add(const Duration(hours: 2));
+      await DirectoryShownMessageStore(
+        directory,
+        now: () => fast,
+      ).recordBaseline('community', fast);
+
+      expect((await open().groupProgress('community')).floor, isNull);
+      expect(files().where((name) => name.startsWith('f-')), isEmpty);
+      expect(await open().newestShown('community'), isNull);
     });
   });
 
@@ -784,7 +957,9 @@ void main() {
       );
       expect(newest, (at: now, baseline: false));
       final baseline = sha256.convert('baseline'.codeUnits).toString();
+      // The restart's baseline, and the floor written beside it.
       expect(overrides.listed.where((name) => name.endsWith(baseline)), [
+        'f-${_name(now, 0).replaceFirst(_id(0), baseline)}',
         'w-${_name(now, 0).replaceFirst(_id(0), baseline)}',
       ]);
     });
@@ -808,3 +983,19 @@ void main() {
     });
   });
 }
+
+/// B's write, for another isolate: it takes the group memory lock over and
+/// holds it until `b-go` appears. Built here so the closure sent carries only
+/// these two paths.
+Future<void> Function() _takeOverGroupMemory(String root, String community) =>
+    () async {
+      DirectoryShownMessageStore.debugBeforeGroupMemoryRename = () async {
+        File('$community/b-holds').createSync();
+        while (!File('$community/b-go').existsSync()) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      };
+      await DirectoryShownMessageStore(
+        Directory(root),
+      ).writeGroupMemory('community', 'B');
+    };

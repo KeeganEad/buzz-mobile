@@ -18,7 +18,13 @@ class PushWakeRunner {
     this._resolve, {
     this.budget = const Duration(seconds: 5),
     this.minimumPass = const Duration(seconds: 1),
+    this.groupStage,
   });
+
+  /// The optional group mention stage, run once the passes are done and found
+  /// nothing (see [withPushWakeGroupMentions]). A wake that joins while it
+  /// runs preempts it, and gets its rerun as main would.
+  final PushWakeGroupStage? groupStage;
 
   /// Runs one pass within [PushWakeTimeouts.total], which also says when the
   /// generic notification shows and how much of the pass to leave for a
@@ -33,6 +39,7 @@ class PushWakeRunner {
 
   Future<PushWakeResult>? _running;
   bool _rerun = false;
+  Completer<void>? _preempt;
 
   /// Runs a wake, or joins the one in progress. [remaining] is the time the
   /// caller has left, when it started counting before this call (the native
@@ -45,6 +52,8 @@ class PushWakeRunner {
     final running = _running;
     if (running != null) {
       _rerun = true;
+      final preempt = _preempt;
+      if (preempt != null && !preempt.isCompleted) preempt.complete();
       return running;
     }
     final runBudget = remaining != null && remaining < budget
@@ -58,7 +67,10 @@ class PushWakeRunner {
 
   Future<PushWakeResult> _loop(Duration budget, Duration? untilGeneric) async {
     final elapsed = Stopwatch()..start();
+    // What the ordinary passes found, apart from what the group stage found,
+    // so the generic fallback is decided from the ordinary passes alone.
     final notifications = <PushWakeNotification>[];
+    final groupFound = <PushWakeNotification>[];
     final failed = <String>{};
     var first = true;
     var interrupted = false;
@@ -106,15 +118,55 @@ class PushWakeRunner {
       failed
         ..clear()
         ..addAll(result.failedCommunityIds);
+      if (!_rerun && groupStage != null && !interrupted) {
+        // The passes are done: the optional group stage, which a wake that
+        // joins now preempts, so its rerun keeps the time main gives it.
+        final preempt = _preempt = Completer<void>();
+        final staged = await withPushWakeGroupMentions(
+          PushWakeResult(
+            notifications: capPushWakeNotifications([
+              ...notifications,
+              ...groupFound,
+            ]),
+            failedCommunityIds: failed.toList()..sort(),
+            interrupted: lastInterrupted,
+            unreported: unreported,
+            relayBusy: relayBusy,
+          ),
+          stage: groupStage,
+          budget: pushWakeGroupStageBudget(
+            left: budget - elapsed.elapsed,
+            untilGeneric: untilGeneric == null
+                ? null
+                : untilGeneric - elapsed.elapsed,
+            reserve: minimumPass,
+          ),
+          preempted: preempt.future,
+        );
+        _preempt = null;
+        groupFound
+          ..clear()
+          ..addAll(staged.notifications.where((n) => n.group));
+        unreported = staged.unreported;
+      }
     } while (_rerun && budget - elapsed.elapsed >= minimumPass);
+    // A wake that arrived during the last pass and got no rerun for lack of
+    // budget was never looked up, so the caller must fall back for it.
+    final incomplete =
+        interrupted || lastInterrupted || _rerun || failed.isNotEmpty;
     return PushWakeResult(
-      notifications: capPushWakeNotifications(notifications),
+      notifications: capPushWakeNotifications([
+        ...notifications,
+        ...groupFound,
+      ]),
       failedCommunityIds: failed.toList()..sort(),
-      // A wake that arrived during the last pass and got no rerun for lack of
-      // budget was never looked up, so the caller must fall back for it.
       interrupted: interrupted || lastInterrupted || _rerun,
       unreported: unreported,
       relayBusy: relayBusy,
+      // Decided from the ordinary passes alone, as main decides its generic
+      // fallback: a group mention found earlier in the run doesn't stand in
+      // for it.
+      ordinaryIncomplete: incomplete && notifications.isEmpty,
     );
   }
 }
