@@ -8,6 +8,7 @@ class _FeedCard extends HookConsumerWidget {
     this.preview,
     this.onRetire,
     this.isSelected = false,
+    this.onSwipedRead,
     required this.strokeColor,
     required this.cardColor,
   });
@@ -20,6 +21,9 @@ class _FeedCard extends HookConsumerWidget {
   final bool isSelected;
   final ValueNotifier<_SummaryPreview?>? preview;
   final void Function(CatchUpEntry, {double? swipedHeight})? onRetire;
+
+  /// A swipe marked this card read; the height is the slot it may vacate.
+  final ValueChanged<double>? onSwipedRead;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final splitDuo = _splitDuo(context);
@@ -549,7 +553,23 @@ class _FeedCard extends HookConsumerWidget {
         padding: const EdgeInsets.only(bottom: Grid.half),
         child: InboxReadSwipe(
           id: item.id,
-          onAction: () => markRead(item),
+          onAction: () {
+            // The last laid-out height; a card resizing right now still has one.
+            // A card already scrolled above the screen leaves no gap to close:
+            // the feed holds its position when that card goes.
+            final box = context.findRenderObject();
+            var height = 0.0;
+            if (box is RenderBox && box.hasSize && box.attached) {
+              final Object? viewport = RenderAbstractViewport.maybeOf(box);
+              final top = viewport is RenderBox
+                  ? viewport.localToGlobal(Offset.zero).dy
+                  : 0.0;
+              final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+              if (bottom > top) height = box.size.height;
+            }
+            onSwipedRead?.call(height);
+            markRead(item);
+          },
           child: Card(
             margin: EdgeInsets.zero,
             elevation: 0,

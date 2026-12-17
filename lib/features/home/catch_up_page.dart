@@ -37,6 +37,7 @@ import '../../shared/widgets/inbox_read_swipe.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../shared/widgets/ios_message_create_button.dart';
 
@@ -78,6 +79,7 @@ part 'catch_up_page/feed_card.dart';
 part 'catch_up_page/channel_unreads.dart';
 part 'catch_up_page/unread_thread_exchange.dart';
 part 'catch_up_page/motion.dart';
+part 'catch_up_page/swipe_gap.dart';
 
 final _recapSpacing = TextStyle(
   letterSpacing: messageBodyTextStyle.letterSpacing,
@@ -391,6 +393,39 @@ class CatchUpPage extends HookConsumerWidget {
       ref.watch(relayConfigProvider).baseUrl,
     ]);
     cards.removeWhere((id, _) => !ids.contains(id));
+    // A swiped card that leaves hands its height to the card below it, which
+    // closes the space instead of jumping up. The feed owns the one animation,
+    // so it survives a row being disposed or changing slots.
+    final swiped = useRef<_SwipedCard?>(null);
+    final shownOrder = useRef(const <String>[]);
+    final gap = useRef<_SwipeGap?>(null);
+    final closing = useAnimationController(
+      duration: const Duration(milliseconds: 220),
+      initialValue: 1,
+    );
+    final rowIds = split
+        ? const <String>[]
+        : [for (final row in ordered) row.id];
+    if (swiped.value case final left?) {
+      swiped.value = null;
+      final was = shownOrder.value;
+      final at = was.indexOf(left.id);
+      // Only when that card alone left: a card that stays, or one replaced
+      // under a new id, still fills its slot.
+      if (at >= 0 &&
+          at < was.length - 1 &&
+          left.height > 0 &&
+          !reducedMotion &&
+          listEquals(rowIds, [...was]..removeAt(at))) {
+        final opened = _SwipeGap(below: was[at + 1], height: left.height);
+        gap.value = opened;
+        closing.value = 0;
+        closing.forward().whenCompleteOrCancel(() {
+          if (identical(gap.value, opened)) gap.value = null;
+        });
+      }
+    }
+    shownOrder.value = rowIds;
     final lastHeld = useRef<_SummaryPreview?>(null);
     if (lastHeld.value != held) {
       cards.remove(lastHeld.value?.entry.id);
@@ -432,6 +467,20 @@ class CatchUpPage extends HookConsumerWidget {
             key: ValueKey(('card-body', row.id)),
             preview: split ? preview : null,
             onRetire: split && !reducedMotion ? retire : null,
+            onSwipedRead: split
+                ? null
+                : (height) {
+                    // Good for the feed update this read causes, and no later one.
+                    final pending = _SwipedCard(id: row.id, height: height);
+                    swiped.value = pending;
+                    SchedulerBinding.instance
+                      ..addPostFrameCallback((_) {
+                        if (identical(swiped.value, pending)) {
+                          swiped.value = null;
+                        }
+                      })
+                      ..ensureVisualUpdate();
+                  },
             isSelected: fallback != null,
             item: item,
             strokeColor: theme.brightness == Brightness.dark
@@ -443,6 +492,14 @@ class CatchUpPage extends HookConsumerWidget {
       });
     }
 
+    Widget slot(_FeedRow row) => split
+        ? buildCard(row)
+        : _SwipeGapAbove(
+            key: ValueKey(('slot', row.id)),
+            gap: gap.value?.below == row.id ? gap.value : null,
+            closing: closing,
+            child: buildCard(row),
+          );
     // Each card already contributes Grid.half below its painted edge.
     final feedBottomPadding = tabBarTopInset == null
         ? 190.0
@@ -774,7 +831,7 @@ class CatchUpPage extends HookConsumerWidget {
           } else if (!split && ordered.isNotEmpty) {
             firstCard = Padding(
               padding: const EdgeInsets.symmetric(horizontal: Grid.half),
-              child: buildCard(ordered.first),
+              child: slot(ordered.first),
             );
           } else {
             firstCard = const SizedBox.shrink();
@@ -824,11 +881,12 @@ class CatchUpPage extends HookConsumerWidget {
               itemCount: ordered.length - start,
               findChildIndexCallback: (key) {
                 final index = ordered.indexWhere(
-                  (entry) => ValueKey(('card', entry.id)) == key,
+                  (entry) =>
+                      ValueKey((split ? 'card' : 'slot', entry.id)) == key,
                 );
                 return index < start ? null : index - start;
               },
-              itemBuilder: (_, index) => buildCard(ordered[index + start]),
+              itemBuilder: (_, index) => slot(ordered[index + start]),
             ),
           ),
         ),

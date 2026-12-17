@@ -202,16 +202,22 @@ Future<T?> showNativeProfileSheet<T>({
     if (presented) {
       final closed = navigator.push(route);
       pushed = true;
+      // Insert the marker in the push build so it rides the profile's first
+      // frame instead of adding a frame before presentation. Marker creation
+      // and the 2 s deadline both start a frame earlier: the platform view
+      // can still compose after the profile's first build, and a long pause
+      // before that first frame falls back instead of presenting.
+      final composed = marker == null
+          ? Future.value(true)
+          : _waitForComposition(
+              navigator,
+              id,
+              marker,
+              cancelled: closed.then((_) {}),
+            );
       await WidgetsBinding.instance.endOfFrame;
       if (!route.isActive) return await closed;
-      final ready =
-          marker == null ||
-          await _waitForComposition(
-            navigator,
-            id,
-            marker,
-            cancelled: closed.then((_) {}),
-          );
+      final ready = await composed;
       if (!route.isActive) return await closed;
       try {
         if (ready) {
@@ -258,9 +264,9 @@ Future<T?> showNativeProfileSheet<T>({
   return !cancelled && context.mounted ? await fallback() : null;
 }
 
-// Insert only after submitting the route change. A queued chat frame cannot
-// contain this platform view. UIKit acknowledges it on the display refresh
-// after attachment, even when sheet animation is disabled.
+// Insert in the same build as the route change, or after it. A queued chat
+// frame cannot contain this platform view. UIKit acknowledges it on the
+// display refresh after attachment, even when sheet animation is disabled.
 Future<bool> _waitForComposition(
   NavigatorState navigator,
   int id,

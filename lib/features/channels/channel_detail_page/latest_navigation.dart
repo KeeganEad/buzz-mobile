@@ -7,6 +7,7 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
   required int? Function(String?) reversedIndexOf,
   required double Function({double? inset}) latestAlignment,
   required double Function() timelineBottomInset,
+  required bool Function() mayFollowLatest,
   required VoidCallback onStart,
   required ValueChanged<int> onArrived,
 }) {
@@ -19,6 +20,8 @@ void Function({String? targetMessageId, bool afterArrival}) _useScrollToLatest(
       return;
     }
     try {
+      // A link or drag can take priority while an arrival waits for layout.
+      if (arrivalInset != null && !mayFollowLatest()) return;
       final targetIndex = reversedIndexOf(latestNavigationTargetId.value) ?? 0;
       if (latestNavigationTargetId.value != null) {
         itemScrollController.jumpTo(

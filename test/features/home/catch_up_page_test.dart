@@ -2992,6 +2992,73 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a card swiped read and scrolled off the top leaves no gap', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n',
+      createdAt: 100 + n,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    final feed = find.byType(Scrollable).first;
+    await tester.drag(feed, const Offset(0, -500));
+    await tester.pumpAndSettle();
+    final shown =
+        [
+          for (var n = 0; n < 10; n++)
+            if (find
+                .text('Mention number $n')
+                .hitTestable()
+                .evaluate()
+                .isNotEmpty)
+              find.text('Mention number $n'),
+        ]..sort(
+          (a, b) => tester.getTopLeft(a).dy.compareTo(tester.getTopLeft(b).dy),
+        );
+    expect(shown.length, greaterThan(1));
+    final swiped = shown.first;
+    final bottom = tester
+        .getRect(find.ancestor(of: swiped, matching: find.byType(Card)).first)
+        .bottom;
+
+    // Swipe, then scroll the card above the screen before its slide-out ends.
+    await tester.drag(swiped, const Offset(-320, 0));
+    await tester.drag(feed, Offset(0, -bottom - 40));
+    await tester.pump();
+    final rest = [
+      for (var n = 0; n < 10; n++)
+        if (find.text('Mention number $n').hitTestable().evaluate().isNotEmpty)
+          find.text('Mention number $n'),
+    ];
+    expect(rest, isNotEmpty);
+    final before = [for (final card in rest) tester.getTopLeft(card)];
+    for (var frame = 0; frame < 60; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        [for (final card in rest) tester.getTopLeft(card)],
+        before,
+        reason: 'frame $frame: the cards on screen stay where they are',
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(swiped, findsNothing, reason: 'the swipe did mark the card read');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('scrolling back after a change above follows the finger', (
     tester,
   ) async {
@@ -3198,7 +3265,35 @@ void main() {
     await drag.moveBy(const Offset(-260, 0));
     await tester.pump();
     expect(tester.widget<CircularProgressIndicator>(indicator).value, 1);
+    expect(
+      tester.getSize(card).width,
+      tester.getSize(swipe).width,
+      reason: 'a card with short text still fills the feed width',
+    );
+    // The nearest card below must slide up into the space, not jump.
+    double top(Element card) =>
+        (card.renderObject! as RenderBox).localToGlobal(Offset.zero).dy;
+    final below =
+        find
+            .byType(Card)
+            .evaluate()
+            .where((other) => top(other) > before.top)
+            .toList()
+          ..sort((a, b) => top(a).compareTo(top(b)));
+    final next = below.first;
+    final start = top(next);
     await drag.up();
+    final tops = <double>[];
+    for (var frame = 0; frame < 60 && next.mounted; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      if (next.mounted) tops.add(top(next));
+    }
+    expect(tops.last, lessThan(start));
+    expect(
+      tops.where((y) => y < start - 1 && y > tops.last + 1),
+      isNotEmpty,
+      reason: 'the space closes over several frames',
+    );
     await tester.pumpAndSettle();
     expect(
       reads

@@ -761,7 +761,7 @@ class AdaptiveConversationPane extends HookConsumerWidget {
                                             if (!(wide &&
                                                 persistentSelection &&
                                                 selected != null))
-                                              MaterialPage<void>(
+                                              _ConversationPlaceholderPage(
                                                 key: const ValueKey(
                                                   'conversation-placeholder',
                                                 ),
@@ -991,6 +991,32 @@ class _CoveringDetail extends HookWidget {
     }, [route, navigator]);
     return builder(context);
   }
+}
+
+/// A stable route below the conversation. Its own Material fills the wide
+/// pane. A transparent route lets Android paint the compact list underneath.
+class _ConversationPlaceholderPage extends MaterialPage<void> {
+  const _ConversationPlaceholderPage({required super.child, super.key});
+
+  @override
+  Route<void> createRoute(BuildContext context) =>
+      _ConversationPlaceholderRoute(this);
+}
+
+class _ConversationPlaceholderRoute extends PageRoute<void>
+    with MaterialRouteTransitionMixin<void> {
+  _ConversationPlaceholderRoute(_ConversationPlaceholderPage page)
+    : super(settings: page);
+
+  @override
+  bool get opaque => false;
+
+  @override
+  bool get maintainState => true;
+
+  @override
+  Widget buildContent(BuildContext context) =>
+      (settings as _ConversationPlaceholderPage).child;
 }
 
 /// Keeps the route identity stable across layout changes. Sidebar selections

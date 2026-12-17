@@ -20,6 +20,7 @@ class _MixedGalleryService extends _FakeVideoUploadService {
     XFile image, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     uploaded.add('image');
     return const BlobDescriptor(
@@ -36,12 +37,14 @@ class _MixedGalleryService extends _FakeVideoUploadService {
     XFile video, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     uploaded.add('video');
     return super.uploadVideo(
       video,
       onProgress: onProgress,
       cancellationToken: cancellationToken,
+      usage: usage,
     );
   }
 }

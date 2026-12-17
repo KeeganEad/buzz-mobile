@@ -120,6 +120,62 @@ void main() {
     },
   );
 
+  testWidgets('the marker is built in the same frame as the profile', (
+    tester,
+  ) async {
+    const channel = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (_) async => null,
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'prepare') return 'buzz/profile_frame';
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showNativeProfileSheet<void>(
+              context: context,
+              fallback: () async {},
+              builder: (_) => const Text('Native profile'),
+            ),
+            child: const Text('Open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    int? markerFrame;
+    int? profileFrame;
+    for (var frame = 0; frame < 10; frame++) {
+      await tester.pump();
+      if (markerFrame == null && find.byType(UiKitView).evaluate().isNotEmpty) {
+        markerFrame = frame;
+      }
+      if (profileFrame == null &&
+          find.text('Native profile').evaluate().isNotEmpty) {
+        profileFrame = frame;
+      }
+    }
+    // Without native frame callbacks, both the open and restore waits time out.
+    for (var i = 0; i < 2; i++) {
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+    }
+    expect(profileFrame, isNotNull);
+    expect(markerFrame, profileFrame);
+  });
+
   testWidgets('native scroll range includes the minimized huddle inset', (
     tester,
   ) async {
