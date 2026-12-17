@@ -8,7 +8,6 @@ import 'package:buzz/features/channels/channel_sections/channel_sections_manager
 
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
-import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channel_sections/section_reorder_sheet.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_provider.dart';
 import 'package:buzz/features/channels/channel_stars/channel_stars_storage.dart';
@@ -85,9 +84,6 @@ void main() {
             ),
           ),
           channelsProvider.overrideWith(_Channels.new),
-          channelFilterActivityProvider(
-            'solo-scratch',
-          ).overrideWith((_) => AsyncData(now - 8 * 86400)),
           meGroupsProvider.overrideWith(
             (ref) => Stream.value(
               const MeGroups(
@@ -766,6 +762,16 @@ class _Channels extends ChannelsNotifier {
     _channel('solo-plan', solo: true, day: 9),
     _channel('solo-scratch', solo: true),
   ];
+
+  // Scratch last had activity 8 days ago.
+  @override
+  ({bool known, int? at}) activityFor(String channelId) =>
+      channelId == 'solo-scratch'
+      ? (
+          known: true,
+          at: DateTime.now().millisecondsSinceEpoch ~/ 1000 - 8 * 86400,
+        )
+      : super.activityFor(channelId);
 }
 
 class _Stars extends ChannelStarsNotifier {

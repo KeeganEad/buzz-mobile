@@ -531,18 +531,22 @@ class _SoloFilterSection extends HookConsumerWidget {
         display.sort != null || sortMode == ChannelSortMode.alpha
         ? sortChannelsForList(sectionChats, sortMode)
         : sectionChats;
+    // Each chat's activity is read from the notifier as the section builds,
+    // one lookup per chat, as the Messages list reads its rows. The page
+    // watches the channel list, and every activity change publishes a new
+    // one, so this section rebuilds with it once per frame.
+    final channelsNotifier = ref.watch(channelsProvider.notifier);
+    final active = mode == ChannelFilterMode.active;
+    useChannelActivityInterest(channelsNotifier, {
+      if (active && display.explicitlyActive(manager?.store, group))
+        for (final chat in orderedChats) chat.id,
+    });
     final listed = <Channel>[];
     for (final chat in orderedChats) {
-      final activity = mode == ChannelFilterMode.active
-          ? ref
-                .watch(
-                  display.explicitlyActive(manager?.store, group)
-                      ? channelFilterActivityProvider(chat.id)
-                      : cachedChannelFilterActivityProvider(chat.id),
-                )
-                .asData
-          : null;
-      final at = activity?.value;
+      final (:known, at: knownAt) = active
+          ? channelsNotifier.activityFor(chat.id)
+          : (known: false, at: null);
+      final at = known ? knownAt : null;
       if (at != null) {
         final expiry = at + window;
         if (expiry > now && (nextExpiry == null || expiry < nextExpiry)) {
@@ -553,7 +557,7 @@ class _SoloFilterSection extends HookConsumerWidget {
         mode: mode,
         unread: unread.contains(chat.id) || targets.containsKey(chat.id),
         activitySeconds: at,
-        activityKnown: activity != null,
+        activityKnown: known,
         nowSeconds: now,
         windowSeconds: window,
         selected: selected == chat.id || looksUnread(chat),

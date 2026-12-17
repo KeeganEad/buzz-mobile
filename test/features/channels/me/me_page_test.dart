@@ -5,7 +5,6 @@ import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:buzz/shared/widgets/native_conversation_menu.dart';
-import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_manager.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_provider.dart';
 import 'package:buzz/features/channels/channel_sort/channel_sort_manager.dart';
@@ -182,6 +181,21 @@ class LabeledChannels extends ChannelsNotifier {
   ];
 }
 
+/// [LabeledChannels] where the filed chat last had activity 8 days ago.
+class _StaleFiledChannels extends LabeledChannels {
+  @override
+  ({bool known, int? at}) activityFor(String channelId) => channelId == 'filed'
+      ? (
+          known: true,
+          at:
+              DateTime.now()
+                  .subtract(const Duration(days: 8))
+                  .millisecondsSinceEpoch ~/
+              1000,
+        )
+      : super.activityFor(channelId);
+}
+
 void main() {
   testWidgets('Solo workspace activity window leaves unfiled chats visible', (
     tester,
@@ -219,16 +233,8 @@ void main() {
         overrides: [
           defaultAgentProvider.overrideWith((ref) => Stream.value(null)),
           myPubkeyProvider.overrideWithValue('owner'),
-          channelsProvider.overrideWith(LabeledChannels.new),
+          channelsProvider.overrideWith(_StaleFiledChannels.new),
           soloFilterProvider.overrideWithValue(manager),
-          channelFilterActivityProvider('filed').overrideWith(
-            (ref) => AsyncData(
-              DateTime.now()
-                      .subtract(const Duration(days: 8))
-                      .millisecondsSinceEpoch ~/
-                  1000,
-            ),
-          ),
           meGroupsProvider.overrideWith(
             (ref) => Stream.value(
               const MeGroups(

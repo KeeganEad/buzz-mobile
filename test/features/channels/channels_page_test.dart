@@ -1788,10 +1788,10 @@ void main() {
   );
 
   testWidgets(
-    'Messages reads activity only for its Active rows, once per publish',
+    'Messages reads activity only for its Active rows, once per frame',
     (tester) async {
-      // Team chats keep the inherited Active view; DMs are saved as All, so
-      // only the two team chats read activity.
+      // Team chats and Solo keep the inherited Active view; DMs are saved as
+      // All, so only the team chats and Solo chats read activity.
       final keys = nostr.Keys.generate();
       final crypto = ChannelSortCrypto(keys.nsec, keys.public);
       final remote = NostrEvent.fromJson(
@@ -1816,20 +1816,24 @@ void main() {
         fetch: () async => [remote],
         testKeys: keys,
       );
-      Channel channel(String id, {bool dm = false}) => Channel(
-        id: id,
-        name: dm ? 'DM $id' : 'Team $id',
-        description: '',
-        memberCount: 2,
-        channelType: dm ? 'dm' : 'stream',
-        visibility: dm ? 'private' : 'open',
-        createdBy: 'abc',
-        createdAt: DateTime(2025),
-        isMember: true,
-      );
+      Channel channel(String id, {bool dm = false, bool solo = false}) =>
+          Channel(
+            id: id,
+            name: dm ? 'DM $id' : (solo ? 'Solo $id' : 'Team $id'),
+            description: '',
+            memberCount: solo ? 1 : 2,
+            channelType: dm ? 'dm' : 'stream',
+            visibility: dm || solo ? 'private' : 'open',
+            labels: solo ? const ['buzz.solo'] : const [],
+            createdBy: 'abc',
+            createdAt: DateTime(2025),
+            isMember: true,
+          );
+      const solo = ['solo-0', 'solo-1', 'solo-2'];
       final channels = [
         channel('recent'),
         channel('quiet'),
+        for (final id in solo) channel(id, solo: true),
         for (var i = 0; i < 40; i++) channel('dm-$i', dm: true),
       ];
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -1838,20 +1842,24 @@ void main() {
       final activity = <String, int?>{
         'recent': now - 60,
         'quiet': now - 30 * 86400,
+        for (final id in solo) id: now - 60,
         for (var i = 0; i < 40; i++) 'dm-$i': now - 60,
         for (var i = 0; i < 400; i++) 'left-$i': now - 60,
       };
       final notifier = _FakeNotifier(channels, activity: activity);
       await tester.pumpWidget(
         buildTestable(
-          realHome: true,
+          messages: true,
+          soloSliver: const MePage(sliver: true),
           overrides: [
             channelFilterProvider.overrideWithValue(manager),
             channelsProvider.overrideWith(() => notifier),
+            meGroupsProvider.overrideWith(
+              (_) => Stream.value(const MeGroups()),
+            ),
           ],
         ),
       );
-      WidgetHelpers.selectMessagesTab(tester);
       await manager.refresh();
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('dms'), ChannelFilterMode.all);
@@ -1859,16 +1867,21 @@ void main() {
       expect(find.text('Team recent'), findsOneWidget);
       expect(find.text('Team quiet'), findsNothing);
 
-      // Each publish of the channel list costs one lookup per Active row,
-      // however many rows are on All and however many channels the notifier
-      // knows. Two publishes in one frame cost one round.
-      for (final publishes in [1, 1, 1, 2]) {
+      expect(find.text('Solo solo-0'), findsOneWidget);
+      // Each frame in which the channel list published costs one lookup per
+      // Active row, plus one per chat in the Solo section, however many
+      // publishes it held, however many rows are on All and however many
+      // channels the notifier knows.
+      for (final publishes in [1, 1, 6]) {
         notifier.activityReads.clear();
         for (var i = 0; i < publishes; i++) {
           notifier.replaceChannels([...channels]);
         }
         await tester.pump();
-        expect(notifier.activityReads, unorderedEquals(['recent', 'quiet']));
+        expect(
+          notifier.activityReads,
+          unorderedEquals(['recent', 'quiet', ...solo, ...solo]),
+        );
       }
 
       // Activity alone brings a row into Active: the publish that carries it
