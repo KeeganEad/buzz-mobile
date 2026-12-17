@@ -1756,6 +1756,47 @@ void main() {
       expect(feed.activity.map((item) => item.id), ['workflow']);
     });
 
+    test('a failed mention refill owns the last cached slot when DM history '
+        'also fails', () async {
+      final session = _RecordingSessionNotifier()
+        ..seed(message('live', 100, channel: 'channel-1'))
+        ..seed(message('plain', 90, channel: 'dm-1', mention: false))
+        ..seed(
+          const NostrEvent(
+            id: 'gone',
+            pubkey: 'agent_pk',
+            createdAt: 1_700_000_300,
+            kind: 9,
+            tags: [
+              ['p', 'Me_pk'],
+              ['h', 'dm-1'],
+            ],
+            content: 'hi',
+            sig: '',
+          ),
+        );
+      for (var i = 0; i < 48; i++) {
+        session.seed(message('new-$i', 400 + i, channel: 'channel-1'));
+      }
+      final container = await watch(session);
+      final before = container.read(activityProvider).requireValue;
+      expect(before.mentions.skip(48).map((item) => item.id), ['gone', 'live']);
+
+      // The mixed-case DM displayed as a mention but never matched the exact
+      // recipient filter. Only the live channel row lies past the refill cursor.
+      session
+        ..unseed('gone')
+        ..seed(message('new', 500, channel: 'channel-1'))
+        ..seed(message('quiet', 200, channel: 'channel-1', quiet: true))
+        ..failDmHistory = true
+        ..failPages = true;
+      final feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions, hasLength(50));
+      expect(feed.mentions.last.id, 'live');
+      expect(feed.activity.single.id, 'plain');
+    });
+
     test('a workflow DM leaves the healthy mention pager unchanged', () async {
       final session = _RecordingSessionNotifier()
         ..seed(workflowDm('workflow', 300))

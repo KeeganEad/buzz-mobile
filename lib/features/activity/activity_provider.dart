@@ -729,7 +729,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
               (source.value == null || source.value!.precedes(item)) &&
               !(source.key == 3 &&
                   item.category == 'mention' &&
-                  (failed.mentionCoverage?.omits(item) ?? false)),
+                  // A failed mention read alone decides which cached
+                  // mentions compete for the remaining slots.
+                  (failed.sources.containsKey(0) ||
+                      (failed.mentionCoverage?.omits(item) ?? false))),
         );
     List<FeedItem> rows(HomeFeedResponse feed, String category) => [
       for (final item in feed.all)
