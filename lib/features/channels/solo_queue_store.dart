@@ -235,21 +235,43 @@ class SoloQueueStore extends ChangeNotifier {
   Future<bool> readyForOrderedOutbox([
     Set<String> keys = const {},
     Future<bool> Function(QueueRow, Set<String>)? unrelated,
+    Set<String>? Function(QueueRow)? resolveText,
   ]) async {
     if (writing || _restoreFailed) return false;
     if (keys.isEmpty) return rows.isEmpty && editing == null;
     if (views.isNotEmpty) return !views.any((view) => view.holds(keys));
+    final revision = _revision;
     for (final row in [...rows, ?editing]) {
       // A preview can be interrupted after the new text or toolbar is
       // durable but before its derived recipient list has been replaced.
       final interrupted = row['resolving'] == true;
       final current = row['reserved'] as List?;
+      final bindings = row['bindings'] as List? ?? const [];
+      final text = row['text'] as String;
+      if (resolveText != null &&
+          text.contains('@') &&
+          (interrupted || identical(row, editing) || row['held'] == true)) {
+        final effective = resolveText(row);
+        if (effective == null || effective.any(keys.contains)) return false;
+        continue;
+      }
+      final opening =
+          interrupted &&
+          bindings.any((b) {
+            final start = b['start'] as int;
+            return start >= 0 &&
+                start < text.length &&
+                text.substring(0, start).trim().isEmpty &&
+                text[start] == '@';
+          });
       final targets = interrupted
           ? <String>{
-              ...(row['implicit'] as List? ?? [row['agent']])
-                  .whereType<String>(),
-              for (final binding in row['bindings'] as List? ?? const [])
-                binding['pubkey'] as String,
+              if (!opening)
+                ...(row['editToolbar'] as List? ??
+                        row['implicit'] as List? ??
+                        [row['agent']])
+                    .whereType<String>(),
+              for (final binding in bindings) binding['pubkey'] as String,
               for (final range in queueMentions(row)) range.pubkey,
             }
           : current?.cast<String>().toSet() ??
@@ -259,7 +281,8 @@ class SoloQueueStore extends ChangeNotifier {
                   ?row['agent'] as String?,
                   for (final range in queueMentions(row)) range.pubkey,
                 };
-      if ((!interrupted && targets.isEmpty) || targets.any(keys.contains)) {
+      if ((!interrupted && current == null && targets.isEmpty) ||
+          targets.any(keys.contains)) {
         return false;
       }
       final incomplete =
@@ -276,6 +299,7 @@ class SoloQueueStore extends ChangeNotifier {
       if (possible.isNotEmpty &&
           (unrelated == null ||
               !await unrelated(row, possible) ||
+              revision != _revision ||
               writing ||
               _restoreFailed ||
               views.isNotEmpty)) {
@@ -320,7 +344,13 @@ class SoloQueueStore extends ChangeNotifier {
       rethrow;
     } finally {
       _loading = false;
-      if (!_restoreFailed) wakeOutbox();
+      if (!_restoreFailed) {
+        wakeOutbox();
+      } else if (!_disposed) {
+        for (final callback in releaseListeners.toList()) {
+          callback();
+        }
+      }
     }
   }
 
@@ -373,7 +403,10 @@ class SoloQueueStore extends ChangeNotifier {
 
   final records = <String, String>{};
   Future<void> pending = Future.value();
+  int _revision = 0;
+  int get revision => _revision;
   void changed() {
+    _revision++;
     if (!_disposed) {
       notifyListeners();
       wakeOutbox();
@@ -423,6 +456,7 @@ class SoloQueueStore extends ChangeNotifier {
   }
 
   Future<void> save({QueueRow? submission, QueueRow? omit}) {
+    _revision++;
     final barrier = removing;
     if (barrier != null) {
       return barrier.then((_) => save(submission: submission));

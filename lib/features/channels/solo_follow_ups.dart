@@ -401,7 +401,11 @@ class _QueueView implements SoloQueueView {
       }
       final uncertain = scheduled.any(
         (row) =>
-            (row['possibleNames'] as List? ?? const []).any(keys.contains) &&
+            (row['incompleteRoster'] == true ||
+                row['resolving'] == true ||
+                (row['possibleNames'] as List? ?? const []).any(
+                  keys.contains,
+                )) &&
             !targets(row).any(keys.contains),
       );
       if (ComposerSendOrigin.behindRecovery || uncertain) {

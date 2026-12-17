@@ -219,6 +219,7 @@ final class TextOutboxStore {
 
   // The first lookup loads only ordering metadata. Subsequent writes
   // update the changed entry before releasing the serial reader.
+  final _mutations = <TextOutboxScope?, int>{};
   final _orders = <TextOutboxScope, Map<String, _Order>>{};
   final _unavailable = <TextOutboxScope, DateTime>{};
 
@@ -227,7 +228,11 @@ final class TextOutboxStore {
     String channelId, [
     List<String> recipients = const [],
   ]) async {
-    await _tail;
+    if (!_orders.containsKey(scope) ||
+        _mutations.containsKey(scope) ||
+        _mutations.containsKey(null)) {
+      await _tail;
+    }
     if (_unavailable[scope]?.isAfter(DateTime.now()) ?? false) {
       throw StateError('Pending recipients unavailable.');
     }
@@ -303,6 +308,23 @@ final class TextOutboxStore {
     write: true,
     scope: scope,
     changedId: id,
+  );
+
+  /// Only for a freshly signed row stopped at the first socket fence.
+  Future<void> clearUnpublishedSignature(
+    TextOutboxScope scope,
+    TextOutboxMessage message,
+  ) => _run(
+    (db) => _update(
+      db,
+      scope,
+      message.id,
+      'signed_event = NULL, recipients = ?',
+      [jsonEncode(message.draft.recipients)],
+    ),
+    write: true,
+    scope: scope,
+    changedId: message.id,
   );
 
   /// Persists a pending or failed status.
@@ -421,6 +443,7 @@ final class TextOutboxStore {
     String? changedId,
     TextOutboxScope? load,
   }) {
+    if (write) _mutations.update(scope, (n) => n + 1, ifAbsent: () => 1);
     final result = _tail.then((_) async {
       if (scope != null && isRetiring(scope.communityId)) {
         throw StateError('The community is being removed.');
@@ -434,6 +457,8 @@ final class TextOutboxStore {
           : await _runOnDisk(
               path,
               create,
+              write,
+              load != null,
               _withOrders(
                 operation,
                 scope,
@@ -462,7 +487,13 @@ final class TextOutboxStore {
       }
       return result;
     });
-    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _tail = result
+        .then<void>((_) {}, onError: (Object _, StackTrace _) {})
+        .whenComplete(() {
+          if (write && _mutations.update(scope, (n) => n - 1) == 0) {
+            _mutations.remove(scope);
+          }
+        });
     return result;
   }
 }
@@ -527,23 +558,50 @@ void _update(
 Future<T> _runOnDisk<T>(
   String path,
   bool create,
+  bool write,
+  bool orderingRead,
   T Function(Database?) operation,
 ) => Isolate.run(() {
   if (!create && !File(path).existsSync()) {
     return operation(null);
   }
   if (create) File(path).parent.createSync(recursive: true);
-  final db = sqlite3.open(path);
+  // This file contains no account or message data. Invalidate it before
+  // every mutation, so a crash can only lose evidence that the queue was empty.
+  final empty = File('$path.no-ordered-sends');
+  if (write && empty.existsSync()) empty.deleteSync();
   try {
-    db.execute('PRAGMA synchronous = FULL');
-    db.execute('PRAGMA secure_delete = ON');
-    _migrate(db);
-    db.execute(
-      'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
-    );
-    return operation(db);
-  } finally {
-    db.close();
+    final db = sqlite3.open(path);
+    try {
+      db.execute('PRAGMA synchronous = FULL');
+      db.execute('PRAGMA secure_delete = ON');
+      _migrate(db);
+      db.execute(
+        'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
+      );
+      final result = operation(db);
+      if (write || orderingRead) {
+        try {
+          if (db
+              .select('SELECT 1 FROM outbox WHERE $_orderedPredicate LIMIT 1')
+              .isEmpty) {
+            if (!empty.existsSync()) empty.createSync();
+          } else if (empty.existsSync()) {
+            empty.deleteSync();
+          }
+        } on FileSystemException {
+          // The committed database operation remains authoritative.
+        } on SqliteException {
+          // Never report a committed enqueue as failed.
+        }
+      }
+      return result;
+    } finally {
+      db.close();
+    }
+  } on SqliteException {
+    if (orderingRead && empty.existsSync()) return operation(null);
+    rethrow;
   }
 });
 

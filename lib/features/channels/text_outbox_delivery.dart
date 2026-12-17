@@ -65,7 +65,7 @@ final class TextOutboxDelivery {
         if (earlier.isNotEmpty) earlier.addAll(keys);
         continue;
       }
-      if (message.ordered && message.signedEvent == null) {
+      if (message.ordered) {
         if (!await (soloReady?.call(message) ?? Future.value(false))) {
           (deferred[channel] ??= {}).addAll(keys);
           continue;
@@ -95,6 +95,7 @@ final class TextOutboxDelivery {
 
     bool busy() => message.ordered && !(idle?.call(message) ?? true);
     var signed = message.signedEvent;
+    var allowedPublish = false;
     final journal = QueuedEventJournal(signed, (event) async {
       validateScope();
       if (event.pubkey != scope.pubkey) {
@@ -144,7 +145,13 @@ final class TextOutboxDelivery {
             if (!isCurrent() || store.isRetiring(scope.communityId)) {
               return false;
             }
-            if (busy()) throw const _BusyRecipient();
+            if ((message.ordered &&
+                    !await (soloReady?.call(message) ?? Future.value(false))) ||
+                busy()) {
+              throw const _BusyRecipient();
+            }
+            validateScope();
+            allowedPublish = true;
             return true;
           },
         );
@@ -154,6 +161,16 @@ final class TextOutboxDelivery {
       await store.remove(scope, message.id);
       return false;
     } on _BusyRecipient {
+      if (message.signedEvent == null &&
+          signed != null &&
+          !allowedPublish &&
+          isCurrent()) {
+        try {
+          await store.clearUnpublishedSignature(scope, message);
+        } catch (_) {
+          return true;
+        }
+      }
       return null;
     } on ActiveCommunityChangedError {
       if (isCurrent() && busy()) return null;

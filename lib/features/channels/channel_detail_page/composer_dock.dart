@@ -141,6 +141,13 @@ extension on _ResolvedChannelDetailPage {
       for (final a in audience?.agents ?? const <ComposerAudienceAgent>[])
         (a.pubkey, a.label),
     ];
+    final rosterPending =
+        personalChat &&
+        (ref.watch(channelMembersProvider(channel.id)).asData == null ||
+            ref.watch(
+                  relaySessionProvider.select((session) => session.status),
+                ) !=
+                SessionStatus.connected);
     final loadingNames = labels.isEmpty;
     final queueNames = useMemoized(
       () => personalChat
@@ -188,6 +195,9 @@ extension on _ResolvedChannelDetailPage {
                     .cast<String>()
                     .where((key) => audience.agents.any((a) => a.pubkey == key))
                     .toList());
+      // Legacy rows saved the header separately from the effective toolbar.
+      // Preserve what this editor shows even if preview work is interrupted.
+      row['editToolbar'] = keys;
       void saveSelection() {
         store.changed();
         unawaited(
@@ -263,11 +273,10 @@ extension on _ResolvedChannelDetailPage {
                 key,
           ];
           final possible = [
-            if (unresolved.isNotEmpty || typed.isNotEmpty)
-              ...?queueNames?.missing,
+            if ((row['text'] as String).contains('@')) ...?queueNames?.missing,
           ];
           final incomplete =
-              queueNames?.loading == true &&
+              (rosterPending || queueNames?.loading == true) &&
               (row['text'] as String).contains('@');
           final namesChanged =
               (row['incompleteRoster'] == true) != incomplete ||
@@ -307,6 +316,7 @@ extension on _ResolvedChannelDetailPage {
           if (!identical(store.editing, row)) return;
           row['resolving'] = true;
           row['implicit'] = next;
+          row['editToolbar'] = next;
           saveSelection();
         },
       );

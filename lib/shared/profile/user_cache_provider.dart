@@ -75,6 +75,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _legacyProfiles.clear();
     _inFlight.clear();
     _checks.clear();
+    ref.listen(
+      relaySessionProvider.select((s) => s.status),
+      (_, _) => _checks.clear(),
+    );
     _absentSince.clear();
     _linkedUnanswered.clear();
     _retryAfterFlight = false;
@@ -257,6 +261,14 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Future<bool> preload(List<String> pubkeys) {
     _trackVerified(pubkeys);
     final normalized = pubkeys.map((pk) => pk.toLowerCase()).toSet();
+    final shared = normalized.where(_checks.containsKey).toList();
+    if (shared.isNotEmpty) {
+      final remaining = normalized.difference(shared.toSet());
+      return Future.wait([
+        ...shared.map((key) => _checks[key]!).toSet(),
+        if (remaining.isNotEmpty) preload(remaining.toList()),
+      ]).then((answers) => answers.every((ok) => ok));
+    }
     // Restored profiles being revalidated already render; don't wait on them.
     final alreadyPending = normalized.any(
       (pk) => _pending.contains(pk) && !state.containsKey(pk),
@@ -308,15 +320,27 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       for (final key in fresh) {
         _checks[key] = batch;
       }
-      try {
-        return await _joinChecks(keys);
-      } finally {
-        for (final key in fresh) {
-          if (identical(_checks[key], batch)) _checks.remove(key);
-        }
-      }
+      unawaited(
+        batch.then((ok) {
+          if (!ok) {
+            for (final key in fresh) {
+              if (identical(_checks[key], batch)) _checks.remove(key);
+            }
+          }
+        }),
+      );
     }
-    return _joinChecks(keys);
+    final joined = _joinChecks(keys);
+    for (final key in keys) {
+      if (_checks.containsKey(key)) continue;
+      _checks[key] = joined;
+      unawaited(
+        joined.then((ok) {
+          if (!ok && identical(_checks[key], joined)) _checks.remove(key);
+        }),
+      );
+    }
+    return joined;
   }
 
   Future<bool> _joinChecks(List<String> keys) async {
@@ -377,7 +401,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       ref.read(verifiedProfilesProvider.notifier).track(pubkeys);
 
   void _scheduleFetch(String pubkey) {
-    if (_isCached(pubkey) ||
+    if (_checks.containsKey(pubkey) ||
+        _isCached(pubkey) ||
         _pending.contains(pubkey) ||
         _inFlight.contains(pubkey)) {
       return;

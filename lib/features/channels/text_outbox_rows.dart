@@ -150,7 +150,7 @@ class _QueuedMessageRow extends ConsumerWidget {
                 children: [
                   action('Retry', () {
                     if (ref.read(textOutboxScopeProvider) == scope) {
-                      retryOrderedText(ref);
+                      retryOrderedText(ref, scope, row.draft.channelId);
                     }
                   }),
                   action(

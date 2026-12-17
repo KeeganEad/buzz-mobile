@@ -1,4 +1,9 @@
 import 'dart:typed_data';
+import 'package:buzz/features/channels/compose_bar.dart';
+import 'package:buzz/features/channels/mentions/mention_ranking.dart';
+import 'package:buzz/features/channels/text_outbox_rows.dart';
+import 'package:buzz/shared/theme/theme.dart';
+import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
@@ -134,6 +139,16 @@ class _Relay extends RelaySessionNotifier {
   }
 }
 
+class _WaitingView implements SoloQueueView {
+  bool failed = true;
+  @override
+  void retryNames() => failed = false;
+  @override
+  bool holds(Set<String> keys) => failed;
+  @override
+  void restored() {}
+}
+
 void main() {
   late Directory directory;
   late TextOutboxStore store;
@@ -179,6 +194,81 @@ void main() {
     showAccepted: (_, event) => accepted?.add(event!),
   );
 
+  testWidgets('Retry reaches the selected Solo queue during another publish', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final key = 'https://relay.example/${_scope.pubkey}/channel';
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final queue = SoloQueueStore(
+      key,
+      await SharedPreferences.getInstance(),
+      () => Uint8List(32),
+      container.read(queueDatabase),
+    );
+    addTearDown(queue.dispose);
+    queue.views.add(_WaitingView());
+    late _Relay relay;
+    late Completer<void> gate;
+    late Future<bool> drain;
+    late List<TextOutboxMessage> messages;
+    await tester.runAsync(() async {
+      relay = _Relay();
+      gate = Completer<void>();
+      relay.gate = gate.future;
+      await store.enqueue(_scope, 'first', _draft('other', channelId: 'other'));
+      await store.enqueue(
+        _scope,
+        'ordered-later',
+        _draft('pending', recipients: [_reference]),
+      );
+      messages = await store.list(_scope);
+      drain = delivery(
+        relay,
+        soloReady: (m) => queue.readyForOrderedOutbox({_reference}),
+        members: [
+          ChannelMember(
+            pubkey: _reference,
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ],
+      ).drain(_scope, () => true);
+      await relay.atGate.future.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          soloQueueStore(key).overrideWithValue(queue),
+          textOutboxMessagesProvider(
+            _scope,
+          ).overrideWith((ref) async => messages),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: TextOutboxRows(
+              scope: _scope,
+              channelId: 'channel',
+              parentId: 'parent',
+              visibleEventIds: const [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry'));
+    await tester.runAsync(() async {
+      gate.complete();
+      await drain;
+    });
+    expect(relay.published.map((e) => e.content), ['other', 'pending']);
+  });
+
   test('Solo ordering checks reuse the committed recipient index', () async {
     var reads = 0;
     final local = TextOutboxStore(
@@ -202,6 +292,19 @@ void main() {
     await local.remove(_scope, 'solo-X');
     expect(await local.hasOrderedSend(_scope, 'channel'), isFalse);
     expect(reads, afterWrite + 1);
+    final file = File(p.join(directory.path, 'outbox.sqlite'));
+    final clean = await file.readAsBytes();
+    await file.writeAsString('damaged database');
+    reopen();
+    expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
+    await file.writeAsBytes(clean);
+    await store.enqueue(_scope, 'ordered-new', _draft('later'));
+    await file.writeAsString('damaged database');
+    reopen();
+    await expectLater(
+      store.hasOrderedSend(_scope, 'channel'),
+      throwsA(isA<SqliteException>()),
+    );
   });
 
   test(
@@ -280,6 +383,29 @@ void main() {
         await interrupted.readyForOrderedOutbox({'scout'}, unrelated),
         isFalse,
       );
+      interrupted.editing!.addAll({
+        'text': '@Bo Smith today',
+        'bindings': [
+          {'pubkey': 'smith', 'start': 0, 'end': 9},
+        ],
+      });
+      expect(
+        await interrupted.readyForOrderedOutbox({'scout'}, unrelated),
+        isTrue,
+      );
+      expect(
+        await interrupted.readyForOrderedOutbox({'smith'}, unrelated),
+        isFalse,
+      );
+      final paused = Completer<bool>();
+      final check = interrupted.readyForOrderedOutbox({
+        'stale',
+      }, (_, _) => paused.future);
+      interrupted.editing!['implicit'] = ['stale'];
+      interrupted.editing!['bindings'] = [];
+      await interrupted.save();
+      paused.complete(true);
+      expect(await check, isFalse);
       interrupted.dispose();
       queue.editing = null;
       final gate = Completer<void>();
@@ -1026,6 +1152,66 @@ void main() {
       });
     }
   }
+
+  test(
+    'the first socket fence can defer an ordered signature without losing the draft',
+    () async {
+      await store.enqueue(_scope, 'ordered-socket', _draft('held at the gate'));
+      final relay = _Relay();
+      final gate = Completer<void>();
+      relay.gate = gate.future;
+      var available = true;
+      final runner = delivery(relay, soloReady: (_) async => available);
+      final drained = runner.drain(_scope, () => true);
+      await relay.atGate.future;
+      available = false;
+      gate.complete();
+      expect(await drained, isTrue);
+      expect(relay.published, isEmpty);
+      expect((await store.list(_scope)).single.signedEvent, isNull);
+      available = true;
+      expect(await runner.drain(_scope, () => true), isFalse);
+      expect(relay.published.single.content, 'held at the gate');
+    },
+  );
+
+  test(
+    'closed Solo recovery applies Send precedence to the complete roster',
+    () {
+      final bo = 'a' * 64;
+      final smith = 'b' * 64;
+      final members = [
+        MentionCandidate(pubkey: bo, displayName: 'Bo', isMember: true),
+        MentionCandidate(
+          pubkey: smith,
+          displayName: 'Bo Smith',
+          isMember: true,
+        ),
+      ];
+      Set<String> resolve(String text, [List bindings = const []]) =>
+          recoveredSoloRecipients((text, bindings, ['scout'], members));
+      expect(resolve('ask @Bo Smith [link](https://example.org)'), {
+        'scout',
+        smith,
+      });
+      expect(
+        resolve('[ping @Bo Smith]\n\n[ping @Bo smith]: https://example.org'),
+        contains(smith),
+      );
+      expect(
+        resolve('@Bo ping', [
+          {'start': 0, 'end': 3, 'pubkey': bo},
+        ]),
+        {bo},
+      );
+      expect(
+        resolve('`@Bo` ping', [
+          {'start': 1, 'end': 4, 'pubkey': bo},
+        ]),
+        {'scout'},
+      );
+    },
+  );
 
   test('sign-out confirmed while a send waits on the rate limit stops it at '
       'the socket', () async {

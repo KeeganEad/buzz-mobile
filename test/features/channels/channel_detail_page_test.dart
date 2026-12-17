@@ -19298,6 +19298,7 @@ void main() {
         'multi',
         'added',
         'emptyRoster',
+        'legacyToolbar',
         'alias',
         'aliasOnly',
         'toolbar',
@@ -19322,6 +19323,7 @@ void main() {
         final aliasOnly = action == 'aliasOnly';
         final outside = action == 'alias' || aliasOnly;
         final added =
+            action == 'legacyToolbar' ||
             action == 'emptyRoster' ||
             action == 'added' ||
             action == 'plus' ||
@@ -19332,7 +19334,10 @@ void main() {
           saved.rows.add({
             'text': 'Plain draft',
             'agent': 'other',
-            'mentions': <String>[],
+            if (action == 'emptyRoster') 'implicit': <String>[],
+            'mentions': <String>[
+              if (action == 'legacyToolbar' || action == 'emptyRoster') 'agent',
+            ],
             'media': [],
           });
         } else if (removeName) {
@@ -19414,7 +19419,7 @@ void main() {
                   pubkey: 'carol',
                   displayName: 'Carol',
                 ),
-              if (!added || toolbarOnly)
+              if (!added || toolbarOnly || action == 'legacyToolbar')
                 const AgentDirectoryEntry(
                   pubkey: 'agent',
                   displayName: 'Helper',
@@ -19455,6 +19460,7 @@ void main() {
           addTearDown(closed.dispose);
           expect(closed.rows.first['text'], 'Consult @Bo Smith tomorrow');
           expect(closed.rows, hasLength(1));
+          expect(closed.rows.single['reserved'], isEmpty);
           final roster = QueueNames([
             ('agent', 'Bo Smith'),
             ('carol', 'Carol'),
@@ -19489,6 +19495,24 @@ void main() {
             await tester.pump();
           }
           await tester.pumpAndSettle();
+          if (action == 'legacyToolbar') {
+            expect(tester.widget<ComposeBar>(bar).audience!.toolbar, ['agent']);
+            tester.widget<ComposeBar>(bar).onQueuedEditChanged!(
+              'plain prose',
+              const TextSelection.collapsed(offset: 0),
+              const TextSelection.collapsed(offset: 0),
+              [],
+            );
+            await restored.pending;
+            await tester.pumpWidget(const SizedBox.shrink());
+            final closed = reopen();
+            addTearDown(closed.dispose);
+            closed.rows.clear();
+            expect(closed.editing!['resolving'], isTrue);
+            expect(await closed.readyForOrderedOutbox({'agent'}), isFalse);
+            expect(await closed.readyForOrderedOutbox({'other'}), isTrue);
+            continue;
+          }
           await tester.enterText(
             field,
             outside ? 'Consult @Bo Smith Jr' : 'Consult @$fullName tomorrow',

@@ -24,6 +24,9 @@ import 'send_message_provider.dart';
 import 'text_outbox_delivery.dart';
 import 'solo_queue_store.dart';
 import 'solo_follow_ups.dart';
+import 'compose_bar.dart';
+import 'mentions/mention_candidates.dart';
+import 'agent_activity/observer_subscription.dart';
 
 /// Whether this client has the native backup-excluded outbox directory.
 final textOutboxSupportedProvider = Provider<bool>(
@@ -172,8 +175,11 @@ class _RetryOrderedText extends Notifier<int> {
   void retry() => state++;
 }
 
-void retryOrderedText(WidgetRef ref) =>
-    ref.read(_retryOrderedText.notifier).retry();
+void retryOrderedText(WidgetRef ref, TextOutboxScope scope, String channel) {
+  final origin = ref.read(relayConfigProvider).baseUrl;
+  ref.read(soloQueueStore('$origin/${scope.pubkey}/$channel')).retryNames();
+  ref.read(_retryOrderedText.notifier).retry();
+}
 
 /// Runs the outbox across conversations while the signed-in app is active.
 final textOutboxRunnerProvider = Provider<void>((ref) {
@@ -191,10 +197,13 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       ? null
       : ref.read(textOutboxScopeProvider);
 
+  ProviderSubscription<ObserverRelayState>? observerChanges;
+  final turns = <(String, String), Timer>{};
   final activity = <String, ProviderSubscription<List<TypingEntry>>>{};
   final attempted = <SoloQueueStore>{};
-  final verified = <String>{};
-  final failedChecks = <String>{};
+  var resolutions = Expando<(int, Set<String>?)>();
+  var checkGeneration = 0;
+  late void Function() retryChecks;
   final waiting = <SoloQueueStore>{};
   late void Function() resume;
   void detach() {
@@ -228,13 +237,64 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     running = true;
     var needsRetry = false;
     try {
+      final checked = <String, (SoloQueueStore, int)>{};
       bool idle(TextOutboxMessage message) {
+        final last = checked[message.id];
+        if (last != null && (last.$1.writing || last.$1.revision != last.$2)) {
+          retryChecks();
+          return false;
+        }
         if (!isCurrent()) return false;
         final channel = message.draft.channelId;
         final keys = {
           ...message.draft.recipients,
           ...message.draft.implicitSoloAgents,
         };
+        observerChanges ??= ref.listen(observerRelayProvider, (previous, next) {
+          if (turns.keys.any(
+            (id) =>
+                !identical(
+                  previous?.framesByAgent[id.$2],
+                  next.framesByAgent[id.$2],
+                ) &&
+                next.framesByAgent[id.$2]?.lastOrNull?.kind == 'turn_completed',
+          )) {
+            retryChecks();
+          }
+        });
+        final observer = ref.read(observerRelayProvider);
+        var active = false;
+        for (final key in keys) {
+          final id = (channel, key);
+          final frames = observer.framesByAgent[key];
+          if (frames != null) {
+            for (final frame in frames.reversed) {
+              if (frame.channelId != channel) continue;
+              if (frame.kind == 'turn_completed') {
+                turns.remove(id)?.cancel();
+                break;
+              }
+              if (frame.kind != 'turn_started' &&
+                  frame.kind != 'turn_liveness') {
+                continue;
+              }
+              final until = DateTime.tryParse(
+                frame.timestamp,
+              )?.add(const Duration(seconds: 25));
+              final left = until?.difference(DateTime.now());
+              if (left != null && left > Duration.zero) {
+                turns.remove(id)?.cancel();
+                turns[id] = Timer(left, () {
+                  turns.remove(id);
+                  if (!disposed) retryChecks();
+                });
+              }
+              break;
+            }
+          }
+          if (turns.containsKey(id)) active = true;
+        }
+        if (active) return false;
         final provider = channelTypingProvider(channel);
         final busy = ref
             .read(provider)
@@ -273,34 +333,81 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
               ...message.draft.recipients,
               ...message.draft.implicitSoloAgents,
             };
-            if (await queue.readyForOrderedOutbox(keys, (row, possible) async {
-              final missing = possible.difference(verified);
-              if (missing.any(failedChecks.contains)) return false;
-              if (missing.isNotEmpty) {
-                if (!await ref
-                        .read(userCacheProvider.notifier)
-                        .verifyQueueNames(missing.toList()) ||
-                    !isCurrent()) {
-                  if (isCurrent()) failedChecks.addAll(missing);
-                  return false;
+            Set<String>? resolve(QueueRow row) {
+              final revision = queue.revision;
+              final prior = resolutions[row];
+              if (prior != null && prior.$1 == revision) return prior.$2;
+              resolutions[row] = (revision, null);
+              final generation = checkGeneration;
+              final channel = message.draft.channelId;
+              final roster = ref.listen(
+                channelMembersProvider(channel),
+                (_, _) {},
+              );
+              unawaited(() async {
+                bool valid() =>
+                    generation == checkGeneration &&
+                    isCurrent() &&
+                    queue.revision == revision;
+                try {
+                  final members = await ref.read(
+                    channelMembersProvider(channel).future,
+                  );
+                  if (!valid()) return;
+                  final cache = ref.read(userCacheProvider);
+                  final missing = [
+                    for (final m in members)
+                      if (QueueNames.missingName(
+                        m.pubkey,
+                        cache[m.pubkey]?.displayName ?? m.displayName ?? '',
+                      ))
+                        m.pubkey,
+                  ];
+                  if (missing.isNotEmpty &&
+                      !await ref
+                          .read(userCacheProvider.notifier)
+                          .verifyQueueNames(missing)) {
+                    return;
+                  }
+                  if (!valid()) return;
+                  final profiles = ref.read(userCacheProvider);
+                  final toolbar =
+                      (row['editToolbar'] as List? ??
+                              row['implicit'] as List? ??
+                              ((row['mentions'] as List? ?? const []).isEmpty
+                                  ? [row['agent']]
+                                  : row['mentions'] as List))
+                          .whereType<String>()
+                          .toList();
+                  final recipients = await compute(recoveredSoloRecipients, (
+                    row['text'] as String,
+                    row['bindings'] as List? ?? const [],
+                    toolbar,
+                    [
+                      for (final member in members)
+                        memberMentionCandidate(
+                          member,
+                          userCache: profiles,
+                          ownerByAgentPubkey: const {},
+                        ),
+                    ],
+                  ));
+                  if (!valid()) return;
+                  resolutions[row] = (revision, recipients);
+                  retryChecks();
+                } catch (_) {
+                  // Retry or reconnect reopens a failed roster or profile read.
+                } finally {
+                  roster.close();
+                  if (isCurrent() && queue.revision != revision) retryChecks();
                 }
-                verified.addAll(missing);
-              }
-              final cache = ref.read(userCacheProvider);
-              final names = QueueNames([
-                for (final key in possible)
-                  (key, cache[key]?.displayName ?? ''),
-              ], loading: false);
-              try {
-                final done = Completer<void>();
-                final matches = names.forRow(row, onReady: done.complete);
-                if (matches == null) await done.future;
-                return isCurrent() &&
-                    !(names.forRow(row)?.any(keys.contains) ?? true);
-              } finally {
-                names.dispose();
-              }
-            })) {
+              }());
+              return null;
+            }
+
+            final revision = queue.revision;
+            if (await queue.readyForOrderedOutbox(keys, null, resolve)) {
+              checked[message.id] = (queue, revision);
               if (!isCurrent()) return false;
               if (idle(message)) return true;
             }
@@ -391,9 +498,9 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   }
 
   void resetChecks() {
+    checkGeneration++;
+    resolutions = Expando();
     attempted.clear();
-    verified.clear();
-    failedChecks.clear();
   }
 
   void wake() {
@@ -402,21 +509,23 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     unawaited(drain());
   }
 
+  retryChecks = wake;
   resume = () {
     if (!disposed && activity.isNotEmpty) {
       scheduleMicrotask(wake);
       return;
     }
     if (!disposed &&
-        waiting.any((queue) => !queue.writing && !queue.restoreFailed)) {
+        waiting.any(
+          (queue) =>
+              !queue.writing &&
+              (!queue.restoreFailed || !attempted.contains(queue)),
+        )) {
       scheduleMicrotask(wake);
     }
   };
   ref.listen(_retryOrderedText, (_, _) {
     resetChecks();
-    for (final queue in waiting.toList()) {
-      queue.retryNames();
-    }
     wake();
   });
   final subscription = store.changes.listen((_) => wake());
@@ -428,6 +537,10 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   ref.listen(textOutboxScopeProvider, (previous, next) {
     if (previous != next) {
       epoch++;
+      for (final timer in turns.values) {
+        timer.cancel();
+      }
+      turns.clear();
       resetChecks();
     }
     wake();
@@ -439,6 +552,9 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   });
   ref.onDispose(() {
     disposed = true;
+    for (final timer in turns.values) {
+      timer.cancel();
+    }
     detach();
     retry?.cancel();
     unawaited(subscription.cancel());

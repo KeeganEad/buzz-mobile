@@ -45,6 +45,15 @@ class _DraftAttachments extends ValueNotifier<List<_PendingAttachment>> {
   final ValueNotifier<String?> error;
   final bool queuedEdit;
   bool editLocked = false;
+  VoidCallback? guardedRemoval(VoidCallback? remove) => remove == null
+      ? null
+      : () {
+          if (!current || editLocked || preparing.value != 0 || hasMedia) {
+            return;
+          }
+          editLocked = true;
+          remove();
+        };
   final BuildContext context;
   final String key;
   bool active = true;

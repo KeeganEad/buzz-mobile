@@ -988,6 +988,23 @@ void main() {
       expect(remove, findsNothing);
       await tester.enterText(find.byType(TextField), '');
       await tester.pumpAndSettle();
+      final staleRemove = tester
+          .widget<TextButton>(
+            find.ancestor(of: remove, matching: find.byType(TextButton)),
+          )
+          .onPressed!;
+      field.contentInsertionConfiguration!.onContentInserted(
+        KeyboardInsertedContent(
+          mimeType: 'image/png',
+          uri: 'content://clipboard/pasted.png',
+          data: _pngBytes,
+        ),
+      );
+      staleRemove();
+      expect(removed, isFalse);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Remove attachment'));
+      await tester.pumpAndSettle();
       await tester.tap(remove);
       expect(removed, isTrue);
       final paste = tester

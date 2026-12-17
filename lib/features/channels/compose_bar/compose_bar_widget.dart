@@ -1152,7 +1152,7 @@ class ComposeBar extends HookConsumerWidget {
                 child: _ComposeBarLayout(
                   surfaceKey: sendSurfaceKey,
                   removeEmptyEdit: preparingAttachments.value == 0
-                      ? removeEmptyEdit
+                      ? attachments.guardedRemoval(removeEmptyEdit)
                       : null,
                   textStyle: textStyle ?? chatBodyTextStyle,
                   voiceNoteRecorder: voiceNote.buildRecorder(turns: turns),
