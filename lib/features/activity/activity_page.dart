@@ -512,7 +512,7 @@ class ActivityPage extends HookConsumerWidget {
                 id != null &&
                 !attentionRows.contains(item) &&
                 notifier.legacyReplayPending
-            ? ref.read(readStateProvider).effectiveTimestamp(id)
+            ? ref.read(readStateProvider).contexts[id]
             : null;
         final (marks, individual) = inboxSwipeMarks(
           displayed,

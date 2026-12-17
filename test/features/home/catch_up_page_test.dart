@@ -607,6 +607,7 @@ void main() {
     ('dm manual all', 18, 0),
     ('dm manual', 18, 0),
     ('dm manual', 17, 0),
+    ('floor only', 17, 0),
     ('legacy dm', 2, 0),
     ('legacy mixed', 2, 0),
     ('people', 900, 984),
@@ -883,13 +884,17 @@ void main() {
         if (!unreadReply) reads.markContextRead(msgContextKey('r1000'), 1000);
         reads.writes.clear();
       }
-      if (legacy || selection.startsWith('retained pending')) {
+      if (selection == 'floor only') reads.legacyReplayPending = true;
+      if (legacy ||
+          selection == 'floor only' ||
+          selection.startsWith('retained pending')) {
         final previous = scope.read(readStateProvider);
         reads.apply(
           ReadStateState(
             isReady: true,
             pubkey: 'reader',
             contexts: previous.contexts,
+            retentionFloor: 100,
             version: previous.version + 1,
             loadPending: true,
           ),
@@ -898,6 +903,11 @@ void main() {
       swipe.onAction();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
+      if (selection == 'floor only') {
+        expect(reads.writes, {threadContextKey(nestedParentId): 1000});
+        expect(reads.explicitMessages, isEmpty);
+        return;
+      }
       if (legacy || selection.startsWith('dm manual')) {
         final refused = count > 17;
         expect(reads.writes, isEmpty);

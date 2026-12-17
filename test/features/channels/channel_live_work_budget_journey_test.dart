@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
@@ -94,12 +95,21 @@ Future<void> verifyActivityLiveBudget(
   ProviderContainer scope,
 ) async {
   final snapshot = scope.read(channelTimelineSnapshotProvider('channel'));
+  var builds = 0;
+  final previous = debugOnRebuildDirtyWidget;
+  addTearDown(() => debugOnRebuildDirtyWidget = previous);
+  debugOnRebuildDirtyWidget = (element, builtOnce) {
+    if (element.widget is ActivityPage) builds++;
+    previous?.call(element, builtOnce);
+  };
   final batches = List.generate(4, (_) => _CountedTimeline());
   for (final batch in batches) {
     snapshot.value = batch;
     await tester.pump();
   }
   await tester.pumpAndSettle();
+  debugOnRebuildDirtyWidget = previous;
+  expect(builds, 0);
   expect(
     batches.map((batch) => batch.reads),
     everyElement(0),

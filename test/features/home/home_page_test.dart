@@ -37,13 +37,13 @@ import 'package:buzz/features/profile/profile_edit_page.dart';
 import 'package:buzz/features/channels/channels_page.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
-import 'package:buzz/shared/relay/relay_provider.dart';
+import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/features/channels/me/me_messages_provider.dart';
 import 'package:buzz/shared/widgets/duo_toolbar.dart';
 import 'package:hooks_riverpod/misc.dart' show Override;
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/shared/me/me_groups.dart';
 import 'package:buzz/shared/me/me_sync.dart';
-import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/shortcuts/home_screen_shortcuts.dart';
@@ -4798,6 +4798,7 @@ void main() {
   Future<void> exerciseHeldActivity(
     WidgetTester tester, {
     required bool deny,
+    bool solo = false,
   }) async {
     tester.view.physicalSize = const Size(951, 669);
     tester.view.viewPadding = const FakeViewPadding(right: 76);
@@ -4805,10 +4806,14 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final reads = _DuoReads();
+    final relay = _SoloRelay();
     await tester.pumpWidget(
       await buildHome(
         updatesHidden: deny,
-        overrides: [readStateProvider.overrideWith(() => reads)],
+        overrides: [
+          readStateProvider.overrideWith(() => reads),
+          if (solo) relaySessionProvider.overrideWith(() => relay),
+        ],
       ),
     );
     await tester.pumpAndSettle();
@@ -4885,7 +4890,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(highlight(0), findsOneWidget);
       final snapshot = scope.read(channelTimelineSnapshotProvider('channel'));
-      snapshot.value = null;
+      if (solo) {
+        relay.connect();
+        await tester.pumpAndSettle();
+        final personal = meMessagesProvider('channel');
+        final sub = scope.listen(personal, (_, _) {});
+        addTearDown(sub.close);
+        await tester.pumpAndSettle();
+        relay.closeLive('restricted: not a channel member');
+        await tester.pumpAndSettle();
+        expect(scope.read(personal.notifier).isAccessDenied, isTrue);
+      } else {
+        snapshot.value = null;
+      }
       await tester.pumpAndSettle();
       expect(row(0), findsNothing);
       expect(row(1), findsOneWidget);
@@ -4928,6 +4945,11 @@ void main() {
   testWidgets(
     'Duo keeps the opened unread highlighted as it becomes read',
     (tester) => exerciseHeldActivity(tester, deny: false),
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+  testWidgets(
+    'Duo drops the saved Activity row on Solo denial',
+    (tester) => exerciseHeldActivity(tester, deny: true, solo: true),
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
   testWidgets(
@@ -6517,4 +6539,27 @@ class _DuoReads extends ReadStateNotifier {
     bool explicit = false,
     bool fromReadingDwell = false,
   }) => contexts.add(contextId);
+}
+
+class _SoloRelay extends RelaySessionNotifier {
+  late void Function(String) closeLive;
+  @override
+  SessionState build() =>
+      const SessionState(status: SessionStatus.disconnected);
+  void connect() => state = const SessionState(status: SessionStatus.connected);
+  @override
+  Future<void Function()> subscribe(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String)? onClosed,
+  }) async {
+    if (onClosed != null) closeLive = onClosed;
+    return () {};
+  }
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async => [];
 }

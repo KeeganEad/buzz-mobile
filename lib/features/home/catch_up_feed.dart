@@ -321,9 +321,11 @@ final activityAccessDeniedProvider = Provider.autoDispose.family((
   String id,
 ) {
   final snapshot = ref.watch(channelTimelineSnapshotProvider(id));
-  final denied = snapshot.value == null;
+  final solo = ref.watch(soloAccessSnapshotProvider(id));
+  bool isDenied() => snapshot.value == null || solo.value == null;
+  final denied = isDenied();
   void changed() {
-    if ((snapshot.value == null) == denied) return;
+    if (isDenied() == denied) return;
     // Publication can occur during a provider lifecycle callback.
     scheduleMicrotask(() {
       if (ref.mounted) ref.invalidateSelf();
@@ -332,6 +334,8 @@ final activityAccessDeniedProvider = Provider.autoDispose.family((
 
   snapshot.addListener(changed);
   ref.onDispose(() => snapshot.removeListener(changed));
+  solo.addListener(changed);
+  ref.onDispose(() => solo.removeListener(changed));
   return denied;
 });
 
