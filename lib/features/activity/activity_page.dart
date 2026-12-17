@@ -520,11 +520,12 @@ class ActivityPage extends HookConsumerWidget {
           publishableMarkerOf: notifier.publishableTimestamp,
           legacyChannelThrough: legacyThrough,
         );
-        // A broadcast mention belongs to the channel even when its row
-        // also has a thread. Keep it out of the thread's exceptions.
+        // A filtered thread reads broadcasts individually. Publishing a
+        // channel seed here would clear unrelated posts on other devices.
         int? channelAt;
         if (id != null &&
             legacyThrough != null &&
+            (!rowsArePartial || item.threadRootId == null) &&
             !isDm(id) &&
             !notifier.coversUndisplayedMark(id, id, displayed)) {
           for (final event in item.groupItems) {

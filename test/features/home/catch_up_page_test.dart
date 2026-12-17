@@ -611,6 +611,8 @@ void main() {
     ('legacy mentions', 16, 0),
     ('legacy mixed', 50, 0),
     ('legacy mixed unread', 50, 0),
+    ('legacy mixed people', 2, 0),
+    ('legacy mixed mentions', 2, 0),
     ('mixed dwell', 900, 0),
   ]) {
     testWidgets('held thread swipe $selection count $count late $late', (
@@ -619,7 +621,10 @@ void main() {
       final legacy = selection.startsWith('legacy');
       final mixed = selection.startsWith('legacy mixed');
       final ownMark = selection == 'legacy own mark';
-      final unreadReply = selection == 'legacy mixed unread';
+      final filteredMixed =
+          mixed &&
+          (selection.endsWith('people') || selection.endsWith('mentions'));
+      final unreadReply = selection == 'legacy mixed unread' || filteredMixed;
       final alreadyRead =
           selection.startsWith('retained') || selection == 'restored';
       tester.view.devicePixelRatio = 1;
@@ -644,7 +649,8 @@ void main() {
             const ['broadcast', '1'],
         ],
         category:
-            (legacy && (!mixed || at != 1000) && !(ownMark && at == 998)) ||
+            selection == 'legacy mixed mentions' ||
+                (legacy && (!mixed || at != 1000) && !(ownMark && at == 998)) ||
                 at == 999 && selection == 'refresh'
             ? 'mention'
             : 'activity',
@@ -662,15 +668,13 @@ void main() {
       );
       addTearDown(inbox.dispose);
       final sender = ValueNotifier(
-        selection == 'legacy people' ||
-                selection == 'people' ||
-                selection == 'refresh'
+        selection.endsWith('people') || selection == 'refresh'
             ? 'People'
             : 'Anyone',
       );
       addTearDown(sender.dispose);
       final filter = ValueNotifier(
-        selection == 'legacy mentions'
+        selection.endsWith('mentions')
             ? InboxFilter.mention
             : selection == 'retained pending threads' ||
                   selection == 'startup' ||
@@ -859,9 +863,10 @@ void main() {
         expect(reads.explicitMessages, {
           if (!unreadReply) 'r1000': 1000,
           if (ownMark) 'r998': 998,
+          if (filteredMixed) 'r999': 999,
         });
         expect(reads.writes, {
-          'mobile': 999,
+          if (!filteredMixed) 'mobile': 999,
           if (unreadReply) threadContextKey(nestedParentId): 1000,
         });
         return;
