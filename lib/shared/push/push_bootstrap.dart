@@ -133,13 +133,14 @@ String buzzPushPublicationAttemptKey({
   token,
   descriptor.executorKeyId,
   descriptor.executorPubkey,
-  // On Android a rotated metadata key, or group mentions turned on or off,
-  // is recorded by enrolling again. iOS picks them up from the community
-  // refresh instead.
-  if (defaultTargetPlatform == TargetPlatform.android) ...[
+  // On Android a rotated metadata key is recorded by enrolling again. iOS
+  // picks it up from the community refresh instead.
+  if (defaultTargetPlatform == TargetPlatform.android)
     descriptor.relayMetadataPubkey ?? '',
-    if (descriptor.mentionableGroups) 'groups',
-  ],
+  // Group mentions turned on or off are recorded by enrolling again on both:
+  // the iOS extension reads them from the grant enrollment saves, which a
+  // snapshot refresh only copies.
+  if (descriptor.mentionableGroups) 'groups',
   descriptor.hGrammar,
   buzzPushSubscriptionsFingerprint(subscriptions),
 ].join('|');

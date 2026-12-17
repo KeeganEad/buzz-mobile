@@ -80,6 +80,8 @@ void main() {
         ),
       ];
       var discoveries = 0;
+      var groupsOffered = false;
+      var enrollments = 0;
       final session = _Connected();
       apnsDeviceToken.value = 'test-apns-token';
       addTearDown(() => apnsDeviceToken.value = null);
@@ -99,7 +101,7 @@ void main() {
       messenger.setMockMethodCallHandler(
         nativePush,
         (call) async => switch (call.method) {
-          'enrollPush' => grant,
+          'enrollPush' => (enrollments++, grant).$2,
           'endpointGrants' => [grant],
           'startRegistration' ||
           'syncPushSnapshot' ||
@@ -193,7 +195,7 @@ void main() {
             myPubkeyProvider.overrideWithValue(nostr.Keys('1' * 64).public),
             buzzPushDescriptorFetcherProvider.overrideWithValue((_) async {
               discoveries++;
-              return _descriptor;
+              return groupsOffered ? _descriptorWithGroups : _descriptor;
             }),
             diagnosticReporterProvider.overrideWithValue(reports),
             appLifecycleProvider.overrideWith(_Lifecycle.new),
@@ -419,6 +421,15 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(discoveries, discovered + 2);
+      // A reconnect after the relay starts offering group mentions, with
+      // nothing else changed, enrolls again, so the extension's grant says so.
+      final enrolled = enrollments;
+      groupsOffered = true;
+      await reconnect();
+      expect(enrollments, enrolled + 1);
+      // And only once.
+      await reconnect();
+      expect(enrollments, enrolled + 1);
       expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNotNull);
       // A gateway reply the app cannot read is reported while the signing
       // member is still the reported member, and not after a community switch.
@@ -513,6 +524,19 @@ final _descriptor = BuzzPushLeaseDescriptor(
   maxPlaintextLength: 4096,
   maxEndpointLength: 2048,
   maxStringLength: 512,
+);
+
+final _descriptorWithGroups = BuzzPushLeaseDescriptor(
+  origin: 'wss://relay.example',
+  executorKeyId: 'relay-v1',
+  executorPubkey: nostr.Keys('2' * 64).public,
+  transport: 'apns',
+  maxLeaseTtlSeconds: 3600,
+  maxContentLength: 4096,
+  maxPlaintextLength: 4096,
+  maxEndpointLength: 2048,
+  maxStringLength: 512,
+  mentionableGroups: true,
 );
 
 /// Secure storage whose writes fail while [failWrites] is set, as on a full
