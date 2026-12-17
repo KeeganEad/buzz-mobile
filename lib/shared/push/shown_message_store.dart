@@ -268,6 +268,11 @@ class DirectoryShownMessageStore implements ShownMessageStore {
   /// may notify again, as it would with no record.
   static const maxRecorded = 2048;
 
+  /// The most group-only claims ([claim] with `groupOnly`) kept for one
+  /// community, apart from [maxRecorded], so a group mention never takes an
+  /// ordinary message's record.
+  static const maxGroupOnlyRecorded = 512;
+
   /// How many records [recordShown] made for each community since its last
   /// [trimRecorded]. The first record trims, then every [maxPrunedPerWake]th.
   final _sinceTrim = <String, int>{};
@@ -785,16 +790,30 @@ class DirectoryShownMessageStore implements ShownMessageStore {
   /// [maxRecorded], at most [maxPrunedPerWake] at a time, and touches no
   /// watermark or accounting marker. Deleting a claim marker can only let a
   /// later claim win, and a won claim still checks its window, so this is
-  /// safe while a wake runs.
+  /// safe while a wake runs. Group-only claims count apart, against
+  /// [maxGroupOnlyRecorded], so they never take an ordinary record's place.
   @visibleForTesting
   Future<void> trimRecorded(String community) async {
-    final claims = [
-      for (final marker in await _markers(_directory(community)))
-        if (marker.kind == 'c') marker,
+    final markers = await _markers(_directory(community));
+    final groupOnly = {
+      for (final marker in markers)
+        if (marker.kind == 'o') marker.id,
+    };
+    List<_Marker> claims({required bool group}) => [
+      for (final marker in markers)
+        if (marker.kind == 'c' && groupOnly.contains(marker.id) == group)
+          marker,
     ]..sort((a, b) => a.seconds.compareTo(b.seconds));
-    final excess = claims.length - maxRecorded;
-    for (final marker in claims.take(excess.clamp(0, maxPrunedPerWake))) {
-      await _delete(marker.file);
+    var left = maxPrunedPerWake;
+    for (final (group, kept) in [
+      (false, maxRecorded),
+      (true, maxGroupOnlyRecorded),
+    ]) {
+      final all = claims(group: group);
+      for (final marker in all.take((all.length - kept).clamp(0, left))) {
+        left--;
+        await _delete(marker.file);
+      }
     }
   }
 }

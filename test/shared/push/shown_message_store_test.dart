@@ -573,6 +573,42 @@ void main() {
       expect(left([1]), 2);
     });
 
+    test('group-only claims never take an ordinary record\'s place', () async {
+      const kept = DirectoryShownMessageStore.maxRecorded;
+      final store = open();
+      // One short of the bound, the oldest a DM from ten minutes ago.
+      final dm = now.subtract(const Duration(minutes: 10));
+      await store.recordShown('community', _id(1), dm);
+      for (var n = 2; n < kept; n++) {
+        await store.recordShown(
+          'community',
+          _id(n),
+          // All newer than the DM.
+          now.subtract(Duration(milliseconds: (kept - n) * 200)),
+        );
+      }
+      // A background group claim, then one more message seen in the app.
+      expect(
+        await store.claim(
+          'community',
+          _id(kept + 1),
+          now.subtract(const Duration(minutes: 1)),
+          groupMention: true,
+          groupOnly: true,
+        ),
+        isTrue,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await store.recordShown('community', _id(kept + 2), now);
+      await DirectoryShownMessageStore(
+        directory,
+        now: () => now,
+      ).trimRecorded('community');
+
+      expect(await store.isShown('community', _id(1), dm), isTrue);
+      expect(await store.claim('community', _id(1), dm), isFalse);
+    });
+
     test('are pruned past one that cannot be deleted', () async {
       final store = open();
       expect(
