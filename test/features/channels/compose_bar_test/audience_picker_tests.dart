@@ -76,6 +76,8 @@ void audiencePickerTests() {
         'see `ask @D`Angelo today',
         'see `ask @D`Angelo again',
         'see [@Bo](x)',
+        'see ask x@Design @Ops today',
+        'see ask @Design @Ops today',
         'plain after switch',
       ]) {
         if (!text.contains('@')) {
@@ -90,6 +92,12 @@ void audiencePickerTests() {
           channelId: 'channel-1',
           text: text,
           mentions: [
+            if (text.contains('Design'))
+              ComposeDraftMention(
+                start: text.indexOf('@Design'),
+                end: text.indexOf(' today'),
+                pubkey: bo,
+              ),
             if (text.endsWith('Angelo again'))
               ComposeDraftMention(start: 9, end: 11, pubkey: 'd' * 64),
           ],
@@ -112,7 +120,16 @@ void audiencePickerTests() {
         await tester.pumpAndSettle();
         await tester.tap(retry);
         await tester.pumpAndSettle();
-        expect(sent, hasLength(2));
+        expect(
+          sent,
+          hasLength(
+            text == 'plain after switch' || text.startsWith('see ask @Design')
+                ? 3
+                : 2,
+          ),
+          reason: text,
+        );
+        if (text.startsWith('see ask @Design')) expect(sent.last, [bo]);
         expect(find.text('Retry'), findsWidgets);
       }
     },
@@ -247,6 +264,12 @@ void audiencePickerTests() {
         audience: audience,
         members: [
           ChannelMember(
+            pubkey: ada,
+            displayName: 'Ada',
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+          ChannelMember(
             pubkey: bo,
             displayName: 'Ωmega',
             role: 'bot',
@@ -296,9 +319,48 @@ void audiencePickerTests() {
           .selected,
       isTrue,
     );
+    await tester.tap(find.byKey(const ValueKey('composer-audience')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '@ωmega hi $sample');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await _pumpUntilUpload(tester, () => reserved != null);
+    await tester.tap(find.byKey(const ValueKey('composer-audience')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey('audience-row-$ada')));
+    await _pumpUntilUpload(
+      tester,
+      () => tester
+          .widget<TextField>(find.byType(TextField))
+          .controller!
+          .text
+          .startsWith('@Ada '),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await _pumpUntilUpload(tester, () => reserved?.contains(ada) == true);
+    expect(reserved, [ada, bo]);
+    await tester.pumpAndSettle();
+    if (find.byKey(const ValueKey('audience-picker')).evaluate().isEmpty) {
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.byKey(ValueKey('audience-row-$bo')));
+    await _pumpUntilUpload(
+      tester,
+      () => !tester
+          .widget<TextField>(find.byType(TextField))
+          .controller!
+          .text
+          .contains('@ωmega hi'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await _pumpUntilUpload(tester, () => reserved?.length == 1);
+    expect(reserved, [ada]);
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
-    expect(sent, [bo]);
+    expect(sent, [ada]);
   });
 
   testWidgets('Solo resolves pasted names and replaces unavailable picks', (
@@ -455,6 +517,58 @@ void audiencePickerTests() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Open chat'), findsOneWidget);
+  });
+
+  testWidgets('Solo Send follows a refreshed preview once after two taps', (
+    tester,
+  ) async {
+    final roster = Completer<List<ChannelMember>>();
+    final member = ChannelMember(
+      pubkey: 'c' * 64,
+      displayName: 'Carol',
+      role: 'member',
+      joinedAt: DateTime(2025),
+    );
+    final audience = ValueNotifier<ComposerAudience?>(null);
+    addTearDown(audience.dispose);
+    void pick(List<String> keys) => audience.value = ComposerAudience(
+      agents: const [
+        ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
+        ComposerAudienceAgent(pubkey: 'b', label: 'Bo'),
+      ],
+      toolbar: keys,
+      onToolbarChanged: pick,
+    );
+    pick(['a']);
+    final delivered = <String>[];
+    final ownership = <String>[];
+    await tester.pumpWidget(
+      _buildComposeBar(
+        audience: audience,
+        channels: [_makeCurrentChannel()],
+        cachedMembers: [member],
+        membersFuture: roster.future,
+        uploadService: _testUploadService(nostr.Keys.generate().nsec),
+        onSend: (content, keys, {mediaTags = const []}) async {
+          delivered.addAll(keys);
+          ownership.addAll(ComposerSendOrigin.implicitAgents!);
+        },
+      ),
+    );
+    await _expandComposer(tester);
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField),
+      '@Carol hello [site](https://example.org)',
+    );
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(find.byTooltip('Send'));
+    await tester.tap(find.byTooltip('Send'));
+    roster.complete([member]);
+    await tester.pumpAndSettle();
+    expect(delivered, [member.pubkey]);
+    expect(ownership, isEmpty);
   });
 
   testWidgets('Solo freezes recipients and ownership before a roster refresh', (

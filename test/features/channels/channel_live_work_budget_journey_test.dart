@@ -1,3 +1,8 @@
+import 'dart:collection';
+import 'package:buzz/features/channels/solo_follow_ups.dart';
+import 'package:buzz/features/channels/solo_queue_store.dart';
+import 'package:buzz/features/channels/agent_activity/observer_models.dart';
+import 'package:buzz/features/channels/agent_activity/observer_subscription.dart';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -57,7 +62,92 @@ typedef _BurstCase = ({
   void Function(WidgetTester tester)? verifyVisible,
 });
 
+class _Frames extends MapView<String, List<ObserverFrame>> {
+  _Frames(int seq)
+    : super({
+        'elsewhere': [
+          ObserverFrame(
+            seq: seq,
+            timestamp: '2026-01-01T00:00:00Z',
+            kind: 'turn_started',
+            channelId: 'other',
+          ),
+        ],
+      });
+  int reads = 0;
+  @override
+  List<ObserverFrame>? operator [](Object? key) {
+    reads++;
+    return super[key];
+  }
+}
+
+class _StreamActivity extends ObserverRelayNotifier {
+  @override
+  ObserverRelayState build() => const ObserverRelayState.initial();
+  void publish(_Frames frames) {
+    state = ObserverRelayState(
+      connection: ObserverConnectionState.open,
+      framesByAgent: frames,
+    );
+  }
+}
+
 void main() {
+  testWidgets(
+    'Solo follow-up selectors read each agent once per streaming frame without rebuilding',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'solo-queue-follow-ups': true});
+      final prefs = await SharedPreferences.getInstance();
+      final activity = _StreamActivity();
+      final storage = ProviderContainer();
+      addTearDown(storage.dispose);
+      final queue = SoloQueueStore(
+        'budget',
+        prefs,
+        () => throw StateError('empty queue'),
+        storage.read(queueDatabase),
+      );
+      addTearDown(queue.dispose);
+      var builds = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            soloQueueStore('budget').overrideWithValue(queue),
+            observerRelayProvider.overrideWith(() => activity),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SoloFollowUps(
+                scope: 'budget',
+                channelId: 'chat',
+                agent: 'a',
+                agents: const {'a', 'b', 'c'},
+                busy: false,
+                connected: true,
+                send: (_, keys, {mediaTags = const []}) async {},
+                composer: (submit, [text, rows, change, remove]) {
+                  builds++;
+                  return const SizedBox();
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final baseline = builds;
+      for (var seq = 0; seq < 20; seq++) {
+        final frames = _Frames(seq);
+        activity.publish(frames);
+        await tester.pump();
+        expect(frames.reads, 3);
+      }
+      expect(builds, baseline);
+    },
+  );
+
   testWidgets(
     'loaded links and batched misses keep their bylines across scroll and reconnect',
     (tester) async {

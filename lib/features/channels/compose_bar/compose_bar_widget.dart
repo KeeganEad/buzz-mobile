@@ -528,19 +528,19 @@ class ComposeBar extends HookConsumerWidget {
         uploadingCount.value == 0;
 
     final latestSend = useRef<Future<void> Function(ComposeDraft?)?>(null);
-    Future<void> send([ComposeDraft? retry]) async {
+    final submitting = useRef(false);
+    Future<void> send([ComposeDraft? retry]) => _submitOnce(
+      submitting,
+      controller,
+      draftRevision,
+      context,
+      latestSend,
+      retry,
+    );
+    Future<void> submit(ComposeDraft? retry) async {
       if (retry == null
           ? !canSend()
           : interactionLocked || isSending.value || uploadingCount.value > 0) {
-        return;
-      }
-      if (retry == null && controller.pendingPreview != null) {
-        final revision = draftRevision.value;
-        if (await controller.finishPreview() &&
-            context.mounted &&
-            revision == draftRevision.value) {
-          await send();
-        }
         return;
       }
       final input = retry == null ? controller : _retryInput(retry);
@@ -635,7 +635,7 @@ class ComposeBar extends HookConsumerWidget {
         );
       } catch (_) {
         if (!context.mounted) return;
-        _membershipError(context, attachments, () => latestSend.value!(retry));
+        _membershipError(context, attachments, () => send(retry));
         return;
       }
 
@@ -659,7 +659,7 @@ class ComposeBar extends HookConsumerWidget {
       }
 
       if (!context.mounted || !attachments.current) return;
-      if (route?.call(outgoing, placed) == false) {
+      if (route?.call(outgoing, placed, nameEnds) == false) {
         _missingAudience(context, retry, audienceOpen);
         return;
       }
@@ -825,7 +825,7 @@ class ComposeBar extends HookConsumerWidget {
       }
     }
 
-    latestSend.value = send;
+    latestSend.value = submit;
     final queueAttachment = useCallback(
       _singleAttachmentQueue(
         rejectsAttachment,

@@ -48,6 +48,20 @@ class _Activity extends ObserverRelayNotifier {
 }
 
 void main() {
+  test('Solo queue checks unresolved and longer names before delivery', () {
+    final row = <String, dynamic>{'text': 'ask @Bo Smith and @Sam'};
+    saveQueueMentions(row, [(start: 4, end: 7, pubkey: 'short')]);
+    expect(QueueNames([], loading: true).forRow(row), isNull);
+    final names = QueueNames([
+      ('short', 'Bo'),
+      ('long', 'Bo Smith'),
+      ('one', 'Sam'),
+      ('two', 'Sam'),
+    ], loading: false);
+    expect(names.forRow(row), {'long', 'one', 'two'});
+    row['text'] = 'ask @Bo Smith and @unknown';
+    expect(names.forRow(row), {'long'});
+  });
   test(
     'migrates the old queue and restores large edits with independent encrypted rows',
     () async {
@@ -121,6 +135,23 @@ void main() {
         SoloQueueStore(scope, prefs, () => key, db).rows.map((r) => r['text']),
         ['unfinished', 'legacy'],
       );
+
+      reopened.rows.insert(0, {...legacy, 'text': 'independent'});
+      reopened.rows.insert(3, {...legacy, 'text': 'another', 'held': true});
+      reopened.editing = {...legacy, 'position': 2};
+      await reopened.save();
+      db.execute('UPDATE queue_order SET ids=? WHERE scope=?', [
+        jsonEncode(ids),
+        scope,
+      ]);
+      final reduced = SoloQueueStore(scope, prefs, () => key, db);
+      expect(reduced.editing!['position'], 0);
+      expect(reduced.rows.map((r) => r['text']), [
+        'unfinished',
+        'another',
+        'legacy',
+      ]);
+      reduced.dispose();
     },
   );
   testWidgets(

@@ -148,12 +148,12 @@ List<({int start, String pubkey})> _typedTags(List<_ComposerMention> tags) => [
 /// While the draft's opening tags decide, a toggle edits those tags. Otherwise
 /// it edits the toolbar, and removing an agent also removes its typed tag.
 /// The stack always keeps an agent to address: the last one can't go.
-void _toggleAudienceAgent({
+Future<void> _toggleAudienceAgent({
   required _MarkdownEditingController controller,
   required ComposerAudience audience,
   required String pubkey,
   required List<_ComposerMention> tags,
-}) {
+}) async {
   final agentKeys = {for (final a in audience.agents) a.pubkey};
 
   final typed = _typedTags(tags);
@@ -166,7 +166,7 @@ void _toggleAudienceAgent({
     if (agent == null) return;
     if (now.opensWithTag) {
       // Joins the opening tags, so the tags keep deciding.
-      _insertAudienceTag(controller, agent);
+      await _insertAudienceTag(controller, agent);
     } else {
       audience.onToolbarChanged([
         ...audience.toolbar.where(agentKeys.contains),
@@ -178,7 +178,9 @@ void _toggleAudienceAgent({
   final shown = shownAgents.where((key) => key != pubkey).toList();
   var remaining = tags;
   if (typed.any((tag) => tag.pubkey == pubkey)) {
-    remaining = _removeAudienceTags(controller, pubkey, tags);
+    final updated = await _removeAudienceTags(controller, pubkey, tags);
+    if (updated == null) return;
+    remaining = updated;
   }
   // Whatever the text says now, the draft goes to what the stack showed, less
   // this agent: once no tag opens the text, the toolbar holds the rest.
@@ -193,14 +195,15 @@ void _toggleAudienceAgent({
   }
 }
 
-void _insertAudienceTag(
+Future<void> _insertAudienceTag(
   _MarkdownEditingController controller,
   ComposerAudienceAgent agent,
-) {
+) async {
   final insert = '@${agent.label} ';
   final text = insert + controller.text;
   final selection = controller.selection;
-  controller.replaceDraft(
+  await _replaceAudienceDraft(
+    controller,
     TextEditingValue(
       text: text,
       selection: selection.isValid
@@ -230,15 +233,14 @@ void _insertAudienceTag(
           legacy: m.legacy,
         ),
     ],
-    sameDraft: true,
   );
 }
 
-List<_ComposerMention> _removeAudienceTags(
+Future<List<_ComposerMention>?> _removeAudienceTags(
   _MarkdownEditingController controller,
   String pubkey,
   List<_ComposerMention> tags,
-) {
+) async {
   var text = controller.text;
   var caret = controller.selection.isValid
       ? controller.selection.extentOffset
@@ -277,14 +279,16 @@ List<_ComposerMention> _removeAudienceTags(
     }
     shift += removed;
   }
-  controller.replaceDraft(
+  if (!await _replaceAudienceDraft(
+    controller,
     TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: caret.clamp(0, text.length)),
     ),
     mentions: kept,
-    sameDraft: true,
-  );
+  )) {
+    return null;
+  }
   return remaining;
 }
 
@@ -459,8 +463,9 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
   final selected = tags == null
       ? <String>[]
       : _audienceSelected(controller, audience, tags);
-  void toggle(String pubkey) {
-    if (tags == null ||
+  void toggle(String pubkey) async {
+    if (controller.changingAudience ||
+        tags == null ||
         text != controller.text ||
         chips != controller.mentions ||
         invalid != controller.mentionsInvalid ||
@@ -471,12 +476,17 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
     if (current == null || !current.agents.any((a) => a.pubkey == pubkey)) {
       return;
     }
-    _toggleAudienceAgent(
-      controller: controller,
-      audience: current,
-      tags: tags,
-      pubkey: pubkey,
-    );
+    controller.changingAudience = true;
+    try {
+      await _toggleAudienceAgent(
+        controller: controller,
+        audience: current,
+        tags: tags,
+        pubkey: pubkey,
+      );
+    } finally {
+      controller.changingAudience = false;
+    }
   }
 
   final visible = audience.toolbar
@@ -554,6 +564,7 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
 bool Function(
   _OutgoingMentions outgoing,
   List<({int start, String pubkey})> placed,
+  Map<int, int> nameEnds,
 )?
 _audienceRoute(
   _MarkdownEditingController controller,
@@ -564,7 +575,7 @@ _audienceRoute(
   final draft = controller.text;
   // The temporary Retry controller is disposed before membership checks finish.
   final live = controller.mentions;
-  return (outgoing, placed) {
+  return (outgoing, placed, nameEnds) {
     // Legacy Solo sends addressed explicit mentions alone. The stored
     // header is only a fallback, even when today's toolbar differs.
     if (_legacyUpload(retry)) {
@@ -578,8 +589,12 @@ _audienceRoute(
       };
       final verified = {
         for (final m in live)
-          if (savedChips.contains((m.start, m.end, m.pubkey))) m.start,
+          if (savedChips.contains((m.start, m.end, m.pubkey)) &&
+              opensMentionAt(draft, m.start) &&
+              nameEnds[m.start] == m.end)
+            m.start: m.end,
       };
+      var consumed = 0;
       for (final match in '@'.allMatches(draft)) {
         final at = match.start;
         if (match.end == draft.length ||
@@ -587,7 +602,10 @@ _audienceRoute(
             !opensMentionAt(draft, at)) {
           continue;
         }
-        if (!verified.contains(at)) return false;
+        if (at < consumed) continue;
+        final end = verified[at];
+        if (end == null) return false;
+        consumed = end;
       }
       if (placed.isNotEmpty && outgoing.pubkeys.isEmpty) return false;
       final saved = retry.soloDestination!;
@@ -731,4 +749,80 @@ extension _AudiencePreviewCache on _MarkdownEditingController {
     }
     return cached.$2;
   }
+}
+
+// Keep a single submission through preview replacement and membership prompts.
+Future<void> _submitOnce(
+  ObjectRef<bool> busy,
+  _MarkdownEditingController controller,
+  ObjectRef<int> revision,
+  BuildContext context,
+  ObjectRef<Future<void> Function(ComposeDraft?)?> latest,
+  ComposeDraft? retry,
+) async {
+  if (busy.value) return;
+  if (controller.changingAudience) {
+    showBuzzToast(
+      context,
+      'Recipients are updating. Check the selection and send again.',
+    );
+    return;
+  }
+  busy.value = true;
+  try {
+    final started = revision.value;
+    while (retry == null && controller.pendingPreview != null) {
+      final pending = controller.pendingPreview;
+      final completed = await controller.finishPreview();
+      if (!context.mounted || revision.value != started) return;
+      if (!completed && identical(controller.pendingPreview, pending)) {
+        showBuzzToast(
+          context,
+          'Recipients changed. Check the draft and send again.',
+        );
+        return;
+      }
+    }
+    await latest.value!(retry);
+  } finally {
+    busy.value = false;
+  }
+}
+
+List<_ComposerMention> _classifyAudienceDraft(
+  (String, List<_ComposerMention>) input,
+) {
+  final editor = _MarkdownEditingController();
+  try {
+    return editor._inProse(input.$1, input.$2);
+  } finally {
+    editor.dispose();
+  }
+}
+
+Future<bool> _replaceAudienceDraft(
+  _MarkdownEditingController controller,
+  TextEditingValue value, {
+  required List<_ComposerMention> mentions,
+}) async {
+  final before = controller.value;
+  final bindings = controller.bindings;
+  List<_ComposerMention>? live;
+  if (value.text.length > 1024 &&
+      mentions.isNotEmpty &&
+      value.text.contains(RegExp(r'`|\]|://'))) {
+    live = await compute(_classifyAudienceDraft, (value.text, mentions));
+    if (controller.audienceDisposed ||
+        before != controller.value ||
+        bindings != controller.bindings) {
+      return false;
+    }
+  }
+  controller.replaceDraft(
+    value,
+    mentions: mentions,
+    sameDraft: true,
+    validated: live,
+  );
+  return true;
 }

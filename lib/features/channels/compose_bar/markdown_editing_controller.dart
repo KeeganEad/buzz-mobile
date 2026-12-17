@@ -15,6 +15,14 @@ class _MarkdownRule {
 }
 
 class _MarkdownEditingController extends TextEditingController {
+  bool audienceDisposed = false;
+  bool changingAudience = false;
+  @override
+  void dispose() {
+    audienceDisposed = true;
+    super.dispose();
+  }
+
   _MarkdownEditingController({this.portableProse = false});
 
   /// Set by the message edit sheet, whose chips are rewritten as identity
@@ -214,6 +222,7 @@ class _MarkdownEditingController extends TextEditingController {
     required List<_ComposerMention> mentions,
     bool mentionsInvalid = false,
     bool sameDraft = false,
+    List<_ComposerMention>? validated,
   }) {
     if (!sameDraft) {
       _history.clear();
@@ -224,7 +233,9 @@ class _MarkdownEditingController extends TextEditingController {
     _mentions = List.unmodifiable(
       mentions.toList()..sort((a, b) => a.start.compareTo(b.start)),
     );
-    _live = _inProse(newValue.text, _mentions);
+    _live = validated == null
+        ? _inProse(newValue.text, _mentions)
+        : List.unmodifiable(validated);
     _mentionsInvalid = mentionsInvalid;
     _cachedTextSpan = null;
     _recordHistory(newValue.text);

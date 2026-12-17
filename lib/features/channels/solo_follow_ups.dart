@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'solo_queue_store.dart';
+import '../../shared/mentions/mention_bindings.dart';
 import 'queued_event_journal.dart';
 import '../../shared/relay/nostr_models.dart';
 
@@ -25,11 +26,13 @@ class SoloFollowUps extends HookConsumerWidget {
     required this.busy,
     this.busyAgents = const {},
     this.agents = const {},
+    this.queueNames,
     required this.connected,
     required this.channelId,
     required this.send,
     required this.composer,
   });
+  final QueueNames? queueNames;
   final String scope;
   final String? agent;
   final bool busy, connected;
@@ -139,8 +142,12 @@ class _QueueView {
     rows.removeAt(index);
   }
 
-  bool overlaps(Set<String> keys) =>
-      scheduled.any((r) => targets(r).any(keys.contains));
+  bool overlaps(Set<String> keys) => scheduled.any((r) {
+    if (targets(r).any(keys.contains)) return true;
+    if (!identical(r, editing) && r['held'] != true) return false;
+    final names = widget.queueNames;
+    return names != null && (names.forRow(r)?.any(keys.contains) ?? true);
+  });
 
   void holdForActivity(Duration duration, [Iterable<String>? agents]) {
     if (!ref.read(followUpBehavior) && rows.isEmpty) return;
@@ -184,6 +191,14 @@ class _QueueView {
     for (final row in scheduled) {
       if (identical(row, editing) && row['resolving'] == true) return null;
       final keys = targets(row);
+      if (identical(row, editing) || row['held'] == true) {
+        final names = widget.queueNames;
+        if (names != null) {
+          final extra = names.forRow(row);
+          if (extra == null) return null;
+          keys.addAll(extra);
+        }
+      }
       final held =
           identical(row, editing) ||
           row['held'] == true ||
@@ -633,5 +648,38 @@ class _QueueView {
           ),
       ],
     );
+  }
+}
+
+// A held edit no longer has a composer to refresh its preview. Check the
+// directory again before dispatch, including longer names missing from a
+// partial channel roster. These keys never become delivery instructions.
+class QueueNames {
+  QueueNames(Iterable<(String, String)> names, {required this.loading}) {
+    for (final (key, label) in names) {
+      if (label.trim().isEmpty) continue;
+      (byName[foldMentionLabel(label.trim())] ??= {}).add(key);
+    }
+  }
+  final bool loading;
+  final byName = <String, Set<String>>{};
+  late final index = MentionLabelIndex(byName.keys);
+  Set<String>? forRow(QueueRow row) {
+    final text = row['text'] as String;
+    if (!text.contains('@')) return {};
+    final ranges = queueMentions(row);
+    final result = <String>{};
+    if (loading &&
+        '@'.allMatches(text).any((m) => opensMentionAt(text, m.start))) {
+      return null;
+    }
+    final notifies = typedMentionFilter(text);
+    for (final m in mentionOccurrences(text, const [], known: index)) {
+      if (ranges.any((r) => r.start == m.start && r.end >= m.end)) continue;
+      if (notifies(m.start, m.end)) {
+        result.addAll(byName[foldMentionLabel(m.label)]!);
+      }
+    }
+    return result;
   }
 }

@@ -128,6 +128,26 @@ extension on _ResolvedChannelDetailPage {
       );
     }
 
+    final inventory = personalChat
+        ? ref.watch(meAssistantsProvider).value
+        : null;
+    final roster = personalChat
+        ? ref.watch(channelMembersProvider(channel.id)).value
+        : null;
+    final queueNames = useMemoized(
+      () => !personalChat
+          ? null
+          : QueueNames([
+              for (final a in inventory ?? const <AgentDirectoryEntry>[])
+                (a.pubkey, a.displayName ?? ''),
+              for (final m in roster ?? const <ChannelMember>[])
+                (m.pubkey, m.displayName ?? ''),
+              for (final a
+                  in audience?.agents ?? const <ComposerAudienceAgent>[])
+                (a.pubkey, a.label),
+            ], loading: inventory == null || roster == null || roster.isEmpty),
+      [inventory, roster, audience?.agents, personalChat],
+    );
     final queueScope =
         '${ref.watch(relayConfigProvider).baseUrl}/$currentPubkey/${channel.id}';
     // A cached composer still sends with the current channel and outbox scope.
@@ -192,7 +212,9 @@ extension on _ResolvedChannelDetailPage {
           final old = queueMentions(row);
           final ranges = <QueueMention>[
             for (final m in old)
-              if (unresolved.contains(m.start)) m,
+              if (unresolved.contains(m.start) ||
+                  typed.any((t) => t.start == m.start && t.end < m.end))
+                m,
             for (final m in typed)
               (start: m.start, end: m.end, pubkey: m.pubkey),
           ]..sort((a, b) => a.start.compareTo(b.start));
@@ -358,6 +380,7 @@ extension on _ResolvedChannelDetailPage {
                 child: SoloFollowUps(
                   key: ValueKey(queueScope),
                   scope: queueScope,
+                  queueNames: queueNames,
                   agent: selectedAssistant,
                   busy: busyAgents.contains(selectedAssistant),
                   busyAgents: busyAgents,

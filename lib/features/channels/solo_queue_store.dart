@@ -148,9 +148,16 @@ class SoloQueueStore extends ChangeNotifier {
     final snapshot = [
       for (final row in rows)
         (json: jsonEncode({'row': row}), held: row['held'] == true),
-      if (editing != null)
+      if (editing != null && editing!['position'] == null)
         (json: jsonEncode({'edit': true, 'row': editing}), held: false),
     ];
+    // Keep a positioned editor in the same hidden order as held rows.
+    if (editing?['position'] case final int position) {
+      snapshot.insert(position.clamp(0, rows.length), (
+        json: jsonEncode({'edit': true, 'row': editing}),
+        held: true,
+      ));
+    }
     final operation = pending.then((_) => _write(snapshot));
     pending = operation.catchError((Object _) {});
     return operation;
@@ -297,7 +304,10 @@ _QueueData _load(
       final original = slots.isNotEmpty && slots.first.length > 2
           ? slots.first[2] as List
           : null;
-      final surviving = ids.toSet();
+      final surviving = <Object?, int>{};
+      for (final id in ids) {
+        surviving[id] = (surviving[id] ?? 0) + 1;
+      }
       var cursor = 0;
       var removed = 0;
       for (final (index, slot) in slots.indexed) {
@@ -305,7 +315,13 @@ _QueueData _load(
         while (original != null &&
             cursor < position - index &&
             cursor < original.length) {
-          if (!surviving.contains(original[cursor++])) removed++;
+          final id = original[cursor++];
+          final count = surviving[id] ?? 0;
+          if (count == 0) {
+            removed++;
+          } else {
+            surviving[id] = count - 1;
+          }
         }
         ids.insert((position - removed).clamp(0, ids.length), slot[1]);
       }
@@ -318,6 +334,12 @@ _QueueData _load(
       final entry = jsonDecode(json);
       if (entry['edit'] == true) {
         editing = entry['row'] as QueueRow;
+        if (editing.containsKey('position') && editing['position'] is int) {
+          editing['position'] = (editing['position'] as int).clamp(
+            0,
+            rows.length,
+          );
+        }
       } else {
         rows.add(entry['row'] as QueueRow);
       }
