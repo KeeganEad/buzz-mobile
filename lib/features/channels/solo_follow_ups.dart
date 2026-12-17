@@ -98,14 +98,13 @@ class _QueueView {
   static const typingGrace = Duration(seconds: 8);
 
   Set<String> recipients(SoloFollowUps destination, List<String> mentions) =>
-      mentions.isEmpty
-      ? {?destination.agent}
-      : mentions.where(destination.agents.contains).toSet();
-  Set<String> targets(_Row row) =>
-      (row['agents'] as List?)?.cast<String>().toSet() ??
-      ((row['mentions'] as List).isNotEmpty
-          ? (row['mentions'] as List).cast<String>().toSet()
-          : {if (row['agent'] != null) row['agent'] as String});
+      mentions.isEmpty ? {?destination.agent} : mentions.toSet();
+  Set<String> targets(_Row row) {
+    final mentions = (row['mentions'] as List).cast<String>();
+    if (mentions.isNotEmpty) return mentions.toSet();
+    return (row['agents'] as List?)?.cast<String>().toSet() ??
+        {if (row['agent'] != null) row['agent'] as String};
+  }
 
   bool canRoute(_Row row) =>
       row['agents'] == null ||
@@ -161,7 +160,14 @@ class _QueueView {
     final earlier = <String>{};
     for (final row in rows) {
       final keys = targets(row);
-      if (canRoute(row) && !blocked(keys) && !keys.any(earlier.contains)) {
+      final held =
+          row['held'] == true ||
+          row['unconfirmed'] == true ||
+          (row['sending'] == true && row['signed'] == null);
+      if (!held &&
+          canRoute(row) &&
+          !blocked(keys) &&
+          !keys.any(earlier.contains)) {
         return row;
       }
       earlier.addAll(keys);
@@ -177,11 +183,9 @@ class _QueueView {
           ModalRoute.of(context)?.isCurrent == false ||
           sending ||
           next == null ||
-          next['unconfirmed'] == true ||
           error != null ||
           blocked(targets(next)) ||
-          !widget.connected ||
-          (next['sending'] == true && next['signed'] == null)) {
+          !widget.connected) {
         return;
       }
       unawaited(deliver(next, automatic: true));
@@ -316,6 +320,22 @@ class _QueueView {
     } finally {
       store.delivering = null;
       departing = null;
+      store.changed();
+    }
+  }
+
+  Future<void> keepQueued(_Row row) async {
+    if (!identical(editing, row)) return;
+    final held = {...row, 'held': true}..remove('editText');
+    final index = (held.remove('position') as int? ?? 0).clamp(0, rows.length);
+    rows.insert(index, held);
+    editing = null;
+    try {
+      await save();
+    } catch (_) {
+      rows.remove(held);
+      editing ??= row;
+      error = 'Couldn’t save this edit. Try again.';
       store.changed();
     }
   }
@@ -464,7 +484,9 @@ class _QueueView {
                             ? 'Attachment'
                             : row['text'] as String,
                         sendAgain: row['unconfirmed'] == true,
-                        status: row['unconfirmed'] == true
+                        status: row['held'] == true
+                            ? 'On hold · Edit to send'
+                            : row['unconfirmed'] == true
                             ? 'Possibly sent. Check the chat before sending again.'
                             : (row['sending'] == true ||
                                       row['signed'] != null) &&
@@ -479,9 +501,11 @@ class _QueueView {
                             ? null
                             : () async {
                                 setState(() {
+                                  final position = rows.indexOf(row);
                                   rows.remove(row);
                                   editing = {
                                     ...row,
+                                    'position': position,
                                     'text': row['editText'] ?? row['text'],
                                   };
                                   error = null;
@@ -498,7 +522,8 @@ class _QueueView {
                                 await save();
                                 scheduleDelivery();
                               },
-                        send: sending || !widget.connected
+                        send:
+                            row['held'] == true || sending || !widget.connected
                             ? null
                             : () => deliver(row),
                       ),
@@ -536,7 +561,16 @@ class _QueueView {
             child: widget.composer(
               saveEdit,
               row['text'] as String,
-              queue,
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (queue != null) Flexible(child: queue),
+                  TextButton(
+                    onPressed: () => keepQueued(row),
+                    child: const Text('Keep queued'),
+                  ),
+                ],
+              ),
               (value) {
                 if (identical(editing, row) && row['text'] != value) {
                   row['text'] = value;

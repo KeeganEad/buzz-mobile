@@ -51,12 +51,10 @@ List<String> seedSoloToolbar({
 NostrEvent? _latestTagged(
   List<NostrEvent> messages,
   String viewer,
-  Set<String> available, {
-  int start = 0,
-  NostrEvent? latest,
-}) {
-  for (var i = start; i < messages.length; i++) {
-    final event = messages[i];
+  Set<String> available,
+) {
+  NostrEvent? latest;
+  for (final event in messages) {
     if (event.pubkey != viewer ||
         !EventKind.channelMessageEventKinds.contains(event.kind)) {
       continue;
@@ -73,32 +71,23 @@ NostrEvent? _latestTagged(
   return latest;
 }
 
-/// Scope to one viewer, channel and available agent set. Timeline appends
-/// retain existing event objects. Reloads, edits and backfills reset the scan.
-class SoloRecipientHistory {
-  List<NostrEvent> _previous = const [];
-  NostrEvent? _latest;
-  List<NostrEvent> update(
-    List<NostrEvent> messages,
-    String viewer,
-    Set<String> available,
-  ) {
-    if (!identical(messages, _previous)) {
-      final count = _previous.length;
-      final appended =
-          count > 0 &&
-          messages.length > count &&
-          identical(messages.first, _previous.first) &&
-          identical(messages[count - 1], _previous.last);
-      _latest = _latestTagged(
-        messages,
-        viewer,
-        available,
-        start: appended ? count : 0,
-        latest: appended ? _latest : null,
-      );
-      _previous = messages;
+/// Solo timelines are chronological. Look at the current snapshot so
+/// replaced local events and late arrivals cannot leave a stale selection.
+List<NostrEvent> recentSoloRecipients(
+  List<NostrEvent> messages,
+  String viewer,
+  Set<String> available,
+) {
+  if (available.length < 2) return const [];
+  for (final event in messages.reversed) {
+    if (event.pubkey == viewer &&
+        EventKind.channelMessageEventKinds.contains(event.kind) &&
+        event.tags.any(
+          (tag) =>
+              tag.length > 1 && tag.first == 'p' && available.contains(tag[1]),
+        )) {
+      return [event];
     }
-    return [?_latest];
   }
+  return const [];
 }

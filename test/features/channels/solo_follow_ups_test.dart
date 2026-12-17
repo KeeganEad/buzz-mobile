@@ -112,6 +112,7 @@ void main() {
       );
       addTearDown(container.dispose);
       var builds = 0;
+      late Future<void> Function(String, List<String>) submitMessage;
       final sent = <String>[];
       await tester.pumpWidget(
         UncontrolledProviderScope(
@@ -122,13 +123,14 @@ void main() {
                 scope: 'ordered',
                 channelId: 'chat',
                 agent: 'agent',
-                agents: const {'agent', 'b', 'c', 'd'},
+                agents: const {'agent', 'c', 'd'},
                 connected: true,
                 busy: false,
                 busyAgents: const {'agent'},
                 composer:
                     (submit, [text, queue, onEditChanged, removeEmptyEdit]) {
                       builds++;
+                      submitMessage = (text, keys) => submit(text, keys);
                       return queue ?? const SizedBox();
                     },
                 send: (text, keys, {mediaTags = const []}) async {
@@ -150,6 +152,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(builds, before);
       final store = container.read(soloQueueStore('ordered'));
+      store.rows.add({
+        'text': 'uncertain',
+        'mentions': ['x'],
+        'agent': 'x',
+        'media': [],
+        'unconfirmed': true,
+      });
       for (final keys in [
         ['agent', 'b'],
         ['b', 'c'],
@@ -178,6 +187,15 @@ void main() {
       store.changed();
       await tester.pumpAndSettle();
       expect(sent, ['d', 'legacy']);
+      await submitMessage('external', ['b']);
+      await submitMessage('same', ['x']);
+      await submitMessage('independent', ['free']);
+      await tester.pumpAndSettle();
+      expect(sent, ['d', 'legacy', 'independent']);
+      expect(
+        store.rows.map((row) => row['text']),
+        containsAll(['same', 'external']),
+      );
     },
   );
 

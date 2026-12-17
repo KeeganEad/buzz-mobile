@@ -94,17 +94,13 @@ useMeChatAssistant(
     for (final agent in agents)
       if (members.any((member) => member.pubkey == agent.pubkey)) agent.pubkey,
   };
-  final history = useMemoized(SoloRecipientHistory.new, [
-    key,
-    available.join(','),
-  ]);
   final headerPick = saved ?? initial;
   final hasHeaderPick = headerPick != null && available.contains(headerPick);
   final recent = useMemoized(
     () => sync == null || available.isEmpty || hasHeaderPick
         ? const <NostrEvent>[]
-        : history.update(messages, sync.pubkey, available),
-    [history, messages, hasHeaderPick],
+        : recentSoloRecipients(messages, sync.pubkey, available),
+    [key, available.join(','), messages, hasHeaderPick],
   );
   final selected = useMemoized(
     () => resolveMeAssistant(

@@ -152,10 +152,8 @@ extension on _ResolvedChannelDetailPage {
     );
     // Retry also checks resolved mentions and implicit recipients after
     // the membership lookup, before loading any files.
-    final toolbar = audience?.toolbar ?? const <String>[];
-    final soloDestination = toolbar.isEmpty
-        ? selectedAssistant ?? ''
-        : (toolbar.toList()..sort()).join(',');
+    // Legacy uploads persisted the header, independently of the picker.
+    final soloDestination = selectedAssistant ?? '';
     ComposerAudience? editAudience() {
       if (audience == null) return null;
       final store = ref.read(soloQueueStore(queueScope));

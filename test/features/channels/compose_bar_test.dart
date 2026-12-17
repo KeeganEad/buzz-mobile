@@ -8250,69 +8250,89 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      testWidgets('only a pending invite is demoted to a reference: someone '
-          'who joined meanwhile keeps the tag', (tester) async {
-        const ned = UserProfile(
-          pubkey:
-              'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
-          displayName: 'Ned Nest',
-        );
-        final signer = nostr.Keys.generate();
-        final publishedEvents = <Map<String, dynamic>>[];
-        List<String>? sentMentionPubkeys;
-        List<List<String>>? sentTags;
-        await tester.pumpWidget(
-          _buildComposeBar(
-            uploadService: _testUploadService(signer.nsec),
-            currentPubkey: signer.public,
-            members: [member(signer.public)],
-            channels: [_makeCurrentChannel()],
-            searchPeople: (query) async => [
-              if (maryJane.displayName!.startsWith(query)) maryJane,
-              if (ned.displayName!.startsWith(query)) ned,
-            ],
-            onSend:
-                (_, recipients, {mediaTags = const <List<String>>[]}) async {
-                  sentMentionPubkeys = recipients;
-                  sentTags = mediaTags;
-                },
-          ),
-        );
-        final session = ProviderScope.containerOf(
-          tester.element(find.byType(ComposeBar)),
-        ).read(relaySessionProvider.notifier);
-        // Mary was added by someone else while the prompt was open, so her add
-        // is applied; Ned's, in the same batch, is a request.
-        session.debugAttachSocketForTest(
-          _RecordingRelaySocket(
-            publishedEvents,
-            session.debugHandleSocketMessageForTest,
-            answer: (event) => pendingFor(event, {ned.pubkey}),
-          ),
-        );
+      for (final solo in [false, true]) {
+        testWidgets(
+          'only a pending invite (Solo=$solo) is demoted to a reference: someone '
+          'who joined meanwhile keeps the tag',
+          (tester) async {
+            const ned = UserProfile(
+              pubkey:
+                  'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+              displayName: 'Ned Nest',
+            );
+            final signer = nostr.Keys.generate();
+            final publishedEvents = <Map<String, dynamic>>[];
+            List<String>? sentMentionPubkeys;
+            List<List<String>>? sentTags;
+            final audience = ValueNotifier<ComposerAudience?>(
+              ComposerAudience(
+                agents: const [
+                  ComposerAudienceAgent(pubkey: 'a', label: 'Ada'),
+                ],
+                toolbar: const ['a'],
+                onToolbarChanged: (_) {},
+              ),
+            );
+            addTearDown(audience.dispose);
+            await tester.pumpWidget(
+              _buildComposeBar(
+                audience: solo ? audience : null,
+                uploadService: _testUploadService(signer.nsec),
+                currentPubkey: signer.public,
+                members: [member(signer.public)],
+                channels: [_makeCurrentChannel()],
+                searchPeople: (query) async => [
+                  if (maryJane.displayName!.startsWith(query)) maryJane,
+                  if (ned.displayName!.startsWith(query)) ned,
+                ],
+                onSend:
+                    (
+                      _,
+                      recipients, {
+                      mediaTags = const <List<String>>[],
+                    }) async {
+                      sentMentionPubkeys = recipients;
+                      sentTags = mediaTags;
+                    },
+              ),
+            );
+            final session = ProviderScope.containerOf(
+              tester.element(find.byType(ComposeBar)),
+            ).read(relaySessionProvider.notifier);
+            // Mary was added by someone else while the prompt was open, so her add
+            // is applied; Ned's, in the same batch, is a request.
+            session.debugAttachSocketForTest(
+              _RecordingRelaySocket(
+                publishedEvents,
+                session.debugHandleSocketMessageForTest,
+                answer: (event) => pendingFor(event, {ned.pubkey}),
+              ),
+            );
 
-        await mentionAndSend(tester, [
-          ('Mary J', 'Mary Jane'),
-          ('Ned', 'Ned Nest'),
-        ]);
+            await mentionAndSend(tester, [
+              ('Mary J', 'Mary Jane'),
+              ('Ned', 'Ned Nest'),
+            ]);
 
-        expect(
-          publishedEvents.where((event) => event['kind'] == 9000),
-          hasLength(2),
+            expect(
+              publishedEvents.where((event) => event['kind'] == 9000),
+              hasLength(2),
+            );
+            if (solo) expect(sentMentionPubkeys, contains('a'));
+            expect(sentMentionPubkeys, contains(maryJane.pubkey));
+            expect(sentMentionPubkeys, isNot(contains(ned.pubkey)));
+            expect(sentTags, contains(orderedEquals(['mention', ned.pubkey])));
+            expect(
+              sentTags,
+              isNot(contains(orderedEquals(['mention', maryJane.pubkey]))),
+            );
+            expect(
+              find.widgetWithText(SnackBar, addRequestedMessage),
+              findsOneWidget,
+            );
+          },
         );
-        expect(sentMentionPubkeys, contains(maryJane.pubkey));
-        expect(sentMentionPubkeys, isNot(contains(ned.pubkey)));
-        expect(sentTags, contains(orderedEquals(['mention', ned.pubkey])));
-        expect(
-          sentTags,
-          isNot(contains(orderedEquals(['mention', maryJane.pubkey]))),
-        );
-        expect(
-          find.widgetWithText(SnackBar, addRequestedMessage),
-          findsOneWidget,
-        );
-      });
-
+      }
       testWidgets('a refused invite does not hide that another is only a '
           'request, even from separate batches', (tester) async {
         final agentPubkey = 'c' * 64;

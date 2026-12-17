@@ -75,7 +75,8 @@ List<_ComposerMention> _audienceMentions(
       mentionsInvalid: controller.mentionsInvalid,
       members: members(),
       restoredCandidates: [for (final chip in chips) chip.candidate],
-      code: () => controller._styledCodeRanges(text),
+      code: () => const [],
+      preview: true,
     );
     return [
       ...chips,
@@ -249,12 +250,12 @@ void _removeAudienceTags(
 List<String> _audienceSelected(
   _MarkdownEditingController controller,
   ComposerAudience audience,
-  _MemberMentions Function() members,
+  List<_ComposerMention> tags,
 ) {
   final agents = {for (final a in audience.agents) a.pubkey};
   return soloAudience(
     controller.text,
-    _typedTags(_audienceMentions(controller, members)),
+    _typedTags(tags),
     audience.toolbar,
   ).recipients.where(agents.contains).toList();
 }
@@ -315,6 +316,7 @@ List<String> _audienceRecipients(
   );
   final closing = useState(false);
   final show =
+      active &&
       audience != null &&
       open.value &&
       !(queryActive && query != coveredQuery.value);
@@ -333,8 +335,23 @@ List<String> _audienceRecipients(
     }
     return null;
   }, [show, animate, queryActive, audience == null]);
+  final roster = audience != null && controller.text.contains('@')
+      ? members()
+      : null;
+  final tags = useMemoized(
+    () => roster == null
+        ? controller.mentions
+        : _audienceMentions(controller, () => roster),
+    [
+      controller,
+      controller.text,
+      controller.mentions,
+      controller.mentionsInvalid,
+      roster,
+    ],
+  );
   if (audience == null) return (null, null);
-  final selected = _audienceSelected(controller, audience, members);
+  final selected = _audienceSelected(controller, audience, tags);
   void toggle(String pubkey) {
     final current = latest.value;
     if (current == null || !current.agents.any((a) => a.pubkey == pubkey)) {
@@ -418,6 +435,11 @@ _audienceRoute(
     // Legacy Solo sends addressed explicit mentions alone. The stored
     // header is only a fallback, even when today's toolbar differs.
     if (_legacyUpload(retry)) {
+      // Older rows have no record of recipients resolved from plain text.
+      // A matching name today cannot establish the original identity.
+      for (final at in '@'.allMatches(draft)) {
+        if (!retry!.mentions.any((m) => m.start == at.start)) return false;
+      }
       if (placed.isNotEmpty && outgoing.pubkeys.isEmpty) return false;
       final saved = retry!.soloDestination!;
       final implicit = outgoing.pubkeys.isEmpty && saved.isNotEmpty
@@ -428,6 +450,16 @@ _audienceRoute(
       return outgoing.pubkeys.isNotEmpty;
     }
     final explicit = outgoing.pubkeys.toSet();
+    outgoing.validAfterDemotion = (remaining) {
+      final resolved = _audienceRecipients(
+        draft,
+        placed,
+        explicit.where(remaining.contains).toList(),
+        audience.toolbar,
+      );
+      return remaining.isNotEmpty &&
+          setEquals(resolved.toSet(), remaining.toSet());
+    };
     outgoing.pubkeys = _audienceRecipients(
       draft,
       placed,
@@ -477,7 +509,6 @@ String? _uploadDestination(
   // Older uploads stored only the original agent key. They still require
   // that destination. New uploads additionally pin the resolved recipients.
   final original = retry?.soloDestination;
-  if (_legacyUpload(retry)) return original;
   if (original != null && !original.contains('|')) return destination;
   if (original != null && retry?.soloToolbar != null) {
     destination = original.split('|').first;

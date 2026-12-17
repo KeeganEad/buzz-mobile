@@ -224,6 +224,7 @@ _resolveComposerMentions(
   required _MemberMentions members,
   required List<MentionCandidate> restoredCandidates,
   required List<TextRange> Function() code,
+  bool preview = false,
 }) {
   // A broken record cannot fall back to a same-name roster entry.
   if (mentionsInvalid || mentions.any((m) => m.candidate.pubkey.isEmpty)) {
@@ -271,9 +272,11 @@ _resolveComposerMentions(
     typed.add(range);
   }
   // One parse for the whole draft, and none without code or link syntax.
-  final literal = mentionsInsideMarkdownLinks(text, [
-    for (final range in typed) (start: range.start, end: range.end),
-  ]);
+  final literal = preview
+      ? _previewLiterals(text, typed)
+      : mentionsInsideMarkdownLinks(text, [
+          for (final range in typed) (start: range.start, end: range.end),
+        ]);
   for (final (i, range) in typed.indexed) {
     if (literal.contains(i)) continue;
     final folded = foldMentionLabel(range.label);
@@ -337,4 +340,29 @@ String _qualifiedMentionContent(
     );
   }
   return content;
+}
+
+/// Keep live audience previews off the full Markdown parser. Send still
+/// validates the complete Markdown document before addressing a message.
+Set<int> _previewLiterals(
+  String text,
+  List<({int start, int end, String label})> tags,
+) {
+  if (tags.isEmpty ||
+      !(text.contains('`') ||
+          text.contains(']') ||
+          text.contains('://') ||
+          text.contains('~~~'))) {
+    return const {};
+  }
+  final excluded = <int>{};
+  final literals = RegExp(
+    r'```[\s\S]*?```|~~~[\s\S]*?~~~|`+[^`]*`+|\[[^\]]*\]\([^)]*\)|https?://\S+',
+  );
+  for (final match in literals.allMatches(text)) {
+    for (final (i, tag) in tags.indexed) {
+      if (tag.start >= match.start && tag.end <= match.end) excluded.add(i);
+    }
+  }
+  return excluded;
 }

@@ -816,6 +816,19 @@ void main() {
     history.value = appended;
     await tester.pumpAndSettle();
     expect(appended.reads, lessThan(10));
+    final alone = _CountingEvents(appended);
+    expect(recentSoloRecipients(alone, sync.pubkey, {'a'}), isEmpty);
+    expect(alone.reads, 0);
+    final late = _CountingEvents([
+      ...appended.take(490),
+      message(490, 'a'),
+      ...appended.skip(490),
+    ]);
+    expect(
+      recentSoloRecipients(late, sync.pubkey, {'a', 'b'}).single,
+      appended.last,
+    );
+    expect(late.reads, lessThan(10));
     expect(toolbar(), 'b');
     history.value = [message(502, 'a')];
     await tester.pumpAndSettle();

@@ -978,6 +978,7 @@ Future<_NonMemberMentionScan> _scanNonMemberMentions(
 class _OutgoingMentions {
   List<String> pubkeys;
   List<String>? implicitAgents;
+  bool Function(List<String>)? validAfterDemotion;
   final List<List<String>> referenceTags = [];
   List<MentionCandidate> _invited = const [];
 
@@ -1036,7 +1037,9 @@ class _OutgoingMentions {
     // only a request, which won't notify them either. Batches repeat the
     // request sentence, so say it once.
     final notices = [...outcome.errors, ...outcome.requests.toSet()];
-    if (implicitAgents != null && outcome.notAdded.isNotEmpty) {
+    if (implicitAgents != null &&
+        outcome.notAdded.isNotEmpty &&
+        validAfterDemotion?.call(pubkeys) != true) {
       throw StateError(
         [
           ...notices,

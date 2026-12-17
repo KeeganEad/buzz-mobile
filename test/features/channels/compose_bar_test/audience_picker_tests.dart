@@ -43,14 +43,6 @@ void audiencePickerTests() {
         tester.element(find.byType(ComposeBar)),
       ).read(composeDraftsProvider.notifier);
       for (final tagged in [true, false]) {
-        if (!tagged) {
-          audience.value = ComposerAudience(
-            agents: audience.value!.agents,
-            toolbar: [bo],
-            onToolbarChanged: (_) {},
-          );
-          await tester.pumpAndSettle();
-        }
         store.save(
           key: 'channel-1',
           channelId: 'channel-1',
@@ -75,6 +67,34 @@ void audiencePickerTests() {
         await tester.pumpAndSettle();
         expect(sent.last, [tagged ? bo : ada]);
         expect(implicit.last, [if (!tagged) ada]);
+      }
+      for (final text in ['ask @Carol hi', 'plain after switch']) {
+        if (!text.contains('@')) {
+          audience.value = ComposerAudience(
+            agents: audience.value!.agents,
+            toolbar: [bo],
+            onToolbarChanged: (_) {},
+          );
+        }
+        store.save(
+          key: 'channel-1',
+          channelId: 'channel-1',
+          text: text,
+          attachments: const [
+            DraftAttachment(
+              kind: DraftAttachmentKind.gif,
+              name: 'GIF',
+              url: 'https://example.org/g.gif',
+              preview: 'https://example.org/p.gif',
+            ),
+          ],
+        );
+        await store.beginUpload('channel-1', soloDestination: ada)!(false);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Retry').last);
+        await tester.pumpAndSettle();
+        expect(sent, hasLength(2));
+        expect(find.text('Retry'), findsWidgets);
       }
     },
   );

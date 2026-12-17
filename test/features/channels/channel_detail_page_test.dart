@@ -9359,9 +9359,13 @@ void main() {
       expect(store.editing!['text'], 'Revised follow-up');
       expect(store.rows, isEmpty);
       expect(find.text('No agents available in this chat.'), findsOneWidget);
-      // Restore a held queue to exercise the landscape layout below.
-      store.rows.add(store.editing!);
-      store.editing = null;
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Keep queued'));
+      await tester.pumpAndSettle();
+      expect(store.editing, isNull);
+      expect(store.rows.single['text'], 'Revised follow-up');
+      expect(store.rows.single['held'], isTrue);
       for (final text in ['Second follow-up', 'Third follow-up']) {
         store.rows.add({...store.rows.first, 'text': text});
       }
@@ -9370,6 +9374,7 @@ void main() {
       final collapsed = find.byKey(const ValueKey('collapsed-composer-input'));
       if (collapsed.evaluate().isNotEmpty) await tester.tap(collapsed);
       await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, 'Sounds good');
       await tester.enterText(field, 'Next message');
       for (final height in [224.0, 273.0]) {
         tester.view.viewInsets = FakeViewPadding(bottom: height);
