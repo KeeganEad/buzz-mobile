@@ -109,7 +109,7 @@ class _QueueView {
   GlobalKey rowKey(_Row row) => surfaceKeys.putIfAbsent(row, GlobalKey.new);
   _Row? departing;
   bool inserted = false;
-  bool get sending => store.delivering != null;
+  bool get sending => store.delivering != null || store.removing != null;
   final leases = <String, Timer>{};
   final _history = <String, (String, List<ObserverFrame>, (int, int))>{};
   final activityByAgent = <String, (int, int)>{};
@@ -236,7 +236,6 @@ class _QueueView {
   }
 
   bool overlaps(Set<String> keys) =>
-      store.preparingEdit ||
       scheduled.any((r) => reservations(r)?.any(keys.contains) ?? true);
 
   void holdForActivity(Duration duration, [Iterable<String>? agents]) {
@@ -541,14 +540,32 @@ class _QueueView {
     if (!identical(editing, row) || row['resolving'] == true) return;
     final held = {...row, 'held': true}..remove('editText');
     final index = (held.remove('position') as int? ?? 0).clamp(0, rows.length);
-    rows.insert(index, held);
-    editing = null;
+    await replaceEditor(row, held, index);
+  }
+
+  Future<void> replaceEditor(_Row row, _Row replacement, int slot) async {
+    // Commit both sides of the edit in one index update.
+    store.submitting.add(replacement);
+    store.replacements[replacement] = row;
+    rows.insert(slot, replacement);
+    final submittedDraft = ComposerSendOrigin.draft;
+    if (replacement['held'] == true ||
+        submittedDraft == null ||
+        submittedDraft.text == row['text']) {
+      editing = null;
+    }
     try {
-      await save();
+      store.changed();
+      await store.save(submission: replacement);
     } catch (_) {
-      rows.remove(held);
+      row['position'] = rows.indexOf(replacement).clamp(0, rows.length);
+      rows.remove(replacement);
       editing ??= row;
+      if (replacement['held'] != true) rethrow;
       error = 'Couldn’t save this edit. Try again.';
+    } finally {
+      store.submitting.remove(replacement);
+      store.replacements.remove(replacement);
       store.changed();
     }
   }
@@ -585,27 +602,7 @@ class _QueueView {
       'agents': keys.toList(),
       'implicit': ComposerSendOrigin.implicitAgents ?? row['implicit'],
     };
-    // Commit both sides of the edit in one index update.
-    store.submitting.add(replacement);
-    store.replacements[replacement] = row;
-    rows.insert(slot, replacement);
-    final submittedDraft = ComposerSendOrigin.draft;
-    if (submittedDraft == null || submittedDraft.text == row['text']) {
-      editing = null;
-    }
-    try {
-      store.changed();
-      await store.save(submission: replacement);
-    } catch (_) {
-      row['position'] = rows.indexOf(replacement).clamp(0, rows.length);
-      rows.remove(replacement);
-      editing ??= row;
-      rethrow;
-    } finally {
-      store.submitting.remove(replacement);
-      store.replacements.remove(replacement);
-      store.changed();
-    }
+    await replaceEditor(row, replacement, slot);
     if (mounted &&
         (!ref.read(followUpBehavior) || identical(nextForAgent, replacement)) &&
         (mentions.isNotEmpty || widget.agent == replacement['agent']) &&
@@ -736,6 +733,9 @@ class _QueueView {
                             ? null
                             : () async {
                                 if (store.preparingEdit ||
+                                    store.submitting.contains(row) ||
+                                    store.replacements.isNotEmpty ||
+                                    sending ||
                                     !rows.contains(row)) {
                                   return;
                                 }
@@ -775,12 +775,10 @@ class _QueueView {
                         remove: store.submitting.contains(row) || sending
                             ? null
                             : () async {
-                                setState(() {
-                                  removeRow(row);
-                                  error = null;
-                                });
-                                await save();
-                                scheduleDelivery();
+                                if (sending || !rows.contains(row)) return;
+                                error = null;
+                                await store.cancelRow(row);
+                                if (mounted) scheduleDelivery();
                               },
                         send:
                             store.submitting.contains(row) ||
@@ -853,14 +851,7 @@ class _QueueView {
                     (row['text'] as String).trim().isNotEmpty) {
                   return;
                 }
-                editing = null;
-                try {
-                  await save();
-                } catch (_) {
-                  editing ??= row;
-                  error = 'Couldn’t remove queued message. Try again.';
-                  store.changed();
-                }
+                await store.cancelRow(row);
               },
             ),
           ),

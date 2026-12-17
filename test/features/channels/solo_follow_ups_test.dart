@@ -951,11 +951,57 @@ void main() {
       }
       store.changed();
       await tester.pumpAndSettle();
+      store.preparingEdit = true;
+      enqueued = false;
+      await ComposerSendOrigin.withOfflineOutbox(
+        'plain-carol',
+        () async {
+          enqueued = true;
+        },
+        () => fail('unrelated recipient should use the outbox'),
+        () => submitMessage('independent', ['carol']),
+        retry: false,
+      );
+      expect(enqueued, isTrue);
+      store.preparingEdit = false;
       await tester.tap(find.text('first'));
       await tester.pumpAndSettle();
       expect(sent, isNot(contains('second')));
+      final db = container.read(queueDatabase);
+      void rejectIndex() => db.execute(
+        "CREATE TEMP TRIGGER reject_index BEFORE INSERT ON queue_order BEGIN SELECT RAISE(ABORT, 'reject'); END",
+      );
+      final gate = Completer<void>();
+      store.pending = gate.future;
+      rejectIndex();
+      await tester.tap(find.text('Keep queued'));
+      await tester.pump();
+      await tester.tap(find.text('second'));
+      await tester.pump();
+      gate.complete();
+      await tester.pumpAndSettle();
+      db.execute('DROP TRIGGER reject_index');
+      expect(store.editing?['text'], 'first');
+      expect(store.rows.single['text'], 'second');
       await tester.tap(find.text('Keep queued'));
       await tester.pumpAndSettle();
+      rejectIndex();
+      await tester.tap(find.byTooltip('Queued message options').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel').first);
+      await tester.pumpAndSettle();
+      db.execute('DROP TRIGGER reject_index');
+      expect(store.rows.map((row) => row['text']), ['first', 'second']);
+      expect(await store.readyForOrderedOutbox(), isFalse);
+      final afterFailure = SoloQueueStore(
+        'ordered',
+        prefs,
+        () => Uint8List(32),
+        db,
+      );
+      expect(afterFailure.rows.map((row) => row['text']), ['first', 'second']);
+      afterFailure.dispose();
+      expect(sent, isNot(contains('second')));
       store.rows.insert(0, {
         'text': 'other',
         'agent': 'other',

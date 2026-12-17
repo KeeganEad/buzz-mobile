@@ -279,7 +279,43 @@ class SoloQueueStore extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> save({QueueRow? submission}) {
+  Future<void>? removing;
+
+  Future<void> cancelRow(QueueRow row) async {
+    if (removing != null ||
+        submitting.contains(row) ||
+        (!rows.contains(row) && !identical(row, editing))) {
+      return;
+    }
+    // Keep the reservation visible until the index update succeeds. Later
+    // snapshots must see either the committed deletion or the original row.
+    final operation = save(omit: row);
+    submitting.add(row);
+    removing = operation.catchError((Object _) {});
+    changed();
+    try {
+      await operation;
+      if (identical(row, editing)) editing = null;
+      final index = rows.indexOf(row);
+      if (index >= 0) {
+        final slot = editing?['position'] as int?;
+        if (slot != null && index < slot) editing!['position'] = slot - 1;
+        rows.removeAt(index);
+      }
+    } catch (_) {
+      error = 'Couldn’t remove queued message. Try again.';
+    } finally {
+      submitting.remove(row);
+      removing = null;
+      changed();
+    }
+  }
+
+  Future<void> save({QueueRow? submission, QueueRow? omit}) {
+    final barrier = removing;
+    if (barrier != null) {
+      return barrier.then((_) => save(submission: submission));
+    }
     // Main copies unknown row fields into its appended editor. Persist a
     // random identity so its original slot survives unrelated deletions.
     final seen = <String>{};
@@ -321,12 +357,19 @@ class SoloQueueStore extends ChangeNotifier {
       );
     }
 
-    final snapshot = [for (final row in rows) encode(row)];
-    if (editing case final editor?) {
-      final position = editor['position'] as int? ?? rows.length;
+    final snapshot = [
+      for (final row in rows)
+        if (!identical(row, omit)) encode(row),
+    ];
+    if (editing case final editor? when !identical(editor, omit)) {
+      var position = editor['position'] as int? ?? rows.length;
+      if (omit != null && rows.indexOf(omit) < position) position--;
       snapshot.insert(
-        position.clamp(0, rows.length),
-        encode(editor, edit: true),
+        position.clamp(0, snapshot.length),
+        encode(
+          omit == null ? editor : {...editor, 'position': position},
+          edit: true,
+        ),
       );
     }
     final operation = pending.then((_) {
