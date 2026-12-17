@@ -12,12 +12,13 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 const _clips =
     'https://dwwgwmfqqjotj.cloudfront.net/avatars/20260925T154625166Z';
 
-IosNavigationAction _agent(int n) => IosNavigationAction(
-  label: 'Agent $n',
-  avatarInitial: 'A',
-  avatarIsAgent: true,
-  imageUrl: '$_clips/poster/gloopies/gloopies-$n.png',
-);
+IosNavigationAction _agent(int n, {String initial = 'A'}) =>
+    IosNavigationAction(
+      label: 'Agent $n',
+      avatarInitial: initial,
+      avatarIsAgent: true,
+      imageUrl: '$_clips/poster/gloopies/gloopies-$n.png',
+    );
 
 /// Counts clip lookups and always misses, so every player streams.
 class _CountingClips implements PresetClipCache {
@@ -183,20 +184,49 @@ void main() {
     await tester.tap(avatar);
     expect(settingsOpened, 3);
 
-    // The bar reused for another chat while its slot is pending keeps no
-    // portrait, and the new chat's clip starts at its own slot.
+    // A profile update while the slot is pending, then another chat and back,
+    // keep the placed portrait and start no clip.
     setBar(() {
-      chat = _agent(7);
+      chat = _agent(13, initial: 'B');
       insets = const EdgeInsets.only(right: 80);
     });
     await tester.pump();
     await tester.pump();
-    expect(portrait, findsNothing);
-    expect(clips.lookups, [first]);
+    expectSamePlayer();
+    expect(avatar, findsNothing);
+    setBar(() => chat = _agent(7));
+    await tester.pump();
+    await tester.pump();
+    expectSamePlayer();
+    setBar(() => chat = _agent(13, initial: 'B'));
+    await tester.pump();
+    await tester.pump();
+    expectSamePlayer();
     await slot(18, layout());
+    expectSamePlayer();
+    expect(tester.getCenter(avatar).dx, 38);
+    expect(
+      tester.widget<DmHeaderPortrait>(find.byType(DmHeaderPortrait)).initial,
+      'B',
+    );
+    await tester.tap(avatar);
+    expect(settingsOpened, 4);
+
+    // The bar reused for another chat keeps the old portrait hidden while the
+    // slot is pending, and the new chat's clip starts at its own slot.
+    setBar(() {
+      chat = _agent(7);
+      insets = const EdgeInsets.only(left: 80);
+    });
+    await tester.pump();
+    await tester.pump();
+    expectSamePlayer();
+    expect(avatar, findsNothing);
+    await slot(98, layout());
     expect(clips.lookups, [first, second]);
     expect(videoCreates, [first, second]);
-    expect(tester.getCenter(avatar).dx, 38);
+    expect(video, findsOneWidget);
+    expect(tester.getCenter(avatar).dx, 118);
 
     await tester.pumpWidget(const SizedBox());
     debugDefaultTargetPlatformOverride = null;

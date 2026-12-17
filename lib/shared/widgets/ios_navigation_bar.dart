@@ -251,20 +251,18 @@ class IosNavigationBar extends HookConsumerWidget {
     final portraitSlot = inlinePortrait && slot?.layout == portraitLayout
         ? slot?.rect
         : null;
-    // Only a portrait already placed for these avatars stays mounted, hidden,
-    // while its inline slot is pending, so its player keeps its clip. A new
-    // portrait waits for its slot and starts nothing for a header that never
-    // shows.
+    // While its inline slot is pending, the portrait keeps the avatars it was
+    // last placed with, hidden, so its players keep their clips and no clip
+    // starts for a portrait that isn't showing. A header that has never been
+    // placed mounts at its slot.
     final portraitPending = inlinePortrait && portraitSlot == null;
-    final avatarsKey = [
-      for (final a in titleAvatars)
-        '${a.avatarIsAgent} ${a.avatarInitial} ${a.imageUrl}',
-    ].join('\n');
-    final placedAvatars = useRef<String?>(null);
-    if (!portraitPending) placedAvatars.value = avatarsKey;
-    final mountPortrait =
-        titleAvatars.isNotEmpty &&
-        (!portraitPending || placedAvatars.value == avatarsKey);
+    final placedAvatars = useRef<List<IosNavigationAction>?>(null);
+    if (titleAvatars.isEmpty) {
+      placedAvatars.value = null;
+    } else if (!portraitPending) {
+      placedAvatars.value = titleAvatars;
+    }
+    final portraitAvatars = placedAvatars.value;
     final latest = useRef(this)..value = this;
     final offset = IosNavigationScrollScope.maybeOf(context);
     final collapseRange = IosNavigationMetrics.of(context).largeTitleHeight;
@@ -693,7 +691,7 @@ class IosNavigationBar extends HookConsumerWidget {
       fit: StackFit.expand,
       children: [
         nativeBar,
-        if (mountPortrait)
+        if (portraitAvatars != null)
           Positioned(
             top:
                 portraitSlot?.top ??
@@ -714,13 +712,14 @@ class IosNavigationBar extends HookConsumerWidget {
                     behavior: HitTestBehavior.opaque,
                     onTap: onTitlePressed,
                     child: DmHeaderCluster(
-                      count: titleAvatars.length,
+                      count: portraitAvatars.length,
                       builder: (i, size) => DmHeaderPortrait(
-                        imageUrl: titleAvatars[i].imageUrl,
-                        isAgent: titleAvatars[i].avatarIsAgent,
-                        initial: titleAvatars[i].avatarInitial ?? '?',
+                        imageUrl: portraitAvatars[i].imageUrl,
+                        isAgent: portraitAvatars[i].avatarIsAgent,
+                        initial: portraitAvatars[i].avatarInitial ?? '?',
                         size: size,
-                        standalone: titleAvatars.length == 1 && !inlinePortrait,
+                        standalone:
+                            portraitAvatars.length == 1 && !inlinePortrait,
                       ),
                     ),
                   ),
