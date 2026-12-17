@@ -38,6 +38,7 @@ class ComposerAudience {
     List<String>? recipients,
     List<ComposeDraftMention> typed,
     Set<int> unresolved,
+    List<TextRange> code,
   )?
   onQueueAudience;
 }
@@ -79,6 +80,7 @@ typedef _Preview = ({
   List<_ComposerMention> tags,
   _ResolvedMentions? result,
   Set<int> unresolved,
+  List<TextRange> code,
 });
 Set<int> _unresolvedOpeners(String text, Set<int> resolved) => {
   for (final match in '@'.allMatches(text))
@@ -92,6 +94,19 @@ Set<int> _unresolvedOpeners(String text, Set<int> resolved) => {
 typedef _PreviewInput = (String, List<_ComposerMention>, bool, _MemberMentions);
 _Preview _previewAudience(_PreviewInput input) {
   final (text, chips, invalid, roster) = input;
+  // A saved range may outlive the cached roster. Classify its Markdown
+  // independently, using the same parse as Send and the preview worker.
+  List<TextRange> parseCode() {
+    if (!text.contains('`')) return const [];
+    final editor = _MarkdownEditingController();
+    try {
+      return editor._styledCodeRanges(text);
+    } finally {
+      editor.dispose();
+    }
+  }
+
+  late final code = parseCode();
 
   try {
     final result = _resolveComposerMentions(
@@ -100,15 +115,7 @@ _Preview _previewAudience(_PreviewInput input) {
       mentionsInvalid: invalid,
       members: roster,
       restoredCandidates: [for (final chip in chips) chip.candidate],
-      code: () {
-        if (!text.contains('`')) return const [];
-        final editor = _MarkdownEditingController();
-        try {
-          return editor._styledCodeRanges(text);
-        } finally {
-          editor.dispose();
-        }
-      },
+      code: () => code,
     );
     // Send records matched names before excluding code, links and invalid
     // boundaries. Those known literals must not revive a saved reservation.
@@ -117,6 +124,7 @@ _Preview _previewAudience(_PreviewInput input) {
       for (final chip in chips) chip.start,
     };
     return (
+      code: code,
       unresolved: _unresolvedOpeners(text, starts),
       result: result,
       tags: [
@@ -137,6 +145,7 @@ _Preview _previewAudience(_PreviewInput input) {
     return (
       tags: chips,
       result: null,
+      code: code,
       unresolved: _unresolvedOpeners(text, {
         for (final chip in chips) chip.start,
       }),
@@ -370,6 +379,7 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
         job.complete((
           tags: const <_ComposerMention>[],
           result: null,
+          code: const <TextRange>[],
           unresolved: const <int>{},
         ));
       }
@@ -467,6 +477,7 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
         : soloAudience(text, _typedTags(tags), audience.toolbar).recipients,
     [for (final tag in tags ?? const <_ComposerMention>[]) tag.toDraft()],
     result?.unresolved ?? const <int>{},
+    result?.code ?? const <TextRange>[],
   );
   final selected = tags == null
       ? <String>[]

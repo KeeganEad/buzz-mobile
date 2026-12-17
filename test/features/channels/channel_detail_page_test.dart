@@ -19288,7 +19288,8 @@ void main() {
       final db = storage.read(queueDatabase);
       SoloQueueStore reopen() =>
           SoloQueueStore(scope, _testPrefs, () => Uint8List(32), db);
-      for (final removeName in [false, true]) {
+      for (final action in ['legacy', 'delete', 'code']) {
+        final removeName = action != 'legacy';
         final saved = reopen();
         saved.rows.clear();
         saved.editing = null;
@@ -19316,7 +19317,7 @@ void main() {
         addTearDown(restored.dispose);
         final loading = Completer<List<ChannelMember>>();
         solo.recipients.clear();
-        await tester.pumpWidget(
+        Future<void> mount(SoloQueueStore queueStore) => tester.pumpWidget(
           _buildTestable(
             messages: [],
             personalChat: true,
@@ -19329,12 +19330,13 @@ void main() {
               AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
             ],
             extraOverrides: [
-              soloQueueStore(scope).overrideWithValue(restored),
+              soloQueueStore(scope).overrideWithValue(queueStore),
               meSendMessageProvider.overrideWithValue(solo),
               textOutboxSupportedProvider.overrideWithValue(false),
             ],
           ),
         );
+        await mount(restored);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();
@@ -19342,7 +19344,14 @@ void main() {
           await tester.tap(find.text(original));
           await tester.pumpAndSettle();
           expect(restored.editing!['reserved'], ['other', 'agent']);
-          await tester.enterText(field, 'Please ask about @unknown');
+          if (action == 'code') {
+            await tester.enterText(field, '`$original');
+            await tester.pumpAndSettle();
+            expect(restored.editing!['reserved'], ['other', 'agent']);
+            await tester.enterText(field, '`$original`');
+          } else {
+            await tester.enterText(field, 'Please ask about @unknown');
+          }
           await tester.pumpAndSettle();
         }
         await tester.tap(find.text('Keep queued'));
@@ -19357,7 +19366,13 @@ void main() {
           if (!removeName) 'agent',
         ]);
         expect(held.rows, hasLength(2));
-        held.dispose();
+        addTearDown(held.dispose);
+        if (action == 'code') {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await mount(held);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 9));
+        }
         expect(solo.recipients, isEmpty);
         expect(restored.rows, hasLength(2));
         if (removeName) {

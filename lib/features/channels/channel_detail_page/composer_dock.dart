@@ -201,7 +201,7 @@ extension on _ResolvedChannelDetailPage {
         agents: audience.agents,
         loading: audience.loading,
         toolbar: keys,
-        onQueueAudience: (resolved, typed, unresolved) {
+        onQueueAudience: (resolved, typed, unresolved, code) {
           if (!identical(store.editing, row)) return;
           if (resolved == null) {
             row['resolving'] = true;
@@ -210,10 +210,21 @@ extension on _ResolvedChannelDetailPage {
           final previous = (row['reserved'] as List?)?.cast<String>();
           final old = queueMentions(row);
           final ends = {for (final t in typed) t.start: t.end};
+          var cursor = 0;
+          bool literal(QueueMention m) {
+            while (cursor < code.length && code[cursor].end <= m.start) {
+              cursor++;
+            }
+            return cursor < code.length &&
+                code[cursor].start < m.start &&
+                m.end < code[cursor].end;
+          }
+
           final ranges = <QueueMention>[
             for (final m in old)
-              if (unresolved.contains(m.start) ||
-                  (ends[m.start] ?? m.end) < m.end)
+              if (!literal(m) &&
+                  (unresolved.contains(m.start) ||
+                      (ends[m.start] ?? m.end) < m.end))
                 m,
             for (final m in typed)
               (start: m.start, end: m.end, pubkey: m.pubkey),

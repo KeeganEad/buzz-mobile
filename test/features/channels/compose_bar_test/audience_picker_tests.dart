@@ -256,7 +256,7 @@ void audiencePickerTests() {
       ],
       toolbar: keys,
       onToolbarChanged: pick,
-      onQueueAudience: (keys, _, _) => reserved = keys,
+      onQueueAudience: (keys, _, _, _) => reserved = keys,
     );
     pick([ada]);
     await tester.pumpWidget(
