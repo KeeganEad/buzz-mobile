@@ -397,6 +397,57 @@ void main() {
     },
   );
 
+  for (final background in [false, true]) {
+    test(
+      'queue joins linked lookup and retries after timeout (background=$background)',
+      () async {
+        final first = Completer<List<NostrEvent>>();
+        final session = _RecordingProfileSession(
+          results: [first.future, Future.value([])],
+        );
+        final container = ProviderContainer(
+          overrides: [relaySessionProvider.overrideWith(() => session)],
+        );
+        addTearDown(container.dispose);
+        final cache = container.read(userCacheProvider.notifier);
+        (background ? cache.requestInBackground : cache.requestLinked)(['a']);
+        await session.firstRequest.future;
+        final check = cache.verifyQueueNames(['a']);
+        expect(session.requestCount, 1);
+        first.completeError(TimeoutException('socket'));
+        expect(await check, isFalse);
+        await session.secondRequest.future.timeout(const Duration(seconds: 3));
+        expect(session.requestCount, 2);
+      },
+    );
+  }
+
+  test('background joins Solo and retries behind visible names', () async {
+    final first = Completer<List<NostrEvent>>();
+    final visible = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(
+      results: [first.future, visible.future, Future.value([])],
+    );
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    final check = cache.verifyQueueNames(['a']);
+    await session.firstRequest.future;
+    cache.requestInBackground(['a']);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 1);
+    first.completeError(TimeoutException('socket'));
+    expect(await check, isFalse);
+    cache.requestLinked(['b']);
+    await session.secondRequest.future.timeout(const Duration(seconds: 3));
+    expect(session.requestedFilter?.authors, ['b']);
+    visible.complete([]);
+    await session.thirdRequest.future.timeout(const Duration(seconds: 3));
+    expect(session.requestedFilter?.authors, ['a']);
+  });
+
   test(
     'a linked name joining a failed queue check gets a live retry',
     () async {

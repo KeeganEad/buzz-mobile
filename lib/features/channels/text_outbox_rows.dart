@@ -164,7 +164,7 @@ class _QueuedMessageRow extends ConsumerWidget {
                   }),
                   action('Retry', () {
                     if (ref.read(textOutboxScopeProvider) == scope) {
-                      retryOrderedText(ref, scope, row.draft.channelId);
+                      retryOrderedText(ref, scope, row.draft.channelId, row.id);
                     }
                   }),
                   action(

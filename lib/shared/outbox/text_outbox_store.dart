@@ -338,7 +338,6 @@ final class TextOutboxStore {
     (db) {
       _update(db, scope, id, 'status = ?', [status.name]);
     },
-    mayAddOrder: status == TextOutboxStatus.pending,
     write: true,
     scope: scope,
     changedId: id,
@@ -357,7 +356,6 @@ final class TextOutboxStore {
     write: true,
     scope: scope,
     changedId: id,
-    mayAddOrder: true,
   );
 
   // Fence snapshots already held by the runner while retiring a pending
@@ -538,8 +536,8 @@ final class TextOutboxStore {
 }
 
 typedef _Order = ({String channel, Set<String> keys});
-const _orderedPredicate =
-    "status = 'pending' AND (solo_order = '1' OR id GLOB 'ordered-*')";
+const _storedOrder = "(solo_order = '1' OR id GLOB 'ordered-*')";
+const _orderedPredicate = "status = 'pending' AND $_storedOrder";
 
 Map<String, _Order> _readOrders(
   Database? db,
@@ -607,15 +605,13 @@ Future<T> _runOnDisk<T>(
     return operation(null);
   }
   if (create) File(path).parent.createSync(recursive: true);
-  // A deletion cannot introduce a predecessor. Preserve the last known
-  // empty state if startup cleanup encounters an unreadable database.
-  final possible = File('$path.ordered-sends-possible');
-  final legacy = File('$path.no-ordered-sends');
-  final empty = account == null
+  File marker(String community, String signer) => File(
+    '$path.orders-${sha256.convert(utf8.encode(jsonEncode([community, signer])))}',
+  );
+  final migrated = File('$path.scoped-orders');
+  final possible = account == null
       ? null
-      : File(
-          '$path.empty-${sha256.convert(utf8.encode(jsonEncode([account.communityId, account.pubkey])))}',
-        );
+      : marker(account.communityId, account.pubkey);
   try {
     final db = sqlite3.open(path);
     try {
@@ -625,31 +621,33 @@ Future<T> _runOnDisk<T>(
       db.execute(
         'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
       );
-      // Main never creates ordered rows. Mark existing preview databases
-      // on first readable open and new orders before the creating write.
-      if (!possible.existsSync() &&
-          (mayAddOrder ||
-              db
-                  .select(
-                    'SELECT 1 FROM outbox WHERE $_orderedPredicate LIMIT 1',
-                  )
-                  .isNotEmpty)) {
+      // Older builds can retry even failed or unconfirmed rows without
+      // updating sidecars. Index all stored orders on the first readable open.
+      if (!migrated.existsSync()) {
+        for (final row in db.select(
+          'SELECT DISTINCT community_id, pubkey FROM outbox WHERE $_storedOrder',
+        )) {
+          marker(
+            row['community_id'] as String,
+            row['pubkey'] as String,
+          ).writeAsStringSync('1', flush: true);
+        }
+        migrated.writeAsStringSync('1', flush: true);
+      }
+      if (mayAddOrder && possible != null && !possible.existsSync()) {
         possible.writeAsStringSync('1', flush: true);
       }
-      if (mayAddOrder) {
-        if (legacy.existsSync()) legacy.deleteSync();
-        if (empty != null && empty.existsSync()) empty.deleteSync();
-      }
       final result = operation(db);
-      if ((write || orderingRead) && empty != null && account != null) {
+      if ((write || orderingRead) &&
+          possible != null &&
+          account != null &&
+          possible.existsSync()) {
         try {
           if (db.select(
-            'SELECT 1 FROM outbox WHERE community_id = ? AND pubkey = ? AND $_orderedPredicate LIMIT 1',
+            'SELECT 1 FROM outbox WHERE community_id = ? AND pubkey = ? AND $_storedOrder LIMIT 1',
             [account.communityId, account.pubkey],
           ).isEmpty) {
-            if (!empty.existsSync()) empty.createSync();
-          } else if (empty.existsSync()) {
-            empty.deleteSync();
+            possible.deleteSync();
           }
         } on FileSystemException {
           // The committed database operation remains authoritative.
@@ -663,9 +661,10 @@ Future<T> _runOnDisk<T>(
     }
   } on SqliteException {
     if (orderingRead &&
-        (!possible.existsSync() ||
-            empty?.existsSync() == true ||
-            legacy.existsSync())) {
+        possible != null &&
+        !possible.existsSync() &&
+        (migrated.existsSync() ||
+            !File('$path.ordered-sends-possible').existsSync())) {
       return operation(null);
     }
     rethrow;

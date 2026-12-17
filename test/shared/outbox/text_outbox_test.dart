@@ -401,11 +401,11 @@ void main() {
       ),
     );
     await tester.runAsync(() async {
-      retryOrderedText(widget, _scope, 'channel');
+      retryOrderedText(widget, _scope, 'channel', 'ordered-retry');
       await restoredAttempt();
       expect(queue.restoreFailed, isTrue);
       await Directory(path).delete();
-      retryOrderedText(widget, _scope, 'channel');
+      retryOrderedText(widget, _scope, 'channel', 'ordered-retry');
       await restoredAttempt();
       expect(queue.restoreFailed, isFalse);
       await sent.future.timeout(const Duration(seconds: 5));
@@ -506,6 +506,173 @@ void main() {
     },
   );
 
+  test(
+    'ordinary mentions stay ordered and outages pause after two failures',
+    () async {
+      final checks = OutboxReceipts();
+      addTearDown(checks.dispose);
+      final relay = _Relay(
+        List.generate(
+          5,
+          (_) => RelayEventRejectedException('error: unavailable'),
+        ),
+      );
+      final runner = delivery(
+        relay,
+        receipts: checks,
+        wake: () {},
+        members: [
+          for (final key in [_reference, 'f' * 64])
+            ChannelMember(
+              pubkey: key,
+              displayName: key[0],
+              role: 'member',
+              joinedAt: DateTime(2026),
+            ),
+        ],
+      );
+      await store.enqueue(
+        _scope,
+        'a',
+        _draft('first', recipients: [_reference]),
+      );
+      await store.enqueue(
+        _scope,
+        'b',
+        _draft('second', recipients: ['f' * 64]),
+      );
+      for (final chat in ['x', 'y', 'z', 'w']) {
+        await store.enqueue(_scope, chat, _draft(chat, channelId: chat));
+      }
+      for (var i = 0; i < 2; i++) {
+        await runner.drain(_scope, () => true, retryDeferred: false);
+        expect(relay.published.map((e) => e.content), ['first', 'x']);
+      }
+    },
+  );
+
+  testWidgets('Retry button releases the local delay before its timer fires', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final key = 'https://relay.example/${_scope.pubkey}/channel';
+    final relay = _Relay([
+      RelayEventRejectedException('error: temporarily unavailable'),
+    ]);
+    late ProviderContainer container;
+    late Completer<void> delayed;
+    late Future<int> removed;
+    late Timer delay;
+    await tester.runAsync(() async {
+      delayed = Completer<void>();
+      final prefs = await SharedPreferences.getInstance();
+      final queue = SoloQueueStore(
+        key,
+        prefs,
+        () => Uint8List(32),
+        null,
+        path: p.join(directory.path, 'tap.sqlite'),
+      );
+      addTearDown(queue.dispose);
+      await queue.ready;
+      await store.enqueue(_scope, 'ordered-tap', _draft('retry me'));
+      final messages = await store.list(_scope);
+      await runZoned(
+        () async {
+          container = ProviderContainer(
+            overrides: [
+              authProvider.overrideWith(_Auth.new),
+              relaySessionProvider.overrideWith(() => relay),
+              relayConfigProvider.overrideWith(_Config.new),
+              textOutboxScopeProvider.overrideWithValue(_scope),
+              textOutboxStoreProvider.overrideWithValue(store),
+              textOutboxMessagesProvider(
+                _scope,
+              ).overrideWith((_) async => messages),
+              soloQueueStore(key).overrideWithValue(queue),
+              channelTypingProvider('channel').overrideWith(_Idle.new),
+              observerRelayProvider.overrideWith(_Observer.new),
+              composeDraftsProvider.overrideWith(_Drafts.new),
+              outboxSendMessageProvider.overrideWithValue(
+                delivery(relay).sender,
+              ),
+            ],
+          );
+          await container.read(authProvider.future);
+          container.read(textOutboxRunnerProvider);
+          await delayed.future.timeout(const Duration(seconds: 5));
+          removed = store.changes.first;
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            if (duration == const Duration(seconds: 2) &&
+                relay.published.length == 1 &&
+                !delayed.isCompleted) {
+              delay = parent.createTimer(
+                zone,
+                const Duration(minutes: 1),
+                callback,
+              );
+              delayed.complete();
+              return delay;
+            }
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      );
+    });
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: TextOutboxRows(
+              scope: _scope,
+              channelId: 'channel',
+              parentId: 'parent',
+              visibleEventIds: [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(delay.isActive, isTrue);
+    await tester.tap(find.text('Retry'));
+    await tester.runAsync(() async {
+      await removed.timeout(const Duration(seconds: 5));
+      expect(await store.list(_scope), isEmpty);
+    });
+    expect(delay.isActive, isFalse);
+    expect(relay.published, hasLength(2));
+    expect(relay.published.last.id, relay.published.first.id);
+  });
+
+  test('manual retry wakes only the tapped row during a delay', () async {
+    final checks = OutboxReceipts();
+    addTearDown(checks.dispose);
+    final relay = _Relay([RelayEventRejectedException('error: unavailable')]);
+    final runner = delivery(
+      relay,
+      receipts: checks,
+      wake: () {},
+      soloReady: (_) async => true,
+    );
+    await store.enqueue(_scope, 'ordered-a', _draft('a'));
+    await store.enqueue(_scope, 'ordered-b', _draft('b', channelId: 'b'));
+    checks.defer('ordered-b', () {});
+    await runner.drain(_scope, () => true, retryDeferred: false);
+    expect(checks.waiting('ordered-a'), isTrue);
+    checks.retry('ordered-a');
+    await runner.drain(_scope, () => true, retryDeferred: false);
+    await runner.drain(_scope, () => true, retryDeferred: false);
+    expect(relay.published.map((e) => e.content), ['a', 'a']);
+    expect(relay.published.first.id, relay.published.last.id);
+    expect(checks.waiting('ordered-b'), isTrue);
+  });
+
   testWidgets('independent retry timers preserve 2, 4, 8 seconds', (
     tester,
   ) async {
@@ -559,6 +726,10 @@ void main() {
 
   test('a background roster stops on a terminal refusal', () {
     expect(
+      recoveryMembersProvider('channel'),
+      channelMembersProvider('channel'),
+    );
+    expect(
       recoveryRosterRetry(
         0,
         RelayClosedException(
@@ -597,7 +768,7 @@ void main() {
     relay.failLookup = true;
     await runner.drain(_scope, () => true);
     relay.failLookup = false;
-    checks.retry('channel');
+    checks.retry('ordered-ack');
     await runner.drain(_scope, () => true);
     expect(await store.list(_scope), isEmpty);
     expect(relay.published, hasLength(1));
@@ -782,10 +953,7 @@ void main() {
       final file = File(p.join(directory.path, 'outbox.sqlite'));
       final bytes = await file.readAsBytes();
       await file.writeAsString('damaged');
-      await expectLater(
-        store.hasOrderedSend(_scope, 'channel'),
-        throwsA(isA<SqliteException>()),
-      );
+      expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
       await file.writeAsBytes(bytes);
       reopen();
       expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
@@ -799,6 +967,34 @@ void main() {
       await expectLater(
         store.hasOrderedSend(other, 'channel'),
         throwsA(isA<SqliteException>()),
+      );
+    },
+  );
+
+  test(
+    'a failed order can be requeued on rollback but an ordinary retry cannot create one',
+    () async {
+      const other = (communityId: 'second', pubkey: 'other');
+      await store.enqueue(_scope, 'ordered-a', _draft('a'));
+      await store.setStatus(_scope, 'ordered-a', TextOutboxStatus.failed);
+      await store.enqueue(other, 'dm', _draft('dm'));
+      await store.setStatus(other, 'dm', TextOutboxStatus.failed);
+      await store.retry(other, 'dm');
+      reopen();
+      await File(
+        p.join(directory.path, 'outbox.sqlite'),
+      ).writeAsString('damaged');
+      await expectLater(
+        store.hasOrderedSend(_scope, 'channel'),
+        throwsA(isA<SqliteException>()),
+      );
+      expect(await store.hasOrderedSend(other, 'channel'), isFalse);
+      expect(
+        await store.hasOrderedSend((
+          communityId: 'third',
+          pubkey: 'other',
+        ), 'channel'),
+        isFalse,
       );
     },
   );

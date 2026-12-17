@@ -82,6 +82,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 
   /// Completes when the batch query on the wire has finished.
   Completer<bool>? _flightCompleter;
+  Completer<bool>? _backgroundFlight;
   void Function()? _snapshotWriter;
   Timer? _snapshotTimer;
   Map<String, UserProfile> _latest = const {};
@@ -501,7 +502,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     final fresh = keys
         .where(
           (k) =>
-              !_hasCheck(k) && !_pending.contains(k) && !_inFlight.contains(k),
+              !_hasCheck(k) &&
+              !_pending.contains(k) &&
+              !_inFlight.contains(k) &&
+              !_backgroundInFlight.contains(k),
         )
         .toList();
     if (fresh.isNotEmpty) {
@@ -526,7 +530,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         else if (_pending.contains(key))
           _batchCompleter!.future
         else if (_inFlight.contains(key))
-          _flightCompleter!.future,
+          _flightCompleter!.future
+        else if (_backgroundInFlight.contains(key))
+          _backgroundFlight!.future,
     };
     return (await Future.wait(waits)).every((ok) => ok);
   }
@@ -573,7 +579,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
                   ref.read(relaySessionProvider).status ==
                       SessionStatus.connected &&
                   _retriedLive.add(key)) {
-                _scheduleFetch(key);
+                _scheduleLinked(key);
               }
             }),
           );
@@ -700,7 +706,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }
 
   void _scheduleBackground(String pubkey) {
-    if (_isCached(pubkey) ||
+    if (_hasCheck(pubkey) ||
+        _isCached(pubkey) ||
         _pending.contains(pubkey) ||
         _inFlight.contains(pubkey) ||
         _backgroundInFlight.contains(pubkey)) {
@@ -728,10 +735,13 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Future<void> _flushBackground() async {
     _backgroundTimer = null;
     if (!ref.mounted || _foregroundBusy || _backgroundFlushing) return;
-    final pubkeys = _backgroundPending.where((key) => !_isCached(key)).toList();
+    final pubkeys = _backgroundPending
+        .where((key) => !_hasCheck(key) && !_isCached(key))
+        .toList();
     _backgroundPending.clear();
     if (pubkeys.isEmpty) return;
     _backgroundFlushing = true;
+    final flight = _backgroundFlight = Completer<bool>();
     _backgroundInFlight.addAll(pubkeys);
     final generation = _generation;
     var result = (unanswered: pubkeys.toSet(), failed: false);
@@ -742,6 +752,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         _backgroundInFlight.removeAll(pubkeys);
         _afterFlight(result.unanswered, failed: result.failed);
       }
+      flight.complete(result.unanswered.isEmpty);
+      _backgroundFlight = null;
       _backgroundFlushing = false;
       if (ref.mounted) _scheduleBackgroundBatch();
     }
@@ -807,7 +819,20 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         ref.read(relaySessionProvider).status == SessionStatus.connected) {
       for (final pubkey in unanswered) {
         if (_linkedUnanswered.contains(pubkey) && _retriedLive.add(pubkey)) {
-          _scheduleLinked(pubkey);
+          final joined = _checks[pubkey];
+          if (joined == null) {
+            _scheduleLinked(pubkey);
+          } else {
+            final generation = _generation;
+            unawaited(
+              joined.then((_) {
+                if (_isCurrent(generation) &&
+                    _linkedUnanswered.contains(pubkey)) {
+                  _scheduleLinked(pubkey);
+                }
+              }),
+            );
+          }
         }
       }
       _retriedLive.retainAll(_linkedUnanswered);

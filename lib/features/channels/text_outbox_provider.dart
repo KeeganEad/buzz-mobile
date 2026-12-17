@@ -168,22 +168,28 @@ final queueConversationTextProvider = Provider(
 );
 
 final _retryOrderedText =
-    NotifierProvider<_RetryOrderedText, (String, SoloQueueStore)?>(
+    NotifierProvider<_RetryOrderedText, (String, SoloQueueStore, String)?>(
       _RetryOrderedText.new,
     );
 
-class _RetryOrderedText extends Notifier<(String, SoloQueueStore)?> {
+class _RetryOrderedText extends Notifier<(String, SoloQueueStore, String)?> {
   @override
-  (String, SoloQueueStore)? build() => null;
+  (String, SoloQueueStore, String)? build() => null;
   @override
   bool updateShouldNotify(
-    (String, SoloQueueStore)? previous,
-    (String, SoloQueueStore)? next,
+    (String, SoloQueueStore, String)? previous,
+    (String, SoloQueueStore, String)? next,
   ) => true;
-  void retry(String channel, SoloQueueStore queue) => state = (channel, queue);
+  void retry(String channel, SoloQueueStore queue, String id) =>
+      state = (channel, queue, id);
 }
 
-void retryOrderedText(WidgetRef ref, TextOutboxScope scope, String channel) {
+void retryOrderedText(
+  WidgetRef ref,
+  TextOutboxScope scope,
+  String channel,
+  String id,
+) {
   final membership = channelMembersProvider(channel);
   if (ref.exists(membership)) {
     final current = ref.read(membership);
@@ -192,7 +198,7 @@ void retryOrderedText(WidgetRef ref, TextOutboxScope scope, String channel) {
   final origin = ref.read(relayConfigProvider).baseUrl;
   final queue = ref.read(soloQueueStore('$origin/${scope.pubkey}/$channel'));
   queue.retryNames();
-  ref.read(_retryOrderedText.notifier).retry(channel, queue);
+  ref.read(_retryOrderedText.notifier).retry(channel, queue, id);
 }
 
 // Retain the roster only while a closed chat has a pending reservation.
@@ -631,14 +637,11 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   };
   ref.listen(_retryOrderedText, (_, target) {
     if (target == null) return;
-    final (channel, queue) = target;
-    receipts.retry(channel);
+    final (channel, queue, id) = target;
+    receipts.retry(id);
     attempted.remove(queue);
     final directory = directories[channel];
     if (directory != null) {
-      if (directory.roster.read().hasError) {
-        ref.invalidate(recoveryMembersProvider(channel));
-      }
       directory.version = Object();
       ref.read(userCacheProvider.notifier).retryMissingNames(directory.missing);
     }

@@ -27,9 +27,13 @@ final class OutboxReceipts {
   final _seconds = <String, int>{};
   bool _disposed = false;
 
-  void retry(String channel) {
-    _failed.removeWhere((id, chat) {
-      if (channel != chat) return false;
+  int _failures = 0;
+  Timer? _cooldown;
+
+  void retry(String row) {
+    _timers.remove(row)?.cancel();
+    _failed.removeWhere((id, failedRow) {
+      if (row != failedRow) return false;
       _answers.remove(id);
       return true;
     });
@@ -49,6 +53,7 @@ final class OutboxReceipts {
 
   void dispose() {
     _disposed = true;
+    _cooldown?.cancel();
     for (final timer in _timers.values) {
       timer.cancel();
     }
@@ -68,7 +73,7 @@ final class OutboxReceipts {
   }
 
   bool? check(
-    String channel,
+    String row,
     NostrEvent event,
     SendMessage sender,
     VoidCallback? wake,
@@ -81,7 +86,7 @@ final class OutboxReceipts {
           _answers[id] = await sender.wasAccepted(event);
         } catch (_) {
           // A failed read, like a miss, cannot authorize fresh signing.
-          _failed[id] = channel;
+          _failed[id] = row;
           _answers[id] = false;
         } finally {
           _pending.remove(id);
@@ -188,9 +193,11 @@ final class TextOutboxDelivery {
         // without stopping delivery to independent conversations.
         final channel = message.draft.channelId;
         final earlier = deferred[channel];
-        final keys = {
-          ...message.draft.recipients,
-          ...message.draft.implicitSoloAgents,
+        final keys = <String>{
+          if (message.ordered) ...[
+            ...message.draft.recipients,
+            ...message.draft.implicitSoloAgents,
+          ],
         };
         final event = message.signedEvent;
         if (!isCurrent() || checks.waiting(message.id)) {
@@ -216,7 +223,7 @@ final class TextOutboxDelivery {
               hold(channel, keys);
               continue;
             }
-            final accepted = checks.check(channel, event, sender, wake);
+            final accepted = checks.check(message.id, event, sender, wake);
             if (accepted == null) {
               awaitingReceipt = true;
               hold(channel, keys);
@@ -239,6 +246,11 @@ final class TextOutboxDelivery {
             continue;
           }
         }
+        // Still reconcile receipts during an outage. Only publishing pauses.
+        if (checks._cooldown != null) {
+          hold(channel, keys);
+          continue;
+        }
         final retry = await _send(scope, message, isCurrent, () {
           if (event != null) {
             checks._answers.remove(event.id);
@@ -252,7 +264,18 @@ final class TextOutboxDelivery {
         if (retry) {
           if (wake == null || receipts == null) return true;
           checks.defer(message.id, wake!);
+          // One unhealthy chat must not stall the next. Two consecutive
+          // failures pause the socket across runner wakes and chat changes.
+          if (++checks._failures >= 2 && !checks._disposed) {
+            checks._cooldown = checks._schedule(const Duration(seconds: 2), () {
+              checks._cooldown = null;
+              checks._failures = 0;
+              wake!();
+            });
+          }
           hold(channel, keys);
+        } else {
+          checks._failures = 0;
         }
       }
       // Standalone callers await reconciliation. The app runner is woken

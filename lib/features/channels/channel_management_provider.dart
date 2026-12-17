@@ -374,7 +374,10 @@ final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
 
 /// Channel members from kind:39002 NIP-29 members event.
 final channelMembersProvider = FutureProvider.autoDispose
-    .family<List<ChannelMember>, String>(_loadMembers);
+    .family<List<ChannelMember>, String>(
+      _loadMembers,
+      retry: recoveryRosterRetry,
+    );
 
 Duration? recoveryRosterRetry(int count, Object error) {
   if (error is RelayClosedException &&
@@ -384,13 +387,9 @@ Duration? recoveryRosterRetry(int count, Object error) {
   return relayProviderRetry(count, error);
 }
 
-// Background recovery must not repeatedly query a refused roster. Visible
-// channels retain the app's usual retry policy.
-final recoveryMembersProvider = FutureProvider.autoDispose
-    .family<List<ChannelMember>, String>(
-      _loadMembers,
-      retry: recoveryRosterRetry,
-    );
+// Visible and recovering chats share one membership revision and request.
+// A terminal refusal waits for invalidation, reconnect or explicit Retry.
+final recoveryMembersProvider = channelMembersProvider;
 
 Future<List<ChannelMember>> _loadMembers(Ref ref, String channelId) async {
   ref.watch(
