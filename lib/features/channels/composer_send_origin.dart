@@ -18,6 +18,10 @@ class ComposerSendOrigin {
     Future<void> Function() send,
   ) => runZoned(send, zoneValues: {_audienceKey: agents});
 
+  static final _rangeKey = Object();
+  static List<List<Object>>? get schedulingRanges =>
+      Zone.current[_rangeKey] as List<List<Object>>?;
+
   static final _draftKey = Object();
   static final _mediaKey = Object();
   static String? get mediaFingerprint => Zone.current[_mediaKey] as String?;
@@ -35,10 +39,12 @@ class ComposerSendOrigin {
     String wireText,
     Future<void> Function() send, {
     String? mediaFingerprint,
+    List<List<Object>>? schedulingRanges,
   }) => runZoned(
     send,
     zoneValues: {
       _mediaKey: mediaFingerprint,
+      _rangeKey: schedulingRanges,
       _draftKey: (text: text, bindings: bindings, wireText: wireText),
     },
   );

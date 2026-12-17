@@ -243,6 +243,10 @@ class _QueueView {
     return {
       'editText': draft.text + content.substring(draft.wireText.length),
       'bindings': draft.bindings,
+      if (ComposerSendOrigin.schedulingRanges case final ranges?) ...{
+        'reservedRanges': ranges,
+        'reservedUnknown': <String>[],
+      },
     };
   }
 

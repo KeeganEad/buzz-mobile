@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import 'package:sqlite3/sqlite3.dart';
 import '../../shared/crypto/nip44.dart';
 import '../../shared/mentions/bound_mentions.dart';
+import '../../shared/mentions/mention_bindings.dart';
 import '../../shared/me/me_sync.dart';
 import '../../shared/theme/theme_provider.dart';
 
@@ -44,9 +45,15 @@ void moveQueueMentions(QueueRow row, String text) {
     oldLength: old.length,
     newText: text,
   );
+  // A common prefix may belong to a different, longer token after a
+  // deletion. Chip boundaries are more permissive than typed mentions.
+  final notifies = typedMentionFilter(text);
   saveQueueMentions(row, [
     for (final (i, r) in moved.indexed)
-      if (r != null) (start: r.start, end: r.end, pubkey: ranges[i].pubkey),
+      if (r != null &&
+          opensMentionAt(text, r.start) &&
+          notifies(r.start, r.end))
+        (start: r.start, end: r.end, pubkey: ranges[i].pubkey),
   ]);
 }
 

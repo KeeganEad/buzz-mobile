@@ -19103,6 +19103,15 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      const original = 'Please ask @Helper about @unknown';
+      await submit(original);
+      final queuedBeforeRestart = {...store.rows.single};
+      expect(queueMentions(queuedBeforeRestart), [
+        (start: 11, end: 18, pubkey: 'agent'),
+      ]);
+      store.rows.clear();
+      store.changed();
+      await tester.pumpAndSettle();
       await submit('First draft');
       expect(store.rows.single['implicit'], ['other']);
       tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['agent']);
@@ -19231,6 +19240,22 @@ void main() {
         await tester.tap(find.text('Please ask about @unknown'));
         await tester.pumpAndSettle();
       }
+      await submit(original);
+      expect(queueMentions(store.rows.single), [
+        (start: 11, end: 18, pubkey: 'agent'),
+      ]);
+      await tester.tap(find.text(original));
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'Ask @Helper @Helper-bot');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('audience-row-agent')));
+      await tester.pumpAndSettle();
+      expect(store.editing!['text'], 'Ask @Helper-bot');
+      expect(store.editing!['reserved'], ['other']);
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
       await submit('Revised');
       expect(store.rows.single['mentions'], ['other']);
       expect(solo.recipients, isEmpty);
@@ -19250,69 +19275,105 @@ void main() {
       final db = storage.read(queueDatabase);
       SoloQueueStore reopen() =>
           SoloQueueStore(scope, _testPrefs, () => Uint8List(32), db);
-      final saved = reopen();
-      saved.editing = {
-        'text': 'Please ask @Helper',
-        'position': 0,
-        'agent': 'other',
-        'implicit': ['other'],
-        'mentions': ['other', 'agent'],
-        'media': [],
-      };
-      saved.rows.add({
-        'text': 'Second for Helper',
-        'agent': 'agent',
-        'mentions': ['agent'],
-        'media': [],
-      });
-      await saved.save();
-      saved.dispose();
-      final restored = reopen();
-      addTearDown(restored.dispose);
-      final loading = Completer<List<ChannelMember>>();
-      solo.recipients.clear();
-      await tester.pumpWidget(
-        _buildTestable(
-          messages: [],
-          personalChat: true,
-          relaySessionNotifier: _ReconnectingRelaySession(
-            initialStatus: SessionStatus.connected,
+      for (final removeName in [false, true]) {
+        final saved = reopen();
+        saved.rows.clear();
+        saved.editing = null;
+        if (removeName) {
+          saved.rows.add(queuedBeforeRestart);
+        } else {
+          saved.editing = {
+            'text': 'Please ask @Helper',
+            'position': 0,
+            'agent': 'other',
+            'implicit': ['other'],
+            'mentions': ['other', 'agent'],
+            'media': [],
+          };
+        }
+        saved.rows.add({
+          'text': 'Second for Helper',
+          'agent': 'agent',
+          'mentions': ['agent'],
+          'media': [],
+        });
+        await saved.save();
+        saved.dispose();
+        final restored = reopen();
+        addTearDown(restored.dispose);
+        final loading = Completer<List<ChannelMember>>();
+        solo.recipients.clear();
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [],
+            personalChat: true,
+            relaySessionNotifier: _ReconnectingRelaySession(
+              initialStatus: SessionStatus.connected,
+            ),
+            loadMembers: () => loading.future,
+            soloAgents: const [
+              AgentDirectoryEntry(pubkey: 'agent', displayName: 'Helper'),
+              AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
+            ],
+            extraOverrides: [
+              soloQueueStore(scope).overrideWithValue(restored),
+              meSendMessageProvider.overrideWithValue(solo),
+              textOutboxSupportedProvider.overrideWithValue(false),
+            ],
           ),
-          loadMembers: () => loading.future,
-          soloAgents: const [
-            AgentDirectoryEntry(pubkey: 'agent', displayName: 'Helper'),
-            AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
-          ],
-          extraOverrides: [
-            soloQueueStore(scope).overrideWithValue(restored),
-            meSendMessageProvider.overrideWithValue(solo),
-            textOutboxSupportedProvider.overrideWithValue(false),
-          ],
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Keep queued'));
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 9));
-      await tester.pump(const Duration(seconds: 1));
-      await restored.pending;
-      final held = reopen();
-      expect(held.rows.first['held'], isTrue);
-      expect(held.rows.first['reserved'], ['other', 'agent']);
-      held.dispose();
-      expect(solo.recipients, isEmpty);
-      expect(restored.rows, hasLength(2));
-      loading.complete([]);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Please ask @Helper'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Keep queued'));
-      await tester.pumpAndSettle();
-      expect(restored.rows.first['reserved'], ['other', 'agent']);
-      expect(solo.recipients, isEmpty);
-      await tester.pumpWidget(const SizedBox.shrink());
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        if (removeName) {
+          await tester.tap(find.text(original));
+          await tester.pumpAndSettle();
+          expect(restored.editing!['reserved'], ['other', 'agent']);
+          await tester.enterText(field, 'Please ask about @unknown');
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.text('Keep queued'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 9));
+        await tester.pump(const Duration(seconds: 1));
+        await restored.pending;
+        final held = reopen();
+        expect(held.rows.first['held'], isTrue);
+        expect(held.rows.first['reserved'], [
+          'other',
+          if (!removeName) 'agent',
+        ]);
+        expect(held.rows, hasLength(2));
+        held.dispose();
+        expect(solo.recipients, isEmpty);
+        expect(restored.rows, hasLength(2));
+        if (removeName) {
+          loading.complete([
+            for (final key in ['agent', 'other'])
+              ChannelMember(
+                pubkey: key,
+                displayName: key == 'agent' ? 'Helper' : 'Scout',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
+          ]);
+          await tester.pumpAndSettle();
+          expect(restored.rows.first['reserved'], ['other']);
+          expect(solo.recipients, [
+            ['agent'],
+          ]);
+        } else {
+          loading.complete([]);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Please ask @Helper'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Keep queued'));
+          await tester.pumpAndSettle();
+          expect(restored.rows.first['reserved'], ['other', 'agent']);
+          expect(solo.recipients, isEmpty);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
     },
   );
 

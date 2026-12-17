@@ -252,7 +252,6 @@ class ComposeBar extends HookConsumerWidget {
       clipboardHasImage: clipboardHasImage,
     );
 
-    // Channel autocomplete state ----------------------------------------------
     final emojiQuery = useState<String?>(null);
     final channelQuery = useState<String?>(null);
     final channelStartIdx = useState(-1);
@@ -617,6 +616,7 @@ class ComposeBar extends HookConsumerWidget {
         bindings,
         text,
         fingerprint,
+        resolved,
       );
       // Read before any await. These actions belong to this community and
       // refuse to run after a switch, so an Invite answered after a switch

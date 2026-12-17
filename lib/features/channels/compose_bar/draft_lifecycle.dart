@@ -494,6 +494,7 @@ ComposeBarOnSend _withSubmittedDraft(
   List<Map<String, dynamic>> bindings,
   String wireText,
   String? fingerprint,
+  _ResolvedMentions resolved,
 ) =>
     (content, recipients, {mediaTags = const []}) => ComposerSendOrigin.run(
       origin,
@@ -506,5 +507,13 @@ ComposeBarOnSend _withSubmittedDraft(
           () => send(content, recipients, mediaTags: mediaTags),
         ),
         mediaFingerprint: fingerprint,
+        // Keep typed spans separate from picked bindings. A queue edit
+        // may reopen before the roster can rediscover the original names.
+        schedulingRanges: [
+          for (final tag in resolved.placed)
+            if (recipients.contains(tag.pubkey) &&
+                resolved.nameEnds[tag.start] != null)
+              <Object>[tag.start, resolved.nameEnds[tag.start]!, tag.pubkey],
+        ],
       ),
     );
