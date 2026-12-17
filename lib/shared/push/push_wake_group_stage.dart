@@ -642,9 +642,9 @@ Future<void> _groupCommunity(
           community.id,
           event.id,
           createdAt,
+          // In the group mentions' own record: no ordinary lease selects it
+          // (see above).
           groupMention: true,
-          // No ordinary lease selects it (see above).
-          groupOnly: true,
         ),
       );
     } on Object {

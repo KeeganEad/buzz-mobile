@@ -982,19 +982,20 @@ void main() {
       ], reason: '$i');
     }
 
-    // What no read can reach any more is gone: the DM's record stays while
-    // the ordinary read still starts there, and only the group mentions of
-    // the last hour and its reorder window remain.
+    // What no read can reach any more is gone: the DM's record stays in the
+    // ordinary record, as on main, and only the group mentions of the last
+    // hour and its reorder window remain in their own.
     final record = Directory(
       '${directory.path}/${sha256.convert(relay.communityId.codeUnits)}',
     );
-    final claims = [
-      for (final entry in record.listSync())
+    List<String> claims(Directory directory) => [
+      for (final entry in directory.listSync())
         if (entry is File && entry.uri.pathSegments.last.startsWith('c-'))
           entry.uri.pathSegments.last,
     ];
-    expect(claims, hasLength(1 + 3));
-    expect(claims.where((name) => name.endsWith(direct.id)), hasLength(1));
+    expect(claims(record), hasLength(1));
+    expect(claims(record).single, endsWith(direct.id));
+    expect(claims(Directory('${record.path}/groups')), hasLength(3));
     // And none shows again.
     expect(
       (await fixture.wake(

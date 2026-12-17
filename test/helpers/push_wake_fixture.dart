@@ -665,7 +665,6 @@ class SlowShownMessageStore implements ShownMessageStore {
     String eventId,
     DateTime createdAt, {
     bool groupMention = false,
-    bool groupOnly = false,
   }) async {
     await Future<void>.delayed(delay);
     return _inner.claim(
@@ -700,8 +699,13 @@ class SlowShownMessageStore implements ShownMessageStore {
     String community,
     String eventId,
     DateTime createdAt, {
-    bool groupOnly = false,
-  }) => _inner.recordShown(community, eventId, createdAt, groupOnly: groupOnly);
+    bool groupMention = false,
+  }) => _inner.recordShown(
+    community,
+    eventId,
+    createdAt,
+    groupMention: groupMention,
+  );
 }
 
 /// A store that holds the claim for [eventId] until [release] completes, then
@@ -737,7 +741,6 @@ class HeldClaimShownMessageStore implements ShownMessageStore {
     String eventId,
     DateTime createdAt, {
     bool groupMention = false,
-    bool groupOnly = false,
   }) async {
     if (eventId != this.eventId) {
       return _inner.claim(
@@ -783,8 +786,13 @@ class HeldClaimShownMessageStore implements ShownMessageStore {
     String community,
     String eventId,
     DateTime createdAt, {
-    bool groupOnly = false,
-  }) => _inner.recordShown(community, eventId, createdAt, groupOnly: groupOnly);
+    bool groupMention = false,
+  }) => _inner.recordShown(
+    community,
+    eventId,
+    createdAt,
+    groupMention: groupMention,
+  );
 }
 
 /// A store whose claims for [community] fail after [succeed] of them, as when
@@ -813,7 +821,6 @@ class FailingShownMessageStore implements ShownMessageStore {
     String eventId,
     DateTime createdAt, {
     bool groupMention = false,
-    bool groupOnly = false,
   }) {
     if (community == this.community && succeed-- <= 0) {
       throw const FileSystemException('No space left on device');
@@ -850,8 +857,13 @@ class FailingShownMessageStore implements ShownMessageStore {
     String community,
     String eventId,
     DateTime createdAt, {
-    bool groupOnly = false,
-  }) => _inner.recordShown(community, eventId, createdAt, groupOnly: groupOnly);
+    bool groupMention = false,
+  }) => _inner.recordShown(
+    community,
+    eventId,
+    createdAt,
+    groupMention: groupMention,
+  );
 }
 
 /// A store whose claims for [community] never answer after [succeed] of them,
@@ -880,7 +892,6 @@ class StalledShownMessageStore implements ShownMessageStore {
     String eventId,
     DateTime createdAt, {
     bool groupMention = false,
-    bool groupOnly = false,
   }) {
     if (community == this.community && succeed-- <= 0) {
       return Completer<bool>().future;
@@ -917,8 +928,13 @@ class StalledShownMessageStore implements ShownMessageStore {
     String community,
     String eventId,
     DateTime createdAt, {
-    bool groupOnly = false,
-  }) => _inner.recordShown(community, eventId, createdAt, groupOnly: groupOnly);
+    bool groupMention = false,
+  }) => _inner.recordShown(
+    community,
+    eventId,
+    createdAt,
+    groupMention: groupMention,
+  );
 }
 
 /// A store whose group memory reads never answer, as storage that stalls on

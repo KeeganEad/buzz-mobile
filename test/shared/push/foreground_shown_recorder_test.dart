@@ -431,7 +431,7 @@ void main() {
 class _RecordingStore implements ShownMessageStore {
   @override
   Future<ShownGroupProgress> groupProgress(String community) async =>
-      (floor: null, newestGroupMention: null);
+      (floor: null);
 
   @override
   Future<String?> readGroupMemory(String community) async => null;
@@ -473,7 +473,6 @@ class _RecordingStore implements ShownMessageStore {
     String eventId,
     DateTime createdAt, {
     bool groupMention = false,
-    bool groupOnly = false,
   }) => throw UnimplementedError('the app never claims');
 
   @override
@@ -481,7 +480,7 @@ class _RecordingStore implements ShownMessageStore {
     String community,
     String eventId,
     DateTime createdAt, {
-    bool groupOnly = false,
+    bool groupMention = false,
   }) async {
     if (fail-- > 0) throw StateError('storage full');
     claims.add(eventId);
@@ -491,7 +490,7 @@ class _RecordingStore implements ShownMessageStore {
 class _CommunityStore implements ShownMessageStore {
   @override
   Future<ShownGroupProgress> groupProgress(String community) async =>
-      (floor: null, newestGroupMention: null);
+      (floor: null);
 
   @override
   Future<String?> readGroupMemory(String community) async => null;
@@ -531,7 +530,6 @@ class _CommunityStore implements ShownMessageStore {
     String eventId,
     DateTime createdAt, {
     bool groupMention = false,
-    bool groupOnly = false,
   }) => throw UnimplementedError('the app never claims');
 
   @override
@@ -539,7 +537,7 @@ class _CommunityStore implements ShownMessageStore {
     String community,
     String eventId,
     DateTime createdAt, {
-    bool groupOnly = false,
+    bool groupMention = false,
   }) async => claims.add('$community $eventId');
 }
 

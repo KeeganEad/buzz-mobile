@@ -553,7 +553,7 @@ BuzzPushLeaseDescriptor _descriptorFor(String executorPubkey) =>
 class _MemoryShownStore implements ShownMessageStore {
   @override
   Future<ShownGroupProgress> groupProgress(String community) async =>
-      (floor: null, newestGroupMention: null);
+      (floor: null);
 
   @override
   Future<String?> readGroupMemory(String community) async => null;
@@ -600,7 +600,6 @@ class _MemoryShownStore implements ShownMessageStore {
     String eventId,
     DateTime createdAt, {
     bool groupMention = false,
-    bool groupOnly = false,
   }) => throw UnimplementedError();
 
   @override
@@ -608,6 +607,6 @@ class _MemoryShownStore implements ShownMessageStore {
     String community,
     String eventId,
     DateTime createdAt, {
-    bool groupOnly = false,
+    bool groupMention = false,
   }) => throw UnimplementedError();
 }

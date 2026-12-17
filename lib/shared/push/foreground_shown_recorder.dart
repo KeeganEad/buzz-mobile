@@ -104,12 +104,12 @@ class ForegroundShownRecorder {
     final ordinary = subscriptions.any(
       (s) => pushSubscriptionMatches(s, event),
     );
-    // A message only the group rule selects is recorded as group-only, so it
-    // counts against the group-only cap and never takes an ordinary record's
-    // place.
-    final groupOnly =
+    // A message only the group rule selects is recorded in the group
+    // mentions' own record, so it never counts against the ordinary cap or
+    // takes an ordinary record's place.
+    final groupMention =
         !ordinary && groupMentions != null && _groupMention(event);
-    if (!ordinary && !groupOnly) return;
+    if (!ordinary && !groupMention) return;
     final id = event.id;
     if (!_eventId.hasMatch(id)) return;
     if (!_handled.add(id)) return;
@@ -120,9 +120,9 @@ class ForegroundShownRecorder {
     );
     late final Future<void> recording;
     recording =
-        (groupOnly
+        (groupMention
                 ? _recordGroupOnly(id, createdAt)
-                : _record(id, createdAt, groupOnly: false))
+                : _record(id, createdAt, groupMention: false))
             .whenComplete(() => _pending.remove(recording));
     _pending.add(recording);
   }
@@ -151,19 +151,19 @@ class ForegroundShownRecorder {
       _handled.remove(id);
       return;
     }
-    await _record(id, createdAt, groupOnly: true);
+    await _record(id, createdAt, groupMention: true);
   }
 
   Future<void> _record(
     String id,
     DateTime createdAt, {
-    required bool groupOnly,
+    required bool groupMention,
   }) async {
     final opening = _store == null ? _opening ??= _openStore() : null;
     try {
       final store = _store ??= await opening!;
-      if (groupOnly) {
-        await store.recordShown(communityId, id, createdAt, groupOnly: true);
+      if (groupMention) {
+        await store.recordShown(communityId, id, createdAt, groupMention: true);
       } else {
         await store.recordShown(communityId, id, createdAt);
       }

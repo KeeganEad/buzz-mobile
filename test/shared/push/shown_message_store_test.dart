@@ -95,7 +95,7 @@ void main() {
       // Another isolate holds the lock while it writes a newer record.
       final lock = File(
         '${directory.listSync().whereType<Directory>().single.path}'
-        '/group-memory.lock',
+        '/groups/memory.lock',
       )..createSync();
       String? seen;
       final writing = store.writeGroupMemory(
@@ -110,7 +110,7 @@ void main() {
       expect(seen, isNull, reason: 'waits for the lock');
       // The other isolate's own write, done while it holds the lock.
       File(
-        lock.path.replaceFirst('group-memory.lock', 'group-memory.json'),
+        lock.path.replaceFirst('memory.lock', 'memory.json'),
       ).writeAsStringSync('newer');
       lock.deleteSync();
       await writing;
@@ -125,8 +125,8 @@ void main() {
     final root = directory.path;
     await open().writeGroupMemory('community', 'old');
     final community = directory.listSync().whereType<Directory>().single.path;
-    final lock = File('$community/group-memory.lock');
-    final memory = File('$community/group-memory.json');
+    final lock = File('$community/groups/memory.lock');
+    final memory = File('$community/groups/memory.json');
 
     // A stalls just before its rename, holding the lock past its age.
     final stalled = Completer<void>();
@@ -388,8 +388,7 @@ void main() {
   });
 
   group('stale records', () {
-    // Older than any wake reads, so no read can reach them.
-    final stale = now.subtract(const Duration(minutes: 90));
+    final stale = now.subtract(const Duration(minutes: 30));
     Iterable<String> files() => [
       for (final entry in directory.listSync(recursive: true))
         if (entry is File) entry.uri.pathSegments.last,
@@ -472,11 +471,7 @@ void main() {
         final later = now.add(const Duration(hours: 5));
         final wake = DirectoryShownMessageStore(directory, now: () => later);
         await wake.newestShown('community');
-        // With a watermark before them, the next fetch still reaches back to
-        // them, so they stay; with none, no read can reach them any more, so
-        // the wake starts pruning them, a budget at a time.
-        final kept = watermark ? 3 * budget : 2 * budget;
-        expect(left(ids), kept);
+        expect(left(ids), 3 * budget);
         final overrides = _StuckOverrides();
         final won = await IOOverrides.runWithIOOverrides(
           () => Future.wait([
@@ -494,7 +489,7 @@ void main() {
           overrides.listed.where((name) => name.startsWith('c-')),
           isEmpty,
         );
-        expect(left(ids), kept);
+        expect(left(ids), 3 * budget);
         // A recorded message not yet pruned still stops a claim.
         final unpruned = ids.firstWhere(
           (n) => files().any((name) => name.endsWith(_id(n))),
@@ -573,209 +568,6 @@ void main() {
       expect(left([1]), 2);
     });
 
-    test('a long session of group-only records in the app stays bounded, '
-        'sidecars included', () async {
-      const kept = DirectoryShownMessageStore.maxGroupOnlyRecorded;
-      final store = open();
-      for (var n = 1; n <= kept + 700; n++) {
-        await store.recordShown(
-          'community',
-          _id(n),
-          now.subtract(Duration(milliseconds: (kept + 700 - n) * 100)),
-          groupOnly: true,
-        );
-      }
-      final trimmer = DirectoryShownMessageStore(directory, now: () => now);
-      for (var i = 0; i < 4; i++) {
-        await trimmer.trimRecorded('community');
-      }
-      int count(String kind) =>
-          Directory(
-                '${directory.path}/${sha256.convert('community'.codeUnits)}',
-              )
-              .listSync()
-              .where((e) => e.uri.pathSegments.last.startsWith('$kind-'))
-              .length;
-      expect(count('c'), kept);
-      expect(count('o'), kept);
-    });
-
-    // The ordinary records one short of their cap, the oldest a DM from ten
-    // minutes ago, all others newer.
-    Future<DateTime> ordinaryAtCap(ShownMessageStore store) async {
-      const kept = DirectoryShownMessageStore.maxRecorded;
-      final dm = now.subtract(const Duration(minutes: 10));
-      await store.recordShown('community', _id(1), dm);
-      for (var n = 2; n < kept; n++) {
-        await store.recordShown(
-          'community',
-          _id(n),
-          now.subtract(Duration(milliseconds: (kept - n) * 200)),
-        );
-      }
-      return dm;
-    }
-
-    test('a group-only claim whose deletion fails stays group-only, and the '
-        'old DM stays recorded', () async {
-      const groupCap = DirectoryShownMessageStore.maxGroupOnlyRecorded;
-      final store = open();
-      final dm = await ordinaryAtCap(store);
-      // One group-only record over their cap, the oldest of which can't be
-      // deleted.
-      for (var n = 0; n <= groupCap; n++) {
-        await store.recordShown(
-          'community',
-          _id(100000 + n),
-          // The first, the one that can't be deleted, distinctly the oldest.
-          n == 0
-              ? now.subtract(const Duration(minutes: 6))
-              : now.subtract(Duration(minutes: 5, milliseconds: n * 10)),
-          groupOnly: true,
-        );
-      }
-      DirectoryShownMessageStore.debugDeleteFails = (file) =>
-          file.uri.pathSegments.last.startsWith('c-') &&
-          file.path.endsWith(_id(100000));
-      addTearDown(() => DirectoryShownMessageStore.debugDeleteFails = null);
-      final trimmer = DirectoryShownMessageStore(directory, now: () => now);
-      await trimmer.trimRecorded('community');
-      // One more message seen in the app brings the ordinary ones to the cap.
-      await store.recordShown('community', _id(9999), now);
-      await trimmer.trimRecorded('community');
-
-      expect(await store.isShown('community', _id(1), dm), isTrue);
-    });
-
-    test('a wake\'s cleanup keeps a group-only marker while its claim is '
-        'still there', () async {
-      final old = now.subtract(const Duration(hours: 3));
-      expect(
-        await open().claim(
-          'community',
-          _id(7000),
-          old,
-          groupMention: true,
-          groupOnly: true,
-        ),
-        isTrue,
-      );
-      DirectoryShownMessageStore.debugDeleteFails = (file) =>
-          file.uri.pathSegments.last.startsWith('c-') &&
-          file.path.endsWith(_id(7000));
-      addTearDown(() => DirectoryShownMessageStore.debugDeleteFails = null);
-      final markers = Directory(
-        '${directory.path}/${sha256.convert('community'.codeUnits)}',
-      );
-      bool has(String kind) => markers.listSync().any(
-        (e) =>
-            e.uri.pathSegments.last.startsWith('$kind-') &&
-            e.path.endsWith(_id(7000)),
-      );
-
-      // A wake's cleanup: both are past every read's reach.
-      await open().newestShown('community');
-      expect(has('c'), isTrue);
-      expect(has('o'), isTrue);
-
-      // Once the claim goes, so does the marker.
-      DirectoryShownMessageStore.debugDeleteFails = null;
-      await open().newestShown('community');
-      await open().newestShown('community');
-      expect(has('c'), isFalse);
-      expect(has('o'), isFalse);
-    });
-
-    test('a group-only claim that loses never strips the marker the winner '
-        'relies on', () async {
-      final store = open();
-      final dm = await ordinaryAtCap(store);
-      final at = now.subtract(const Duration(minutes: 1));
-      // A writes its `o` marker and stalls; B, seeing it, wins the claim.
-      final stalled = Completer<void>();
-      final resume = Completer<void>();
-      DirectoryShownMessageStore.debugBetweenGroupMarkers = () async {
-        DirectoryShownMessageStore.debugBetweenGroupMarkers = null;
-        stalled.complete();
-        await resume.future;
-      };
-      addTearDown(
-        () => DirectoryShownMessageStore.debugBetweenGroupMarkers = null,
-      );
-      final a = store.claim(
-        'community',
-        _id(5000),
-        at,
-        groupMention: true,
-        groupOnly: true,
-      );
-      await stalled.future;
-      expect(
-        await DirectoryShownMessageStore(directory, now: () => now).claim(
-          'community',
-          _id(5000),
-          at,
-          groupMention: true,
-          groupOnly: true,
-        ),
-        isTrue,
-      );
-      resume.complete();
-      expect(await a, isFalse);
-      // One more message seen in the app; the trim still counts B's claim as
-      // group-only.
-      await store.recordShown('community', _id(9999), now);
-      await DirectoryShownMessageStore(
-        directory,
-        now: () => now,
-      ).trimRecorded('community');
-
-      expect(await store.isShown('community', _id(1), dm), isTrue);
-    });
-
-    test('group-only claims never take an ordinary record\'s place', () async {
-      const kept = DirectoryShownMessageStore.maxRecorded;
-      final store = open();
-      // One short of the bound, the oldest a DM from ten minutes ago.
-      final dm = now.subtract(const Duration(minutes: 10));
-      await store.recordShown('community', _id(1), dm);
-      for (var n = 2; n < kept; n++) {
-        await store.recordShown(
-          'community',
-          _id(n),
-          // All newer than the DM.
-          now.subtract(Duration(milliseconds: (kept - n) * 200)),
-        );
-      }
-      // A background group claim, then one more message seen in the app.
-      final held = Completer<void>();
-      DirectoryShownMessageStore.debugBeforeGroupBookkeeping = () =>
-          held.future;
-      addTearDown(() {
-        DirectoryShownMessageStore.debugBeforeGroupBookkeeping = null;
-        if (!held.isCompleted) held.complete();
-      });
-      expect(
-        await store.claim(
-          'community',
-          _id(kept + 1),
-          now.subtract(const Duration(minutes: 1)),
-          groupMention: true,
-          groupOnly: true,
-        ),
-        isTrue,
-      );
-      // Before the claim's bookkeeping, which is held, finishes.
-      await store.recordShown('community', _id(kept + 2), now);
-      await DirectoryShownMessageStore(
-        directory,
-        now: () => now,
-      ).trimRecorded('community');
-
-      expect(await store.isShown('community', _id(1), dm), isTrue);
-      expect(await store.claim('community', _id(1), dm), isFalse);
-    });
-
     test('are pruned past one that cannot be deleted', () async {
       final store = open();
       expect(
@@ -820,90 +612,277 @@ void main() {
   });
 
   group('group mentions', () {
-    Iterable<String> files() => [
-      for (final entry in directory.listSync(recursive: true))
-        if (entry is File) entry.uri.pathSegments.last,
-    ];
+    String communityPath() =>
+        '${directory.path}/${sha256.convert('community'.codeUnits)}';
+    int claims({required bool group}) {
+      final dir = Directory(
+        group ? '${communityPath()}/groups' : communityPath(),
+      );
+      if (!dir.existsSync()) return 0;
+      return dir
+          .listSync()
+          .whereType<File>()
+          .where((e) => e.uri.pathSegments.last.startsWith('c-'))
+          .length;
+    }
 
-    test('in a community that shows only them are pruned on every wake, '
-        'once no read can reach them', () async {
-      final enrolled = now.subtract(const Duration(hours: 3));
-      await DirectoryShownMessageStore(
-        directory,
-        now: () => enrolled,
-      ).recordBaseline('community', enrolled);
-      // Group mentions shown over the hours since, each as it arrived.
-      for (var n = 1; n <= 12; n++) {
-        final at = enrolled.add(Duration(minutes: 15 * n));
-        expect(
-          await DirectoryShownMessageStore(
-            directory,
-            now: () => at,
-          ).claim('community', _id(n), at, groupMention: true),
-          isTrue,
+    // The ordinary records one short of their cap, the oldest a DM from ten
+    // minutes ago, all the others newer.
+    Future<DateTime> ordinaryAtCap(ShownMessageStore store) async {
+      const kept = DirectoryShownMessageStore.maxRecorded;
+      final dm = now.subtract(const Duration(minutes: 10));
+      await store.recordShown('community', _id(1), dm);
+      for (var n = 2; n < kept; n++) {
+        await store.recordShown(
+          'community',
+          _id(n),
+          now.subtract(Duration(milliseconds: (kept - n) * 200)),
         );
       }
+      return dm;
+    }
 
-      await open().newestShown('community');
+    // Group mentions recorded in the app, [count] of them from [from] on.
+    Future<void> groupRecords(
+      ShownMessageStore store,
+      int count, {
+      int from = 100000,
+    }) async {
+      for (var n = 0; n < count; n++) {
+        await store.recordShown(
+          'community',
+          _id(from + n),
+          now.subtract(Duration(minutes: 30, milliseconds: n * 10)),
+          groupMention: true,
+        );
+      }
+    }
 
-      final claims = files().where((name) => name.startsWith('c-')).toList()
-        ..sort();
-      // Only what a read can still reach: within the hour and its reorder
-      // window. The newest group mention is kept for the group start, and the
-      // floor stays.
-      expect(claims, [
-        for (var n = 7; n <= 12; n++)
-          'c-${_name(enrolled.add(Duration(minutes: 15 * n)), n)}',
-      ]);
-      expect(files().where((name) => name.startsWith('g-')), hasLength(2));
-      expect((await open().groupProgress('community')).floor, enrolled);
+    test('the ordinary trim never counts or removes a group claim', () async {
+      final store = open();
+      final dm = await ordinaryAtCap(store);
+      await groupRecords(store, 600);
+      final groups = claims(group: true);
+      // One more ordinary record brings them to the cap, not past it.
+      await store.recordShown('community', _id(9999), now);
+      await DirectoryShownMessageStore(
+        directory,
+        now: () => now,
+      ).trimRecorded('community');
+
+      expect(await store.isShown('community', _id(1), dm), isTrue);
+      expect(claims(group: false), DirectoryShownMessageStore.maxRecorded);
+      expect(claims(group: true), groups);
     });
 
-    test('one no ordinary read can return follows the group reads alone; '
-        'one it can stays while the ordinary read reaches it', () async {
-      // One ordinary message long ago, so the ordinary read starts there.
-      final long = now.subtract(const Duration(hours: 4));
+    test('the group trim keeps the newest 512 and never touches an ordinary '
+        'claim', () async {
+      final store = open();
+      for (var n = 1; n <= 10; n++) {
+        await store.recordShown(
+          'community',
+          _id(n),
+          now.subtract(Duration(hours: 5, minutes: n)),
+        );
+      }
+      await groupRecords(store, 700);
+      final trimmer = DirectoryShownMessageStore(directory, now: () => now);
+      for (var i = 0; i < 4; i++) {
+        await trimmer.pruneGroupMentions('community');
+      }
+
+      expect(claims(group: true), DirectoryShownMessageStore.maxGroupRecorded);
+      expect(claims(group: false), 10);
+    });
+
+    test('group claims no group read can reach are pruned by the group path '
+        'alone', () async {
+      final old = now.subtract(const Duration(hours: 2));
       expect(
-        await DirectoryShownMessageStore(
-          directory,
-          now: () => long,
-        ).claim('community', _id(1), long),
+        await open().claim('community', _id(1), old, groupMention: true),
         isTrue,
       );
-      final shown = now.subtract(const Duration(hours: 2));
-      final store = DirectoryShownMessageStore(directory, now: () => shown);
+      final fresh = now.subtract(const Duration(minutes: 30));
+      expect(
+        await open().claim('community', _id(2), fresh, groupMention: true),
+        isTrue,
+      );
+      // An ordinary wake's cleanup leaves the group mentions' record alone.
+      await open().newestShown('community');
+      expect(claims(group: true), 2);
+      // The group stage's start prunes what no group read can reach.
+      await open().groupProgress('community');
+      expect(await open().isShown('community', _id(1), old), isFalse);
+      expect(await open().isShown('community', _id(2), fresh), isTrue);
+    });
+
+    test(
+      'a message shown either way is not shown again the other way',
+      () async {
+        final at = now.subtract(const Duration(minutes: 1));
+        final store = open();
+        // Claimed ordinarily, then as a group mention.
+        expect(await store.claim('community', _id(1), at), isTrue);
+        expect(
+          await store.claim('community', _id(1), at, groupMention: true),
+          isFalse,
+        );
+        // Claimed as a group mention, then ordinarily.
+        expect(
+          await store.claim('community', _id(2), at, groupMention: true),
+          isTrue,
+        );
+        expect(await store.claim('community', _id(2), at), isFalse);
+        // Seen in the app either way, then claimed the other way.
+        await store.recordShown('community', _id(3), at);
+        expect(
+          await store.claim('community', _id(3), at, groupMention: true),
+          isFalse,
+        );
+        await store.recordShown('community', _id(4), at, groupMention: true);
+        expect(await store.claim('community', _id(4), at), isFalse);
+        for (var n = 1; n <= 4; n++) {
+          expect(await store.isShown('community', _id(n), at), isTrue);
+        }
+        // A group mention isn't recorded twice, in either record.
+        expect(claims(group: false), 2);
+        expect(claims(group: true), 2);
+      },
+    );
+
+    for (final failure in ['fails', 'stalls']) {
+      test('a group record check that $failure still lets an ordinary claim '
+          'win', () async {
+        final at = now.subtract(const Duration(minutes: 1));
+        final clock = Stopwatch()..start();
+        final won = await IOOverrides.runWithIOOverrides(
+          () => open().claim('community', _id(1), at),
+          _GroupCheckOverrides(stall: failure == 'stalls'),
+        );
+        clock.stop();
+        expect(won, isTrue);
+        expect(
+          clock.elapsed,
+          lessThan(
+            DirectoryShownMessageStore.otherRecordCheck +
+                const Duration(milliseconds: 500),
+          ),
+        );
+        expect(claims(group: false), 1);
+      });
+    }
+
+    test('a group claim is in its own record the moment it exists, so no '
+        'ordinary trim can count it (r4958473968)', () async {
+      final store = open();
+      final dm = await ordinaryAtCap(store);
       expect(
         await store.claim(
           'community',
-          _id(2),
-          shown,
+          _id(5000),
+          now.subtract(const Duration(minutes: 1)),
           groupMention: true,
-          groupOnly: true,
         ),
         isTrue,
       );
-      expect(
-        await store.claim('community', _id(3), shown, groupMention: true),
-        isTrue,
-      );
+      // At once, with no bookkeeping after the claim to wait for.
+      await store.recordShown('community', _id(9999), now);
+      await DirectoryShownMessageStore(
+        directory,
+        now: () => now,
+      ).trimRecorded('community');
 
-      await open().newestShown('community');
-
-      final claims = files().where((name) => name.startsWith('c-')).toSet();
-      expect(claims, {'c-${_name(long, 1)}', 'c-${_name(shown, 3)}'});
-      expect(files().where((name) => name.startsWith('o-')), isEmpty);
+      expect(await store.isShown('community', _id(1), dm), isTrue);
     });
 
-    test('a floor written while the clock ran fast is retired with its '
-        'baseline', () async {
+    test('a group claim that can\'t be deleted stays out of the ordinary '
+        'count', () async {
+      final store = open();
+      final dm = await ordinaryAtCap(store);
+      await groupRecords(store, 513);
+      // The oldest group claim can't be deleted.
+      final stuck = _id(100000 + 512);
+      await IOOverrides.runWithIOOverrides(
+        () => DirectoryShownMessageStore(
+          directory,
+          now: () => now,
+        ).pruneGroupMentions('community'),
+        _StuckOverrides(stuck),
+      );
+      await store.recordShown('community', _id(9999), now);
+      await DirectoryShownMessageStore(
+        directory,
+        now: () => now,
+      ).trimRecorded('community');
+
+      expect(await store.isShown('community', _id(1), dm), isTrue);
+      expect(claims(group: false), DirectoryShownMessageStore.maxRecorded);
+    });
+
+    test('group claims racing for one message leave one record, out of the '
+        'ordinary count', () async {
+      final store = open();
+      final dm = await ordinaryAtCap(store);
+      final at = now.subtract(const Duration(minutes: 1));
+      final results = await Future.wait([
+        for (var i = 0; i < 10; i++)
+          DirectoryShownMessageStore(
+            directory,
+            now: () => now,
+          ).claim('community', _id(5000), at, groupMention: true),
+      ]);
+      expect(results.where((won) => won), hasLength(1));
+      await store.recordShown('community', _id(9999), now);
+      await DirectoryShownMessageStore(
+        directory,
+        now: () => now,
+      ).trimRecorded('community');
+
+      expect(await store.isShown('community', _id(1), dm), isTrue);
+      expect(claims(group: true), 1);
+    });
+
+    test(
+      'a group record in the app that loses to an ordinary claim leaves '
+      'nothing that a group trim could take the ordinary claim for',
+      () async {
+        final store = open();
+        // Older than every group record below, so a group trim that counted
+        // it would take it first.
+        final at = now.subtract(const Duration(minutes: 50));
+        expect(await store.claim('community', _id(1), at), isTrue);
+        await store.recordShown('community', _id(1), at, groupMention: true);
+        // Past the group cap, the group trim runs.
+        await groupRecords(store, 600);
+        final trimmer = DirectoryShownMessageStore(directory, now: () => now);
+        for (var i = 0; i < 4; i++) {
+          await trimmer.pruneGroupMentions('community');
+        }
+
+        expect(await store.isShown('community', _id(1), at), isTrue);
+        expect(await store.claim('community', _id(1), at), isFalse);
+      },
+    );
+
+    test('the floor is the group mentions\', and one written while the clock '
+        'ran fast is retired with its baseline', () async {
+      final enrolled = now.subtract(const Duration(hours: 3));
+      await open().recordBaseline('community', enrolled);
+      expect((await open().groupProgress('community')).floor, enrolled);
+      // Not in the ordinary record.
+      expect(
+        Directory(communityPath()).listSync().whereType<File>().where(
+          (e) => e.uri.pathSegments.last.startsWith('f-'),
+        ),
+        isEmpty,
+      );
+
       final fast = now.add(const Duration(hours: 2));
       await DirectoryShownMessageStore(
         directory,
         now: () => fast,
-      ).recordBaseline('community', fast);
-
+      ).recordBaseline('community', fast, restart: true);
       expect((await open().groupProgress('community')).floor, isNull);
-      expect(files().where((name) => name.startsWith('f-')), isEmpty);
       expect(await open().newestShown('community'), isNull);
     });
   });
@@ -1160,9 +1139,7 @@ void main() {
       );
       expect(newest, (at: now, baseline: false));
       final baseline = sha256.convert('baseline'.codeUnits).toString();
-      // The restart's baseline, and the floor written beside it.
       expect(overrides.listed.where((name) => name.endsWith(baseline)), [
-        'f-${_name(now, 0).replaceFirst(_id(0), baseline)}',
         'w-${_name(now, 0).replaceFirst(_id(0), baseline)}',
       ]);
     });
@@ -1202,3 +1179,29 @@ Future<void> Function() _takeOverGroupMemory(String root, String community) =>
         Directory(root),
       ).writeGroupMemory('community', 'B');
     };
+
+/// Every `File(path)` the store makes in a group record fails its existence
+/// check, or never answers it, as storage that fails or stalls would.
+final class _GroupCheckOverrides extends IOOverrides {
+  _GroupCheckOverrides({required this.stall});
+  final bool stall;
+  @override
+  File createFile(String path) {
+    final real = super.createFile(path);
+    return path.contains('/groups/') ? _FailingExists(real, stall) : real;
+  }
+}
+
+class _FailingExists implements File {
+  _FailingExists(this._real, this._stall);
+  final File _real;
+  final bool _stall;
+  @override
+  String get path => _real.path;
+  @override
+  Future<bool> exists() => _stall
+      ? Completer<bool>().future
+      : Future.error(const FileSystemException('unreadable'));
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
