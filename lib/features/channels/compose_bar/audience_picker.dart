@@ -8,6 +8,7 @@ class _AudiencePicker extends StatelessWidget {
     super.key,
     required this.source,
     required this.cursor,
+    required this.rowKeys,
     required this.scroll,
     required this.removeUnavailable,
     required this.zoom,
@@ -18,6 +19,31 @@ class _AudiencePicker extends StatelessWidget {
 
   final ValueNotifier<int?> cursor;
   final ScrollController scroll;
+  final Map<int, GlobalKey> rowKeys;
+
+  bool reveal(int index) {
+    if (!scroll.hasClients) return false;
+    final row = rowKeys[index]?.currentContext?.findRenderObject();
+    if (row == null || !row.attached) return false;
+    final position = scroll.position;
+    final before = position.pixels;
+    // A row taller than the viewport can only show one edge at a time.
+    if (row is RenderBox && row.size.height > position.viewportDimension) {
+      position.ensureVisible(row);
+      return position.pixels == before;
+    }
+    position.ensureVisible(
+      row,
+      alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+    );
+    if (position.pixels == before) {
+      position.ensureVisible(
+        row,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      );
+    }
+    return position.pixels == before;
+  }
 
   // Keep focus in the field so typing and Escape work during navigation.
   void navigate(LogicalKeyboardKey key) {
@@ -26,7 +52,7 @@ class _AudiencePicker extends StatelessWidget {
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter) {
       final i = cursor.value;
-      if (i == null || i >= count) return;
+      if (i == null || i >= count || !reveal(i)) return;
       if (i == agents.length) {
         removeUnavailable?.call();
       } else {
@@ -37,18 +63,15 @@ class _AudiencePicker extends StatelessWidget {
     final down = key == LogicalKeyboardKey.arrowDown;
     final next = ((cursor.value ?? (down ? -1 : 0)) + (down ? 1 : -1)) % count;
     cursor.value = next;
-    if (scroll.hasClients) {
-      final pos = scroll.position;
-      final top = next * (Grid.xl + _rowGap);
-      final bottom = top + Grid.xl + 2 * appMenuInset;
-      if (top < pos.pixels || bottom > pos.pixels + pos.viewportDimension) {
-        scroll.jumpTo(
-          (top < pos.pixels ? top : bottom - pos.viewportDimension).clamp(
-            0.0,
-            pos.maxScrollExtent,
-          ),
-        );
-      }
+    if (!scroll.hasClients) return;
+    if (rowKeys[next]?.currentContext == null) {
+      // Wrapped navigation can land outside the lazy list's built children.
+      scroll.jumpTo(next == 0 ? 0 : scroll.position.maxScrollExtent);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (scroll.hasClients && cursor.value == next) reveal(next);
+      });
+    } else {
+      reveal(next);
     }
   }
 
@@ -103,6 +126,7 @@ class _AudiencePicker extends StatelessWidget {
                         const SizedBox(height: _rowGap),
                     itemBuilder: (context, index) {
                       Widget highlight(Widget child) => Semantics(
+                        key: rowKeys.putIfAbsent(index, GlobalKey.new),
                         focused: cursor.value == index,
                         child: ColoredBox(
                           color: cursor.value == index

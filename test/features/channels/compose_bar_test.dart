@@ -1776,7 +1776,7 @@ void main() {
       },
     );
 
-    for (final inserted in [false, true]) {
+    for (final inserted in [null, false, true]) {
       testWidgets(
         'Solo offline retry checks durable outbox row inserted=$inserted',
         (tester) async {
@@ -1807,7 +1807,7 @@ void main() {
               ),
               uploadService: _testUploadService(nostr.Keys.generate().nsec),
               onSend: (_, _, {mediaTags = const []}) async {
-                if (++submissions == 1) {
+                if (++submissions == 1 && inserted != null) {
                   return ComposerSendOrigin.offlineOutbox!();
                 }
                 await save.future;
@@ -1829,6 +1829,24 @@ void main() {
           await tester.enterText(find.byType(TextField), 'retry me');
           await tester.pumpAndSettle();
           await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          if (inserted == null) {
+            await _pumpUntilUpload(tester, () => submissions == 1);
+            expect(ids, isEmpty);
+            visible.value = false;
+            await tester.pumpAndSettle();
+            visible.value = true;
+            await tester.pumpAndSettle();
+            await _expandComposer(tester);
+            final field = tester
+                .widget<TextField>(find.byType(TextField))
+                .controller!;
+            expect(field.text, 'retry me');
+            save.complete();
+            await tester.pumpAndSettle();
+            expect(field.text, isEmpty);
+            expect(drafts.draftFor(key), isNull);
+            return;
+          }
           await tester.pumpAndSettle();
           expect(drafts.draftFor(key)?.outboxId, ids.single);
           if (inserted) {

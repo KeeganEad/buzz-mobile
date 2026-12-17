@@ -19702,7 +19702,7 @@ void main() {
         final queue = find.byType(SoloFollowUps);
         final scope = tester.widget<SoloFollowUps>(queue).scope;
         final container = ProviderScope.containerOf(tester.element(queue));
-        final store = container.read(soloQueueStore(scope));
+        var store = container.read(soloQueueStore(scope));
         await store.ready;
         store.rows.add({
           'held': true,
@@ -19757,7 +19757,40 @@ void main() {
         );
         expect(reopened.rows, hasLength(3));
         expect(reopened.rows.last['bindings'], store.rows.last['bindings']);
+        final savedId = reopened.rows[1]['draftId'] as String;
         reopened.dispose();
+        // Crash after SQLite commit, before draft deletion reaches preferences.
+        final drafts = container.read(composeDraftsProvider.notifier);
+        await drafts.pendingWrite;
+        await _testPrefs.setString(
+          drafts.scope,
+          jsonEncode([
+            ComposeDraft(
+              key: _channelId,
+              channelId: _channelId,
+              threadHeadId: null,
+              text: 'Both offline',
+              updatedAt: 1,
+              outboxId: savedId,
+            ),
+          ]),
+        );
+        container.invalidate(composeDraftsProvider);
+        expect(
+          container
+              .read(composeDraftsProvider.notifier)
+              .draftFor(_channelId)
+              ?.outboxId,
+          savedId,
+        );
+        container.invalidate(soloQueueStore(scope));
+        await tester.pumpAndSettle();
+        store = container.read(soloQueueStore(scope));
+        expect(
+          container.read(composeDraftsProvider.notifier).draftFor(_channelId),
+          isNull,
+        );
+        expect(tester.widget<TextField>(editor).controller!.text, isEmpty);
         session.connect();
         await tester.pumpAndSettle();
         await tester.pump(const Duration(seconds: 10));

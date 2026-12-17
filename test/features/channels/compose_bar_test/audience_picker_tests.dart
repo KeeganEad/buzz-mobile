@@ -373,6 +373,60 @@ void audiencePickerTests() {
     expect(sent, [ada]);
   });
 
+  testWidgets(
+    'Solo picker reveals wrapped rows and leaves modified arrows to the editor',
+    (tester) async {
+      final selected = <String>[];
+      final audience = ValueNotifier<ComposerAudience?>(
+        ComposerAudience(
+          agents: [
+            for (var i = 0; i < 8; i++)
+              ComposerAudienceAgent(
+                pubkey: 'agent$i',
+                label: 'Long agent name number $i with words that wrap',
+              ),
+          ],
+          toolbar: const ['agent0'],
+          onToolbarChanged: selected.addAll,
+        ),
+      );
+      addTearDown(audience.dispose);
+      await tester.pumpWidget(
+        _buildComposeBar(
+          audience: audience,
+          textScaler: TextScaler.linear(1.5),
+          uploadService: _testUploadService(nostr.Keys.generate().nsec),
+          onSend: (_, _, {mediaTags = const []}) async {
+            fail('unexpected submit');
+          },
+        ),
+      );
+      await _expandComposer(tester);
+      await tester.enterText(find.byType(TextField), 'first line\nsecond line');
+      final field = tester
+          .widget<TextField>(find.byType(TextField))
+          .controller!;
+      field.selection = const TextSelection.collapsed(offset: 1);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(field.selection.isCollapsed, isFalse);
+      for (var i = 0; i < 5; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      final row = find.byKey(const ValueKey('audience-row-agent4'));
+      expect(row.hitTestable(), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(selected, contains('agent4'));
+    },
+  );
+
   testWidgets('Solo resolves pasted names and replaces unavailable picks', (
     tester,
   ) async {

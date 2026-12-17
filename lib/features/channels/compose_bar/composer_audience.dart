@@ -481,6 +481,7 @@ Future<_Preview>? _useDeferredPreview(
   // The query the picker was opened over, which it keeps covering.
   final cursor = useState<int?>(null);
   final scroll = useScrollController();
+  final rowKeys = useMemoized(() => <int, GlobalKey>{});
   useEffect(() {
     if (!open.value) cursor.value = null;
     return null;
@@ -600,6 +601,7 @@ Future<_Preview>? _useDeferredPreview(
           key: const ValueKey('audience-picker'),
           scroll: scroll,
           cursor: cursor,
+          rowKeys: rowKeys,
           agents: audience.agents,
           selected: selected,
           onToggle: toggle,

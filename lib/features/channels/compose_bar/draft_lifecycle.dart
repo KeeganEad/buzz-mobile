@@ -16,6 +16,7 @@ typedef _ComposerOutbox = ({
   Future<String?> Function(String text) claim,
   bool Function(String text) shouldQueue,
   Future<bool> Function() hasRow,
+  VoidCallback Function() cleanup,
 });
 
 Future<void> _sendTextOnlyDraft({
@@ -78,9 +79,10 @@ Future<void> _sendTextOnlyDraft({
     final tags = [...payload.mediaTags, ...outgoing.referenceTags];
     if (onQueueText != null && outbox.shouldQueue(submittedText)) {
       var committed = false;
+      String? claimed;
       Future<void> enqueue() async {
         if (!context.mounted || draftChanged()) return;
-        final id = await outbox.claim(submittedText);
+        final id = claimed ?? await outbox.claim(submittedText);
         if (!context.mounted || draftChanged()) {
           return;
         }
@@ -101,9 +103,16 @@ Future<void> _sendTextOnlyDraft({
       // already owns this send and can bypass Solo ordering on retry.
       if (soloFollowUps && !await outbox.hasRow()) {
         if (!context.mounted || draftChanged()) return;
-        await ComposerSendOrigin.withOfflineOutbox(enqueue, () {
+        // Give both stores the same identity before either can commit.
+        claimed = await outbox.claim(submittedText);
+        if (!context.mounted || draftChanged()) return;
+        if (claimed == null) {
+          throw StateError('Couldn’t save the draft to this device.');
+        }
+        final cleanup = outbox.cleanup();
+        await ComposerSendOrigin.withOfflineOutbox(claimed, enqueue, () {
           committed = true;
-          cleanupStoredDraft();
+          cleanup();
         }, () => onSend(payload.content, outgoing.pubkeys, mediaTags: tags));
       } else {
         await enqueue();
@@ -384,6 +393,7 @@ _ComposerOutbox _useComposeDraftLifecycle({
     uploadError: uploadError,
   );
   return (
+    cleanup: () => attachments.drafts.cleanupAfterSend(draftKey),
     claim: (text) => claimOutboxSend.value(text),
     hasRow: () async {
       final id = ref

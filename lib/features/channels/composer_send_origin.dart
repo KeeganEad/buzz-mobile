@@ -23,13 +23,16 @@ class ComposerSendOrigin {
   static final _offlineKey = Object();
   static Future<void> Function()? get offlineOutbox =>
       Zone.current[_offlineKey] as Future<void> Function()?;
+  static final _claimKey = Object();
+  static String? get offlineDraftId => Zone.current[_claimKey] as String?;
   static Future<void> withOfflineOutbox(
+    String id,
     Future<void> Function() enqueue,
     VoidCallback saved,
     Future<void> Function() submit,
   ) => runZoned(
     submit,
-    zoneValues: {_offlineKey: enqueue, _insertionKey: saved},
+    zoneValues: {_claimKey: id, _offlineKey: enqueue, _insertionKey: saved},
   );
 
   static final _rangeKey = Object();

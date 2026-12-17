@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../shared/drafts/compose_drafts_provider.dart';
 import 'package:flutter/foundation.dart';
 import 'solo_queue_store.dart';
 import '../../shared/mentions/mention_bindings.dart';
@@ -65,6 +66,23 @@ class SoloFollowUps extends HookConsumerWidget {
 class _QueueView {
   _QueueView(this.context, this.ref, this.store, this.widget) {
     store.views.add(this);
+    // A process exit can leave both the committed row and its claimed draft.
+    unawaited(
+      store.ready.then((_) async {
+        if (!mounted) return;
+        await store.pending;
+        if (!mounted) return;
+        for (final row in [...rows, ?editing]) {
+          if (row['draftId'] case final String id) {
+            final drafts = ref.read(composeDraftsProvider.notifier);
+            if (drafts.draftFor(widget.channelId)?.outboxId == id) {
+              await drafts.releaseOutboxDraft(widget.channelId, id);
+              if (!mounted) return;
+            }
+          }
+        }
+      }, onError: (Object _) {}),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && store.views.length > 1 && editing != null) store.changed();
     });
@@ -298,7 +316,20 @@ class _QueueView {
     final keys = recipients(destination, mentions);
     final offline = ComposerSendOrigin.offlineOutbox;
     final enabled = ref.read(followUpBehavior) && keys.isNotEmpty;
+    final draftId = ComposerSendOrigin.offlineDraftId;
     if (offline != null) {
+      if (draftId != null) {
+        bool alreadyQueued() =>
+            rows.any((row) => row['draftId'] == draftId) ||
+            editing?['draftId'] == draftId;
+        if (alreadyQueued()) {
+          await store.pending;
+          if (alreadyQueued()) {
+            ComposerSendOrigin.didInsertLocalMessage();
+            return;
+          }
+        }
+      }
       if (!enabled || !overlaps(keys)) return offline();
     } else if (!enabled || (!blocked(keys) && !overlaps(keys))) {
       holdForActivity(typingGrace, keys);
@@ -307,6 +338,7 @@ class _QueueView {
     }
     final row = <String, dynamic>{
       ...draftFields(content),
+      'draftId': ?draftId,
       'text': content,
       'mentions': mentions,
       'media': mediaTags,
@@ -352,6 +384,13 @@ class _QueueView {
       ]);
       if (!mounted || !canRoute(row) || (automatic && blocked(targets(row)))) {
         return;
+      }
+      if (row['draftId'] case final String id) {
+        final released = await ref
+            .read(composeDraftsProvider.notifier)
+            .releaseOutboxDraft(widget.channelId, id);
+        if (!released) throw StateError('Couldn’t retire queued draft.');
+        if (!mounted || (automatic && blocked(targets(row)))) return;
       }
       final journal = QueuedEventJournal(
         row['signed'] == null || (!automatic && row['unconfirmed'] == true)

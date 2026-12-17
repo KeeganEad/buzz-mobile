@@ -32,6 +32,15 @@ KeyEventResult _handleComposerHardwareKey(
     // Never submit behind the picker. Ordinary editing belongs to the field.
     if (key == LogicalKeyboardKey.arrowDown ||
         key == LogicalKeyboardKey.arrowUp) {
+      final keyboard = HardwareKeyboard.instance;
+      if (event is KeyUpEvent ||
+          !controller.value.composing.isCollapsed ||
+          keyboard.isShiftPressed ||
+          keyboard.isControlPressed ||
+          keyboard.isAltPressed ||
+          keyboard.isMetaPressed) {
+        return KeyEventResult.ignored;
+      }
       if (event is KeyDownEvent) navigateAudience?.call(key);
       return KeyEventResult.handled;
     }
