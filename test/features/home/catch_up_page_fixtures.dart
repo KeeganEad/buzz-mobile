@@ -357,6 +357,9 @@ class _Channels extends ChannelsNotifier {
 }
 
 class _Reads extends ReadStateNotifier {
+  @override
+  bool legacyReplayPending = false;
+  final writes = <String, int>{};
   _Reads({this.initial});
   final ReadStateState? initial;
 
@@ -410,6 +413,7 @@ class _Reads extends ReadStateNotifier {
     bool explicit = false,
     bool fromReadingDwell = false,
   }) {
+    writes[contextId] = unixTimestamp;
     state = state.copyWithContext(contextId, unixTimestamp);
   }
 }

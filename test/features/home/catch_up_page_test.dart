@@ -605,11 +605,21 @@ void main() {
     ('people', 900, 984),
     ('attention', 17, 0),
     ('broadcasts', 17, 0),
+    ('legacy broadcasts', 50, 0),
+    ('legacy own mark', 50, 0),
+    ('legacy people', 50, 0),
+    ('legacy mentions', 16, 0),
+    ('legacy mixed', 50, 0),
+    ('legacy mixed unread', 50, 0),
     ('mixed dwell', 900, 0),
   ]) {
     testWidgets('held thread swipe $selection count $count late $late', (
       tester,
     ) async {
+      final legacy = selection.startsWith('legacy');
+      final mixed = selection.startsWith('legacy mixed');
+      final ownMark = selection == 'legacy own mark';
+      final unreadReply = selection == 'legacy mixed unread';
       final alreadyRead =
           selection.startsWith('retained') || selection == 'restored';
       tester.view.devicePixelRatio = 1;
@@ -630,9 +640,14 @@ void main() {
         channelName: 'mobile',
         tags: [
           const ['e', nestedParentId, '', 'reply'],
-          if (selection == 'broadcasts') const ['broadcast', '1'],
+          if (selection == 'broadcasts' || (legacy && (!mixed || at != 1000)))
+            const ['broadcast', '1'],
         ],
-        category: at == 999 && selection == 'refresh' ? 'mention' : 'activity',
+        category:
+            (legacy && (!mixed || at != 1000) && !(ownMark && at == 998)) ||
+                at == 999 && selection == 'refresh'
+            ? 'mention'
+            : 'activity',
       );
       final shown = [for (var i = 0; i < count; i++) reply(1000 - i)];
       final startup = selection.startsWith('startup');
@@ -647,14 +662,20 @@ void main() {
       );
       addTearDown(inbox.dispose);
       final sender = ValueNotifier(
-        selection == 'people' || selection == 'refresh' ? 'People' : 'Anyone',
+        selection == 'legacy people' ||
+                selection == 'people' ||
+                selection == 'refresh'
+            ? 'People'
+            : 'Anyone',
       );
       addTearDown(sender.dispose);
       final filter = ValueNotifier(
-        selection == 'retained pending threads' ||
-                selection == 'startup' ||
-                selection == 'threads' ||
-                selection == 'attention'
+        selection == 'legacy mentions'
+            ? InboxFilter.mention
+            : selection == 'retained pending threads' ||
+                  selection == 'startup' ||
+                  selection == 'threads' ||
+                  selection == 'attention'
             ? InboxFilter.thread
             : InboxFilter.all,
       );
@@ -813,7 +834,13 @@ void main() {
           reads.markContextRead(msgContextKey(e.id), e.createdAt);
         }
       }
-      if (selection.startsWith('retained pending')) {
+      if (legacy) {
+        reads.legacyReplayPending = true;
+        reads.markContextRead('mobile', 999);
+        if (!unreadReply) reads.markContextRead(msgContextKey('r1000'), 1000);
+        reads.writes.clear();
+      }
+      if (legacy || selection.startsWith('retained pending')) {
         final previous = scope.read(readStateProvider);
         reads.apply(
           ReadStateState(
@@ -828,6 +855,17 @@ void main() {
       swipe.onAction();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
+      if (legacy) {
+        expect(reads.explicitMessages, {
+          if (!unreadReply) 'r1000': 1000,
+          if (ownMark) 'r998': 998,
+        });
+        expect(reads.writes, {
+          'mobile': 999,
+          if (unreadReply) threadContextKey(nestedParentId): 1000,
+        });
+        return;
+      }
       if (alreadyRead) {
         expect(
           scope
@@ -3494,6 +3532,7 @@ void main() {
     'expanded deep nested switch',
     'expanded deep switch',
     'expanded deep third switch',
+    'expanded deep partial switch',
     'expanded top nested reduced',
     'expanded farther nested close',
     'expanded distant nested close',
@@ -3507,6 +3546,7 @@ void main() {
       final deep = mode.startsWith('expanded deep');
       final switching = mode.endsWith('switch');
       final third = mode == 'expanded deep third switch';
+      final depth = mode == 'expanded deep partial switch' ? 235.0 : 300.0;
       final tall = mode == 'expanded tall close';
       final distant = mode.startsWith('expanded distant');
       final farther = distant || mode.startsWith('expanded farther');
@@ -3636,7 +3676,7 @@ void main() {
             );
             await tester.pumpAndSettle();
             expect(tester.getSize(card(1)).height, greaterThan(700));
-            place(1, -300);
+            place(1, -depth);
           }
           if (atTop) place(1, -15);
           if (farther) {
@@ -3662,7 +3702,7 @@ void main() {
           : cached
           ? tester.getBottomLeft(card(0)).dy + gap
           : y(target);
-      if (deep) expect(before, closeTo(-300, 1));
+      if (deep) expect(before, closeTo(-depth, 1));
       if (farther) expect(before, closeTo(-15, 1));
       if (cached) {
         expect(before, closeTo(tester.view.physicalSize.height + 80, 1));
@@ -3687,7 +3727,7 @@ void main() {
         if (third) {
           expect(y(2), closeTo(-15, 1));
         } else if (deep) {
-          expect(y(1), closeTo(switching ? -320 : -300, 1));
+          expect(y(1), closeTo(switching ? -depth - 20 : -depth, 1));
         } else if (farther) {
           expect(y(target), closeTo(-15, 1));
         } else if (cached) {
@@ -3711,7 +3751,7 @@ void main() {
           scroll.jumpTo(scroll.pixels + 20);
         }
         await tester.pump(const Duration(milliseconds: 120));
-        expect(y(third ? 2 : 1), closeTo(third ? -15 : -320, 1));
+        expect(y(third ? 2 : 1), closeTo(third ? -15 : -depth - 20, 1));
       } else {
         checkImmediateRemoval();
       }

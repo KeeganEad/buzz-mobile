@@ -68,8 +68,7 @@ bool isInboxEventRead(
   // Older journals cannot distinguish a peer channel read from a seed.
   // Use the ordinary row plan only within that existing boundary. A
   // newer dwell receipt must never advance it over an unseen reply.
-  if (legacyChannelThrough != null &&
-      individual.length > inboxSwipeExceptionLimit) {
+  if (legacyChannelThrough != null) {
     individual.removeWhere((id, at) {
       if (at > legacyChannelThrough) return false;
       grouped[id] = at;

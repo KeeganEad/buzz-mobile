@@ -84,7 +84,12 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
         _heldIndex > 0 &&
         rowAt(_heldIndex - 1) == _held &&
         !containsId(above.id)) {
-      removedHeight = above.height;
+      // When the second card becomes first, its previous list offset
+      // is exactly the remaining gap. Part of the exit animation may
+      // already have been applied before the preview left the cache.
+      removedHeight = _heldIndex == 1
+          ? _heldOffset - constraints.precedingScrollExtent
+          : above.height;
     }
     if (removedHeight != null) {
       final delta = math.max(

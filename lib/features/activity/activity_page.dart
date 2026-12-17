@@ -506,19 +506,37 @@ class ActivityPage extends HookConsumerWidget {
         final displayed =
             soloMarks[item] ??
             {for (final event in item.groupItems) event.id: event.createdAt};
+        final legacyThrough =
+            held &&
+                id != null &&
+                !attentionRows.contains(item) &&
+                notifier.legacyReplayPending
+            ? ref.read(readStateProvider).effectiveTimestamp(id)
+            : null;
         final (marks, individual) = inboxSwipeMarks(
           displayed,
           held ? item.groupItems : const [],
           markerOf: ref.read(readStateProvider).effectiveTimestamp,
           publishableMarkerOf: notifier.publishableTimestamp,
-          legacyChannelThrough:
-              held &&
-                  id != null &&
-                  !attentionRows.contains(item) &&
-                  notifier.legacyReplayPending
-              ? ref.read(readStateProvider).effectiveTimestamp(id)
-              : null,
+          legacyChannelThrough: legacyThrough,
         );
+        // A broadcast mention belongs to the channel even when its row
+        // also has a thread. Keep it out of the thread's exceptions.
+        int? channelAt;
+        if (id != null &&
+            legacyThrough != null &&
+            !isDm(id) &&
+            !notifier.coversUndisplayedMark(id, id, displayed)) {
+          for (final event in item.groupItems) {
+            if (event.channelId == id &&
+                event.createdAt <= legacyThrough &&
+                isChannelSentReply(event.tags) &&
+                !readsByOwnMark(event) &&
+                marks.remove(event.id) != null) {
+              channelAt = max(channelAt ?? event.createdAt, event.createdAt);
+            }
+          }
+        }
 
         // Bound only the extra writes needed to protect a gap. Ordinary
         // message marks (broadcasts, mentions and dwell) survive a refresh,
@@ -536,6 +554,9 @@ class ActivityPage extends HookConsumerWidget {
           if (held) openedUnread.value = null;
           inbox.clearUnread(displayed.keys);
           notifier.clearCovered(displayed: displayed.keys);
+          if (channelAt != null && id != null) {
+            notifier.markContextRead(id, channelAt);
+          }
           return true;
         }
 
