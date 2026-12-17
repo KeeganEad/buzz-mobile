@@ -20,6 +20,23 @@ typedef _ComposerOutbox = ({
   VoidCallback Function() cleanup,
 });
 
+// Uploads cannot join the text outbox. Check before taking ownership of
+// any files so the original draft (including GIFs) remains retryable.
+Future<bool> _canUploadAfterRecovery(
+  BuildContext context,
+  _ComposerOutbox outbox,
+) async {
+  var message =
+      'An earlier message is waiting to send. Try again after it sends.';
+  try {
+    if (!await outbox.behindRecovery()) return true;
+  } catch (_) {
+    message = 'Couldn’t check earlier messages. Try again.';
+  }
+  if (context.mounted) showBuzzToast(context, message);
+  return false;
+}
+
 Future<void> _sendTextOnlyDraft({
   required BuildContext context,
   required _MarkdownEditingController controller,

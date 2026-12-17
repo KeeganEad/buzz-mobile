@@ -619,9 +619,7 @@ class ComposeBar extends HookConsumerWidget {
         fingerprint,
         resolved,
       );
-      // Read before any await. These actions belong to this community and
-      // refuse to run after a switch, so an Invite answered after a switch
-      // cannot add people in the new community.
+      // Capture community-bound actions before awaiting the invite prompt.
       final channelActions = ref.read(channelActionsProvider);
       final _NonMemberMentionScan scan;
       try {
@@ -640,9 +638,7 @@ class ComposeBar extends HookConsumerWidget {
         return;
       }
 
-      // Mentioning anyone outside the channel, person or agent, prompts
-      // "Invite" / "Do nothing" (portable mention rules, section 7). Nobody
-      // can be added to a DM, so a DM sends them as references without asking.
+      // DMs send references without inviting (portable mention rules, §7).
       if (scan.outside.isNotEmpty && scan.isDm) {
         outgoing.resolveOutsideChoice(
           _NonMemberMentionChoice.sendWithoutInviting,
@@ -671,6 +667,13 @@ class ComposeBar extends HookConsumerWidget {
         await onMissingRecipient!();
         return;
       }
+      if (soloFollowUps &&
+          queue != null &&
+          (retry != null || attachments.value.isNotEmpty) &&
+          !await _canUploadAfterRecovery(context, outbox)) {
+        return;
+      }
+      if (!context.mounted || !attachments.current) return;
       final queuedAttachments = retry == null
           ? List<_PendingAttachment>.of(attachments.value)
           : await attachments.load(retry.attachments);
@@ -918,11 +921,7 @@ class ComposeBar extends HookConsumerWidget {
     );
 
     final readOnly = interactionLocked || (draftMembers != null && sending);
-    // The chooser belongs to the focused field (recommendation 8). It hides
-    // while the field has no focus, after the keyboard is dismissed or a tap
-    // lands elsewhere, and comes back unchanged when focus returns: the query,
-    // its rows and its search are kept, only the panel is withheld. A tap on
-    // a row is a touch outside the field, which never takes its focus.
+    // Blur hides the panel but preserves the query, rows and search.
     final chooserOpen = useListenable(focusNode).hasFocus;
     // Matches what _composerSuggestionPanel renders, and only while the field
     // can be edited.

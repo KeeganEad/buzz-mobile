@@ -6729,118 +6729,204 @@ void main() {
       );
     });
 
-    testWidgets('pasted image follows the attachment preview and send path', (
-      tester,
-    ) async {
-      final keychain = nostr.Keys.generate();
-      var galleryPickerCalled = false;
-      Uint8List? uploadedBytes;
-      String? uploadedMimeType;
-      final uploadService = MediaUploadService(
-        baseUrl: 'https://relay.example',
-        nsec: keychain.nsec,
-        httpClient: http_testing.MockClient((request) async {
-          uploadedBytes = request.bodyBytes;
-          uploadedMimeType = request.headers['Content-Type'];
-          return http.Response(
-            jsonEncode({
-              'url': 'https://relay.example/media/pasted.png',
-              'sha256':
-                  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-              'size': 16,
-              'type': 'image/png',
-              'uploaded': 1,
-              'thumb': 'https://relay.example/media/pasted.thumb.jpg',
-            }),
-            200,
+    for (final gif in [false, true]) {
+      testWidgets(
+        'Solo attachment waits for recovery before upload and retry gif=$gif',
+        (tester) async {
+          final ext = gif ? 'gif' : 'png';
+          final keychain = nostr.Keys.generate();
+          final root = Directory.systemTemp.createTempSync('solo-media-');
+          addTearDown(() => root.deleteSync(recursive: true));
+          final store = TextOutboxStore(directory: () async => root);
+          addTearDown(store.close);
+          final scope = (communityId: 'one', pubkey: keychain.public);
+          final relay = _MediaRelay();
+          final sender = SendMessage(
+            signedEventRelay: SignedEventRelay(
+              session: relay,
+              nsec: keychain.nsec,
+            ),
+            fetchMembers: (_) async => [],
+            readUserCache: () => {},
+            addLocalMessage: (_, _) {},
+            completeLocalMessage: (_, _) {},
+            removeLocalMessage: (_, _) {},
           );
-        }),
-        pickGalleryVideo: () async => null,
-        pickGalleryImage: () async {
-          galleryPickerCalled = true;
-          return null;
+          await tester.runAsync(
+            () => store.enqueue(scope, 'ordered-B', (
+              channelId: 'channel-1',
+              parentId: null,
+              rootId: null,
+              text: 'B',
+              content: 'B',
+              recipients: const [],
+              tags: const [],
+              implicitSoloAgents: const [],
+              personal: true,
+              dmPartners: null,
+              mentions: null,
+            )),
+          );
+          var galleryPickerCalled = false;
+          Uint8List? uploadedBytes;
+          String? uploadedMimeType;
+          final uploadService = MediaUploadService(
+            baseUrl: 'https://relay.example',
+            nsec: keychain.nsec,
+            httpClient: http_testing.MockClient((request) async {
+              uploadedBytes = request.bodyBytes;
+              uploadedMimeType = request.headers['Content-Type'];
+              return http.Response(
+                jsonEncode({
+                  'url': 'https://relay.example/media/pasted.$ext',
+                  'sha256':
+                      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+                  'size': 16,
+                  'type': 'image/$ext',
+                  'uploaded': 1,
+                  'thumb': 'https://relay.example/media/pasted.thumb.jpg',
+                }),
+                200,
+              );
+            }),
+            pickGalleryVideo: () async => null,
+            pickGalleryImage: () async {
+              galleryPickerCalled = true;
+              return gif
+                  ? XFile.fromData(_gifBytes, name: 'animated.gif')
+                  : null;
+            },
+          );
+
+          var busy = false;
+          final delivery = Completer<void>();
+          String? sentContent;
+          List<List<String>> sentMediaTags = const [];
+          await tester.pumpWidget(
+            _buildComposeBar(
+              uploadService: uploadService,
+              soloFollowUps: true,
+              currentPubkey: scope.pubkey,
+              overrides: [
+                relaySessionProvider.overrideWith(() => relay),
+                textOutboxScopeProvider.overrideWithValue(scope),
+                textOutboxStoreProvider.overrideWithValue(store),
+              ],
+              onQueueText:
+                  (id, text, content, recipients, tags, {possiblySent}) async =>
+                      fail('media entered text outbox'),
+              draftMembers: const [],
+              onSendingChanged: (value) => busy = value,
+              onSend:
+                  (
+                    content,
+                    mentionPubkeys, {
+                    mediaTags = const <List<String>>[],
+                  }) async {
+                    expect(busy, isTrue);
+                    sentContent = content;
+                    sentMediaTags = mediaTags;
+                    if (!delivery.isCompleted) await delivery.future;
+                    await sender.call(
+                      channelId: 'channel-1',
+                      content: content,
+                      mediaTags: mediaTags,
+                    );
+                  },
+            ),
+          );
+
+          if (gif) {
+            await _openSystemPhotoPicker(tester);
+          } else {
+            await _expandComposer(tester);
+            final textField = tester.widget<TextField>(find.byType(TextField));
+            final insertionConfiguration =
+                textField.contentInsertionConfiguration;
+            expect(insertionConfiguration, isNotNull);
+            expect(
+              insertionConfiguration!.allowedMimeTypes,
+              containsAll(['image/jpeg', 'image/$ext', 'image/webp']),
+            );
+
+            insertionConfiguration.onContentInserted(
+              KeyboardInsertedContent(
+                mimeType: 'image/$ext',
+                uri: 'content://clipboard/pasted.$ext',
+                data: _pngBytes,
+              ),
+            );
+          }
+          await tester.pumpAndSettle();
+
+          expect(galleryPickerCalled, gif);
+          expect(uploadedBytes, isNull);
+          expect(find.byTooltip('Remove attachment'), findsOneWidget);
+          expect(
+            find.byWidgetPredicate(
+              (widget) => widget is Image && widget.image is MemoryImage,
+            ),
+            findsOneWidget,
+          );
+
+          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          await _pumpUntilUpload(
+            tester,
+            () =>
+                find.textContaining('An earlier message').evaluate().isNotEmpty,
+          );
+          expect(uploadedBytes, isNull);
+          expect(find.byTooltip('Remove attachment'), findsOneWidget);
+          expect(relay.published, isEmpty);
+          await tester.runAsync(
+            () => TextOutboxDelivery(
+              store: store,
+              sender: sender,
+              releaseDraft: (_) async => true,
+              soloReady: (_) async => true,
+              showAccepted: (_, _) {},
+            ).drain(scope, () => true),
+          );
+          expect(relay.published, ['B']);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          await _pumpUntilUpload(tester, () => sentContent != null);
+          expect(sentContent, isNotNull);
+
+          expect(busy, isTrue);
+          delivery.completeError(Exception('First send failed'));
+          await tester.pumpAndSettle();
+          expect(busy, isFalse);
+          expect(find.byTooltip('Remove attachment'), findsNothing);
+          expect(find.text('Not sent'), findsOneWidget);
+          final firstUpload = uploadedBytes!;
+          if (gif) {
+            expect(ascii.decode(firstUpload.take(6).toList()), 'GIF89a');
+          } else {
+            expect(firstUpload, _pngBytes);
+          }
+          uploadedBytes = null;
+          sentContent = null;
+          await tester.tap(find.text('Retry'));
+          await _pumpUntilUpload(tester, () => sentContent != null);
+          await tester.pumpAndSettle();
+          expect(find.text('Not sent'), findsNothing);
+          expect(busy, isFalse);
+          expect(uploadedBytes, firstUpload);
+          expect(uploadedMimeType, 'image/$ext');
+          expect(
+            sentContent,
+            '\n![image](https://relay.example/media/pasted.$ext)',
+          );
+          expect(relay.published, ['B', sentContent]);
+          expect(sentMediaTags, hasLength(1));
+          expect(
+            sentMediaTags.single,
+            contains('url https://relay.example/media/pasted.$ext'),
+          );
         },
       );
-
-      var busy = false;
-      final delivery = Completer<void>();
-      String? sentContent;
-      List<List<String>> sentMediaTags = const [];
-      await tester.pumpWidget(
-        _buildComposeBar(
-          uploadService: uploadService,
-          draftMembers: const [],
-          onSendingChanged: (value) => busy = value,
-          onSend:
-              (
-                content,
-                mentionPubkeys, {
-                mediaTags = const <List<String>>[],
-              }) async {
-                expect(busy, isTrue);
-                sentContent = content;
-                sentMediaTags = mediaTags;
-                if (!delivery.isCompleted) await delivery.future;
-              },
-        ),
-      );
-
-      await _expandComposer(tester);
-      final textField = tester.widget<TextField>(find.byType(TextField));
-      final insertionConfiguration = textField.contentInsertionConfiguration;
-      expect(insertionConfiguration, isNotNull);
-      expect(
-        insertionConfiguration!.allowedMimeTypes,
-        containsAll(['image/jpeg', 'image/png', 'image/webp']),
-      );
-
-      insertionConfiguration.onContentInserted(
-        KeyboardInsertedContent(
-          mimeType: 'image/png',
-          uri: 'content://clipboard/pasted.png',
-          data: _pngBytes,
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(galleryPickerCalled, isFalse);
-      expect(uploadedBytes, isNull);
-      expect(find.byTooltip('Remove attachment'), findsOneWidget);
-      expect(
-        find.byWidgetPredicate(
-          (widget) => widget is Image && widget.image is MemoryImage,
-        ),
-        findsOneWidget,
-      );
-
-      await tester.tap(find.byIcon(BuzzIcons.arrowUp));
-      await _pumpUntilUpload(tester, () => sentContent != null);
-      expect(sentContent, isNotNull);
-
-      expect(busy, isTrue);
-      delivery.completeError(Exception('First send failed'));
-      await tester.pumpAndSettle();
-      expect(busy, isFalse);
-      expect(find.byTooltip('Remove attachment'), findsNothing);
-      expect(find.text('Not sent'), findsOneWidget);
-      expect(uploadedBytes, _pngBytes);
-      uploadedBytes = null;
-      sentContent = null;
-      await tester.tap(find.text('Retry'));
-      await _pumpUntilUpload(tester, () => sentContent != null);
-      await tester.pumpAndSettle();
-      expect(find.text('Not sent'), findsNothing);
-      expect(busy, isFalse);
-      expect(uploadedBytes, _pngBytes);
-      expect(uploadedMimeType, 'image/png');
-      expect(sentContent, '\n![image](https://relay.example/media/pasted.png)');
-      expect(sentMediaTags, hasLength(1));
-      expect(
-        sentMediaTags.single,
-        contains('url https://relay.example/media/pasted.png'),
-      );
-    });
-
+    }
     testWidgets('iOS native context menu preserves defaults and pastes image', (
       tester,
     ) async {
@@ -9925,6 +10011,20 @@ class _CountingCustomEmojiList extends ListBase<CustomEmoji> {
   Iterator<CustomEmoji> get iterator {
     iterations += 1;
     return super.iterator;
+  }
+}
+
+class _MediaRelay extends _ConnectedRelay {
+  final published = <String>[];
+  @override
+  Future<NostrEvent> publish(
+    NostrEvent event, {
+    Duration timeout = const Duration(seconds: 8),
+    Future<bool> Function()? mayPublish,
+  }) async {
+    if (mayPublish != null) expect(await mayPublish(), isTrue);
+    published.add(event.content);
+    return event;
   }
 }
 
