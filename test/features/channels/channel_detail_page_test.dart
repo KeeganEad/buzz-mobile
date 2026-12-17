@@ -19068,7 +19068,12 @@ void main() {
           ],
           members: [
             for (final key in ['agent', 'other'])
-              ChannelMember(pubkey: key, role: 'bot', joinedAt: DateTime(2026)),
+              ChannelMember(
+                pubkey: key,
+                displayName: key == 'other' ? 'Scout' : 'Helper',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
           ],
           extraOverrides: [
             meSendMessageProvider.overrideWithValue(solo),
@@ -19152,13 +19157,35 @@ void main() {
         'agent',
       ]);
       expect(solo.recipients, isEmpty);
-      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['other']);
+      await tester.enterText(field, 'Please ask @Scout');
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('audience-row-agent')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('composer-audience')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Keep queued'));
+      await tester.pumpAndSettle();
+      expect(store.rows.first['reserved'], ['other']);
       expect(solo.recipients, [
         ['agent'],
       ]);
       solo.recipients.clear();
       owned.clear();
+      await tester.tap(find.text('Please ask @Scout'));
+      await tester.pumpAndSettle();
+      await tester.enterText(field, 'dev@example.org');
+      await tester.pumpAndSettle();
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged([
+        'agent',
+        'other',
+      ]);
+      await tester.pumpAndSettle();
+      expect(store.editing!['reserved'], ['agent', 'other']);
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['other']);
+      await tester.pumpAndSettle();
+      expect(store.editing!['reserved'], ['other']);
       await submit('Revised');
       expect(store.rows.single['mentions'], ['other']);
       expect(solo.recipients, isEmpty);

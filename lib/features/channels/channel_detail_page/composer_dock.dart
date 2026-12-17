@@ -182,22 +182,30 @@ extension on _ResolvedChannelDetailPage {
         agents: audience.agents,
         loading: audience.loading,
         toolbar: keys,
-        onQueueAudience: (resolved) {
+        onQueueAudience: (resolved, typed, unresolved) {
           if (!identical(store.editing, row)) return;
           if (resolved == null) {
             row['resolving'] = true;
             return;
           }
-          // A loaded roster can still be empty or missing profile names.
-          // Keep known targets while free text could still name them,
-          // including the first edit of a row with no reservation yet.
+          // Only typed names can disappear during a roster refresh.
+          // Never carry an old toolbar pick through that fallback.
           final previous = (row['reserved'] as List?)?.cast<String>();
-          if ((row['text'] as String).contains('@')) {
-            final saved = previous ?? (row['mentions'] as List).cast<String>();
-            resolved = <String>{...saved, ...resolved}.toList();
-          }
+          final known =
+              (row['reservedTyped'] as List?)?.cast<String>() ??
+              (previous ?? (row['mentions'] as List).cast<String>()).where(
+                (key) => !keys.contains(key),
+              );
+          final keep = <String>{if (unresolved) ...known, ...typed};
+          final names = keep.toList();
+          final namesChanged = !listEquals(
+            (row['reservedTyped'] as List?)?.cast<String>(),
+            names,
+          );
+          if (namesChanged) row['reservedTyped'] = names;
+          resolved = <String>{...resolved, ...keep}.toList();
           final pending = row.remove('resolving') == true;
-          if (!pending && listEquals(previous, resolved)) {
+          if (!pending && !namesChanged && listEquals(previous, resolved)) {
             return;
           }
           // The scheduler runs after this frame. Update the reservation

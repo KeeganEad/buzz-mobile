@@ -34,7 +34,12 @@ class ComposerAudience {
 
   /// Reserve all resolved recipients, including tags outside the picker.
   /// Null means a long draft is still being parsed.
-  final ValueChanged<List<String>?>? onQueueAudience;
+  final void Function(
+    List<String>? recipients,
+    Set<String> typed,
+    bool unresolved,
+  )?
+  onQueueAudience;
 }
 
 /// Solo's recipient rule, matching desktop: a draft that opens with a tag is
@@ -70,7 +75,11 @@ typedef _ResolvedMentions = ({
   List<({int start, String pubkey})> placed,
 });
 
-typedef _Preview = ({List<_ComposerMention> tags, _ResolvedMentions? result});
+typedef _Preview = ({
+  List<_ComposerMention> tags,
+  _ResolvedMentions? result,
+  bool unresolved,
+});
 typedef _PreviewInput = (String, List<_ComposerMention>, bool, _MemberMentions);
 _Preview _previewAudience(_PreviewInput input) {
   final (text, chips, invalid, roster) = input;
@@ -92,7 +101,17 @@ _Preview _previewAudience(_PreviewInput input) {
         }
       },
     );
+    final starts = {for (final tag in result.placed) tag.start};
     return (
+      unresolved: '@'
+          .allMatches(text)
+          .any(
+            (match) =>
+                !starts.contains(match.start) &&
+                match.end < text.length &&
+                text[match.end].trim().isNotEmpty &&
+                opensMentionAt(text, match.start),
+          ),
       result: result,
       tags: [
         ...chips,
@@ -109,7 +128,7 @@ _Preview _previewAudience(_PreviewInput input) {
     );
   } on FormatException {
     // Send reports ambiguous names and invalid saved bindings.
-    return (tags: chips, result: null);
+    return (tags: chips, result: null, unresolved: true);
   }
 }
 
@@ -329,7 +348,11 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
       current = false;
       timer.cancel();
       if (!job.isCompleted) {
-        job.complete((tags: const <_ComposerMention>[], result: null));
+        job.complete((
+          tags: const <_ComposerMention>[],
+          result: null,
+          unresolved: true,
+        ));
       }
     };
   }, [job]);
@@ -423,6 +446,8 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
     tags == null
         ? null
         : soloAudience(text, _typedTags(tags), audience.toolbar).recipients,
+    {for (final tag in tags ?? const <_ComposerMention>[]) tag.pubkey},
+    result?.unresolved ?? false,
   );
   final selected = tags == null
       ? <String>[]
@@ -530,6 +555,8 @@ _audienceRoute(
 ) {
   if (audience == null) return null;
   final draft = controller.text;
+  // The temporary Retry controller is disposed before membership checks finish.
+  final live = controller.mentions;
   return (outgoing, placed) {
     // Legacy Solo sends addressed explicit mentions alone. The stored
     // header is only a fallback, even when today's toolbar differs.
@@ -538,18 +565,25 @@ _audienceRoute(
       // A matching name today cannot establish the original identity.
       // Even a name starting inside code can consume its closing
       // delimiter. Only a saved binding proves who that name addressed.
+      final savedChips = {
+        for (final m in retry!.mentions)
+          (m.start, m.end, m.pubkey.toLowerCase()),
+      };
+      final verified = {
+        for (final m in live)
+          if (savedChips.contains((m.start, m.end, m.pubkey))) m.start,
+      };
       for (final match in '@'.allMatches(draft)) {
         final at = match.start;
         if (match.end == draft.length ||
             draft[match.end].trim().isEmpty ||
-            !opensMentionAt(draft, at) ||
-            retry!.mentions.any((m) => m.start <= at && m.end > at)) {
+            !opensMentionAt(draft, at)) {
           continue;
         }
-        return false;
+        if (!verified.contains(at)) return false;
       }
       if (placed.isNotEmpty && outgoing.pubkeys.isEmpty) return false;
-      final saved = retry!.soloDestination!;
+      final saved = retry.soloDestination!;
       final implicit = outgoing.pubkeys.isEmpty && saved.isNotEmpty
           ? [saved]
           : <String>[];

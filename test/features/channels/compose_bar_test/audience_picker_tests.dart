@@ -74,6 +74,7 @@ void audiencePickerTests() {
         'ask @(QA) Bo about this',
         'ask @Carol hi',
         'see `ask @D`Angelo today',
+        'see `ask @D`Angelo again',
         'see [@Bo](x)',
         'plain after switch',
       ]) {
@@ -88,6 +89,10 @@ void audiencePickerTests() {
           key: 'channel-1',
           channelId: 'channel-1',
           text: text,
+          mentions: [
+            if (text.endsWith('Angelo again'))
+              ComposeDraftMention(start: 9, end: 11, pubkey: 'd' * 64),
+          ],
           attachments: const [
             DraftAttachment(
               kind: DraftAttachmentKind.gif,
@@ -233,7 +238,7 @@ void audiencePickerTests() {
       ],
       toolbar: keys,
       onToolbarChanged: pick,
-      onQueueAudience: (keys) => reserved = keys,
+      onQueueAudience: (keys, _, _) => reserved = keys,
     );
     pick([ada]);
     await tester.pumpWidget(
