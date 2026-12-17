@@ -142,7 +142,7 @@ void main() {
       final secondGrant = await enrollBuzzPush(
         'wss://relay.example/',
         'https://gateway-two.example/',
-        communitiesForSnapshotRefresh: [
+        refreshSnapshot: () => registerBuzzPushCommunitySnapshot([
           Community(
             id: 'community-id',
             name: 'Community',
@@ -151,7 +151,7 @@ void main() {
             pushNotificationsEnabled: true,
             addedAt: DateTime.fromMillisecondsSinceEpoch(0),
           ),
-        ],
+        ]),
       );
 
       expect(firstGrant!.endpointGrant, 'new-grant');
@@ -259,18 +259,20 @@ void main() {
     final grant = await enrollBuzzPush(
       'wss://relay.example/',
       'https://gateway.example/',
-      communitiesForSnapshotRefresh: [
-        Community(
-          id: 'community-id',
-          name: 'Community',
-          relayUrl: 'wss://relay.example/',
-          pubkey: 'd' * 64,
-          pushNotificationsEnabled: true,
-          addedAt: DateTime.fromMillisecondsSinceEpoch(0),
-        ),
-      ],
-      // A record that never opens.
-      openShownStore: () => Completer<ShownMessageStore>().future,
+      refreshSnapshot: () => registerBuzzPushCommunitySnapshot(
+        [
+          Community(
+            id: 'community-id',
+            name: 'Community',
+            relayUrl: 'wss://relay.example/',
+            pubkey: 'd' * 64,
+            pushNotificationsEnabled: true,
+            addedAt: DateTime.fromMillisecondsSinceEpoch(0),
+          ),
+        ],
+        // A record that never opens.
+        openStore: () => Completer<ShownMessageStore>().future,
+      ),
     );
 
     expect(grant!.endpointGrant, 'new-grant');

@@ -632,9 +632,10 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     final grant = await enrollBuzzPush(
       config.wsUrl,
       Env.pushGatewayUrl,
-      communitiesForSnapshotRefresh:
-          ref.read(communityListProvider).value ?? [community],
-      openShownStore: ref.read(shownMessageStoreOpenerProvider),
+      // In order with every other snapshot write, with the membership then.
+      refreshSnapshot: () => ref.read(communitySnapshotRefreshProvider)(
+        () => ref.read(communityListProvider).value ?? [community],
+      ),
       relayPubkey: descriptor.executorPubkey,
       relayMetadataPubkey: descriptor.relayMetadataPubkey,
       relayMentionableGroups: descriptor.mentionableGroups,

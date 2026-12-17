@@ -76,6 +76,7 @@ void main() {
   ProviderContainer createContainer({
     List<Override> overrides = const [],
     CommunityPushLeaseRevocationEnqueuer? enqueueRevocation,
+    CommunitySnapshotWriter? snapshotWriter,
   }) {
     Future<void> writeSnapshot(List<Community> communities) async {
       snapshots.add(List.of(communities));
@@ -84,7 +85,9 @@ void main() {
     return ProviderContainer(
       overrides: [
         communityStorageProvider.overrideWithValue(communityStorage),
-        communitySnapshotWriterProvider.overrideWithValue(writeSnapshot),
+        communitySnapshotWriterProvider.overrideWithValue(
+          snapshotWriter ?? writeSnapshot,
+        ),
         communityPushLeaseDeactivatorProvider.overrideWithValue(deactivator),
         communityPushLeaseRevocationEnqueuerProvider.overrideWithValue(
           enqueueRevocation ??
@@ -124,6 +127,47 @@ void main() {
 
       expect(snapshots.single.single.id, community.id);
       expect(fakeSecure['buzz_workspaces'], isNull);
+    });
+
+    test('a push enrollment refresh held while a community is removed never '
+        'puts it back', () async {
+      final kept = Community.create(
+        name: 'Kept',
+        relayUrl: 'https://kept.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      );
+      final removed = Community.create(
+        name: 'Removed',
+        relayUrl: 'https://removed.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      );
+      await communityStorage.save(kept);
+      await communityStorage.save(removed);
+      // The export enrollment starts stalls, as its floor lookup can.
+      final release = Completer<void>();
+      var exports = 0;
+      final exported = <List<String>>[];
+      container = createContainer(
+        snapshotWriter: (communities) async {
+          final ids = [for (final c in communities) c.id];
+          if (exports++ == 1) await release.future;
+          exported.add(ids);
+        },
+      );
+      await container.read(communityListProvider.future);
+      final notifier = container.read(communityListProvider.notifier);
+
+      // Enrollment refreshes the snapshot with the membership then.
+      final refreshing = container.read(communitySnapshotRefreshProvider)(
+        () => container.read(communityListProvider).value!,
+      );
+      await Future<void>.delayed(Duration.zero);
+      final removing = notifier.removeCommunity(removed.id);
+      await Future<void>.delayed(Duration.zero);
+      release.complete();
+      await Future.wait([refreshing, removing]);
+
+      expect(exported.last, [kept.id]);
     });
 
     test('skips an unchanged snapshot after provider invalidation', () async {

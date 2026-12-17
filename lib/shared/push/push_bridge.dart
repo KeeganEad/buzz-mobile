@@ -443,8 +443,7 @@ bool _wanted() => true;
 Future<BuzzPushEndpointGrant?> enrollBuzzPush(
   String relayUrl,
   String gatewayUrl, {
-  List<Community>? communitiesForSnapshotRefresh,
-  Future<ShownMessageStore> Function() openShownStore = openShownMessageStore,
+  Future<void> Function()? refreshSnapshot,
   String? relayPubkey,
   String? relayMetadataPubkey,
   bool relayMentionableGroups = false,
@@ -513,12 +512,9 @@ Future<BuzzPushEndpointGrant?> enrollBuzzPush(
     grant = BuzzPushEndpointGrant.fromMap(raw);
   }
   await readBuzzPushEndpointGrants();
-  if (communitiesForSnapshotRefresh != null) {
+  if (refreshSnapshot != null) {
     try {
-      await registerBuzzPushCommunitySnapshot(
-        communitiesForSnapshotRefresh,
-        openStore: openShownStore,
-      );
+      await refreshSnapshot();
       pushCommunitySnapshotError.value = null;
     } catch (error, stackTrace) {
       reportPushCommunitySnapshotError(error, stackTrace);

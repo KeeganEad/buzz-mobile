@@ -122,6 +122,17 @@ final _communitySnapshotSyncProvider = Provider<_CommunitySnapshotSync>((ref) {
   return _CommunitySnapshotSync(ref.read(communitySnapshotWriterProvider));
 });
 
+/// Exports the communities [current] returns, read when the export's turn
+/// comes, in order with every other snapshot write, even when nothing about
+/// them changed: push enrollment refreshes the snapshot so the extension
+/// picks up what the relay advertised, and an export that reads membership
+/// late and finishes after a removal must not put the removed community, or
+/// its key, back.
+final communitySnapshotRefreshProvider =
+    Provider<Future<void> Function(List<Community> Function() current)>(
+      (ref) => ref.read(_communitySnapshotSyncProvider).refresh,
+    );
+
 /// Publishes a community's inactive push lease. With a [deadline], the
 /// attempt fails once it passes, and an EVENT not yet sent by then never is.
 typedef CommunityPushLeaseDeactivator =
@@ -360,7 +371,10 @@ class _CommunitySnapshotSync {
   Future<void> write(List<Community> communities) =>
       _serializeMutation(() => _write(communities));
 
-  Future<void> _write(List<Community> communities) async {
+  Future<void> refresh(List<Community> Function() current) =>
+      _serializeMutation(() => _write(current(), force: true));
+
+  Future<void> _write(List<Community> communities, {bool force = false}) async {
     final effectiveCommunities = communities;
     final contentFingerprint = effectiveCommunities
         .map(
@@ -377,7 +391,7 @@ class _CommunitySnapshotSync {
           ].join('\u0000'),
         )
         .join('\u0001');
-    if (contentFingerprint == _lastSuccessfulSnapshot) return;
+    if (!force && contentFingerprint == _lastSuccessfulSnapshot) return;
     await _writer(effectiveCommunities);
     _lastSuccessfulSnapshot = contentFingerprint;
   }
