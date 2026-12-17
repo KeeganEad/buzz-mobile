@@ -2347,14 +2347,44 @@ void main() {
       io,
       beforeLoad: released.future,
     );
-    await openSaved(b, storage: unreadScope, preload: false);
+    // Saved cards that land after the loader's first frame show and take
+    // taps at once, and a reconnect moves them only for the stale notice.
+    final offline = _ReactionRelay(initialStatus: SessionStatus.disconnected);
+    await prefs.setBool('inbox.optionsTip.v2', true);
+    await openSaved(
+      b,
+      storage: unreadScope,
+      preload: false,
+      session: offline,
+      page: homeShell(),
+    );
     expect(find.byType(SkeletonShimmer), findsWidgets);
     expect(find.text('First community mention'), findsNothing);
     released.complete();
     await tester.runAsync(() => unreadScope.load(unreadScope.capture(root, b)));
-    await tester.pumpAndSettle();
-    expect(find.text('Second community mention'), findsOneWidget);
+    await tester.pump();
+    await tester.pump();
+    final savedCard = find.text('Second community mention');
+    final greeting = find.byKey(const ValueKey('Collecting your updates'));
+    expect(savedCard.hitTestable(), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
+    expect(greeting, findsNothing);
+    final restoredAt = tester.getTopLeft(savedCard).dy;
+    await tester.pump(const Duration(milliseconds: 300));
+    offline.setStatus(SessionStatus.connecting, reconnectAttempt: 1);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.text(staleNotice), findsOneWidget);
+    expect(greeting, findsNothing);
+    final noticeAt = tester.getTopLeft(savedCard).dy;
+    expect(noticeAt, greaterThan(restoredAt));
+    await tester.pumpAndSettle();
+    expect(greeting, findsNothing);
+    expect(tester.getTopLeft(savedCard).dy, noticeAt);
+    await tester.tap(savedCard);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ChannelDetailPage), findsOneWidget);
+    await prefs.remove('inbox.optionsTip.v2');
 
     final revisedRoot = Directory('${path.path}/revised');
     final revisedCache = Directory('${revisedRoot.path}/home-feed')

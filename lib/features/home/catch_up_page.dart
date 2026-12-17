@@ -681,6 +681,16 @@ class CatchUpPage extends HookConsumerWidget {
         ((total ?? 0) > 0 || leaving != null) &&
         !incomplete &&
         !showLoadingHeader.value;
+    // Keep the full greeting in the layout until the cards have faded in.
+    // The count moves to the tabs, so its extra top gap must close too.
+    final foldingTitle = countInTabs && !cardsInteractive && !showStaleNotice;
+    final loadingTitle = showLoadingHeader.value || foldingTitle;
+    final titleGap = pinnedInbox ? inboxHeadingGap : Grid.sm;
+    final titleSize = foldingTitle
+        ? ReverseAnimation(
+            reveal.drive(CurveTween(curve: Curves.easeInOutCubic)),
+          )
+        : kAlwaysCompleteAnimation;
     final intro = SliverLayoutBuilder(
       builder: (context, constraints) => SliverToBoxAdapter(
         child: Padding(
@@ -689,7 +699,9 @@ class CatchUpPage extends HookConsumerWidget {
             child: _ScrollingIntro(
               scrollOffset: sections.isEmpty ? 0 : constraints.scrollOffset,
               availableHeight: constraints.viewportMainAxisExtent - navHeight,
-              child: _FeedSize(
+              child: _IntroSize(
+                animate: !reducedMotion,
+                size: titleSize,
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(
                     Grid.sm,
@@ -705,7 +717,7 @@ class CatchUpPage extends HookConsumerWidget {
                         Semantics(
                           header: true,
                           child: _LoadingTransition(
-                            child: showLoadingHeader.value
+                            child: loadingTitle
                                 ? _LoadingGreeting(
                                     style: heading.copyWith(
                                       color: context.colors.primary,
@@ -921,16 +933,17 @@ class CatchUpPage extends HookConsumerWidget {
         // The title gap travels with the tabs and feed.
         if (segmentControl != null)
           SliverToBoxAdapter(
-            child: SizedBox(
-              key: const ValueKey('summary-title-gap'),
-              height: countInTabs
-                  ? Grid.twelve
-                  : pinnedInbox
-                  ? inboxHeadingGap
-                  : Grid.sm,
+            child: AnimatedBuilder(
+              animation: titleSize,
+              builder: (_, _) => SizedBox(
+                key: const ValueKey('summary-title-gap'),
+                height: countInTabs && !foldingTitle
+                    ? Grid.twelve
+                    : ui.lerpDouble(Grid.twelve, titleGap, titleSize.value),
+              ),
             ),
           ),
-        if (!countInTabs || showStaleNotice) intro,
+        if (!countInTabs || showStaleNotice || foldingTitle) intro,
         for (final (i, sliver) in cardSlivers.indexed)
           SliverIgnorePointer(
             ignoring: !cardsInteractive,
