@@ -19169,6 +19169,69 @@ void main() {
       ]);
       expect(owned, ['other']);
       expect(tester.widget<ComposeBar>(bar).audience!.toolbar, ['agent']);
+      final scope = store.scope;
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      // Restart with a typed recipient saved before the roster was lost.
+      final storage = ProviderContainer();
+      addTearDown(storage.dispose);
+      final db = storage.read(queueDatabase);
+      SoloQueueStore reopen() =>
+          SoloQueueStore(scope, _testPrefs, () => Uint8List(32), db);
+      final saved = reopen();
+      saved.editing = {
+        'text': 'Please ask @Helper',
+        'position': 0,
+        'agent': 'other',
+        'implicit': ['other'],
+        'mentions': ['other'],
+        'reserved': ['other', 'agent'],
+        'media': [],
+      };
+      saved.rows.add({
+        'text': 'Second for Helper',
+        'agent': 'agent',
+        'mentions': ['agent'],
+        'media': [],
+      });
+      await saved.save();
+      saved.dispose();
+      final restored = reopen();
+      addTearDown(restored.dispose);
+      final loading = Completer<List<ChannelMember>>();
+      solo.recipients.clear();
+      await tester.pumpWidget(
+        _buildTestable(
+          messages: [],
+          personalChat: true,
+          relaySessionNotifier: _ReconnectingRelaySession(
+            initialStatus: SessionStatus.connected,
+          ),
+          loadMembers: () => loading.future,
+          soloAgents: const [
+            AgentDirectoryEntry(pubkey: 'agent', displayName: 'Helper'),
+            AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
+          ],
+          extraOverrides: [
+            soloQueueStore(scope).overrideWithValue(restored),
+            meSendMessageProvider.overrideWithValue(solo),
+            textOutboxSupportedProvider.overrideWithValue(false),
+          ],
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.text('Keep queued'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 9));
+      await tester.pump(const Duration(seconds: 1));
+      await restored.pending;
+      final held = reopen();
+      expect(held.rows.first['held'], isTrue);
+      expect(held.rows.first['reserved'], ['other', 'agent']);
+      held.dispose();
+      expect(solo.recipients, isEmpty);
+      expect(restored.rows, hasLength(2));
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

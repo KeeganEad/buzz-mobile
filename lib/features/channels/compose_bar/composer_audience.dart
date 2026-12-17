@@ -499,19 +499,20 @@ _audienceRoute(
     if (_legacyUpload(retry)) {
       // Older rows have no record of recipients resolved from plain text.
       // A matching name today cannot establish the original identity.
-      final unbound = <MentionRange>[
-        // Mark just the opener so punctuation in a name cannot change
-        // the Markdown structure or make a possible recipient disappear.
-        for (final match in '@'.allMatches(draft))
-          if (opensMentionAt(draft, match.start) &&
-              !retry!.mentions.any(
-                (m) => m.start <= match.start && m.end > match.start,
-              ))
-            (start: match.start, end: match.end),
-      ];
-      if (mentionsInsideMarkdownLinks(draft, unbound).length !=
-          unbound.length) {
-        return false;
+      // The old parser marked entire names. Marking only @ can turn
+      // prose into a reference link when labels differ only by case.
+      // Without the original names, only trust saved bindings and code.
+      List<TextRange>? code;
+      for (final match in '@'.allMatches(draft)) {
+        final at = match.start;
+        if (!opensMentionAt(draft, at) ||
+            retry!.mentions.any((m) => m.start <= at && m.end > at)) {
+          continue;
+        }
+        code ??= controller._styledCodeRanges(draft);
+        if (!code.any((span) => span.start < at && at < span.end)) {
+          return false;
+        }
       }
       if (placed.isNotEmpty && outgoing.pubkeys.isEmpty) return false;
       final saved = retry!.soloDestination!;

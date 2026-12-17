@@ -46,7 +46,7 @@ void audiencePickerTests() {
         store.save(
           key: 'channel-1',
           channelId: 'channel-1',
-          text: tagged ? 'ask @Bo hi' : 'dev@example.org `@override`',
+          text: tagged ? 'ask @Bo hi' : 'dev@example.org `code @override`',
           mentions: [
             if (tagged) ComposeDraftMention(start: 4, end: 7, pubkey: bo),
           ],
@@ -70,6 +70,7 @@ void audiencePickerTests() {
         expect(implicit.last, [if (!tagged) ada]);
       }
       for (final text in [
+        'see [@Bob]\n\n[@bob]: https://example.org/bob',
         'ask @(QA) Bo about this',
         'ask @Carol hi',
         'plain after switch',

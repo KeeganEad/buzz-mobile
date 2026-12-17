@@ -188,12 +188,17 @@ extension on _ResolvedChannelDetailPage {
             row['resolving'] = true;
             return;
           }
+          // During cold restore the toolbar may be ready before typed
+          // names can resolve. Only a complete roster can release a saved
+          // recipient. New picks still reserve their place immediately.
+          final previous = (row['reserved'] as List?)?.cast<String>();
+          if (previous != null &&
+              (row['text'] as String).contains('@') &&
+              ref.read(channelMembersProvider(channel.id)).asData == null) {
+            resolved = <String>{...previous, ...resolved}.toList();
+          }
           final pending = row.remove('resolving') == true;
-          if (!pending &&
-              listEquals(
-                (row['reserved'] as List?)?.cast<String>(),
-                resolved,
-              )) {
+          if (!pending && listEquals(previous, resolved)) {
             return;
           }
           // The scheduler runs after this frame. Update the reservation
