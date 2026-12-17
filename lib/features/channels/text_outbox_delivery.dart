@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../shared/mentions/mention_tags.dart';
@@ -8,6 +10,35 @@ import 'send_message_provider.dart';
 
 class _BusyRecipient implements Exception {
   const _BusyRecipient();
+}
+
+/// Shared by successive drains of one active account. Never keep the drain
+/// waiting on HTTP when a new socket send or a cancellation arrives.
+final class OutboxReceipts {
+  final _pending = <String, Future<void>>{};
+  final _answers = <String, bool>{};
+
+  void retain(Set<String> ids) =>
+      _answers.removeWhere((id, _) => !ids.contains(id));
+
+  bool? check(NostrEvent event, SendMessage sender, VoidCallback? wake) {
+    final id = event.id;
+    if (_answers.containsKey(id)) return _answers[id];
+    if (_pending.length < 4) {
+      _pending.putIfAbsent(id, () async {
+        try {
+          _answers[id] = await sender.wasAccepted(event);
+        } catch (_) {
+          // A failed read, like a miss, cannot authorize fresh signing.
+          _answers[id] = false;
+        } finally {
+          _pending.remove(id);
+          wake?.call();
+        }
+      });
+    }
+    return null;
+  }
 }
 
 /// Delivers a scope's queued messages in order through the normal sender.
@@ -24,9 +55,13 @@ final class TextOutboxDelivery {
     this.prepare,
     this.soloReady,
     this.idle,
+    this.receipts,
+    this.wake,
     required this.showAccepted,
   });
 
+  final OutboxReceipts? receipts;
+  final VoidCallback? wake;
   final TextOutboxStore store;
   final Future<bool> Function(TextOutboxMessage) releaseDraft;
   final SendMessage sender;
@@ -48,59 +83,122 @@ final class TextOutboxDelivery {
   }) async {
     // Startup first removes sends for memberships no longer saved.
     await store.reconciled;
-    final retirement = store.retirement;
-    final current = isCurrent;
-    isCurrent = () => current() && retirement == store.retirement;
-    final deferred = <String, Set<String>>{};
-    for (final message in await store.list(scope)) {
-      if (!isCurrent()) return false;
-      if (message.status != TextOutboxStatus.pending) continue;
-      // If Solo was unavailable at enqueue, preserve order in that chat
-      // without stopping delivery to independent conversations.
-      final channel = message.draft.channelId;
-      final earlier = deferred[channel];
-      final keys = {
-        ...message.draft.recipients,
-        ...message.draft.implicitSoloAgents,
-      };
-      if (earlier != null &&
-          (earlier.isEmpty || keys.isEmpty || keys.any(earlier.contains))) {
-        if (earlier.isNotEmpty) earlier.addAll(keys);
-        continue;
+    final stopped = store.beginPass();
+    try {
+      return await _deliver(scope, isCurrent, stopped, retryDeferred);
+    } finally {
+      store.endPass(stopped);
+    }
+  }
+
+  // If activity starts during the final SQLite commit and storage then
+  // fails, retain the original draft until the clear succeeds. Only the
+  // exact event refused by this process can use this path.
+  static final _withheld = Expando<Map<String, TextOutboxMessage>>();
+
+  Future<bool> _deliver(
+    TextOutboxScope scope,
+    bool Function() active,
+    Set<(TextOutboxScope, String)> stopped,
+    bool retryDeferred,
+  ) async {
+    final checks = receipts ?? OutboxReceipts();
+    while (active()) {
+      final rows = await store.list(scope);
+      final withheld = _withheld[store] ??= {};
+      var retryClear = false;
+      checks.retain({
+        for (final row in rows)
+          if (row.signedEvent case final event?) event.id,
+      });
+      final deferred = <String, Set<String>>{};
+      var awaitingReceipt = false;
+      void hold(String channel, Set<String> keys) {
+        final previous = deferred[channel];
+        if (previous == null) {
+          deferred[channel] = keys;
+        } else if (keys.isEmpty) {
+          previous.clear();
+        } else if (previous.isNotEmpty) {
+          previous.addAll(keys);
+        }
       }
-      if (message.ordered) {
+
+      for (final message in rows) {
+        if (!active()) return false;
+        bool isCurrent() => active() && !stopped.contains((scope, message.id));
+        if (message.status != TextOutboxStatus.pending) continue;
+        // If Solo was unavailable at enqueue, preserve order in that chat
+        // without stopping delivery to independent conversations.
+        final channel = message.draft.channelId;
+        final earlier = deferred[channel];
+        final keys = {
+          ...message.draft.recipients,
+          ...message.draft.implicitSoloAgents,
+        };
         final event = message.signedEvent;
-        if (event != null) {
-          bool accepted;
-          try {
-            accepted = await sender.wasAccepted(event);
-          } catch (_) {
-            // A failed read, like a miss, cannot authorize fresh signing.
-            accepted = false;
+        if (!isCurrent()) {
+          hold(channel, keys);
+          continue;
+        }
+        if (earlier != null &&
+            (earlier.isEmpty || keys.isEmpty || keys.any(earlier.contains))) {
+          hold(channel, keys);
+          continue;
+        }
+        if (message.ordered) {
+          if (event != null) {
+            final original = withheld[event.id];
+            if (original != null && original.id == message.id) {
+              try {
+                await store.clearUnpublishedSignature(scope, original);
+                withheld.remove(event.id);
+              } catch (_) {
+                // Keep unrelated sends moving even during storage failure.
+              }
+              retryClear = true;
+              hold(channel, keys);
+              continue;
+            }
+            final accepted = checks.check(event, sender, wake);
+            if (accepted == null) {
+              awaitingReceipt = true;
+              hold(channel, keys);
+              continue;
+            }
+            if (accepted) {
+              if (!await releaseDraft(message)) return true;
+              if (!isCurrent()) continue;
+              showAccepted(message, event);
+              await store.remove(scope, message.id);
+              continue;
+            }
           }
-          if (!isCurrent()) return false;
-          if (accepted) {
-            if (!await releaseDraft(message)) return true;
-            if (!isCurrent()) return false;
-            showAccepted(message, event);
-            await store.remove(scope, message.id);
+          if (!await (soloReady?.call(message) ?? Future.value(false))) {
+            hold(channel, keys);
+            continue;
+          }
+          if (!isCurrent()) {
+            hold(channel, keys);
             continue;
           }
         }
-        if (!await (soloReady?.call(message) ?? Future.value(false))) {
-          (deferred[channel] ??= {}).addAll(keys);
+        if (event != null) checks._answers.remove(event.id);
+        final retry = await _send(scope, message, isCurrent);
+        if (!isCurrent() || retry == null) {
+          hold(channel, keys);
           continue;
         }
-        if (!isCurrent()) return false;
+        if (retry) return true;
       }
-      final retry = await _send(scope, message, isCurrent);
-      if (retry == null) {
-        (deferred[channel] ??= {}).addAll(keys);
-        continue;
+      // Standalone callers await reconciliation. The app runner is woken
+      // by completion and remains available for newly enqueued messages.
+      if (wake != null || !awaitingReceipt) {
+        return retryClear || (retryDeferred && deferred.isNotEmpty);
       }
-      if (retry) return true;
+      if (checks._pending.isNotEmpty) await Future.any(checks._pending.values);
     }
-    return retryDeferred && deferred.isNotEmpty;
+    return false;
   }
 
   Future<bool?> _send(
@@ -117,12 +215,15 @@ final class TextOutboxDelivery {
     bool busy() => message.ordered && !(idle?.call(message) ?? true);
     var signed = message.signedEvent;
     var allowedPublish = false;
+    var persisted = false;
     final journal = QueuedEventJournal(signed, (event) async {
       validateScope();
       if (event.pubkey != scope.pubkey) {
         throw ActiveCommunityChangedError('Queued send changed signers.');
       }
-      await store.saveSignature(scope, message.id, event);
+      // Ordered sends can wait for rate limits or recipient changes. Leave
+      // their durable draft unsigned until the first publish is authorized.
+      if (!message.ordered) await store.saveSignature(scope, message.id, event);
       signed = event;
     });
     try {
@@ -172,6 +273,14 @@ final class TextOutboxDelivery {
               throw const _BusyRecipient();
             }
             validateScope();
+            if (message.ordered &&
+                message.signedEvent == null &&
+                !allowedPublish) {
+              await store.saveSignature(scope, message.id, signed!);
+              persisted = true;
+              validateScope();
+              if (busy()) throw const _BusyRecipient();
+            }
             allowedPublish = true;
             return true;
           },
@@ -183,17 +292,15 @@ final class TextOutboxDelivery {
       return false;
     } on _BusyRecipient {
       if (message.signedEvent == null &&
-          signed != null &&
+          persisted &&
           !allowedPublish &&
           isCurrent()) {
+        final id = signed!.id;
+        final withheld = _withheld[store] ??= {};
+        withheld[id] = message;
         try {
-          try {
-            await store.clearUnpublishedSignature(scope, message);
-          } catch (_) {
-            // Retry a transient write before relinquishing proof that these
-            // bytes never crossed the publish fence.
-            await store.clearUnpublishedSignature(scope, message);
-          }
+          await store.clearUnpublishedSignature(scope, message);
+          withheld.remove(id);
         } catch (_) {
           return true;
         }

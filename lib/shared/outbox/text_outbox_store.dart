@@ -362,20 +362,34 @@ final class TextOutboxStore {
 
   // Fence snapshots already held by the runner while retiring a pending
   // row. A publish already on the wire cannot be recalled.
-  int retirement = 0;
+  final _passes = <Set<(TextOutboxScope, String)>>{};
+  Set<(TextOutboxScope, String)> beginPass() {
+    final ids = <(TextOutboxScope, String)>{};
+    _passes.add(ids);
+    return ids;
+  }
+
+  void endPass(Set<(TextOutboxScope, String)> ids) => _passes.remove(ids);
   Future<void> stopRetrying(TextOutboxScope scope, String id) async {
-    retirement++;
-    await _run(
-      (db) {
-        db?.execute(
-          'DELETE FROM outbox WHERE community_id = ? AND pubkey = ? AND id = ? AND $_orderedPredicate',
-          [scope.communityId, scope.pubkey, id],
-        );
-      },
-      write: true,
-      scope: scope,
-      changedId: id,
-    );
+    for (final pass in _passes) {
+      pass.add((scope, id));
+    }
+    try {
+      await _run(
+        (db) {
+          db?.execute(
+            'DELETE FROM outbox WHERE community_id = ? AND pubkey = ? AND id = ? AND $_orderedPredicate',
+            [scope.communityId, scope.pubkey, id],
+          );
+        },
+        write: true,
+        scope: scope,
+        changedId: id,
+      );
+    } catch (_) {
+      _changes.add(++_revision);
+      rethrow;
+    }
   }
 
   /// Deletes a recoverable row if the user still sees a terminal status.
@@ -601,10 +615,6 @@ Future<T> _runOnDisk<T>(
       : File(
           '$path.empty-${sha256.convert(utf8.encode(jsonEncode([account.communityId, account.pubkey])))}',
         );
-  if (mayAddOrder) {
-    if (legacy.existsSync()) legacy.deleteSync();
-    if (empty != null && empty.existsSync()) empty.deleteSync();
-  }
   try {
     final db = sqlite3.open(path);
     try {
@@ -614,6 +624,10 @@ Future<T> _runOnDisk<T>(
       db.execute(
         'CREATE INDEX IF NOT EXISTS outbox_ordered ON outbox(community_id, pubkey, id) WHERE $_orderedPredicate',
       );
+      if (mayAddOrder) {
+        if (legacy.existsSync()) legacy.deleteSync();
+        if (empty != null && empty.existsSync()) empty.deleteSync();
+      }
       final result = operation(db);
       if ((write || orderingRead) && empty != null && account != null) {
         try {

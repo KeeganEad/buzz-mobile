@@ -175,6 +175,11 @@ final _retryOrderedText =
 class _RetryOrderedText extends Notifier<(String, SoloQueueStore)?> {
   @override
   (String, SoloQueueStore)? build() => null;
+  @override
+  bool updateShouldNotify(
+    (String, SoloQueueStore)? previous,
+    (String, SoloQueueStore)? next,
+  ) => true;
   void retry(String channel, SoloQueueStore queue) => state = (channel, queue);
 }
 
@@ -205,15 +210,17 @@ class _RecoveryDirectory {
         changed();
       }
     });
+    List<ChannelMember>? indexed;
+    var keys = <String>{};
     profiles = ref.listen(userCacheProvider, (before, after) {
       final members = roster.read().value;
-      if (members != null &&
-          members.any(
-            (m) =>
-                before?[m.pubkey]?.displayName != after[m.pubkey]?.displayName,
-          )) {
-        changed();
+      if (members == null) return;
+      if (!identical(indexed, members)) {
+        indexed = members;
+        keys = members.map((m) => m.pubkey).toSet();
       }
+      final updates = ref.read(userCacheProvider.notifier).changedNames;
+      if (updates == null || updates.any(keys.contains)) changed();
     });
   }
   Object version = Object();
@@ -251,6 +258,7 @@ List<Set<String>> _resolveEdits(
 final textOutboxRunnerProvider = Provider<void>((ref) {
   final store = ref.watch(textOutboxStoreProvider);
   var epoch = 0;
+  var receipts = OutboxReceipts();
   var running = false;
   var requested = false;
   var disposed = false;
@@ -386,6 +394,10 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       }
 
       final delivery = TextOutboxDelivery(
+        receipts: receipts,
+        wake: () {
+          if (isCurrent()) retryChecks();
+        },
         idle: idle,
         store: store,
         soloReady: (message) async {
@@ -584,6 +596,12 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   }
 
   void resetChecks() {
+    receipts = OutboxReceipts();
+    detach();
+    for (final directory in directories.values) {
+      directory.dispose();
+    }
+    directories.clear();
     checkGeneration++;
     resolutions = Expando();
     attempted.clear();
@@ -636,6 +654,11 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       turns.clear();
       resetChecks();
     }
+    wake();
+  });
+  ref.listen(relayConfigProvider.select((config) => config.baseUrl), (_, _) {
+    epoch++;
+    resetChecks();
     wake();
   });
   ref.listen(relaySessionProvider.select((session) => session.status), (_, _) {

@@ -409,6 +409,7 @@ void main() {
         cache.verifyQueueNames(['a']),
       ]);
       expect(session.requestCount, 1);
+      expect(cache.needsLinkedLookup('a'), isFalse);
       cache.retryMissingNames(['a']);
       await cache.verifyQueueNames(['a']);
       expect(session.requestCount, 2);

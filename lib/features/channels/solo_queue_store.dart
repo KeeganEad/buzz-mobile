@@ -246,7 +246,8 @@ class SoloQueueStore extends ChangeNotifier {
   ]) async {
     if (writing || _restoreFailed) return false;
     if (keys.isEmpty) return rows.isEmpty && editing == null;
-    if (views.isNotEmpty) return !views.any((view) => view.holds(keys));
+    if (views.any((view) => view.holds(keys))) return false;
+    if (views.isNotEmpty && resolveText == null) return true;
     final revision = _revision;
     for (final row in [...rows, ?editing]) {
       // A preview can be interrupted after the new text or toolbar is
@@ -262,6 +263,8 @@ class SoloQueueStore extends ChangeNotifier {
         if (effective == null || effective.any(keys.contains)) return false;
         continue;
       }
+      // Mounted views already checked non-edit reservations and activity.
+      if (views.isNotEmpty) continue;
       final opening =
           interrupted &&
           bindings.any((b) {

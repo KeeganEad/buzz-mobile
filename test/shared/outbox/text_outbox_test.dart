@@ -98,10 +98,12 @@ class _Relay extends RelaySessionNotifier {
   final stored = <NostrEvent>[];
 
   /// Holds each publish where the session waits on the relay's rate limit.
+  Future<void>? lookup;
   Future<void>? gate;
 
   /// Completes when a publish reaches the rate limit.
   final atGate = Completer<void>();
+  final checked = Completer<void>();
 
   /// Runs once the event is on the wire, before the outcome.
   FutureOr<void> Function(NostrEvent)? onPublish;
@@ -117,8 +119,12 @@ class _Relay extends RelaySessionNotifier {
   }) async {
     if (!atGate.isCompleted) atGate.complete();
     await gate;
-    if (mayPublish != null && !await mayPublish()) {
-      throw StateError('Event no longer wanted');
+    try {
+      if (mayPublish != null && !await mayPublish()) {
+        throw StateError('Event no longer wanted');
+      }
+    } finally {
+      if (!checked.isCompleted) checked.complete();
     }
     published.add(event);
     await onPublish?.call(event);
@@ -135,6 +141,7 @@ class _Relay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queries.add(filters);
+    await lookup;
     // Like the relay, a deleted event no longer reads.
     return [
       for (final filter in filters)
@@ -321,8 +328,86 @@ void main() {
     expect(relay.published.map((e) => e.content), ['other', 'pending']);
   });
 
+  testWidgets('Retry after another failed restore resumes the same Solo', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'https://relay.example/${_scope.pubkey}/channel';
+    final path = p.join(directory.path, 'blocked');
+    final relay = _Relay();
+    late SoloQueueStore queue;
+    late ProviderContainer container;
+    late WidgetRef widget;
+    late Completer<void> sent;
+    relay.onPublish = (_) => sent.complete();
+    Future<void> restoredAttempt() async {
+      final done = Completer<void>();
+      void observe() {
+        if (!queue.loading && !done.isCompleted) done.complete();
+      }
+
+      queue.releaseListeners.add(observe);
+      try {
+        await done.future.timeout(const Duration(seconds: 5));
+      } finally {
+        queue.releaseListeners.remove(observe);
+      }
+    }
+
+    await tester.runAsync(() async {
+      sent = Completer<void>();
+      await Directory(path).create();
+      queue = SoloQueueStore(key, prefs, () => Uint8List(32), null, path: path);
+      await expectLater(queue.ready, throwsA(anything));
+      await store.enqueue(_scope, 'ordered-retry', _draft('recover'));
+      container = ProviderContainer(
+        overrides: [
+          authProvider.overrideWith(_Auth.new),
+          relaySessionProvider.overrideWith(() => relay),
+          relayConfigProvider.overrideWith(_Config.new),
+          textOutboxScopeProvider.overrideWithValue(_scope),
+          textOutboxStoreProvider.overrideWithValue(store),
+          soloQueueStore(key).overrideWithValue(queue),
+          channelTypingProvider('channel').overrideWith(_Idle.new),
+          observerRelayProvider.overrideWith(_Observer.new),
+          composeDraftsProvider.overrideWith(_Drafts.new),
+          outboxSendMessageProvider.overrideWithValue(delivery(relay).sender),
+        ],
+      );
+      await container.read(authProvider.future);
+      container.read(textOutboxRunnerProvider);
+      await restoredAttempt();
+    });
+    addTearDown(queue.dispose);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: Consumer(
+          builder: (_, ref, _) {
+            widget = ref;
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    await tester.runAsync(() async {
+      retryOrderedText(widget, _scope, 'channel');
+      await restoredAttempt();
+      expect(queue.restoreFailed, isTrue);
+      await Directory(path).delete();
+      retryOrderedText(widget, _scope, 'channel');
+      await restoredAttempt();
+      expect(queue.restoreFailed, isFalse);
+      await sent.future.timeout(const Duration(seconds: 5));
+      await store.changes.first.timeout(const Duration(seconds: 5));
+      expect(relay.published.single.content, 'recover');
+    });
+  });
+
   test(
-    'closed Solo rechecks a renamed recipient while publish is rate limited',
+    'Solo opened during the publish wait rechecks a renamed recipient',
     () async {
       SharedPreferences.setMockInitialValues({});
       final key = 'https://relay.example/${_scope.pubkey}/channel';
@@ -393,8 +478,13 @@ void main() {
       await container.read(authProvider.future);
       container.read(textOutboxRunnerProvider);
       await relay.atGate.future.timeout(const Duration(seconds: 8));
+      queue.views.add(
+        _WaitingView()
+          ..failed = false
+          ..rosterReady = true,
+      );
       cache.put(UserProfile(pubkey: _reference, displayName: 'Bo Smith'));
-      final nextWrite = store.changes.first;
+      final nextWrite = relay.checked.future;
       gate.complete();
       await nextWrite.timeout(const Duration(seconds: 8));
       expect(relay.published, isEmpty);
@@ -419,12 +509,82 @@ void main() {
         soloReady: (_) async => true,
       ).drain(_scope, () => true);
       expect(relay.published, hasLength(1));
+      await store.enqueue(
+        _scope,
+        'independent',
+        _draft('other', channelId: 'other'),
+      );
+      final lookup = Completer<void>();
+      relay.lookup = lookup.future;
+      relay.onPublish = (_) => lookup.complete();
       await delivery(
         relay,
         soloReady: (_) async => false,
-      ).drain(_scope, () => true);
+      ).drain(_scope, () => true).timeout(const Duration(seconds: 5));
+      expect(relay.published.removeLast().content, 'other');
       expect(await store.list(_scope), isEmpty);
       expect(relay.published, hasLength(1));
+    },
+  );
+
+  test(
+    'failed stop preserves recipient order and lets another DM through',
+    () async {
+      store.close();
+      var fail = false;
+      store = TextOutboxStore(
+        directory: () async {
+          if (fail) {
+            fail = false;
+            throw FileSystemException('delete failed');
+          }
+          return directory;
+        },
+      );
+      final relay = _Relay();
+      final gate = Completer<void>();
+      relay.gate = gate.future;
+      for (final id in ['first', 'second']) {
+        await store.enqueue(
+          _scope,
+          'ordered-$id',
+          _draft(id, recipients: [_reference]),
+        );
+      }
+      await store.enqueue(
+        _scope,
+        'independent',
+        _draft('other', channelId: 'other'),
+      );
+      final runner = delivery(
+        relay,
+        soloReady: (_) async => true,
+        members: [
+          ChannelMember(
+            pubkey: _reference,
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ],
+      );
+      final sending = runner.drain(_scope, () => true);
+      await relay.atGate.future;
+      final wake = store.changes.first;
+      fail = true;
+      await expectLater(
+        store.stopRetrying(_scope, 'ordered-first'),
+        throwsA(isA<FileSystemException>()),
+      );
+      await wake.timeout(const Duration(seconds: 5));
+      gate.complete();
+      await sending;
+      expect(relay.published.map((event) => event.content), ['other']);
+      await runner.drain(_scope, () => true);
+      expect(relay.published.map((event) => event.content), [
+        'other',
+        'first',
+        'second',
+      ]);
     },
   );
 
@@ -462,6 +622,10 @@ void main() {
       reopen();
       expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
       await file.writeAsString('damaged');
+      await expectLater(
+        store.retry(_scope, 'failed-dm'),
+        throwsA(isA<SqliteException>()),
+      );
       reopen();
       expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
       await expectLater(
@@ -1403,9 +1567,15 @@ void main() {
       store.close();
       var failNext = false;
       var failures = 0;
+      var duringCommit = false;
+      var busy = false;
       store = TextOutboxStore(
         directory: () async {
-          if (failNext) {
+          if (duringCommit) {
+            busy = true;
+            duringCommit = false;
+            failNext = true;
+          } else if (failNext) {
             failNext = false;
             failures++;
             throw FileSystemException('transient write');
@@ -1418,18 +1588,43 @@ void main() {
       final gate = Completer<void>();
       relay.gate = gate.future;
       var available = true;
-      final runner = delivery(relay, soloReady: (_) async => available);
+      var preparations = 0;
+      final runner = delivery(
+        relay,
+        soloReady: (_) async => available,
+        prepare: (_) async {
+          preparations++;
+        },
+        idle: (_) => !busy,
+      );
       final drained = runner.drain(_scope, () => true);
       await relay.atGate.future;
       available = false;
-      failNext = true;
+      expect((await store.list(_scope)).single.signedEvent, isNull);
       gate.complete();
       expect(await drained, isTrue);
-      expect(failures, 1);
+
       expect(relay.published, isEmpty);
       expect((await store.list(_scope)).single.signedEvent, isNull);
       available = true;
+      relay.gate = null;
+      final delayed = delivery(
+        relay,
+        soloReady: (_) async => available,
+        prepare: (_) async {
+          duringCommit = true;
+        },
+        idle: (_) => !busy,
+      );
+      expect(await delayed.drain(_scope, () => true), isTrue);
+      expect(failures, 1);
+      expect(relay.published, isEmpty);
+      busy = false;
+      expect(await runner.drain(_scope, () => true), isTrue);
+      expect((await store.list(_scope)).single.signedEvent, isNull);
+      expect(preparations, 1);
       expect(await runner.drain(_scope, () => true), isFalse);
+      expect(preparations, 2);
       expect(relay.published.single.content, 'held at the gate');
     },
   );

@@ -374,96 +374,92 @@ final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
 
 /// Channel members from kind:39002 NIP-29 members event.
 final channelMembersProvider = FutureProvider.autoDispose
-    .family<List<ChannelMember>, String>(
-      (ref, channelId) async {
-        ref.watch(
-          channelMembershipUpdateProvider(
-            channelId,
-          ).select((update) => update.version),
-        );
-        final relayBaseUrl = ref.watch(relayConfigProvider).baseUrl;
-        final pubkey = ref.watch(myPubkeyProvider)?.toLowerCase();
-        final snapshotCache = ref.read(_channelMembersSnapshotCacheProvider);
-        // A read superseded by a later one (a roster update arriving mid-read)
-        // must not overwrite the snapshot the newer read already wrote. A read
-        // torn down with nothing newer still writes: it has the latest roster.
-        final generation = snapshotCache.beginRead(
+    .family<List<ChannelMember>, String>((ref, channelId) async {
+      ref.watch(
+        channelMembershipUpdateProvider(
+          channelId,
+        ).select((update) => update.version),
+      );
+      final relayBaseUrl = ref.watch(relayConfigProvider).baseUrl;
+      final pubkey = ref.watch(myPubkeyProvider)?.toLowerCase();
+      final snapshotCache = ref.read(_channelMembersSnapshotCacheProvider);
+      // A read superseded by a later one (a roster update arriving mid-read)
+      // must not overwrite the snapshot the newer read already wrote. A read
+      // torn down with nothing newer still writes: it has the latest roster.
+      final generation = snapshotCache.beginRead(
+        relayBaseUrl: relayBaseUrl,
+        pubkey: pubkey,
+        channelId: channelId,
+      );
+      // Re-fetch only after reconnect completes. During the disconnected
+      // interval this provider has no session dependency, so its current value
+      // remains visible to every consumer rather than becoming AsyncData([]).
+      ref.listen(relaySessionProvider, (previous, next) {
+        if (next.status == SessionStatus.connected &&
+            previous?.status != SessionStatus.connected) {
+          ref.invalidateSelf();
+        }
+      });
+      final sessionState = ref.read(relaySessionProvider);
+      if (sessionState.status != SessionStatus.connected) {
+        final cachedMembers = snapshotCache.read(
           relayBaseUrl: relayBaseUrl,
           pubkey: pubkey,
           channelId: channelId,
         );
-        // Re-fetch only after reconnect completes. During the disconnected
-        // interval this provider has no session dependency, so its current value
-        // remains visible to every consumer rather than becoming AsyncData([]).
-        ref.listen(relaySessionProvider, (previous, next) {
-          if (next.status == SessionStatus.connected &&
-              previous?.status != SessionStatus.connected) {
-            ref.invalidateSelf();
-          }
-        });
-        final sessionState = ref.read(relaySessionProvider);
-        if (sessionState.status != SessionStatus.connected) {
-          final cachedMembers = snapshotCache.read(
-            relayBaseUrl: relayBaseUrl,
-            pubkey: pubkey,
-            channelId: channelId,
-          );
-          if (cachedMembers != null) return cachedMembers;
-          final channelListMembers = ref
-              .read(channelsProvider.notifier)
-              .cachedMembersForChannel(channelId);
-          if (channelListMembers.isNotEmpty) {
-            snapshotCache.write(
-              relayBaseUrl: relayBaseUrl,
-              pubkey: pubkey,
-              channelId: channelId,
-              generation: generation,
-              members: channelListMembers,
-            );
-            return channelListMembers;
-          }
-          return const [];
-        }
-        final session = ref.read(relaySessionProvider.notifier);
-        final events = await session.fetchHistory(
-          NostrFilters.channelMembers(channelId),
-        );
-        if (events.isEmpty) {
+        if (cachedMembers != null) return cachedMembers;
+        final channelListMembers = ref
+            .read(channelsProvider.notifier)
+            .cachedMembersForChannel(channelId);
+        if (channelListMembers.isNotEmpty) {
           snapshotCache.write(
             relayBaseUrl: relayBaseUrl,
             pubkey: pubkey,
             channelId: channelId,
             generation: generation,
-            members: const [],
+            members: channelListMembers,
           );
-          return const [];
+          return channelListMembers;
         }
-        final event = events.first;
-        final joinedAt = DateTime.fromMillisecondsSinceEpoch(
-          event.createdAt * 1000,
-          isUtc: true,
-        );
-        final members = membersFromEvent(event)
-            .map(
-              (m) => ChannelMember(
-                pubkey: m.pubkey,
-                role: m.role,
-                joinedAt: joinedAt,
-              ),
-            )
-            .toList();
+        return const [];
+      }
+      final session = ref.read(relaySessionProvider.notifier);
+      final events = await session.fetchHistory(
+        NostrFilters.channelMembers(channelId),
+      );
+      if (events.isEmpty) {
         snapshotCache.write(
           relayBaseUrl: relayBaseUrl,
           pubkey: pubkey,
           channelId: channelId,
           generation: generation,
-          members: members,
+          members: const [],
         );
-        return members;
-      },
-      retry: (count, error) =>
-          count == 0 ? ProviderContainer.defaultRetry(count, error) : null,
-    );
+        return const [];
+      }
+      final event = events.first;
+      final joinedAt = DateTime.fromMillisecondsSinceEpoch(
+        event.createdAt * 1000,
+        isUtc: true,
+      );
+      final members = membersFromEvent(event)
+          .map(
+            (m) => ChannelMember(
+              pubkey: m.pubkey,
+              role: m.role,
+              joinedAt: joinedAt,
+            ),
+          )
+          .toList();
+      snapshotCache.write(
+        relayBaseUrl: relayBaseUrl,
+        pubkey: pubkey,
+        channelId: channelId,
+        generation: generation,
+        members: members,
+      );
+      return members;
+    });
 
 /// The latest roster for [channelId] in the current relay, account, and
 /// channel scope, or null if none has loaded in that scope yet.

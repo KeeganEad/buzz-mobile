@@ -1122,6 +1122,39 @@ void main() {
   );
 
   group('channelMembersProvider', () {
+    for (final deadline in [true, false]) {
+      test('roster honors relay policy with deadline=$deadline', () async {
+        final session = _ConnectionAwareRelaySession()
+          ..failures.addAll(
+            deadline
+                ? [Exception('error: query timed out')]
+                : [TimeoutException('first'), TimeoutException('second')],
+          );
+        final container = ProviderContainer(
+          retry: relayProviderRetry,
+          overrides: [relaySessionProvider.overrideWith(() => session)],
+        );
+        addTearDown(container.dispose);
+        container.read(relaySessionProvider);
+        session.connect();
+        final provider = channelMembersProvider(_channelId);
+        container.listen(provider, (_, _) {});
+        if (deadline) {
+          await expectLater(
+            container.read(provider.future),
+            throwsA(isA<Exception>()),
+          );
+          expect(session.historyQueryCount, 1);
+        } else {
+          expect(
+            (await container.read(provider.future)).single.pubkey,
+            _memberPubkey,
+          );
+          expect(session.historyQueryCount, 3);
+        }
+      });
+    }
+
     test('waits for the relay connection before fetching members', () async {
       final session = _ConnectionAwareRelaySession();
       final container = ProviderContainer(
@@ -1377,6 +1410,7 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
 }
 
 class _ConnectionAwareRelaySession extends RelaySessionNotifier {
+  final failures = <Exception>[];
   int historyQueryCount = 0;
 
   @override
@@ -1393,6 +1427,7 @@ class _ConnectionAwareRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     historyQueryCount++;
+    if (failures.isNotEmpty) throw failures.removeAt(0);
     return [
       NostrEvent(
         id: 'members',

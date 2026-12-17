@@ -144,6 +144,19 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     return _latest = restored;
   }
 
+  Set<String>? changedNames;
+  void _publishProfiles(Map<String, UserProfile> next, Iterable<String> keys) {
+    changedNames = {
+      for (final key in keys)
+        if (state[key]?.displayName != next[key]?.displayName) key,
+    };
+    try {
+      state = next;
+    } finally {
+      changedNames = null;
+    }
+  }
+
   @override
   set state(Map<String, UserProfile> value) {
     super.state = _latest = value;
@@ -219,7 +232,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 
   /// Stores a profile that was fetched or updated outside the batch loader.
   void put(UserProfile profile) {
-    state = {...state, profile.pubkey.toLowerCase(): profile};
+    _publishProfiles(
+      {...state, profile.pubkey.toLowerCase(): profile},
+      [profile.pubkey.toLowerCase()],
+    );
   }
 
   /// Resolves profiles through verified batch admission.
@@ -404,7 +420,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         if (!_isCurrent(generation)) return false;
         if (!await _verifyAndMerge(events, generation)) return false;
       }
-      _unrevalidated.removeAll(normalized);
+      _answered(normalized);
       return true;
     } catch (_) {
       return false;
@@ -418,7 +434,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   void cacheProfileEvent(NostrEvent event) {
     if (event.kind != 0) return;
     final updated = Map<String, UserProfile>.from(state);
-    if (_cacheProfileEvent(event, updated)) state = updated;
+    if (_cacheProfileEvent(event, updated)) {
+      _publishProfiles(updated, [event.pubkey]);
+    }
   }
 
   /// Anyone whose name is needed may also have a NIP-FI verified name.
@@ -435,6 +453,25 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _pending.add(pubkey);
     _batchCompleter ??= Completer<bool>();
     _scheduleBatch();
+  }
+
+  void _answered(Iterable<String> batch) {
+    // Confirmed by the relay, whether or not it still has a profile.
+    _unrevalidated.removeAll(batch);
+    _linkedUnanswered.removeAll(batch);
+    _retriedLive.removeAll(batch);
+
+    final answered = DateTime.now();
+    for (final pubkey in batch) {
+      if (state.containsKey(pubkey)) continue;
+      // Reinserted at the end, so the oldest answer is evicted first.
+      _absentSince
+        ..remove(pubkey)
+        ..[pubkey] = answered;
+      if (_absentSince.length > _maxAbsent) {
+        _absentSince.remove(_absentSince.keys.first);
+      }
+    }
   }
 
   Future<void> _flushPending() async {
@@ -463,22 +500,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         );
         if (!_isCurrent(generation)) return;
         if (!await _verifyAndMerge(events, generation)) return;
-        // Confirmed by the relay, whether or not it still has a profile.
-        _unrevalidated.removeAll(batch);
-        _linkedUnanswered.removeAll(batch);
-        _retriedLive.removeAll(batch);
+        _answered(batch);
         unanswered.removeAll(batch);
-        final answered = DateTime.now();
-        for (final pubkey in batch) {
-          if (state.containsKey(pubkey)) continue;
-          // Reinserted at the end, so the oldest answer is evicted first.
-          _absentSince
-            ..remove(pubkey)
-            ..[pubkey] = answered;
-          if (_absentSince.length > _maxAbsent) {
-            _absentSince.remove(_absentSince.keys.first);
-          }
-        }
         remaining -= batch.length;
         if (remaining == 0) {
           // All requested pages are ready.
@@ -595,7 +618,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       );
       changed = true;
     }
-    if (changed) state = updated;
+    if (changed) {
+      _publishProfiles(updated, profiles.map((p) => p.profile.pubkey));
+    }
   }
 
   bool _isNewer(String pubkey, int createdAt, String eventId) {
