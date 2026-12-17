@@ -204,6 +204,12 @@ Future<PushWakeResult> findPushWakeGroupMentions({
   }
 }
 
+/// A group read the stage cut off for lack of its own time: the relay didn't
+/// fail.
+class _StageCutoff implements Exception {
+  const _StageCutoff();
+}
+
 class _GroupStage {
   _GroupStage({
     required this.clock,
@@ -304,9 +310,7 @@ Future<void> _groupCommunity(
     Duration? timeout,
   }) async {
     final left = stage.left;
-    if (left == Duration.zero) {
-      throw TimeoutException('No time left for group mentions');
-    }
+    if (left == Duration.zero) throw const _StageCutoff();
     final limit = timeout ?? stage.request;
     final body = utf8.encode(jsonEncode(filters));
     final request = http.Request('POST', url)
@@ -323,12 +327,20 @@ Future<void> _groupCommunity(
         ...extraHeaders,
       })
       ..bodyBytes = body;
-    final response = await client.sendBounded(
-      request,
-      maxBytes: pushWakeMaxResponseBytes,
-      timeout: limit < left ? limit : left,
-      call: RelayCall.query,
-    );
+    // Cut to the stage's own time, a timeout is the stage's, not the relay's.
+    final cutoff = left < limit;
+    final http.Response response;
+    try {
+      response = await client.sendBounded(
+        request,
+        maxBytes: pushWakeMaxResponseBytes,
+        timeout: cutoff ? left : limit,
+        call: RelayCall.query,
+      );
+    } on TimeoutException {
+      if (cutoff) throw const _StageCutoff();
+      rethrow;
+    }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw RelayException(response.statusCode, '');
     }
@@ -429,6 +441,9 @@ Future<void> _groupCommunity(
     known: memory.joined,
   );
   memory = memory.copyWith(asOf: nowSeconds, joined: joined.joined);
+  // Saved now, before any read that may not finish in time, so the next
+  // wake reads only the notices since.
+  await stage.before(remember());
   final fresh = PushWakeGroups(
     joined: {
       for (final MapEntry(:key, :value) in joined.joined.entries)
@@ -517,7 +532,10 @@ Future<void> _groupCommunity(
         pushWakeMentionedGroups([for (final c in candidates) c.event]),
       ),
     );
-  } on Object {
+  } on Object catch (error) {
+    // Cut off by the stage's own time, or stopped: nothing failed, so the
+    // next wake tries again at once. Only a failed read waits its retry.
+    if (error is _StageCutoff || stage.stopped) return;
     memory = memory.copyWith(
       unknown: {
         ...memory.unknown,

@@ -264,6 +264,13 @@ class FakePushRelay {
   /// Never answers a request that asks about groups.
   bool groupsStall = false;
 
+  /// Never answers a group message read (`#g`), as a slow relay wouldn't in
+  /// time. Signals `groupMessages`.
+  bool groupMessagesStall = false;
+
+  /// Never answers a roster read. Signals `rosters`.
+  bool rostersStall = false;
+
   /// Leaves group rosters (kind 39002) out of every answer, as a relay
   /// missing one would.
   bool withoutRosters = false;
@@ -529,6 +536,14 @@ class FakePushRelay {
       final rosters = filters.any(
         (f) => (f['kinds'] as List?)?.contains(39002) ?? false,
       );
+      if (rostersStall && rosters) {
+        _held.add('rosters');
+        await Completer<void>().future;
+      }
+      if (groupMessagesStall && filters.any((f) => f.containsKey('#g'))) {
+        _held.add('groupMessages');
+        await Completer<void>().future;
+      }
       final laterPage = filters.any(
         (f) => f.containsKey('#g') && f.containsKey('until'),
       );

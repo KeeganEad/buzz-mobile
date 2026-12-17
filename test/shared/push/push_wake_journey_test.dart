@@ -1758,6 +1758,78 @@ void main() {
     });
   }
 
+  test('each step a group read finishes is saved, so a stage that runs out '
+      'of time resumes there', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    final mention = relay.message(
+      relay.channel(),
+      relay.person('Friend'),
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+    Iterable<Map<String, dynamic>> notices() =>
+        [for (final query in relay.queries) ...query].where(
+          (f) =>
+              (f['kinds'] as List).contains(EventKind.memberAddedNotification),
+        );
+
+    // The notices come; the group messages don't, before the stage's time.
+    relay.groupMessagesStall = true;
+    expect((await fixture.wake()).notifications, isEmpty);
+    expect(notices().single.containsKey('since'), isFalse);
+
+    // The next wake reads only the notices since.
+    relay.groupMessagesStall = false;
+    relay.queries.clear();
+    final later = pushWakeClock.add(const Duration(minutes: 1));
+    expect(
+      (await fixture.wake(at: later)).notifications.map((n) => n.eventId),
+      [mention.id],
+    );
+    expect(notices().single['since'], isNotNull);
+  });
+
+  test('a roster read the stage cut off for its own time is tried again at '
+      'once, with no retry wait', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    final mention = relay.message(
+      relay.channel(),
+      relay.person('Friend'),
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+    );
+
+    relay.rostersStall = true;
+    final reading = relay.held('rosters');
+    expect((await fixture.wake()).notifications, isEmpty);
+    await reading;
+    // The roster read, cut off with the stage, lets go just after it: give
+    // it that moment, in which nothing may be saved for a retry.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+
+    // A healthy wake a minute later reads the roster and shows it.
+    relay.rostersStall = false;
+    final later = pushWakeClock.add(const Duration(minutes: 1));
+    expect(
+      (await fixture.wake(at: later)).notifications.map((n) => n.eventId),
+      [mention.id],
+    );
+  });
+
   test('the group stage\'s budget never takes the rerun reserve', () {
     const second = Duration(seconds: 1);
     // At most its own short budget.
