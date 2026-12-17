@@ -669,6 +669,46 @@ void main() {
     });
   }
 
+  test('a conversation no longer named when the read finishes is judged by '
+      'the scopes then, and nothing in it is remembered as quiet', () async {
+    final agent = 'a' * 64;
+    final session = _RecordingSessionNotifier()
+      ..seed(
+        NostrEvent(
+          id: 'agent-mention',
+          pubkey: agent,
+          createdAt: 1_700_000_100,
+          kind: 9,
+          tags: const [
+            ['p', 'me_pk'],
+            ['h', 'channel-1'],
+          ],
+          content: 'progress',
+          sig: '',
+        ),
+      );
+    final container = _quietContainer(session, agent, const ['channel-1']);
+    final inbox = container.listen(inboxItemsProvider, (_, _) {});
+    addTearDown(inbox.close);
+    final scopes =
+        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
+    scopes.set(
+      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
+    );
+    await container.read(channelsProvider.future);
+
+    // The extension stops naming the channel while the read is in flight.
+    final gate = session.batchGate = Completer<void>();
+    final read = container.read(activityProvider.future);
+    await _waitFor(() => session.queries.isNotEmpty);
+    scopes.set(QuietAgentScopes.none);
+    gate.complete();
+    final feed = await read;
+
+    expect(feed.mentions.map((item) => item.id), ['agent-mention']);
+    expect(inbox.read().map((item) => item.id), ['agent-mention']);
+  });
+
   test('a pull to refresh that fails on both transports keeps the rows the '
       'feed showed', () async {
     final session = _RecordingSessionNotifier();
@@ -1408,6 +1448,52 @@ void main() {
       feed = container.read(activityProvider).requireValue;
       expect(feed.complete, isFalse);
       expect(feed.mentions.map((item) => item.id), ['note', 'dm']);
+    });
+
+    test('a DM read that fails keeps its mentions past what the mention read '
+        'loaded', () async {
+      // 50 newer channel mentions fill the mention window, so the DM that
+      // mentions me, shown as a mention, comes only through the DM read.
+      final session = _RecordingSessionNotifier()
+        ..seed(message('dm', 100, channel: 'dm-1'))
+        ..seed(message('dm-plain', 90, channel: 'dm-1', mention: false));
+      for (var i = 0; i < 50; i++) {
+        session.seed(
+          message(
+            'channel-${i.toString().padLeft(2, '0')}',
+            200 + i,
+            channel: 'channel-1',
+          ),
+        );
+      }
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+          channelsProvider.overrideWith(
+            () => _FixedChannelsNotifier([_dmChannel('dm-1')]),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final sub = container.listen(activityProvider, (_, _) {});
+      addTearDown(sub.close);
+      await container.read(channelsProvider.future);
+      var feed = await container.read(activityProvider.future);
+      expect(feed.mentions, hasLength(51));
+      expect(feed.mentions.last.id, 'dm');
+      expect(feed.activity.map((item) => item.id), ['dm-plain']);
+
+      // Only the DM read fails, on both transports.
+      session.failDmHistory = true;
+      await container.read(activityProvider.notifier).refresh();
+      await pumpEventQueue();
+      feed = container.read(activityProvider).requireValue;
+      expect(feed.complete, isFalse);
+      expect(feed.mentions, hasLength(51));
+      expect(feed.mentions.last.id, 'dm');
+      expect(feed.activity.map((item) => item.id), ['dm-plain']);
     });
 
     test('a DM-only event never moves the mention cursor', () async {

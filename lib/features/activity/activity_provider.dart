@@ -55,11 +55,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     46012,
   ];
 
-  /// For each incomplete feed this notifier read, the categories of the
-  /// sources that failed to load, each with how far its own query read
+  /// For each incomplete feed this notifier read, the sources that failed to
+  /// load, by filter index, each with how far its own query read
   /// ([_keepFailed]): the raw relay cursor of its last page that loaded, or
-  /// null when even its first page failed.
-  final _failedCategories = Expando<Map<String, _Cursor?>>();
+  /// null when even its first page failed. Also the DM channels the DM
+  /// source read, which decide the rows it could have supplied.
+  final _failedSources = Expando<_FailedSources>();
 
   void Function()? _unsubscribeAddressed;
   final List<void Function()> _unsubscribeDms = [];
@@ -567,14 +568,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       if (dmChannelIds.isNotEmpty)
         NostrFilter(kinds: const [9], tags: {'#h': dmChannelIds}, limit: 30),
     ];
-    // The category each source's items are shown in, by filter index.
-    const sourceCategories = [
-      'mention',
-      'needs_action',
-      'agent_activity',
-      'activity',
-    ];
-
     // The HTTP bridge keeps each NIP-01 filter's independent limit while
     // executing the batch with bounded server-side concurrency. One request
     // here replaces the four simultaneous websocket history subscriptions that
@@ -584,9 +577,6 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // Agents' messages an extension made quiet are dropped too, with no
     // paging past them; [inboxItemsProvider] applies the rule again as
     // agents become known.
-    final quiet = _quietTest();
-    bool dropped(NostrEvent event) =>
-        isQuietAgentMessage(event.tags) || quiet(event);
     final generation = _subscriptionGeneration;
     final fetched = await _queryWithWebSocketFallback(
       session,
@@ -599,9 +589,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       fetched,
       generation,
     );
+    // The classifier is read once the reads finish, so a conversation an
+    // extension stopped naming while they ran isn't judged, and remembered
+    // as quiet, by the scopes it had when they started. A read retired by a
+    // newer scope (another account, community or relay) is never shown, and
+    // judges nothing, so it remembers nothing in either scope.
+    final quiet = generation == _subscriptionGeneration
+        ? _quietTest()
+        : (NostrEvent _) => false;
     final events = [
       for (final event in [...fetched.events, ...refill.events])
-        if (!dropped(event)) event,
+        if (!isQuietAgentMessage(event.tags) && !quiet(event)) event,
     ];
 
     bool isFromOther(NostrEvent e) =>
@@ -682,11 +680,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ],
       complete: fetched.failed.isEmpty && refill.failed.isEmpty,
     );
-    _failedCategories[response] = {
-      for (final index in fetched.failed) sourceCategories[index]: null,
-      for (final MapEntry(key: index, value: cursor) in refill.failed.entries)
-        sourceCategories[index]: cursor,
-    };
+    _failedSources[response] = (
+      sources: {
+        for (final index in fetched.failed) index: null,
+        for (final MapEntry(key: index, value: cursor) in refill.failed.entries)
+          index: cursor,
+      },
+      dmChannels: dmChannelIdSet,
+    );
     _requestUnknownSenders(
       response,
       ref.read(quietAgentMessagesProvider),
@@ -704,34 +705,37 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   }
 
   /// [next], with [shown]'s rows for each source that failed to load in
-  /// [next]: one that loaded is replaced, even when it is empty now. A failed
-  /// source keeps every row [next] loaded for it first, then [shown]'s rows
-  /// past what its own query read: older than its last page that loaded, so a
-  /// row gone from that part isn't brought back, or any row when even its
-  /// first page failed. Rows other queries loaded into the same category
-  /// (a DM that mentions the reader) say nothing about where that query
-  /// stopped. It keeps no more rows than the larger of its two reads showed,
-  /// so failing again and again never grows it. The result reports the read
-  /// incomplete.
+  /// [next]: one that loaded is replaced, even when it is empty now. A row
+  /// [next] didn't load is kept when a source that failed could have supplied
+  /// it ([_sourceSupplies]) past what that source's own query read: older
+  /// than its last page that loaded, so a row gone from that part isn't
+  /// brought back, or any row when even its first page failed. So a DM that
+  /// mentions the reader, shown as a mention, stays when the DM read fails
+  /// though the mention read loads. Each category keeps no more rows than the
+  /// larger of its two reads showed, so failing again and again never grows
+  /// it. The result reports the read incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
-    final failed = _failedCategories[next];
+    final failed = _failedSources[next];
     if (next.complete || failed == null) return next;
     final loadedIds = {for (final item in next.all) item.id};
+    bool missed(FeedItem item) =>
+        !loadedIds.contains(item.id) &&
+        failed.sources.entries.any(
+          (source) =>
+              _sourceSupplies(source.key, item, failed.dmChannels) &&
+              (source.value == null || source.value!.precedes(item)),
+        );
     List<FeedItem> rows(HomeFeedResponse feed, String category) => [
       for (final item in feed.all)
         if (item.category == category) item,
     ]..sort(_feedOrder);
     List<FeedItem> of(String category) {
       final loaded = rows(next, category);
-      if (!failed.containsKey(category)) return loaded;
-      final read = failed[category];
       final before = rows(shown, category);
       return [
         ...loaded,
         for (final item in before)
-          if (!loadedIds.contains(item.id) &&
-              (read == null || read.precedes(item)))
-            item,
+          if (missed(item)) item,
       ].take(max(before.length, loaded.length)).toList()..sort(_feedOrder);
     }
 
@@ -742,9 +746,25 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       agentActivity: of('agent_activity'),
       complete: false,
     );
-    _failedCategories[kept] = failed;
+    _failedSources[kept] = failed;
     return kept;
   }
+
+  /// Whether the source at [index] in [_fetch]'s filters could have supplied
+  /// [item]: each source shows its items in one category, and the DM source's
+  /// messages that mention the reader show as mentions.
+  static bool _sourceSupplies(
+    int index,
+    FeedItem item,
+    Set<String> dmChannels,
+  ) => switch (index) {
+    0 => item.category == 'mention',
+    1 => item.category == 'needs_action',
+    2 => item.category == 'agent_activity',
+    _ =>
+      (item.category == 'activity' || item.category == 'mention') &&
+          dmChannels.contains(item.channelId),
+  };
 
   /// Newest first, ties by ascending id, as the relay pages.
   static int _feedOrder(FeedItem a, FeedItem b) {
@@ -947,6 +967,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 /// A relay history cursor: a page ends at this event, and the next one starts
 /// after it, as `until` with `before_id` does.
 typedef _Cursor = ({int createdAt, String id});
+
+typedef _FailedSources = ({Map<int, _Cursor?> sources, Set<String> dmChannels});
 
 extension on _Cursor {
   /// Whether this cursor comes before [item] in relay order (newest first,
