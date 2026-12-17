@@ -79,3 +79,39 @@ bool _activityRowRead(
       localUnreadOverrides: localState.unreadBaselines,
       localDoneSet: localState.doneIds,
     );
+
+// Charge only receipts that replace a normal timestamp. In All, addressed
+// broadcasts use the channel mark, alongside ordinary replies on the thread.
+// Filtered thread rows already send broadcasts individually.
+({
+  bool exactOnly,
+  Map<String, int> cost,
+  int Function(Map<String, int>) extraFor,
+})
+_swipeBudget(
+  InboxItem item,
+  Map<String, int> marks, {
+  required bool dm,
+  required bool partial,
+  required int? seed,
+}) {
+  final root = item.threadRootId;
+  bool covered(FeedItem e) => inboxTimestampCovers(e, dm: dm, root: root);
+  final cost = <String, int>{
+    for (final e in item.groupItems)
+      if (marks.containsKey(e.id) &&
+          (partial || seed == null ? covered(e) : dm || !readsByOwnMark(e)))
+        e.id: e.createdAt,
+  };
+  final exactOnly =
+      seed != null &&
+      !item.groupItems.any(
+        (e) => e.createdAt > seed && marks.containsKey(e.id) && covered(e),
+      );
+  return (
+    exactOnly: exactOnly,
+    cost: cost,
+    extraFor: (exceptions) =>
+        seed == null ? 0 : cost.keys.where(exceptions.containsKey).length,
+  );
+}

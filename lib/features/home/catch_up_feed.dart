@@ -220,7 +220,7 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
                   (t) =>
                       t.length >= 2 &&
                       t.first == 'e' &&
-                      targeted.containsKey(t[1]),
+                      (t[1] == target.messageId || targeted.containsKey(t[1])),
                 ))
               event,
         ];

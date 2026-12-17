@@ -339,6 +339,7 @@ class ActivityPage extends HookConsumerWidget {
       Map<String, int>? candidates,
       Map<String, int> individual = const {},
       int? limit,
+      bool Function(Map<String, int>)? accept,
     }) {
       final notifier = ref.read(readStateProvider.notifier);
       final (:frontier, :watermark, :exceptions) = partialInboxReadPlan(
@@ -351,6 +352,7 @@ class ActivityPage extends HookConsumerWidget {
         individual: individual,
         limit: limit,
       );
+      if (accept != null && !accept(exceptions)) return;
       if (watermark != null) {
         notifier.markContextRead(frontier, watermark, explicit: true);
       }
@@ -478,7 +480,11 @@ class ActivityPage extends HookConsumerWidget {
           }
         }
       }
-      if (through < latest && (!history || seed != null)) return null;
+      if (through < latest && !history) return null;
+      if (seed != null &&
+          !marks.values.any((at) => at > seed && at <= through)) {
+        return null;
+      }
       return (frontier, through, fullRow);
     }
 
@@ -532,21 +538,21 @@ class ActivityPage extends HookConsumerWidget {
           return true;
         }
 
-        // Only a genuinely unread candidate can advance a legacy seed.
-        // Keep seed-only reads exact, even when newer receipts came from dwell.
         final dm = id != null && isDm(id);
         final root = item.threadRootId;
-        bool grouped(FeedItem e) =>
-            marks.containsKey(e.id) &&
-            inboxTimestampCovers(e, dm: dm, root: root);
-        final exactOnly =
-            legacyThrough != null &&
-            !item.groupItems.any(
-              (e) => e.createdAt > legacyThrough && grouped(e),
-            );
+        final partial = rowsArePartial && !attentionRows.contains(item);
+        final budget = _swipeBudget(
+          item,
+          marks,
+          dm: dm,
+          partial: partial,
+          seed: legacyThrough,
+        );
+        final exactOnly = budget.exactOnly;
         if (legacyThrough != null && !exactOnly) {
           for (final e in item.groupItems) {
-            if (!grouped(e) && marks.remove(e.id) != null) {
+            if (!inboxTimestampCovers(e, dm: dm, root: root) &&
+                marks.remove(e.id) != null) {
               individual[e.id] = e.createdAt;
             }
           }
@@ -557,8 +563,7 @@ class ActivityPage extends HookConsumerWidget {
             final through,
             final fullRow,
           )) {
-            if (rowsArePartial && !attentionRows.contains(item)) {
-              acceptRead();
+            if (partial) {
               markPartialRowRead(
                 item,
                 id,
@@ -566,6 +571,7 @@ class ActivityPage extends HookConsumerWidget {
                 candidates: marks,
                 individual: individual,
                 limit: through,
+                accept: (exceptions) => acceptRead(budget.extraFor(exceptions)),
               );
               return;
             }
@@ -577,7 +583,7 @@ class ActivityPage extends HookConsumerWidget {
               individual,
               fullRow: fullRow,
             );
-            acceptRead();
+            if (!acceptRead(budget.extraFor(exceptions))) return;
             if (timestamp != null) {
               notifier.markContextRead(frontier, timestamp);
               if (frontier == id) {
@@ -599,15 +605,8 @@ class ActivityPage extends HookConsumerWidget {
               usesThreadScope(item, id) ? threadContextKey(root!) : id,
               displayed,
             );
-        bool ambiguous(FeedItem e) =>
-            legacyThrough != null &&
-            e.createdAt <= legacyThrough &&
-            marks.containsKey(e.id) &&
-            inboxTimestampCovers(e, dm: dm, root: null);
-        final gapCount = exactOnly && !hiddenOverride
-            ? item.groupItems.where(ambiguous).length
-            : hiddenOverride || legacyThrough != null
-            ? item.groupItems.where(grouped).length
+        final gapCount = hiddenOverride || legacyThrough != null
+            ? budget.cost.length
             : 0;
         marks.addAll(individual);
         if (acceptRead(gapCount) && marks.isNotEmpty) {

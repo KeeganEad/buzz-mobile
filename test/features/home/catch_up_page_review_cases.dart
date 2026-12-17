@@ -369,6 +369,37 @@ void _reviewRegressionTests() {
     expect(relay.parents.single.ids, ['root']);
   });
 
+  test('aux history retains direct message deletions', () async {
+    final relay = _ReactionRelay()
+      ..auxHistory.add(
+        const NostrEvent(
+          id: 'delete',
+          pubkey: 'alice',
+          createdAt: 9,
+          kind: EventKind.deletion,
+          tags: [
+            ['h', 'room'],
+            ['e', 'message'],
+          ],
+          sig: '',
+          content: '',
+        ),
+      );
+    final container = ProviderContainer(
+      overrides: [
+        myPubkeyProvider.overrideWithValue('me'),
+        relaySessionProvider.overrideWith(() => relay),
+        homeAuxObserverProvider.overrideWithValue(relay.observe),
+      ],
+    );
+    addTearDown(container.dispose);
+    const target = (channelId: 'room', messageId: 'message');
+    final history = await container.read(
+      catchUpReactionHistoryProvider(target).future,
+    );
+    expect(history.map((e) => e.id), ['delete']);
+  });
+
   test(
     'a paused Home listener resumes with the current reactions after unrelated traffic',
     () async {

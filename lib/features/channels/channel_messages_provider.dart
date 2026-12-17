@@ -902,6 +902,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
       ..removeAll(_localReplyRoots.keys)
       ..removeAll(provisionalReplyIds);
     _rememberDeletionTargets(missing);
+    _previewSnapshot?._recordRemoved(missing);
     _retireDeferredDeletionTargets(missing);
     _updateWindowStore(
       (store) => ChannelWindowStore(

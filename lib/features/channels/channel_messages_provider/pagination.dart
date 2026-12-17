@@ -62,7 +62,7 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
               _retainedDeepLinkEventIds.contains(event.threadReference.rootId),
         ),
       );
-      _previewSnapshot?._recordHistory(page.aux);
+      _previewSnapshot?._recordWindow(page);
       _pruneOffWindowReplies();
       _usingChannelWindow = true;
       _reconcilePageSummaries(page, pageVersion, liveReplyIds: liveReplyIds);
@@ -224,8 +224,8 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         final pageVersion = ++_threadQuerySerial;
         final page = await _fetchWindowPage(session, cursor);
         if (!_isCurrentInit(initVersion)) return false;
-        _previewSnapshot?._recordHistory(page.aux);
         _updateWindowStore((store) => appendOlderChannelWindow(store, page));
+        _previewSnapshot?._recordWindow(page);
         _reconcilePageSummaries(page, pageVersion);
         _reachedOldest = !channelWindowHasMore(_windowStore);
         final flattened = _withDeepLinkEvents(_windowEvents());

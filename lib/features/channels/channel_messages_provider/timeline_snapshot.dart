@@ -30,20 +30,55 @@ class ChannelTimelineSnapshot extends ValueNotifier<List<NostrEvent>?> {
   final _deleted = <String>{};
   bool deleted(String id) => _deleted.contains(id);
 
+  // Only relay-confirmed window rows are evidence. A partial refresh
+  // says nothing about rows outside its cursors or about thread replies.
+  final _confirmed = <String, ChannelPageCursor>{};
+
+  void _recordWindow(ChannelWindowPage page) {
+    if (_retired) return;
+    final start = page.startCursor;
+    final end = page.nextCursor;
+    final returned = {for (final row in page.rows) row.event.id};
+    final missing = {
+      for (final entry in _confirmed.entries)
+        if ((start == null || isChannelCursorOlder(entry.value, start)) &&
+            (end == null || !isChannelCursorOlder(entry.value, end)) &&
+            !returned.contains(entry.key))
+          entry.key,
+    };
+    for (final id in missing) {
+      _confirmed.remove(id);
+    }
+    for (final row in page.rows) {
+      final event = row.event;
+      _confirmed[event.id] = ChannelPageCursor(
+        createdAt: event.createdAt,
+        eventId: event.id,
+      );
+    }
+    while (_confirmed.length > 8192) {
+      _confirmed.remove(_confirmed.keys.first);
+    }
+    _recordRemoved(missing);
+    _recordHistory(page.aux);
+  }
+
   void _recordHistory(Iterable<NostrEvent> page) {
     if (_retired) return;
-    var changed = false;
-    for (final event in page) {
-      if (event.kind != EventKind.deletion &&
-          event.kind != EventKind.nip29DeleteEvent) {
-        continue;
-      }
-      for (final tag in event.tags) {
-        if (tag.length > 1 && tag.first == 'e' && _deleted.add(tag[1])) {
-          changed = true;
-        }
-      }
-    }
+    _recordRemoved({
+      for (final event in page)
+        if (event.kind == EventKind.deletion ||
+            event.kind == EventKind.nip29DeleteEvent)
+          for (final tag in event.tags)
+            if (tag.length > 1 && tag.first == 'e') tag[1],
+    });
+  }
+
+  void _recordRemoved(Set<String> targets) {
+    if (_retired || targets.isEmpty) return;
+    final before = _deleted.length;
+    _deleted.addAll(targets);
+    final changed = _deleted.length != before;
     while (_deleted.length > 8192) {
       _deleted.remove(_deleted.first);
     }

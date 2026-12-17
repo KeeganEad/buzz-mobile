@@ -732,6 +732,10 @@ void main() {
     ('legacy mentions', 16, 0),
     ('legacy mixed', 50, 0),
     ('legacy mixed unread', 50, 0),
+    ('legacy mixed hidden', 50, 0),
+    ('legacy mixed unread', 17, 0),
+    ('legacy prefix people', 17, 999),
+    ('legacy reverse people', 19, 0),
     ('legacy mixed people', 2, 0),
     ('legacy mixed mentions', 2, 0),
     ('mixed dwell', 900, 0),
@@ -739,6 +743,8 @@ void main() {
     testWidgets('held thread swipe $selection count $count late $late', (
       tester,
     ) async {
+      final prefix = selection == 'legacy prefix people';
+      final reverse = selection == 'legacy reverse people';
       final legacy = selection.startsWith('legacy');
       final mixed = selection.startsWith('legacy mixed');
       final ownMark = selection == 'legacy own mark';
@@ -750,6 +756,9 @@ void main() {
           (selection.endsWith('people') || selection.endsWith('mentions'));
       final unreadReply =
           selection.startsWith('legacy newer') ||
+          prefix ||
+          reverse ||
+          selection == 'legacy mixed hidden' ||
           selection == 'legacy mixed unread' ||
           filteredMixed;
       final alreadyRead =
@@ -763,6 +772,8 @@ void main() {
       addTearDown(pane.dispose);
       final reads = _Reads();
       final dmGap = selection.contains('dm');
+      bool broadcast(int at) =>
+          !prefix && (reverse ? at != 999 : !mixed || at != 1000);
       FeedItem reply(int at) => FeedItem(
         id: isRoot(at) ? nestedParentId : 'r$at',
         kind: 9,
@@ -779,7 +790,7 @@ void main() {
           if (selection == 'broadcasts' ||
               selection == 'dm broadcasts' ||
               (selection.startsWith('hidden broadcasts') && at != 1000) ||
-              (legacy && !isRoot(at) && !dmGap && (!mixed || at != 1000)))
+              (legacy && !isRoot(at) && !dmGap && broadcast(at)))
             const ['broadcast', '1'],
         ],
         category:
@@ -788,13 +799,16 @@ void main() {
                 (legacy &&
                     !ownOnly &&
                     !dmGap &&
-                    (!mixed || at != 1000) &&
+                    broadcast(at) &&
                     !(ownMark && at == 998)) ||
                 at == 999 && selection == 'refresh'
             ? 'mention'
             : 'activity',
       );
-      final shown = [for (var i = 0; i < count; i++) reply(1000 - i)];
+      final shown = [
+        for (var i = 0; i < count; i++)
+          reply(1000 - i - (prefix && i > 0 ? 1 : 0)),
+      ];
       final startup = selection.startsWith('startup');
       final cached = reply(1000 - count);
       final loading = Completer<HomeFeedResponse>();
@@ -1045,7 +1059,7 @@ void main() {
         reads.legacyReplayPending = true;
         reads.markContextRead(
           dmGap ? manualDm.id : 'mobile',
-          ownOnly ? 950 : 999,
+          ownOnly || prefix ? 950 : 999,
         );
         if (!unreadReply) reads.markContextRead(msgContextKey('r1000'), 1000);
         reads.writes.clear();
@@ -1066,9 +1080,31 @@ void main() {
           ),
         );
       }
+      if (selection == 'legacy mixed hidden') reads.hiddenOverride = true;
       swipe.onAction();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
+      if (prefix) {
+        expect(reads.writes, {threadContextKey(nestedParentId): 998});
+        expect(reads.explicitMessages, {'r1000': 1000});
+        return;
+      }
+      if (reverse) {
+        expect(reads.writes, isEmpty);
+        expect(reads.explicitMessages, {
+          for (final e in shown) e.id: e.createdAt,
+        });
+        return;
+      }
+      if (mixed && unreadReply && count > 17) {
+        expect(reads.writes, isEmpty);
+        expect(reads.explicitMessages, isEmpty);
+        expect(
+          find.textContaining('Open the conversation to mark it read'),
+          findsWidgets,
+        );
+        return;
+      }
       if (selection.startsWith('legacy newer') && !ownOnly) {
         expect(reads.writes, {'mobile': 1000});
         expect(reads.explicitMessages, isEmpty);
