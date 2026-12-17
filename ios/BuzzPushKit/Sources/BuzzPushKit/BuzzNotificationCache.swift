@@ -429,6 +429,8 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           continue
         } catch {
           NSLog("Notification dedupe not recorded: %@", String(describing: error))
+          // Returned undeduped only with time left, as for a failed read.
+          if isExpired() { return nil }
         }
         return index
       }

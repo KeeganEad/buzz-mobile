@@ -157,6 +157,38 @@ struct BuzzNotificationCacheTests {
         [(message, scope)], scopes: [scope], groupMentions: true, expired: { false }) == 0)
   }
 
+  @Test("A claim whose time runs out as its write preparation fails returns nothing")
+  func expiryDuringAFailedWritePreparationReturnsNothing() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let now = 1_700_000_000
+    let file = root.appendingPathComponent(scope.directoryName, isDirectory: true)
+      .appendingPathComponent("metadata.json")
+    var expired = false
+    var checks = 0
+    // The read of what was shown checks the scope twice; the third check
+    // starts the write's preparation, whose read then fails, as the time runs
+    // out.
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now)) },
+      isCurrent: { candidate in
+        checks += 1
+        if checks == 3 {
+          try? FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+          try? Data("not json".utf8).write(to: file)
+          expired = true
+        }
+        return candidate == scope
+      })
+    let message = try signedEvent(privateKey: key, createdAt: now - 10, kind: 9, content: "m")
+    #expect(
+      try cache.claimFirstUnpresented(
+        [(message, scope)], scopes: [scope], groupMentions: true, expired: { expired }) == nil)
+    #expect(checks == 3)
+  }
+
   @Test("A claim scan ends at its deadline, and a later wake claims what it left")
   func claimScanEndsAtTheDeadline() throws {
     let root = try directory()
