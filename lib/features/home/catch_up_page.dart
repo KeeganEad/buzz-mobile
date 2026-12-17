@@ -815,7 +815,9 @@ class CatchUpPage extends HookConsumerWidget {
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.half),
           sliver: _HeldFeedPosition(
-            previewId: held?.entry.id,
+            // During a switch the outgoing card still occupies space.
+            // Track its height until removal, then follow the new preview.
+            previewId: leaving?.entry.id ?? held?.entry.id,
             containsId: (id) => ordered.any((row) => row.id == id),
             rowAt: (index) => ordered.elementAtOrNull(index + start),
             sliver: SliverList.builder(

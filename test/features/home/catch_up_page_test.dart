@@ -3492,6 +3492,8 @@ void main() {
     'expanded top nested close',
     'expanded deep nested close',
     'expanded deep nested switch',
+    'expanded deep switch',
+    'expanded deep third switch',
     'expanded top nested reduced',
     'expanded farther nested close',
     'expanded distant nested close',
@@ -3502,8 +3504,9 @@ void main() {
   ]) {
     testWidgets('Duo holds the visible card during $mode', (tester) async {
       final expanded = mode.startsWith('expanded');
-      final deep = mode.startsWith('expanded deep nested');
+      final deep = mode.startsWith('expanded deep');
       final switching = mode.endsWith('switch');
+      final third = mode == 'expanded deep third switch';
       final tall = mode == 'expanded tall close';
       final distant = mode.startsWith('expanded distant');
       final farther = distant || mode.startsWith('expanded farther');
@@ -3681,7 +3684,9 @@ void main() {
       void checkImmediateRemoval() {
         if (!expanded || mode == 'expanded') return;
         expect(card(0), findsNothing);
-        if (deep) {
+        if (third) {
+          expect(y(2), closeTo(-15, 1));
+        } else if (deep) {
           expect(y(1), closeTo(switching ? -320 : -300, 1));
         } else if (farther) {
           expect(y(target), closeTo(-15, 1));
@@ -3698,9 +3703,15 @@ void main() {
       }
 
       if (switching) {
-        scroll.jumpTo(scroll.pixels + 20);
+        if (third) {
+          scroll.jumpTo(scroll.pixels + tester.getBottomLeft(card(1)).dy - 100);
+          await tester.pump(const Duration(milliseconds: 40));
+          place(2, -15);
+        } else {
+          scroll.jumpTo(scroll.pixels + 20);
+        }
         await tester.pump(const Duration(milliseconds: 120));
-        expect(y(1), closeTo(-320, 1));
+        expect(y(third ? 2 : 1), closeTo(third ? -15 : -320, 1));
       } else {
         checkImmediateRemoval();
       }
