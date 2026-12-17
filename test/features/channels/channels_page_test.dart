@@ -13,7 +13,6 @@ import 'package:buzz/shared/widgets/anchored_popover_menu.dart';
 import 'package:buzz/shared/widgets/filter_chip_bar.dart';
 import 'package:buzz/shared/widgets/unread_count_badge.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
-import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_provider.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_manager.dart';
 import 'package:buzz/features/channels/channel_filter/channel_filter_store.dart';
@@ -1694,25 +1693,7 @@ void main() {
       await manager.refresh();
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.unreads);
-      // The list reads each row's activity without a provider per row, and
-      // holds no reconnect interest for a default view.
-      final container = ProviderScope.containerOf(
-        tester.element(find.byType(ChannelsPage)),
-      );
-      void expectNoProviderPerRow() {
-        for (final channel in channels) {
-          expect(
-            container.exists(cachedChannelFilterActivityProvider(channel.id)),
-            isFalse,
-          );
-          expect(
-            container.exists(channelFilterActivityProvider(channel.id)),
-            isFalse,
-          );
-        }
-      }
-
-      expectNoProviderPerRow();
+      // The list holds no reconnect interest for a default view.
       expect(notifier.activityInterest, isEmpty);
       await tester.ensureVisible(find.text('See all'));
       await tester.tap(find.text('See all'));
@@ -1749,7 +1730,6 @@ void main() {
       expect(manager.store.windowFor('channels'), 7 * 86400);
       // A chosen Active view holds each of its rows' reconnect interest once,
       // drops a row's when the row leaves, and drops the rest with the list.
-      expectNoProviderPerRow();
       expect(notifier.activityInterest, {
         for (final channel in channels) channel.id: 1,
       });
@@ -1766,7 +1746,6 @@ void main() {
       await tester.tap(find.byTooltip('Apply changes'));
       await tester.pumpAndSettle();
       expect(manager.store.modeFor('channels'), ChannelFilterMode.active);
-      expectNoProviderPerRow();
       expect(notifier.activityInterest, {
         for (final channel in channels) channel.id: 1,
       });

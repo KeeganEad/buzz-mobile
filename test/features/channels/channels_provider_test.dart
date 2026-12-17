@@ -29,7 +29,6 @@ import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_provider.dart';
 import 'package:buzz/features/channels/channel_mutes/channel_mutes_storage.dart';
 import 'package:buzz/features/channels/channel_unread.dart';
-import 'package:buzz/features/channels/channel_filter/channel_filter_activity.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/saved_channel_page.dart';
 import 'package:buzz/features/channels/thread_follows/thread_follows_provider.dart';
@@ -165,7 +164,9 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
-      container.listen(channelFilterActivityProvider(_channelA), (_, _) {});
+      addTearDown(
+        container.read(channelsProvider.notifier).watchActivity(_channelA),
+      );
       await container.read(channelsProvider.future);
       final notifier = container.read(channelsProvider.notifier);
       await notifier.waitForUnreadCatchUp();
@@ -2713,17 +2714,14 @@ void main() {
       addTearDown(container.dispose);
       await container.read(channelsProvider.future);
       await _settle();
-      AsyncValue<int?> activity(String id) =>
-          container.read(channelFilterActivityProvider(id));
-      final listeners = [
-        for (final id in [_channelA, _channelB])
-          container.listen(channelFilterActivityProvider(id), (_, _) {}),
-      ];
-      addTearDown(() {
-        for (final listener in listeners) {
-          listener.close();
-        }
-      });
+      final notifier = container.read(channelsProvider.notifier);
+      int? activity(String id) => switch (notifier.activityFor(id)) {
+        (known: true, :final at) => at,
+        _ => null,
+      };
+      for (final id in [_channelA, _channelB]) {
+        addTearDown(notifier.watchActivity(id));
+      }
       final reads = (
         session.historyFilters.length,
         session.queryBatches.length,
@@ -2733,8 +2731,8 @@ void main() {
           .requireValue
           .singleWhere((channel) => channel.id == _channelA)
           .lastMessageAt;
-      expect(activity(_channelA).value, now - 100);
-      expect(activity(_channelB).value, inInclusiveRange(now, now + 60));
+      expect(activity(_channelA), now - 100);
+      expect(activity(_channelB), inInclusiveRange(now, now + 60));
 
       session.emit(message('live', now - 10));
       // A message whose signature fails verification is not activity.
@@ -2745,7 +2743,7 @@ void main() {
         }),
       );
       await _settle();
-      expect(activity(_channelA).value, now - 10);
+      expect(activity(_channelA), now - 10);
       // Activity leaves unread and sort time alone, and costs no relay reads.
       expect(
         container
@@ -2775,7 +2773,7 @@ void main() {
             .any((batch) => batch.every((filter) => filter.since != null)),
       );
       await _settle();
-      expect(activity(_channelA).value, now - 5);
+      expect(activity(_channelA), now - 5);
 
       // A list read that never answered leaves activity unknown, not empty.
       final failed = _FakeRelaySession(
@@ -2787,8 +2785,8 @@ void main() {
       await cold.read(channelsProvider.future);
       await _settle();
       expect(
-        cold.read(channelFilterActivityProvider(_channelA)).isLoading,
-        isTrue,
+        cold.read(channelsProvider.notifier).activityFor(_channelA).known,
+        isFalse,
       );
       // A live post that fails verification leaves it unknown; one that
       // passes makes it known.
@@ -2824,7 +2822,9 @@ void main() {
       );
       final retried = _buildContainer(session: unverified);
       addTearDown(retried.dispose);
-      retried.listen(channelFilterActivityProvider(_channelA), (_, _) {});
+      addTearDown(
+        retried.read(channelsProvider.notifier).watchActivity(_channelA),
+      );
       await retried.read(channelsProvider.future);
       await _settle();
       final retriedNotifier = retried.read(channelsProvider.notifier);
@@ -2870,11 +2870,9 @@ void main() {
       ],
     );
     addTearDown(container.dispose);
-    final listening = container.listen(
-      channelFilterActivityProvider(_channelA),
-      (_, _) {},
+    addTearDown(
+      container.read(channelsProvider.notifier).watchActivity(_channelA),
     );
-    addTearDown(listening.close);
     await container.read(channelsProvider.future);
     final notifier = container.read(channelsProvider.notifier);
     await notifier.waitForUnreadCatchUp();
@@ -2936,11 +2934,8 @@ void main() {
     await notifier.waitForUnreadCatchUp();
     expect(notifier.activityFor(_channelA), (known: true, at: old.createdAt));
     // An Active section shows the channel, so its activity gaps are read.
-    var shown = container.listen(
-      channelFilterActivityProvider(_channelA),
-      (_, _) {},
-    );
-    addTearDown(() => shown.close());
+    var release = notifier.watchActivity(_channelA);
+    addTearDown(() => release());
 
     // Rebuilding in the same community, as creating a Solo chat does,
     // reuses the list without re-reading it; its activity stays.
@@ -3254,7 +3249,7 @@ void main() {
 
     // A channel no Active section shows skips its gap read, and reads as
     // unknown until a catch-up while it is shown.
-    shown.close();
+    release();
     await _settle();
     final hidden = message('hidden', now - 3);
     session.recentMessages = [old, hidden];
@@ -3264,10 +3259,7 @@ void main() {
     await reconnect();
     expect(session.queryBatches.where(_isGapBatch), hasLength(gapReads));
     expect(notifier.activityFor(_channelA).known, isFalse);
-    shown = container.listen(
-      channelFilterActivityProvider(_channelA),
-      (_, _) {},
-    );
+    release = notifier.watchActivity(_channelA);
     await reconnect();
     await _waitUntil(
       () => notifier.activityFor(_channelA).at == hidden.createdAt,
@@ -3313,11 +3305,9 @@ void main() {
           ],
         );
         addTearDown(container.dispose);
-        final listening = container.listen(
-          channelFilterActivityProvider(_channelA),
-          (_, _) {},
+        addTearDown(
+          container.read(channelsProvider.notifier).watchActivity(_channelA),
         );
-        addTearDown(listening.close);
         await container.read(channelsProvider.future);
         final notifier = container.read(channelsProvider.notifier);
         await notifier.waitForUnreadCatchUp();
@@ -3468,11 +3458,7 @@ void main() {
       final notifier = container.read(channelsProvider.notifier);
       await notifier.waitForUnreadCatchUp();
       for (final id in ids) {
-        final shown = container.listen(
-          channelFilterActivityProvider(id),
-          (_, _) {},
-        );
-        addTearDown(shown.close);
+        addTearDown(notifier.watchActivity(id));
       }
       Future<void> reconnect() async {
         final batches = session.queryBatches.length;
