@@ -464,10 +464,11 @@ final channelMembersProvider = FutureProvider.autoDispose
         return const [];
       }
       final session = ref.read(relaySessionProvider.notifier);
-      final events = await session.fetchHistory(
-        NostrFilters.channelMembers(channelId),
+      final event = pickMemberList(
+        channelId,
+        await session.fetchHistory(NostrFilters.channelMembers(channelId)),
       );
-      if (events.isEmpty) {
+      if (event == null) {
         snapshotCache.write(
           relayBaseUrl: relayBaseUrl,
           pubkey: pubkey,
@@ -477,7 +478,6 @@ final channelMembersProvider = FutureProvider.autoDispose
         );
         return const [];
       }
-      final event = events.first;
       final joinedAt = DateTime.fromMillisecondsSinceEpoch(
         event.createdAt * 1000,
         isUtc: true,

@@ -38,10 +38,12 @@ class AppJourney {
   /// to set up what the relay already holds. [overrides] replace providers
   /// at the process boundary on every launch, for example the extensions
   /// compiled into the build.
+  /// With [membershipAuthority] the relay supports NIP-MA.
   static Future<AppJourney> start(
     WidgetTester tester, {
     required Map<String, String> channels,
     Set<String> private = const {},
+    bool membershipAuthority = false,
     void Function(AppJourney app)? beforeLaunch,
     List<Override> overrides = const [],
     bool useSavedCommunities = false,
@@ -53,7 +55,7 @@ class AppJourney {
     final journey = AppJourney._(
       tester,
       await SharedPreferences.getInstance(),
-      FakeRelay(),
+      FakeRelay(membershipAuthority: membershipAuthority),
     ).._overrides = overrides;
     for (final MapEntry(key: id, value: name) in channels.entries) {
       journey.relay.seed([
@@ -108,7 +110,10 @@ class AppJourney {
     await settle();
     _semantics?.dispose();
     _semantics = null;
-    final next = FakeRelay(keys: relay.keys)..seed(relay.stored);
+    final next = FakeRelay(
+      keys: relay.keys,
+      membershipAuthority: relay.membershipAuthority,
+    )..seed(relay.stored);
     relay = next;
   }
 

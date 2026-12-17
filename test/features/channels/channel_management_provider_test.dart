@@ -845,9 +845,9 @@ void main() {
       for (final filter in session.queryFilters) {
         expect(filter.toJson(), {
           'kinds': [39002],
-          'limit': 1,
+          // Room for the relay's list and an authority's.
+          'limit': 10,
           '#d': [_channelId],
-          '#p': [keys.public],
           'consistency': 'strong',
         });
       }

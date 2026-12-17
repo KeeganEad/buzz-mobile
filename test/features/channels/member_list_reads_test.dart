@@ -1,0 +1,354 @@
+import 'dart:io';
+
+import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/channels_provider.dart';
+import 'package:buzz/features/channels/mobile_huddle_controller.dart';
+import 'package:buzz/shared/channels/saved_message_store.dart';
+import 'package:buzz/shared/diagnostics/diagnostic_reporter.dart';
+import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:nostr/nostr.dart' as nostr;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../helpers/fake_relay.dart';
+
+const _channel = '11111111-1111-4111-8111-111111111111';
+const _scope = (communityId: 'community', pubkey: 'me');
+const _page = (channelId: _channel, rootId: '');
+
+/// Every read of one channel's member list, against a relay that, like one
+/// with NIP-MA, answers a read that names no `authors` with every list it
+/// holds for the channel: its own, an owner's upgrade list, an authority's and
+/// a handoff list. The newest one is the membership, whoever signed it.
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late FakeRelay relay;
+  late ProviderContainer container;
+  late SavedMessageStore store;
+  final owner = nostr.Keys.generate();
+  final authorityA = nostr.Keys.generate();
+  final teammates = [for (var i = 1; i <= 4; i++) '$i' * 64];
+  late int now;
+
+  NostrEvent list(
+    nostr.Keys author,
+    int age,
+    List<String> others, {
+    bool withMe = true,
+    String? authority,
+    int? validUntil,
+  }) => relay.sign(
+    kind: 39002,
+    author: author,
+    createdAt: now - age,
+    tags: [
+      ['d', _channel],
+      if (authority != null) ['membership_authority', authority],
+      if (validUntil != null) ['valid_until', '$validUntil'],
+      if (withMe) ['p', relay.pubkey, '', 'owner'],
+      for (final pubkey in others) ['p', pubkey, '', 'member'],
+    ],
+  );
+
+  /// Starts the app on a relay that holds [lists], with the channel listed.
+  Future<void> start(
+    List<NostrEvent> Function() lists, {
+    bool authoritySupported = true,
+  }) async {
+    SharedPreferences.setMockInitialValues({});
+    final directory = await Directory.systemTemp.createTemp('buzz-lists');
+    addTearDown(() => directory.delete(recursive: true));
+    store = SavedMessageStore(
+      root: () async => directory,
+      diagnostics: const NoopDiagnosticReporter(),
+    );
+    relay = FakeRelay(membershipAuthority: authoritySupported);
+    now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    relay.seed([
+      relay.sign(
+        kind: 39000,
+        author: nostr.Keys.generate(),
+        tags: [
+          ['d', _channel],
+          ['name', 'managed'],
+          ['t', 'stream'],
+          ['private'],
+        ],
+      ),
+      ...lists(),
+    ]);
+    container = ProviderContainer(
+      overrides: [
+        ...relay.overrides,
+        savedPrefsProvider.overrideWithValue(
+          await SharedPreferences.getInstance(),
+        ),
+        savedMessageScopeProvider.overrideWithValue(_scope),
+        savedMessageStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.listen(channelsProvider, (_, _) {});
+  }
+
+  Future<Channel?> listed() async {
+    final channels = await container.read(channelsProvider.future);
+    return channels.where((c) => c.id == _channel).firstOrNull;
+  }
+
+  Future<List<String>> sheet() async {
+    final provider = channelMembersProvider(_channel);
+    container.invalidate(provider);
+    container.listen(provider, (_, _) {});
+    final members = await container.read(provider.future);
+    return [for (final member in members) member.pubkey];
+  }
+
+  Future<Object> headCount() async {
+    try {
+      return await container.read(huddleHumanCountProvider)(_channel);
+    } on StateError catch (error) {
+      return error;
+    }
+  }
+
+  // Each row: the lists the relay holds when the app starts, the lists that
+  // arrive while it runs, and who the channel's newest list names.
+  for (final (name, initial, later, expected)
+      in <
+        (
+          String,
+          List<NostrEvent> Function(),
+          List<NostrEvent> Function(),
+          List<String> Function(),
+        )
+      >[
+        (
+          // The owner upgrades the channel to a membership authority B that
+          // hasn't signed anything yet: the upgrade list is the membership.
+          'an upgrade whose new authority is silent',
+          () => [
+            list(nostr.Keys.generate(), 300, [teammates[0]]),
+          ],
+          () => [
+            list(
+              owner,
+              100,
+              [teammates[0], teammates[1]],
+              authority: 'b' * 64,
+              validUntil: now + 3600,
+            ),
+          ],
+          () => [relay.pubkey, teammates[0], teammates[1]],
+        ),
+        (
+          // A hands the channel to B, who hasn't signed anything yet: A's
+          // handoff list is the membership, not the older lists before it.
+          'a handoff to an authority that is silent',
+          () => [
+            list(nostr.Keys.generate(), 400, [teammates[0]]),
+            list(owner, 300, [teammates[0], teammates[1]]),
+            list(authorityA, 200, [teammates[0]]),
+          ],
+          () => [
+            list(authorityA, 100, [
+              teammates[0],
+              teammates[2],
+            ], authority: 'b' * 64),
+          ],
+          () => [relay.pubkey, teammates[0], teammates[2]],
+        ),
+        (
+          // A hands the channel back to no authority while the app runs: the
+          // list the relay signs next is newer than A's, and counts.
+          'a handoff to no authority',
+          () => [
+            list(nostr.Keys.generate(), 400, [teammates[0]]),
+            list(authorityA, 100, [teammates[0], teammates[1]]),
+          ],
+          () => [
+            list(nostr.Keys.generate(), 0, [teammates[3]]),
+          ],
+          () => [relay.pubkey, teammates[3]],
+        ),
+      ]) {
+    test(
+      '$name: the channel stays listed and the newest list counts',
+      () async {
+        await start(initial);
+        var channel = await listed();
+        expect(channel?.isMember, isTrue);
+        final ticket = store.capture(_scope, _page);
+
+        relay.seed(later());
+        await container.read(channelsProvider.notifier).refresh();
+
+        channel = await listed();
+        expect(channel?.isMember, isTrue, reason: 'listed after the change');
+        expect(store.isCurrent(ticket), isTrue, reason: 'saved copy purged');
+        expect(channel?.memberCount, expected().length);
+        expect(await sheet(), expected());
+        expect(await headCount(), expected().length);
+
+        // Every read of a member list is authorless: the relay answers with
+        // the lists of everyone who signed one, and the newest counts.
+        final reads = [
+          for (final filters in relay.queries)
+            for (final filter in filters)
+              if ((filter['kinds'] as List?)?.contains(39002) ?? false) filter,
+        ];
+        expect(reads, isNotEmpty);
+        expect(reads.where((f) => f.containsKey('authors')), isEmpty);
+      },
+    );
+  }
+
+  /// The 39002 reads that name channels by `#d` (the check for a newer list),
+  /// as opposed to the `#p` read that finds the user's channels.
+  List<Map<String, dynamic>> listReadsByChannel() => [
+    for (final filters in relay.queries)
+      for (final filter in filters)
+        if (((filter['kinds'] as List?)?.contains(39002) ?? false) &&
+            filter.containsKey('#d'))
+          filter,
+  ];
+
+  // Each row: the lists the relay holds when the app starts (the viewer is in
+  // the newest of them, which names an authority), then a newer list that
+  // leaves the viewer out. The `#p` read still returns the older list.
+  for (final (name, initial, newer)
+      in <(String, List<NostrEvent> Function(), NostrEvent Function())>[
+        (
+          'a handoff from A to B whose first list for B drops the viewer',
+          () => [
+            list(nostr.Keys.generate(), 400, [teammates[0]]),
+            list(authorityA, 200, [teammates[0]], authority: 'b' * 64),
+          ],
+          () => list(nostr.Keys.generate(), 100, [teammates[0]], withMe: false),
+        ),
+        (
+          "an owner's upgrade list followed by a list that drops the viewer",
+          () => [
+            list(nostr.Keys.generate(), 400, [teammates[0]]),
+            list(owner, 200, [teammates[0]], authority: 'b' * 64),
+          ],
+          () => list(nostr.Keys.generate(), 100, [teammates[0]], withMe: false),
+        ),
+      ]) {
+    test(
+      '$name: the channel is removed and its saved messages purged',
+      () async {
+        await start(initial);
+        expect((await listed())?.isMember, isTrue);
+        final ticket = store.capture(_scope, _page);
+
+        relay.seed([newer()]);
+        relay.queries.clear();
+        await container.read(channelsProvider.notifier).refresh();
+
+        expect((await listed())?.isMember ?? false, isFalse);
+        expect(store.isCurrent(ticket), isFalse, reason: 'saved copy purged');
+        // The check is authorless, one query for the channel, and made on the
+        // replica pass and again on the writer pass whose answer purges.
+        final reads = listReadsByChannel();
+        expect(reads.where((f) => f.containsKey('authors')), isEmpty);
+        expect(reads.map((f) => f['#d']), everyElement([_channel]));
+        expect(
+          reads.map((f) => f['limit']),
+          everyElement(kMemberListReadLimit),
+        );
+        expect(reads.where((f) => f['consistency'] == 'strong'), hasLength(1));
+        expect(reads.where((f) => f['consistency'] != 'strong'), hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'a handoff list that no newer list replaces keeps the channel',
+    () async {
+      await start(
+        () => [
+          list(authorityA, 200, [teammates[0]], authority: 'b' * 64),
+          list(nostr.Keys.generate(), 300, [teammates[1]], withMe: false),
+        ],
+      );
+      final ticket = store.capture(_scope, _page);
+      expect((await listed())?.isMember, isTrue);
+      expect(store.isCurrent(ticket), isTrue);
+      expect(listReadsByChannel(), isNotEmpty);
+    },
+  );
+
+  test('channels with no membership authority make no check for a newer '
+      'list', () async {
+    await start(
+      () => [
+        list(nostr.Keys.generate(), 100, [teammates[0]]),
+      ],
+    );
+    expect((await listed())?.isMember, isTrue);
+    await container.read(channelsProvider.notifier).refresh();
+    expect(listReadsByChannel(), isEmpty);
+  });
+
+  test('a relay without NIP-MA makes no check for a newer list', () async {
+    await start(
+      () => [
+        list(authorityA, 200, [teammates[0]], authority: 'b' * 64),
+      ],
+      authoritySupported: false,
+    );
+    expect((await listed())?.isMember, isTrue);
+    relay.seed([
+      list(nostr.Keys.generate(), 100, [teammates[0]], withMe: false),
+    ]);
+    await container.read(channelsProvider.notifier).refresh();
+    expect((await listed())?.isMember, isTrue);
+    expect(listReadsByChannel(), isEmpty);
+  });
+
+  test('a newest list past its valid_until still counts: mobile applies no '
+      'expiry', () async {
+    await start(
+      () => [
+        list(nostr.Keys.generate(), 300, [teammates[0]]),
+        list(authorityA, 100, [
+          teammates[0],
+          teammates[1],
+        ], validUntil: now - 10),
+      ],
+    );
+    expect((await listed())?.isMember, isTrue);
+    expect(await sheet(), [relay.pubkey, teammates[0], teammates[1]]);
+    expect(await headCount(), 3);
+  });
+
+  test('a created channel is found, and a join confirmed, by the newest list '
+      'only', () async {
+    await start(
+      () => [
+        // Older lists that have the viewer, then the newest, which hasn't.
+        list(nostr.Keys.generate(), 300, [teammates[0]]),
+        list(authorityA, 100, [teammates[0]], withMe: false),
+      ],
+    );
+    await listed();
+    final actions = container.read(channelActionsProvider);
+    expect(await actions.findJoinedChannel(_channel), isNull);
+    await expectLater(
+      actions.recheckJoin(_channel),
+      throwsA(isA<ChannelJoinUnconfirmed>()),
+    );
+
+    // The authority adds the viewer in a newer list.
+    relay.seed([
+      list(authorityA, 0, [teammates[0]]),
+    ]);
+    final found = await actions.findJoinedChannel(_channel);
+    expect(found?.memberCount, 2);
+  });
+}

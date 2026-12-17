@@ -1,0 +1,63 @@
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+
+import 'nostr_models.dart';
+import 'relay_author_provider.dart';
+import 'relay_provider.dart';
+
+/// The NIP-11 `supported_extensions` entry of a relay that lets a channel name
+/// a membership authority (NIP-MA).
+const membershipAuthorityExtension = 'buzz-membership-authority';
+
+/// Whether the active relay lists [membershipAuthorityExtension] in NIP-11.
+///
+/// A document that can't be read is an error, which every reader takes as "not
+/// supported": a relay that manages every list itself shows no authority. Not
+/// kept past its last reader, so a failed read is asked again, and not retried
+/// in the background.
+final relayMembershipAuthoritySupportProvider =
+    FutureProvider.autoDispose<bool>((ref) async {
+      final relay = ref.watch(relayConfigProvider.select((c) => c.baseUrl));
+      final info = await ref.watch(relayInformationProvider(relay).future);
+      final extensions = info?['supported_extensions'];
+      return extensions is List &&
+          extensions.contains(membershipAuthorityExtension);
+    }, retry: (_, _) => null);
+
+/// Whether [a] is a newer list than [b], as NIP-01 picks a replaceable event:
+/// the later `created_at`, then the lower id.
+bool _newer(NostrEvent a, NostrEvent b) =>
+    a.createdAt > b.createdAt ||
+    (a.createdAt == b.createdAt && a.id.compareTo(b.id) < 0);
+
+/// The kind:39002 list that counts for each channel in [lists], which may span
+/// many channels. The one place that rule lives; every member list read uses
+/// it.
+///
+/// A relay with NIP-MA answers a read that names no `authors` with every list
+/// it holds for a channel: its own and the authority's. The mobile app trusts
+/// the relay to serve them in good order, so whoever signed a list, the newest
+/// one for a channel is its current membership: an owner's upgrade list is
+/// newer than the relay's, a new authority's first list newer than the
+/// upgrade or handoff list before it, and the relay signs a newer one after a
+/// handoff to no authority. Nothing here checks a signature.
+///
+/// A list's `valid_until` tag is not read: mobile applies no expiry, so the
+/// newest list counts whether or not that time has passed. Channels come
+/// back in the order their newest list first appears.
+List<NostrEvent> pickMemberLists(Iterable<NostrEvent> lists) {
+  final newest = <String, NostrEvent>{};
+  for (final list in lists) {
+    final channelId = list.getTagValue('d');
+    if (list.kind != 39002 || channelId == null) continue;
+    final current = newest[channelId];
+    if (current == null || _newer(list, current)) newest[channelId] = list;
+  }
+  return newest.values.toList();
+}
+
+/// The list that counts for [channelId] among [lists], or null if the channel
+/// has none. See [pickMemberLists].
+NostrEvent? pickMemberList(String channelId, Iterable<NostrEvent> lists) =>
+    pickMemberLists(
+      lists.where((list) => list.getTagValue('d') == channelId),
+    ).firstOrNull;

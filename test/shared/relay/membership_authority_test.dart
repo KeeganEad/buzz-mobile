@@ -1,0 +1,129 @@
+import 'dart:convert';
+
+import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/relay/relay_author_provider.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+NostrEvent _list(
+  String id, {
+  required int at,
+  String channel = 'c1',
+  String signer = 'relay',
+  int kind = 39002,
+}) => NostrEvent(
+  id: id,
+  pubkey: signer,
+  createdAt: at,
+  kind: kind,
+  tags: [
+    ['d', channel],
+  ],
+  content: '',
+  sig: '',
+);
+
+class _FixedRelayConfig extends RelayConfigNotifier {
+  @override
+  RelayConfig build() =>
+      RelayConfig(baseUrl: 'wss://relay.example', nsec: null);
+}
+
+void main() {
+  group('which member list counts', () {
+    // The rule is one function every member list read goes through; each row
+    // is a relay's answer to a read that names no author, in any order.
+    final cases =
+        <
+          (String, List<NostrEvent>, String?) // name, lists, winner's id
+        >[
+          (
+            'the newest wins whoever signed it',
+            [
+              _list('a', at: 100, signer: 'relay'),
+              _list('b', at: 300, signer: 'owner'),
+              _list('c', at: 200, signer: 'authority'),
+            ],
+            'b',
+          ),
+          (
+            'a tie goes to the lower id',
+            [
+              _list('f', at: 100, signer: 'relay'),
+              _list('2', at: 100, signer: 'authority'),
+              _list('9', at: 100, signer: 'owner'),
+            ],
+            '2',
+          ),
+        ];
+    for (final (name, lists, winner) in cases) {
+      test(name, () {
+        for (final order in [lists, lists.reversed.toList()]) {
+          expect(pickMemberList('c1', order)?.id, winner);
+        }
+      });
+    }
+
+    test('a read that spans channels picks one list per channel, and only '
+        'member lists', () {
+      final picked = pickMemberLists([
+        _list('a1', at: 100, channel: 'a'),
+        _list('a2', at: 200, channel: 'a', signer: 'authority'),
+        _list('b1', at: 100, channel: 'b'),
+        _list('b2', at: 200, channel: 'b'),
+        _list('c1', at: 100, channel: 'c'),
+        _list('m', at: 900, channel: 'c', kind: 39000),
+      ]);
+      expect({for (final list in picked) list.id}, {'a2', 'b2', 'c1'});
+    });
+  });
+
+  group('whether the relay supports NIP-MA', () {
+    for (final (name, response, supported) in <(String, http.Response, bool)>[
+      (
+        'lists the extension',
+        http.Response(
+          jsonEncode({
+            'supported_extensions': ['buzz-gif', membershipAuthorityExtension],
+          }),
+          200,
+        ),
+        true,
+      ),
+      (
+        'lists other extensions',
+        http.Response(
+          jsonEncode({
+            'supported_extensions': ['buzz-gif'],
+          }),
+          200,
+        ),
+        false,
+      ),
+      ('lists none', http.Response(jsonEncode({'name': 'relay'}), 200), false),
+      ('refuses the document', http.Response('nope', 503), false),
+    ]) {
+      test('a relay that $name', () async {
+        final container = ProviderContainer(
+          overrides: [
+            relayConfigProvider.overrideWith(_FixedRelayConfig.new),
+            relayInformationClientProvider.overrideWithValue(
+              MockClient((request) async {
+                expect(request.url.toString(), 'https://relay.example');
+                return response;
+              }),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.listen(relayMembershipAuthoritySupportProvider, (_, _) {});
+        expect(
+          await container.read(relayMembershipAuthoritySupportProvider.future),
+          supported,
+        );
+      });
+    }
+  });
+}

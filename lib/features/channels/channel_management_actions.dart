@@ -148,29 +148,27 @@ class ChannelActions {
     _ensureCommunityValid();
     // One query per kind: stale kind:39000 revisions from before the relay's
     // d_tag backfill can linger and would crowd the roster out of a shared
-    // limit.
-    Future<NostrEvent?> latest(int kind) async {
-      final events = await _session.fetchHistory(
-        NostrFilter(
-          kinds: [kind],
-          tags: {
-            '#d': [channelId],
-          },
-          limit: 1,
-        ),
-      );
-      return events
-          .where((e) => e.kind == kind && e.getTagValue('d') == channelId)
-          .firstOrNull;
-    }
-
+    // limit. The roster read has room for every list the channel has; the
+    // one that counts is picked from them.
+    final metadataRequest = _session.fetchHistory(
+      NostrFilter(
+        kinds: const [39000],
+        tags: {
+          '#d': [channelId],
+        },
+        limit: 1,
+      ),
+    );
+    final rosterRequest = _session.fetchHistory(
+      NostrFilters.channelMembers(channelId),
+    );
     final scope = _ref.read(membershipAuthorityStoreProvider).scope;
-    final metadataRequest = latest(39000);
-    final rosterRequest = latest(39002);
     // Future.wait rethrows the first failure unchanged.
     await Future.wait(eagerError: true, [metadataRequest, rosterRequest]);
-    final metadata = await metadataRequest;
-    final roster = await rosterRequest;
+    final metadata = (await metadataRequest)
+        .where((e) => e.kind == 39000 && e.getTagValue('d') == channelId)
+        .firstOrNull;
+    final roster = pickMemberList(channelId, await rosterRequest);
     _ensureCommunityValid();
     if (metadata == null || roster == null) return null;
     final members = membersFromEvent(roster);
@@ -545,9 +543,8 @@ class ChannelActions {
             kinds: const [39002],
             tags: {
               '#d': [channelId],
-              '#p': [pubkey],
             },
-            limit: 1,
+            limit: kMemberListReadLimit,
             extensions: const {'consistency': 'strong'},
           ),
         ]);
@@ -555,9 +552,12 @@ class ChannelActions {
         debugPrint('Join confirmation read failed: $error');
         throw const ChannelJoinUnconfirmed();
       }
-      confirmed = rosters.any(
-        (event) => event.kind == 39002 && event.getTagValue('d') == channelId,
-      );
+      // Confirmed by the list that counts, not by any older one that has the
+      // user in it.
+      final roster = pickMemberList(channelId, rosters);
+      confirmed =
+          roster != null &&
+          membersFromEvent(roster).any((member) => member.pubkey == pubkey);
       if (confirmed) break;
     }
     if (!confirmed) throw const ChannelJoinUnconfirmed();

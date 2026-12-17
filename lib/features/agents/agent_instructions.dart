@@ -135,7 +135,9 @@ class AgentInstructions extends ConsumerWidget {
             onPressed: () {
               final community = ref.read(activeCommunityProvider).asData?.value;
               if (community != null) {
-                ref.invalidate(relayAuthorProvider(community.relayUrl));
+                ref
+                  ..invalidate(relayInformationProvider(community.relayUrl))
+                  ..invalidate(relayAuthorProvider(community.relayUrl));
               }
               ref.invalidate(agentInstructionsProvider(pubkey));
             },

@@ -5,6 +5,7 @@ export 'media_auth.dart';
 export 'media_disk_cache.dart';
 export 'media_image.dart';
 export 'media_upload.dart';
+export 'membership_authority.dart';
 export 'nostr_filters.dart';
 export 'nostr_models.dart';
 export 'relay_call_error.dart';

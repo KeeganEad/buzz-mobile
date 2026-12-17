@@ -7,6 +7,12 @@ import 'nostr_models.dart';
 /// than this must be split into multiple REQs, each within the cap.
 const int kMaxExplicitChannelValues = 128;
 
+/// How many kind:39002 lists a read that names one channel asks for. A relay
+/// with NIP-MA can hold the relay's own list next to an authority's, an
+/// owner's upgrade list and an old authority's handoff list for one channel;
+/// [pickMemberList] takes the one that counts.
+const int kMemberListReadLimit = 10;
+
 /// Canonical [NostrFilter] constructors for common Buzz queries.
 ///
 /// Centralising filter shapes keeps relay queries consistent across providers
@@ -16,13 +22,14 @@ abstract final class NostrFilters {
   static NostrFilter channelMetadata(List<String> ids) =>
       NostrFilter(kinds: [39000], tags: {'#d': ids}, limit: ids.length);
 
-  /// Members list for a single channel.
+  /// Member lists for a single channel: room for every list a relay with
+  /// NIP-MA holds for it. Pass the answer to [pickMemberList].
   static NostrFilter channelMembers(String channelId) => NostrFilter(
     kinds: [39002],
     tags: {
       '#d': [channelId],
     },
-    limit: 1,
+    limit: kMemberListReadLimit,
   );
 
   /// A single user's profile (kind:0).

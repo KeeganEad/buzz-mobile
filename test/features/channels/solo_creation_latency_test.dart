@@ -152,7 +152,8 @@ class _SoloSession extends RelaySessionNotifier {
     expect(filter.tags, {
       '#d': ['solo-id'],
     });
-    expect(filter.limit, 1);
+    // A roster leaves room for every list the channel has.
+    expect(filter.limit, kind == 39000 ? 1 : 10);
     onRead?.call();
     if (failure != null) throw failure!;
     if (!exists) return [];

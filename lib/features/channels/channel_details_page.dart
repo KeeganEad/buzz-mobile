@@ -269,8 +269,15 @@ class ChannelDetailsPage extends HookConsumerWidget {
     // merged cached details or retained a listing from another community.
     final authorities = ref.watch(membershipAuthorityStoreProvider);
     final original = useRef(openingAuthorities ?? authorities);
+    // A relay without NIP-MA manages every list itself, so it shows none; a
+    // NIP-11 document that can't be read counts as that.
+    final authoritySupported =
+        ref.watch(relayMembershipAuthoritySupportProvider).asData?.value ??
+        false;
     final showManager =
-        regularChannel && identical(original.value, authorities);
+        regularChannel &&
+        authoritySupported &&
+        identical(original.value, authorities);
     String? newestAuthority(Channel? listed) {
       final signed = authorities[resolvedChannel.id];
       if (signed != null) return signed.authority;

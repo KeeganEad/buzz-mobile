@@ -60,7 +60,8 @@ const _authoredRootIdsPrefix = 'buzz-thread-authored.v1';
 
 /// Loads the user's channel list from the relay over WebSocket.
 ///
-/// Membership loading resolves kind:39002 events tagged `#p:<my-pubkey>`,
+/// Membership loading resolves kind:39002 events tagged `#p:<my-pubkey>`
+/// (the list that counts for each channel, see [pickMemberLists]),
 /// then fetches kind:39000 metadata for those channel ids.
 ///
 /// The paginated kind:39000 directory is fetched separately when Browse

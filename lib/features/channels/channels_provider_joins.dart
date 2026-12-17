@@ -45,7 +45,28 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     _confirmedRemovals.clear();
   }
 
-  /// The current user's latest kind:39002 rosters for a list read.
+  /// Whether the relay advertises NIP-MA. A NIP-11 document that can't be
+  /// read counts as not.
+  Future<bool> _supportsMembershipAuthority() async {
+    // Listened to for the read, so the autoDispose provider isn't disposed
+    // while its answer is awaited.
+    final subscription = _lifecycleRef.listen(
+      relayMembershipAuthoritySupportProvider,
+      (_, _) {},
+    );
+    try {
+      return await _lifecycleRef.read(
+        relayMembershipAuthoritySupportProvider.future,
+      );
+    } catch (_) {
+      return false;
+    } finally {
+      subscription.close();
+    }
+  }
+
+  /// The current user's kind:39002 rosters for a list read: for each channel
+  /// whose lists name the user, the one that counts ([pickMemberLists]).
   ///
   /// A writer-pool answer also settles each recorded join: one it lacks was
   /// removed since, so it is forgotten rather than hidden. A replica answer
@@ -66,13 +87,37 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         for (final entry in _memberSnapshotsByChannelId.entries)
           if (entry.value.any((member) => member.pubkey == pubkey)) entry.key,
     }..removeAll(removedHere);
-    Future<List<NostrEvent>> read(bool strong) async => _latestChannelEvents(
-      await _fenced(
+    Future<List<NostrEvent>> read(bool strong) async {
+      final named = await _fenced(
         fence,
         _fetchChannelMemberships(session, pubkey, strong: strong),
-      ),
-      kind: 39002,
-    ).values.toList();
+      );
+      final picked = pickMemberLists(named);
+      // The `#p` read returns only lists that name this user. A channel
+      // whose list for them carries a `membership_authority` tag is one a
+      // newer list may have replaced without them (a new authority's first
+      // list, after a handoff or an owner's upgrade), while the older list
+      // that still names them is served. Ask for every list of just those
+      // channels. Ordinary channels, and relays without NIP-MA, cost nothing.
+      final handed = {
+        for (final list in picked)
+          if (list.getTagValue('membership_authority') != null)
+            ?list.getTagValue('d'),
+      };
+      if (handed.isEmpty || !await _supportsMembershipAuthority()) {
+        return picked;
+      }
+      final all = await _fenced(
+        fence,
+        _fetchMemberLists(session, handed, strong: strong),
+      );
+      return [
+        for (final list in pickMemberLists([...named, ...all]))
+          if (membersFromEvent(list).any((member) => member.pubkey == pubkey))
+            list,
+      ];
+    }
+
     Set<String> ids(List<NostrEvent> rosters) => rosters
         .map((event) => event.getTagValue('d'))
         .whereType<String>()
@@ -110,3 +155,35 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     return fromWriter;
   }
 }
+
+/// Every kind:39002 list the relay holds for [channelIds], authorless, with
+/// room for [kMemberListReadLimit] lists per channel; at most
+/// [_memberListChannelsPerRead] channels to a query.
+Future<List<NostrEvent>> _fetchMemberLists(
+  RelaySessionNotifier session,
+  Set<String> channelIds, {
+  required bool strong,
+}) async {
+  final ids = channelIds.toList();
+  final reads = [
+    for (var start = 0; start < ids.length; start += _memberListChannelsPerRead)
+      session.queryRelay([
+        NostrFilter(
+          kinds: const [39002],
+          tags: {
+            '#d': ids.sublist(
+              start,
+              min(start + _memberListChannelsPerRead, ids.length),
+            ),
+          },
+          limit:
+              kMemberListReadLimit *
+              min(_memberListChannelsPerRead, ids.length - start),
+          extensions: {if (strong) 'consistency': 'strong'},
+        ),
+      ]),
+  ];
+  return [for (final events in await Future.wait(reads)) ...events];
+}
+
+const _memberListChannelsPerRead = 100;

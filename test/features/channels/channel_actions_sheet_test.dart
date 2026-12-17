@@ -111,6 +111,8 @@ Widget _modalApp({
           ),
     ),
     channelActionsProvider.overrideWith(createChannelActions),
+    // The relay lists NIP-MA, so a channel's authority row shows.
+    relayMembershipAuthoritySupportProvider.overrideWith((ref) async => true),
   ],
   child: MaterialApp(
     theme: AppTheme.light(),

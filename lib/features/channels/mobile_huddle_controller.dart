@@ -74,10 +74,11 @@ final huddleHumanCountProvider = Provider<HuddleHumanCountLoader>((ref) {
     // it. No list at all (a relay that hasn't stored one yet, or a read that
     // came back empty) leaves the head count unknown, not zero, so leave
     // keeps the Huddle open.
-    if (events.isEmpty) {
+    final list = pickMemberList(channelId, events);
+    if (list == null) {
       throw StateError('No member list for the Huddle.');
     }
-    final members = membersFromEvent(events.first);
+    final members = membersFromEvent(list);
     final nonBotCount = members.where((member) => member.role != 'bot').length;
     // A managed-agent record can only lower this count. With at most one
     // non-bot member the answer is final, so skip the record read: a slow or
