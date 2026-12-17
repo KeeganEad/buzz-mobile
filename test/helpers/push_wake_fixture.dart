@@ -194,6 +194,14 @@ class FakePushRelay {
   /// Withholds answers until completed, as a slow relay would.
   Completer<void>? hold;
 
+  final _held = StreamController<String>.broadcast(sync: true);
+
+  /// Completes when a request [what] keeps waiting arrives: `hold`, `silent`,
+  /// `groups` ([groupsStall]) or `profiles` ([slowProfiles]). Ask before the
+  /// request can arrive.
+  Future<void> held(String what) =>
+      _held.stream.firstWhere((entered) => entered == what);
+
   /// Never answers.
   bool silent = false;
 
@@ -472,10 +480,19 @@ class FakePushRelay {
     final filters = (jsonDecode(request.body) as List)
         .cast<Map<String, dynamic>>();
     queries.add(filters);
-    if (silent) await Completer<void>().future;
-    await hold?.future;
+    if (silent) {
+      _held.add('silent');
+      await Completer<void>().future;
+    }
+    if (hold case final hold?) {
+      _held.add('hold');
+      await hold.future;
+    }
     if (asksAboutGroups(filters)) {
-      if (groupsStall) await Completer<void>().future;
+      if (groupsStall) {
+        _held.add('groups');
+        await Completer<void>().future;
+      }
       final rosters = filters.any(
         (f) => (f['kinds'] as List?)?.contains(39002) ?? false,
       );
@@ -492,6 +509,7 @@ class FakePushRelay {
     if (hostile != null) return hostile();
     if (slowProfiles &&
         filters.any((f) => (f['kinds'] as List?)?.contains(0) ?? false)) {
+      _held.add('profiles');
       await Completer<void>().future;
     }
     final result = <String, NostrEvent>{};

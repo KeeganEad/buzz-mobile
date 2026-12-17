@@ -23,7 +23,9 @@ class PushWakeRunner {
 
   /// The optional group mention stage, run once the passes are done and found
   /// nothing (see [withPushWakeGroupMentions]). A wake that joins while it
-  /// runs preempts it, and gets its rerun as main would.
+  /// runs preempts it and gets a run of its own, as on main, where the run
+  /// would already have ended: the run in progress answers at once with what
+  /// it has, so the caller's alert window for it starts afresh.
   final PushWakeGroupStage? groupStage;
 
   /// Runs one pass within [PushWakeTimeouts.total], which also says when the
@@ -41,6 +43,10 @@ class PushWakeRunner {
   bool _rerun = false;
   Completer<void>? _preempt;
 
+  /// The run a wake that preempted the group stage gets, which starts once the
+  /// run in progress has answered. Wakes until then join it.
+  Future<PushWakeResult>? _next;
+
   /// Runs a wake, or joins the one in progress. [remaining] is the time the
   /// caller has left, when it started counting before this call (the native
   /// handler's watchdog runs from the push, not from when this engine became
@@ -49,11 +55,29 @@ class PushWakeRunner {
   /// [untilGeneric] is how long the caller waits before its generic
   /// notification, which a pass's avatar read never runs past.
   Future<PushWakeResult> wake({Duration? remaining, Duration? untilGeneric}) {
+    final next = _next;
+    if (next != null) return next;
     final running = _running;
     if (running != null) {
-      _rerun = true;
       final preempt = _preempt;
-      if (preempt != null && !preempt.isCompleted) preempt.complete();
+      if (preempt != null && !preempt.isCompleted) {
+        // Only group work is left, which main doesn't have: there the run
+        // would have answered already and this wake would start its own. So
+        // it does, once the stage stops and the run answers with what it has.
+        preempt.complete();
+        final since = Stopwatch()..start();
+        return _next = running.then<void>((_) {}, onError: (Object _) {}).then((
+          _,
+        ) {
+          _next = null;
+          return wake(
+            remaining: remaining == null ? null : remaining - since.elapsed,
+            // The caller's generic notification was for the run that
+            // answered.
+          );
+        });
+      }
+      _rerun = true;
       return running;
     }
     final runBudget = remaining != null && remaining < budget

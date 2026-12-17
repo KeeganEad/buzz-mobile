@@ -1452,27 +1452,37 @@ void main() {
       ];
 
       // A wake that finds nothing ordinary runs the group stage, whose reads
-      // stall. A DM arrives and its wake joins: it preempts the stage, so its
-      // rerun gets the time main gives it, and the DM shows named.
+      // stall. A DM arrives and its wake joins: it preempts the stage, the
+      // first wake answers at once with nothing, as main's would have, and the
+      // DM's wake gets a run of its own, with a fresh alert window, where the
+      // DM shows named. A wake joining meanwhile joins the DM's run.
       b.groupsStall = true;
       final runner = fixture.runner();
-      final clock = Stopwatch()..start();
+      final staged = b.held('groups');
       final first = runner.wake();
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await staged;
       final dmFirst = a.message(
         dm,
         alice,
         'are you there?',
         age: Duration.zero,
       );
+      final clock = Stopwatch()..start();
       final joined = runner.wake();
-      final preempted = await first;
+      final alongside = runner.wake();
+      final answered = await first;
+      final answeredAfter = clock.elapsed;
+      expect(answered.notifications, isEmpty);
+      expect(answered.incomplete, isFalse);
+      final own = await joined;
       clock.stop();
-      expect(identical(await joined, preempted), isTrue);
-      expect(preempted.notifications.map((n) => (n.eventId, n.title)), [
+      expect(identical(own, answered), isFalse);
+      expect(identical(await alongside, own), isTrue);
+      expect(own.notifications.map((n) => (n.eventId, n.title)), [
         (dmFirst.id, 'Alice'),
       ]);
-      expect(preempted.interrupted, isFalse);
+      expect(own.interrupted, isFalse);
+      expect(answeredAfter, lessThan(const Duration(milliseconds: 200)));
       expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
 
       // Another DM, whose wake is joined while the first pass reads: pass one
@@ -1482,8 +1492,9 @@ void main() {
       final second = a.message(dm, alice, 'hello?', age: Duration.zero);
       a.hold = Completer<void>();
       final secondRunner = fixture.runner();
+      final reading = a.held('hold');
       final run = secondRunner.wake();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await reading;
       final rejoined = secondRunner.wake();
       a.hold!.complete();
       final both = await run;
@@ -1508,8 +1519,8 @@ void main() {
     },
   );
 
-  test('a group mention claimed before a rerun that can\'t read everywhere '
-      'keeps the generic notification main would show', () async {
+  test('a wake joining after a group claim, which can\'t read everywhere, '
+      'gets the generic notification main would show', () async {
     final a = fixture.addCommunity();
     final dm = a.dmChannel();
     final alice = a.person('Alice');
@@ -1530,26 +1541,31 @@ void main() {
     // The group stage claims the mention, then waits on its sender's name.
     b.slowProfiles = true;
     final runner = fixture.runner();
+    final naming = b.held('profiles');
     final run = runner.wake();
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    // A DM's wake joins, and its rerun can't reach A.
+    await naming;
+    // A DM's wake joins, and can't reach A.
     a.message(dm, alice, 'are you there?', age: Duration.zero);
     a.unreachable = true;
     final joined = runner.wake();
     final result = await run;
-    expect(identical(await joined, result), isTrue);
 
-    // The claimed mention is shown, by its short key.
+    // The first wake answers with the claimed mention, by its short key,
+    // complete, as its ordinary pass was.
     expect(result.notifications.map((n) => (n.eventId, n.group)), [
       (mention.id, true),
     ]);
-    expect(result.failedCommunityIds, [a.communityId]);
-    // The ordinary passes alone found nothing and couldn't read everywhere,
-    // where main shows the generic notification: the native handler shows
-    // it as main does, beside the mention.
-    expect(result.ordinaryIncomplete, isTrue);
-    expect(result.relayBusy, isFalse);
-    expect(pushWakeChannelPayload(result)['ordinaryIncomplete'], isTrue);
+    expect(result.incomplete, isFalse);
+    expect(result.ordinaryIncomplete, isFalse);
+    // The DM's wake runs on its own, as on main, where it found nothing and
+    // couldn't read everywhere: the native handler shows the generic
+    // notification for it, with its sound.
+    final own = await joined;
+    expect(identical(own, result), isFalse);
+    expect(own.notifications, isEmpty);
+    expect(own.failedCommunityIds, [a.communityId]);
+    expect(own.ordinaryIncomplete, isTrue);
+    expect(pushWakeChannelPayload(own)['ordinaryIncomplete'], isTrue);
   });
 
   test(
