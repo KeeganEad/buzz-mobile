@@ -1,15 +1,54 @@
 import 'dart:convert';
 import 'dart:isolate';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import 'package:sqlite3/sqlite3.dart';
 import '../../shared/crypto/nip44.dart';
+import '../../shared/mentions/bound_mentions.dart';
 import '../../shared/me/me_sync.dart';
 import '../../shared/theme/theme_provider.dart';
 
 typedef QueueRow = Map<String, dynamic>;
+
+// Scheduling metadata only. Never promote a remembered recipient to a
+// picked chip or use it to address a send.
+typedef QueueMention = ({int start, int end, String pubkey});
+
+List<QueueMention> queueMentions(QueueRow row) => [
+  for (final item in row['reservedRanges'] as List? ?? const [])
+    (start: item[0] as int, end: item[1] as int, pubkey: item[2] as String),
+];
+
+void saveQueueMentions(QueueRow row, List<QueueMention> ranges) {
+  row['reservedRanges'] = [
+    for (final m in ranges) [m.start, m.end, m.pubkey],
+  ];
+}
+
+void moveQueueMentions(QueueRow row, String text) {
+  final old = row['text'] as String;
+  final ranges = queueMentions(row);
+  if (ranges.isEmpty) return;
+  const unknown = TextSelection.collapsed(offset: -1);
+  final moved = remapMentionRanges(
+    [for (final m in ranges) (start: m.start, end: m.end)],
+    replaced: editReplacedRange(
+      old,
+      text,
+      oldSelection: unknown,
+      newSelection: unknown,
+    ),
+    oldLength: old.length,
+    newText: text,
+  );
+  saveQueueMentions(row, [
+    for (final (i, r) in moved.indexed)
+      if (r != null) (start: r.start, end: r.end, pubkey: ranges[i].pubkey),
+  ]);
+}
 
 final queueDatabasePath = Provider<String?>((ref) => null);
 final queueDatabase = Provider<Database>((ref) {

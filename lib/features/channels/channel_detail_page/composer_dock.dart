@@ -188,22 +188,40 @@ extension on _ResolvedChannelDetailPage {
             row['resolving'] = true;
             return;
           }
-          // Only typed names can disappear during a roster refresh.
-          // Never carry an old toolbar pick through that fallback.
           final previous = (row['reserved'] as List?)?.cast<String>();
-          final known =
+          final old = queueMentions(row);
+          final ranges = <QueueMention>[
+            for (final m in old)
+              if (unresolved.contains(m.start)) m,
+            for (final m in typed)
+              (start: m.start, end: m.end, pubkey: m.pubkey),
+          ]..sort((a, b) => a.start.compareTo(b.start));
+          // Old queues lack ranges. Retain their unlocated keys until
+          // the roster resolves the text, but never revive deleted ranges.
+          final unknown =
+              (row['reservedUnknown'] as List?)?.cast<String>() ??
               (row['reservedTyped'] as List?)?.cast<String>() ??
               (previous ?? (row['mentions'] as List).cast<String>()).where(
                 (key) => !keys.contains(key),
               );
-          final keep = <String>{if (unresolved) ...known, ...typed};
-          final names = keep.toList();
-          final namesChanged = !listEquals(
-            (row['reservedTyped'] as List?)?.cast<String>(),
-            names,
-          );
-          if (namesChanged) row['reservedTyped'] = names;
-          resolved = <String>{...resolved, ...keep}.toList();
+          final located = {for (final m in ranges) m.pubkey};
+          final missing = [
+            if (unresolved.isNotEmpty)
+              for (final key in unknown)
+                if (!located.contains(key)) key,
+          ];
+          final namesChanged =
+              !listEquals(old, ranges) ||
+              !listEquals(
+                (row['reservedUnknown'] as List?)?.cast<String>(),
+                missing,
+              );
+          if (namesChanged) {
+            saveQueueMentions(row, ranges);
+            row['reservedUnknown'] = missing;
+            row.remove('reservedTyped');
+          }
+          resolved = <String>{...resolved, ...located, ...missing}.toList();
           final pending = row.remove('resolving') == true;
           if (!pending && !namesChanged && listEquals(previous, resolved)) {
             return;
@@ -252,6 +270,7 @@ extension on _ResolvedChannelDetailPage {
           : (value) {
               final row = ref.read(soloQueueStore(queueScope)).editing;
               if (row != null && row['text'] != value && audience != null) {
+                moveQueueMentions(row, value);
                 row['resolving'] = true;
               }
               onEditChanged(value);

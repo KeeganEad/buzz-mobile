@@ -19186,6 +19186,51 @@ void main() {
       tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['other']);
       await tester.pumpAndSettle();
       expect(store.editing!['reserved'], ['other']);
+      for (final viaPicker in [true, false]) {
+        await tester.enterText(field, 'Please ask @Helper about @unknown');
+        await tester.pumpAndSettle();
+        expect(store.editing!['reserved'], contains('agent'));
+        store.rows.add({
+          'text': 'Later for Helper',
+          'agent': 'agent',
+          'mentions': ['agent'],
+          'media': [],
+        });
+        store.changed();
+        await tester.pump(const Duration(seconds: 9));
+        await tester.pumpAndSettle();
+        expect(solo.recipients, isEmpty);
+        if (viaPicker) {
+          await tester.tap(find.byKey(const ValueKey('composer-audience')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('audience-row-agent')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('composer-audience')));
+        } else {
+          await tester.enterText(field, 'Please ask about @unknown');
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Keep queued'));
+        await tester.pumpAndSettle();
+        await store.pending;
+        final reopened = SoloQueueStore(
+          store.scope,
+          store.prefs,
+          store.key,
+          store.db,
+        );
+        expect(reopened.rows.single['reserved'], ['other']);
+        expect(reopened.rows.single['held'], isTrue);
+        reopened.dispose();
+        expect(store.rows.first['reserved'], ['other']);
+        expect(solo.recipients, [
+          ['agent'],
+        ]);
+        solo.recipients.clear();
+        owned.clear();
+        await tester.tap(find.text('Please ask about @unknown'));
+        await tester.pumpAndSettle();
+      }
       await submit('Revised');
       expect(store.rows.single['mentions'], ['other']);
       expect(solo.recipients, isEmpty);

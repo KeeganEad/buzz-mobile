@@ -36,8 +36,8 @@ class ComposerAudience {
   /// Null means a long draft is still being parsed.
   final void Function(
     List<String>? recipients,
-    Set<String> typed,
-    bool unresolved,
+    List<ComposeDraftMention> typed,
+    Set<int> unresolved,
   )?
   onQueueAudience;
 }
@@ -78,8 +78,17 @@ typedef _ResolvedMentions = ({
 typedef _Preview = ({
   List<_ComposerMention> tags,
   _ResolvedMentions? result,
-  bool unresolved,
+  Set<int> unresolved,
 });
+Set<int> _unresolvedOpeners(String text, Set<int> resolved) => {
+  for (final match in '@'.allMatches(text))
+    if (!resolved.contains(match.start) &&
+        match.end < text.length &&
+        text[match.end].trim().isNotEmpty &&
+        opensMentionAt(text, match.start))
+      match.start,
+};
+
 typedef _PreviewInput = (String, List<_ComposerMention>, bool, _MemberMentions);
 _Preview _previewAudience(_PreviewInput input) {
   final (text, chips, invalid, roster) = input;
@@ -103,15 +112,7 @@ _Preview _previewAudience(_PreviewInput input) {
     );
     final starts = {for (final tag in result.placed) tag.start};
     return (
-      unresolved: '@'
-          .allMatches(text)
-          .any(
-            (match) =>
-                !starts.contains(match.start) &&
-                match.end < text.length &&
-                text[match.end].trim().isNotEmpty &&
-                opensMentionAt(text, match.start),
-          ),
+      unresolved: _unresolvedOpeners(text, starts),
       result: result,
       tags: [
         ...chips,
@@ -128,7 +129,13 @@ _Preview _previewAudience(_PreviewInput input) {
     );
   } on FormatException {
     // Send reports ambiguous names and invalid saved bindings.
-    return (tags: chips, result: null, unresolved: true);
+    return (
+      tags: chips,
+      result: null,
+      unresolved: _unresolvedOpeners(text, {
+        for (final chip in chips) chip.start,
+      }),
+    );
   }
 }
 
@@ -351,7 +358,7 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
         job.complete((
           tags: const <_ComposerMention>[],
           result: null,
-          unresolved: true,
+          unresolved: const <int>{},
         ));
       }
     };
@@ -446,8 +453,8 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
     tags == null
         ? null
         : soloAudience(text, _typedTags(tags), audience.toolbar).recipients,
-    {for (final tag in tags ?? const <_ComposerMention>[]) tag.pubkey},
-    result?.unresolved ?? false,
+    [for (final tag in tags ?? const <_ComposerMention>[]) tag.toDraft()],
+    result?.unresolved ?? const <int>{},
   );
   final selected = tags == null
       ? <String>[]
