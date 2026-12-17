@@ -84,12 +84,7 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
         _heldIndex > 0 &&
         rowAt(_heldIndex - 1) == _held &&
         !containsId(above.id)) {
-      // When the second card becomes first, its previous list offset
-      // is exactly the remaining gap. Part of the exit animation may
-      // already have been applied before the preview left the cache.
-      removedHeight = _heldIndex == 1
-          ? _heldOffset - constraints.precedingScrollExtent
-          : above.height;
+      removedHeight = above.height;
     }
     if (removedHeight != null) {
       final delta = math.max(
@@ -141,6 +136,12 @@ class _RenderHeldFeedPosition extends RenderProxySliver {
       final row = rowAt(index);
       if (row == null) continue;
       final inFeed = constraints.precedingScrollExtent + offset;
+      // The first card can shrink before Flutter evicts it in this layout.
+      // Its successor's offset still measures the remaining height, even
+      // when the third card has already reached the top.
+      if (index == 1 && previewId != null && rowAt(0)?.id == previewId) {
+        previewStart = 0;
+      }
       if (previewStart != null) {
         _preview = (id: previewId!, height: offset - previewStart);
         previewStart = null;

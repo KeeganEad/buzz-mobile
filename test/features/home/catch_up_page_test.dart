@@ -3533,6 +3533,7 @@ void main() {
     'expanded deep switch',
     'expanded deep third switch',
     'expanded deep partial switch',
+    'expanded deep partial third switch',
     'expanded top nested reduced',
     'expanded farther nested close',
     'expanded distant nested close',
@@ -3545,8 +3546,8 @@ void main() {
       final expanded = mode.startsWith('expanded');
       final deep = mode.startsWith('expanded deep');
       final switching = mode.endsWith('switch');
-      final third = mode == 'expanded deep third switch';
-      final depth = mode == 'expanded deep partial switch' ? 235.0 : 300.0;
+      final third = mode.endsWith('third switch');
+      final depth = mode.startsWith('expanded deep partial') ? 235.0 : 300.0;
       final tall = mode == 'expanded tall close';
       final distant = mode.startsWith('expanded distant');
       final farther = distant || mode.startsWith('expanded farther');
@@ -3743,7 +3744,8 @@ void main() {
       }
 
       if (switching) {
-        if (third) {
+        final partialThird = mode == 'expanded deep partial third switch';
+        if (third && !partialThird) {
           scroll.jumpTo(scroll.pixels + tester.getBottomLeft(card(1)).dy - 100);
           await tester.pump(const Duration(milliseconds: 40));
           place(2, -15);
@@ -3751,6 +3753,13 @@ void main() {
           scroll.jumpTo(scroll.pixels + 20);
         }
         await tester.pump(const Duration(milliseconds: 120));
+        if (partialThird) {
+          expect(y(1), closeTo(-255, 1));
+          scroll.jumpTo(scroll.pixels + tester.getBottomLeft(card(1)).dy - 100);
+          await tester.pump();
+          place(2, -15);
+          await tester.pump();
+        }
         expect(y(third ? 2 : 1), closeTo(third ? -15 : -depth - 20, 1));
       } else {
         checkImmediateRemoval();
