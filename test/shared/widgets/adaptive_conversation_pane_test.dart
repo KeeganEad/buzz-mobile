@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -747,6 +749,156 @@ void main() {
     expect(tester.takeException(), isNull);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets('Android phone push and back never hide the chat list', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(412, 915);
+    addTearDown(tester.view.reset);
+    final controller = ConversationPaneController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: AdaptiveConversationPane(
+            controller: controller,
+            list: const Material(child: Center(child: Text('Chat list'))),
+          ),
+        ),
+      ),
+    );
+    final list = find.text('Chat list');
+    // Android's transition paints this over an opaque route beneath the chat.
+    final backdrop = find.byWidgetPredicate(
+      (widget) => widget is ColoredBox && widget.color.a > 0,
+    );
+
+    controller.open('chat', (_) => const _Conversation());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(list, findsOneWidget, reason: 'the list stays beneath a push');
+    expect(backdrop, findsNothing, reason: 'nothing opaque covers the list');
+    await tester.pumpAndSettle();
+    expect(list, findsNothing, reason: 'a settled chat covers the list');
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(list, findsOneWidget, reason: 'the list stays beneath a pop');
+    expect(backdrop, findsNothing, reason: 'nothing opaque covers the list');
+    await tester.pumpAndSettle();
+    expect(controller.selectedId, isNull);
+    expect(find.byType(_Conversation), findsNothing);
+    expect(tester.takeException(), isNull);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+    testWidgets('a layout change keeps the pages over a chat on $platform', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const compact = Size(412, 915);
+      const wide = Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = wide;
+      addTearDown(tester.view.reset);
+      final controller = ConversationPaneController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            // Home rebuilds its tab bar from this, above the pane.
+            home: ValueListenableBuilder(
+              valueListenable: controller.detailCovered,
+              builder: (_, _, _) => AdaptiveConversationPane(
+                controller: controller,
+                list: const Material(child: Center(child: Text('Chat list'))),
+              ),
+            ),
+          ),
+        ),
+      );
+      controller.open('chat', (_) => const _Conversation());
+      await tester.pumpAndSettle();
+      for (final page in ['Thread', 'Viewer']) {
+        unawaited(
+          controller.detailNavigator!.push(
+            MaterialPageRoute<void>(builder: (_) => Scaffold(body: Text(page))),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+      final thread = find.text('Thread').hitTestable();
+      final viewer = find.text('Viewer').hitTestable();
+      expect(viewer, findsOneWidget);
+      expect(controller.detailCovered.value, isTrue);
+
+      for (final size in [compact, wide, compact]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(viewer, findsOneWidget, reason: 'the top page stays on top');
+        expect(thread, findsNothing);
+        expect(
+          controller.detailCovered.value,
+          isTrue,
+          reason: 'the viewer still covers the chat',
+        );
+      }
+
+      controller.detailNavigator!.pop();
+      await tester.pumpAndSettle();
+      expect(thread, findsOneWidget, reason: 'Back returns to the page below');
+      expect(viewer, findsNothing);
+      controller.detailNavigator!.pop();
+      await tester.pumpAndSettle();
+      expect(find.byType(_Conversation), findsOneWidget);
+      expect(controller.detailCovered.value, isFalse);
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    testWidgets('widening an empty pane shows its label at once on $platform', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(412, 915);
+      addTearDown(tester.view.reset);
+      final controller = ConversationPaneController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: AdaptiveConversationPane(
+              controller: controller,
+              list: const Material(child: Center(child: Text('Chat list'))),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pump();
+      final label = find.text('Select a conversation');
+      expect(label, findsOneWidget);
+      expect(
+        ModalRoute.of(tester.element(label))!.animation!.value,
+        1,
+        reason: 'the empty pane is updated in place, not pushed',
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
+    });
+  }
 
   group('compact keyboard', () {
     Future<void> raiseKeyboard(WidgetTester tester) async {

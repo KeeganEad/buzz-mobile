@@ -21,7 +21,10 @@ final compactSheetActionTextStyle = sheetActionTextStyle.copyWith(
 const messageAvatarSize = 36.0;
 
 /// Avatar size for conversation-oriented Activity rows.
-const activityAvatarSize = 42.0;
+const activityAvatarSize = Grid.xl;
+const activityBadgeSize = Grid.sm;
+const activityBadgeIconSize = Grid.xs;
+const activityBadgeGap = Grid.quarter;
 
 /// Avatar size for compact message-result rows.
 const compactMessageAvatarSize = 42.0;
@@ -126,8 +129,10 @@ const filterChipTextStyle = TextStyle(
 /// Search fields use the primary 15sp body treatment.
 const searchInputTextStyle = bodyLargeTextStyle;
 
-/// Activity sender names share the primary author style.
-const activityUsernameTextStyle = messageUsernameTextStyle;
+/// Inbox names share the preview metrics with one step more weight.
+final activityUsernameTextStyle = chatBodyTextStyle.copyWith(
+  fontWeight: FontWeight.w500,
+);
 
 /// Activity timestamps share the compact message timestamp treatment.
 const activityTimestampTextStyle = messageTimestampTextStyle;

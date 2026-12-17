@@ -1,6 +1,14 @@
 import Flutter
 import UIKit
 
+// Both toolbar avatars leave a 4pt inset inside their 44pt glass controls.
+private func toolbarAvatar(_ image: UIImage) -> UIImage {
+  let size = CGSize(width: 36, height: 36)
+  return UIGraphicsImageRenderer(size: size).image { _ in
+    image.draw(in: CGRect(origin: .zero, size: size))
+  }.withRenderingMode(.alwaysOriginal)
+}
+
 final class JumpToLatestGlassButtonFactory: NSObject, FlutterPlatformViewFactory {
   private let messenger: FlutterBinaryMessenger
 
@@ -684,6 +692,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
         trailing: 8
       )
       button.configuration?.titleLineBreakMode = .byClipping
+      let labelWeight: UIFont.Weight = (arguments?["labelFontWeight"] as? Int) == 500 ? .medium : .semibold
       button.configuration?.titleTextAttributesTransformer =
         UIConfigurationTextAttributesTransformer { [weak self] incoming in
           var outgoing = incoming
@@ -693,7 +702,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
           let preferred = UIFont.preferredFont(forTextStyle: .subheadline)
           outgoing.font = UIFont.systemFont(
             ofSize: self?.labelFontSize.map { UIFontMetrics(forTextStyle: .subheadline).scaledValue(for: $0) } ?? preferred.pointSize,
-            weight: .semibold
+            weight: labelWeight
           )
           return outgoing
         }
@@ -725,10 +734,7 @@ final class NavigationGlassButtonPlatformView: NSObject, FlutterPlatformView {
     }
     if let bytes = arguments?["imageBytes"] as? FlutterStandardTypedData,
        let image = UIImage(data: bytes.data) {
-      let size = CGSize(width: 36, height: 36)
-      buttonImage = UIGraphicsImageRenderer(size: size).image { _ in
-        image.draw(in: CGRect(origin: .zero, size: size))
-      }.withRenderingMode(.alwaysOriginal)
+      buttonImage = toolbarAvatar(image)
       button.configuration?.contentInsets = .zero
     }
     updateDisplayedContent(animateComposerGlyph: animateComposerGlyph)
@@ -1046,12 +1052,16 @@ final class NavigationGlassGroupPlatformView: NSObject, FlutterPlatformView {
       let icon = NavigationGlassButtonPlatformView.iconName(for: item["icon"] as? String ?? "")
       button.setImage(NativeTabler.image(icon, size: iconSize), for: .normal)
       button.accessibilityLabel = item["label"] as? String
-      button.addAction(
-        UIAction { [weak self] _ in
-          self?.channel.invokeMethod("pressed", arguments: index)
-        },
-        for: .touchUpInside
-      )
+      if (arguments["profile"] as? [String: Any])?["index"] as? Int == index {
+        button.showsMenuAsPrimaryAction = true
+      } else {
+        button.addAction(
+          UIAction { [weak self] _ in
+            self?.channel.invokeMethod("pressed", arguments: index)
+          },
+          for: .touchUpInside
+        )
+      }
       button.translatesAutoresizingMaskIntoConstraints = false
       NSLayoutConstraint.activate([
         button.widthAnchor.constraint(equalToConstant: controlSize),
@@ -1097,6 +1107,48 @@ final class NavigationGlassGroupPlatformView: NSObject, FlutterPlatformView {
     for (index, button) in buttons.enumerated() {
       if let foreground { button.tintColor = foreground }
       button.isEnabled = index < enabled.count ? enabled[index] : true
+    }
+    if let profile = arguments["profile"] as? [String: Any],
+       let index = profile["index"] as? Int, buttons.indices.contains(index) {
+      let button = buttons[index]
+      var avatar = UIImage(systemName: "person.crop.circle")
+      if let bytes = profile["avatar"] as? FlutterStandardTypedData,
+         let image = UIImage(data: bytes.data) {
+        avatar = toolbarAvatar(image)
+      }
+      button.setImage(avatar, for: .normal)
+      let openSettings: UIActionHandler = { [weak self] _ in
+        self?.channel.invokeMethod("pressed", arguments: index)
+      }
+      let size = CGSize(width: 40, height: 40)
+      let menuAvatar = UIGraphicsImageRenderer(size: size).image { renderer in
+        renderer.cgContext.saveGState()
+        avatarBadgePath(avatarSize: size.width, badgeCenter: 33, gapRadius: 10).addClip()
+        avatar?.draw(in: CGRect(origin: .zero, size: size))
+        renderer.cgContext.restoreGState()
+        let rgb = (profile["color"] as? NSNumber)?.uint32Value ?? 0
+        UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
+                green: CGFloat((rgb >> 8) & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255, alpha: 1).setFill()
+        UIBezierPath(ovalIn: CGRect(x: 26.5, y: 26.5, width: 13, height: 13)).fill()
+      }.withRenderingMode(.alwaysOriginal)
+      let identity = UIAction(
+        title: profile["name"] as? String ?? "Your profile",
+        image: menuAvatar, handler: openSettings
+      )
+      identity.subtitle = profile["presence"] as? String
+      var actions: [UIMenuElement] = [
+        UIMenu(options: .displayInline, children: [identity]),
+      ]
+      if profile["appearance"] as? Bool == true {
+        actions.append(UIAction(title: "Appearance", image: NativeTabler.image("circle.lefthalf.filled", size: 22)) {
+          [weak self] _ in self?.channel.invokeMethod("appearance", arguments: nil)
+        })
+      }
+      let settings = UIAction(
+        title: "Settings", image: NativeTabler.image("gearshape", size: 22), handler: openSettings
+      )
+      button.menu = UIMenu(children: actions + [settings])
     }
     if #unavailable(iOS 26.0) {
       surface.backgroundColor = NavigationGlassButtonPlatformView.fallbackBackgroundColor(

@@ -78,7 +78,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         ),
       ),
       kind: 39002,
-    );
+    ).values.toList();
     Set<String> ids(List<NostrEvent> rosters) => rosters
         .map((event) => event.getTagValue('d'))
         .whereType<String>()

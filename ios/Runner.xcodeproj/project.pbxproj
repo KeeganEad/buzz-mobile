@@ -24,6 +24,7 @@
 		BBAA00000000000000000001 /* HostedHpkeBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBAA00000000000000000002 /* HostedHpkeBackup.swift */; };
 		DAAB00000000000000000001 /* NativeTabler.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAB00000000000000000002; };
 		DAAB12340000000000000001 /* NativeHomeTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAB12340000000000000002; };
+		DAAB92170000000000000001 /* NativeActivityFilters.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAB92170000000000000002; };
 		DAAC00000000000000000001 /* HomeScreenShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAC00000000000000000002 /* HomeScreenShortcuts.swift */; };
 		DAAC00000000000000000003 /* ShortcutLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAC00000000000000000004 /* ShortcutLink.swift */; };
 		DAAC00000000000000000007 /* ShortcutLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAC00000000000000000004 /* ShortcutLink.swift */; };
@@ -42,8 +43,11 @@
 		BZZ00000000000000000020 /* BuzzPushKit in Frameworks */ = {isa = PBXBuildFile; productRef = BZZ00000000000000000022 /* BuzzPushKit */; };
 		BZZ00000000000000000025 /* BuzzPushKit in Frameworks */ = {isa = PBXBuildFile; productRef = BZZ00000000000000000022 /* BuzzPushKit */; };
 		DCAF00000000000000000001 /* IosNavigationBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAF00000000000000000002 /* IosNavigationBar.swift */; };
+		C296AD32C298BCD919000001 /* ProfileVibrantLabel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C296AD32C298BCD919000002 /* ProfileVibrantLabel.swift */; };
+		ABCE00000000000000000001 /* BuzzSwitch.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABCE00000000000000000002 /* BuzzSwitch.swift */; };
 		DF1400000000000000000001 /* NavigationTitleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF1400000000000000000002 /* NavigationTitleView.swift */; };
 		DCAF00000000000000000031 /* NavigationTopEdge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAF00000000000000000032 /* NavigationTopEdge.swift */; };
+		DCAF000000000000000000E1 /* SemanticsScrollToTop.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCAF000000000000000000E2 /* SemanticsScrollToTop.swift */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		331C809B294A63AB00263BE5 /* MediaSanitizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C809A294A618700263BE5 /* MediaSanitizer.swift */; };
@@ -148,6 +152,7 @@
 		DAAD00000000000000000002 /* QuickSend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickSend.swift; sourceTree = "<group>"; };
 		DAAB00000000000000000002 /* NativeTabler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTabler.swift; sourceTree = "<group>"; };
 		DAAB12340000000000000002 /* NativeHomeTabs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeHomeTabs.swift; sourceTree = "<group>"; };
+		DAAB92170000000000000002 /* NativeActivityFilters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeActivityFilters.swift; sourceTree = "<group>"; };
 		C0AF00000000000000000002 /* NativeConfirmationDialog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeConfirmationDialog.swift; sourceTree = "<group>"; };
 		C0AF00000000000000000022 /* NativePresenceMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePresenceMenu.swift; sourceTree = "<group>"; };
 		A4DC00000000000000000022 /* ActiveDaysWheel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActiveDaysWheel.swift; sourceTree = "<group>"; };
@@ -164,8 +169,11 @@
 		BZZ00000000000000000039 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		BZZ0000000000000000000A /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Runner.entitlements; sourceTree = "<group>"; };
 		DCAF00000000000000000002 /* IosNavigationBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IosNavigationBar.swift; sourceTree = "<group>"; };
+		C296AD32C298BCD919000002 /* ProfileVibrantLabel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileVibrantLabel.swift; sourceTree = "<group>"; };
+		ABCE00000000000000000002 /* BuzzSwitch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuzzSwitch.swift; sourceTree = "<group>"; };
 		DF1400000000000000000002 /* NavigationTitleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationTitleView.swift; sourceTree = "<group>"; };
 		DCAF00000000000000000032 /* NavigationTopEdge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationTopEdge.swift; sourceTree = "<group>"; };
+		DCAF000000000000000000E2 /* SemanticsScrollToTop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SemanticsScrollToTop.swift; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
 		331C807B294A618700263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
@@ -357,10 +365,14 @@
 				BZZ0000000000000000002A /* PushSnapshotBridge.swift */,
 				ACAF00000000000000000002 /* ToastLayer.swift */,
 				DCAF00000000000000000002 /* IosNavigationBar.swift */,
+				C296AD32C298BCD919000002 /* ProfileVibrantLabel.swift */,
+				ABCE00000000000000000002 /* BuzzSwitch.swift */,
 				DF1400000000000000000002 /* NavigationTitleView.swift */,
 				DCAF00000000000000000032 /* NavigationTopEdge.swift */,
+				DCAF000000000000000000E2 /* SemanticsScrollToTop.swift */,
 				DAAB00000000000000000002 /* NativeTabler.swift */,
 				DAAB12340000000000000002 /* NativeHomeTabs.swift */,
+				DAAB92170000000000000002 /* NativeActivityFilters.swift */,
 				DAAC00000000000000000002 /* HomeScreenShortcuts.swift */,
 				DAAC00000000000000000004 /* ShortcutLink.swift */,
 				5AAE00000000000000000002 /* ShareSuggestions.swift */,
@@ -718,10 +730,14 @@
 				BZZ00000000000000000029 /* PushSnapshotBridge.swift in Sources */,
 				ACAF00000000000000000001 /* ToastLayer.swift in Sources */,
 				DCAF00000000000000000001 /* IosNavigationBar.swift in Sources */,
+				C296AD32C298BCD919000001 /* ProfileVibrantLabel.swift in Sources */,
+				ABCE00000000000000000001 /* BuzzSwitch.swift in Sources */,
 				DF1400000000000000000001 /* NavigationTitleView.swift in Sources */,
 				DCAF00000000000000000031 /* NavigationTopEdge.swift in Sources */,
+				DCAF000000000000000000E1 /* SemanticsScrollToTop.swift in Sources */,
 				DAAB00000000000000000001 /* NativeTabler.swift in Sources */,
 				DAAB12340000000000000001 /* NativeHomeTabs.swift in Sources */,
+				DAAB92170000000000000001 /* NativeActivityFilters.swift in Sources */,
 				DAAC00000000000000000001 /* HomeScreenShortcuts.swift in Sources */,
 				DAAC00000000000000000003 /* ShortcutLink.swift in Sources */,
 				5AAE00000000000000000001 /* ShareSuggestions.swift in Sources */,

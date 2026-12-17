@@ -207,6 +207,20 @@ void _expectMatchesFullScan(
   }
 }
 
+/// Read state that counts the marks a pass looks up.
+class _CountingReads extends ReadStateState {
+  _CountingReads(Map<String, int> contexts)
+    : super(isReady: true, pubkey: 'pk', contexts: contexts, version: 0);
+
+  int lookups = 0;
+
+  @override
+  int? effectiveTimestamp(String contextId, {int? now}) {
+    lookups++;
+    return super.effectiveTimestamp(contextId, now: now);
+  }
+}
+
 ReadStateState _reads(
   Map<String, int> contexts, {
   bool isReady = true,
@@ -519,6 +533,87 @@ void main() {
       );
       // One unread event bolds; a forced channel needs none.
       expect(notifier.visits, 1 + 0 + 1);
+    });
+
+    test('a backlog looks up marks only for events that can change it', () {
+      // 1000 posts at 1..1000, then a thread reply and a mention.
+      const backlog = 1000;
+      final listed = [_channel('stream')];
+      final notifier = _StampedChannels();
+      for (var i = 1; i <= backlog; i++) {
+        notifier.add('stream', _eventAt('m$i', i));
+      }
+      notifier
+        ..add('stream', _eventAt('r', backlog + 1, root: 'root'))
+        ..add('stream', _eventAt('p', backlog + 2, mention: true));
+      // What the row shows, and the most marks the pass may look up. Without
+      // a limit, every event is read by a mark of its own and must be asked.
+      final cases = <String, (Map<String, int>, String shows, int? most)>{
+        'nothing read': ({}, 'bold, dot', 12),
+        'seen mark over half the backlog': (
+          {'seen:stream': 500},
+          'bold, dot',
+          16,
+        ),
+        'seen mark over the whole backlog': (
+          {'seen:stream': backlog},
+          'dot',
+          12,
+        ),
+        'channel mark over most of the backlog': (
+          {'stream': 900},
+          'bold, dot',
+          12,
+        ),
+        'reply and mention read': (
+          {
+            threadContextKey('root'): backlog + 1,
+            msgContextKey('p'): backlog + 2,
+          },
+          'bold',
+          12,
+        ),
+        'legacy catch-up mark over the backlog': (
+          {activityContextKey('stream'): backlog},
+          'dot',
+          null,
+        ),
+        'everything read by its own mark': (
+          {
+            for (var i = 1; i <= backlog; i++) msgContextKey('m$i'): i,
+            threadContextKey('root'): backlog + 1,
+            msgContextKey('p'): backlog + 2,
+          },
+          '',
+          null,
+        ),
+      };
+      for (final MapEntry(key: name, value: (contexts, shows, most))
+          in cases.entries) {
+        final readState = _CountingReads(contexts);
+        final highlights = computeChannelListHighlights(
+          channels: listed,
+          readState: readState,
+          channelsNotifier: notifier,
+        );
+        expect(
+          [
+            if (highlights.rowUnread.isNotEmpty) 'bold',
+            if (highlights.attention.isNotEmpty) 'dot',
+          ].join(', '),
+          shows,
+          reason: name,
+        );
+        if (most != null) {
+          expect(readState.lookups, lessThanOrEqualTo(most), reason: name);
+        }
+        _expectMatchesFullScan(
+          notifier,
+          listed,
+          _reads(contexts),
+          reason: name,
+        );
+      }
     });
   });
 }

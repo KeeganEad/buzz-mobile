@@ -11,6 +11,7 @@ import '../../shared/widgets/ios_navigation_bar.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
@@ -86,16 +87,20 @@ class SearchPage extends HookConsumerWidget {
     final textController = useTextEditingController(text: searchState.query);
     final focusNode = useFocusNode();
     final nativeIos = defaultTargetPlatform == TargetPlatform.iOS;
+    // The tab appears immediately. Keep its field on the same surface from
+    // the first frame instead of replacing a placeholder with UIKit glass.
+    final glassField = nativeIos && !embedded;
     final searchSurfaceColor = navigationSearchSurface(context);
     final searchPrimaryColor = navigationPrimaryForeground(context);
     final searchPlaceholderColor = navigationSecondaryForeground(context);
-    final fieldHeight = buzzSearchPageFieldHeight(context);
+    final phoneTab = nativeIos && embedded;
+    const controlSize = 44.0;
+    final fieldHeight = buzzSearchPageFieldHeight(
+      context,
+      minimum: phoneTab ? controlSize : Grid.xl,
+    );
     final filtersHeight = nativeIos
-        ? (MediaQuery.textScalerOf(context).scale(16) * 1.4 + 16).clamp(
-                48.0,
-                double.infinity,
-              ) +
-              Grid.xxs * 2
+        ? FilterChipBar.slidingFilterHeight(context) + Grid.half * 2
         : _searchHeaderFiltersHeight(context);
 
     void activateSearch() => focusNode.requestFocus();
@@ -190,13 +195,15 @@ class SearchPage extends HookConsumerWidget {
                       Padding(
                         padding: EdgeInsets.fromLTRB(
                           Grid.gutter,
-                          expandedIos
+                          phoneTab
+                              ? (kToolbarHeight - controlSize) / 2
+                              : expandedIos
                               ? Grid.twelve
                               : compactDuo
                               ? Grid.xs
                               : Grid.half,
                           Grid.gutter,
-                          Grid.xxs,
+                          phoneTab ? Grid.xs : Grid.xxs,
                         ),
                         child: Row(
                           children: [
@@ -235,7 +242,7 @@ class SearchPage extends HookConsumerWidget {
                                 key: const Key('search-field-container'),
                                 height: fieldHeight,
                                 child: ConcentricSheetSurface(
-                                  enabled: nativeIos,
+                                  enabled: glassField,
                                   usesGlass: true,
                                   providesSheetSurface: false,
                                   padding: EdgeInsets.zero,
@@ -243,13 +250,19 @@ class SearchPage extends HookConsumerWidget {
                                   minimumRadius: fieldHeight / 2,
                                   contentClipRadius: fieldHeight / 2,
                                   child: BuzzSearchField(
+                                    leadingControlSize: phoneTab
+                                        ? controlSize
+                                        : null,
                                     controller: textController,
                                     focusNode: focusNode,
                                     hintText: 'Search',
                                     iconColor: searchPrimaryColor,
                                     inputColor: searchPrimaryColor,
                                     placeholderColor: searchPlaceholderColor,
-                                    surfaceColor: nativeIos
+                                    cornerRadius: nativeIos && embedded
+                                        ? fieldHeight / 2
+                                        : null,
+                                    surfaceColor: glassField
                                         ? Colors.transparent
                                         : searchSurfaceColor,
                                     isEditing: false,
@@ -280,20 +293,26 @@ class SearchPage extends HookConsumerWidget {
                         key: const ValueKey('search-header-filters'),
                         height: filtersHeight,
                         child: FilterChipBar<_SearchFilter>(
-                          useNativeGlass: nativeIos,
+                          sliding: nativeIos,
                           expandItems: true,
                           visualDensity: const VisualDensity(horizontal: -2),
                           chipVerticalPadding: _searchFilterChipVerticalPadding,
-                          barVerticalPadding: _searchFilterBarVerticalPadding,
+                          barVerticalPadding: nativeIos
+                              ? Grid.half
+                              : _searchFilterBarVerticalPadding,
                           selected: activeFilter.value,
-                          onSelected: (filter) => activeFilter.value = filter,
+                          onSelected: (filter) {
+                            if (activeFilter.value == filter) return;
+                            unawaited(HapticFeedback.selectionClick());
+                            activeFilter.value = filter;
+                          },
                           items: [
                             for (final filter in _SearchFilter.values)
                               FilterChipItem(id: filter, label: filter.label),
                           ],
                         ),
                       ),
-                      const SizedBox(height: Grid.xxs),
+                      if (!phoneTab) const SizedBox(height: Grid.xxs),
                     ],
                   ),
                 ),
@@ -303,6 +322,7 @@ class SearchPage extends HookConsumerWidget {
                   padding: toolbar?.contentInsets ?? EdgeInsets.zero,
                   child: TopEdgeFade(
                     child: _SearchBody(
+                      phoneTab: phoneTab,
                       state: searchState,
                       filter: activeFilter.value,
                       currentPubkey: currentPubkey,
@@ -325,7 +345,9 @@ class _SearchBody extends ConsumerWidget {
   final String? currentPubkey;
   final ValueChanged<String> onRecentSearchSelected;
 
+  final bool phoneTab;
   const _SearchBody({
+    required this.phoneTab,
     required this.state,
     required this.filter,
     required this.currentPubkey,
@@ -338,6 +360,7 @@ class _SearchBody extends ConsumerWidget {
       final recentSearches = ref.watch(recentSearchesProvider);
       if (recentSearches.isNotEmpty) {
         return _RecentSearches(
+          phoneTab: phoneTab,
           searches: recentSearches,
           onSelected: onRecentSearchSelected,
           onClear: ref.read(recentSearchesProvider.notifier).clear,
@@ -523,7 +546,9 @@ class _RecentSearches extends StatelessWidget {
   final ValueChanged<String> onSelected;
   final VoidCallback onClear;
 
+  final bool phoneTab;
   const _RecentSearches({
+    required this.phoneTab,
     required this.searches,
     required this.onSelected,
     required this.onClear,
@@ -541,9 +566,9 @@ class _RecentSearches extends StatelessWidget {
       ),
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(
+          padding: EdgeInsets.fromLTRB(
             Grid.gutter,
-            Grid.xs,
+            phoneTab ? 0 : Grid.xs,
             Grid.xxs,
             Grid.half,
           ),
@@ -755,7 +780,7 @@ class _MessagesSection extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profiles = ref.watch(userCacheProvider);
-    final channels = ref.watch(channelsProvider).value ?? [];
+    final channels = ref.watch(channelsProvider).asData?.value ?? [];
 
     // Preload author profiles.
     final preloadPubkeys = {

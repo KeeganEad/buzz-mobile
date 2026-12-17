@@ -4,6 +4,8 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import 'channel.dart';
 import 'channel_detail_page.dart';
+import 'channels_provider.dart';
+import 'membership_authority_store.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 
 /// What a tap on a message, notification or search result opens.
@@ -36,7 +38,8 @@ class ConversationTarget {
   /// Whether this opens somewhere specific, not just the channel.
   bool get isAnchored => threadRootId != null || messageId != null;
 
-  Widget buildPage() => ChannelDetailPage(
+  Widget buildPage([MembershipAuthorityStore? scope]) => ChannelDetailPage(
+    openingAuthorities: scope,
     channel: channel,
     placement: placement,
     personalChat: personalChat,
@@ -76,6 +79,7 @@ Future<void> openConversation(
   BuildContext context,
   ConversationTarget target, {
   String? selectionId,
+  VoidCallback? onOpened,
   bool usePane = true,
   bool replacing = false,
   bool returnToChat = false,
@@ -83,7 +87,23 @@ Future<void> openConversation(
   PageRoute<void> Function(WidgetBuilder builder)? routeBuilder,
 }) async {
   final id = selectionId ?? target.messageId ?? target.channel.id;
-  Widget builder(BuildContext _) => target.buildPage();
+  // A quiet directory response can replace the tapped row before the
+  // navigator builds its first frame. Track the id from the tap onward.
+  final container = ProviderScope.containerOf(context, listen: false);
+  final authorities = container.read(membershipAuthorityStoreProvider);
+  final channel = target.channel;
+  final firstOpen = !authorities.tracks(channel.id);
+  authorities.acceptChannel(channel);
+  if (firstOpen &&
+      authorities.tracks(channel.id) &&
+      container.exists(channelsProvider) &&
+      container.read(channelsProvider).asData != null) {
+    final listed = container
+        .read(channelsProvider.notifier)
+        .channelById(channel.id);
+    if (listed != null) authorities.acceptChannel(listed);
+  }
+  Widget builder(BuildContext _) => target.buildPage(authorities);
   // A lookup, not a dependency: the caller doesn't rebuild with the pane.
   final pane = usePane && navigator == null
       ? context.getInheritedWidgetOfExactType<ConversationPaneScope>()?.notifier
@@ -92,12 +112,7 @@ Future<void> openConversation(
       ? pane.detailNavigator
       : navigator ?? Navigator.of(context);
   final plain = !replacing && !target.isAnchored;
-  final routes = plain
-      ? ProviderScope.containerOf(
-          context,
-          listen: false,
-        ).read(openChannelRoutesProvider)
-      : null;
+  final routes = plain ? container.read(openChannelRoutesProvider) : null;
   // The selected page may be this channel's thread, shown in place of it.
   final threadInPlace =
       routes != null &&
@@ -105,7 +120,12 @@ Future<void> openConversation(
       pane.selectedId == id &&
       routes.showsThreadInPlace(target.channel.id, pane.selectionKey);
   if (plain && pane != null && pane.selectedId == id && !threadInPlace) {
-    returnToChat ? openPinnedConversation(context, id, builder) : pane.reveal();
+    if (returnToChat) {
+      openPinnedConversation(context, id, builder);
+    } else if (!pane.reveal()) {
+      return;
+    }
+    onOpened?.call();
     return;
   }
   if (routes != null && stack != null) {
@@ -117,20 +137,21 @@ Future<void> openConversation(
       if (pane != null && shown.isSelectedPage(pane.selectionKey)) {
         pane.reselect(id);
       }
+      onOpened?.call();
       return;
     }
   }
   if (pane != null) {
-    pane.open(id, builder, reopen: !plain || threadInPlace);
+    if (pane.open(id, builder, reopen: !plain || threadInPlace)) {
+      onOpened?.call();
+    }
     return;
   }
   // A page over the conversation hides it, ending a voice note it holds.
   if (!replacing && !mayCoverConversation(context, navigator: stack)) return;
   final route =
       routeBuilder?.call(builder) ?? MaterialPageRoute<void>(builder: builder);
-  if (replacing) {
-    await stack!.pushReplacement(route);
-  } else {
-    await stack!.push(route);
-  }
+  final closed = replacing ? stack!.pushReplacement(route) : stack!.push(route);
+  onOpened?.call();
+  await closed;
 }

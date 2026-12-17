@@ -4,7 +4,9 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../../shared/identity_archives/identity_archives.dart';
+import '../../shared/identity_names/identity_names_provider.dart';
 import '../../shared/theme/theme.dart';
+import '../../shared/widgets/buzz_toast.dart';
 import '../../shared/widgets/sheet_action_section.dart';
 import '../../shared/widgets/avatar_image.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
@@ -71,12 +73,20 @@ class MembersSheet extends HookConsumerWidget {
         currentMember.isElevated &&
         !channel.isDm &&
         !channel.isArchived;
-    // A DM has no admins, but any person in it may remove any agent.
-    final canRemoveDmAgents =
+    // A DM has no admins, but any person in it may remove any agent. Agent
+    // status comes from verified owner facts, as in the profile sheet, so an
+    // unverified bot row offers no remove the relay would refuse. Only an
+    // active DM reads those facts, so no other sheet rebuilds when they change.
+    final names =
         currentMember != null &&
-        !currentMember.isBot &&
-        channel.isDm &&
-        !channel.isArchived;
+            !currentMember.isBot &&
+            channel.isDm &&
+            !channel.isArchived
+        ? ref.watch(identityNameSourcesProvider)
+        : null;
+    bool hasVerifiedOwner(String? pubkey) =>
+        pubkey != null && names?.factFor(pubkey)?.ownerPubkey != null;
+    final canRemoveDmAgents = names != null && !hasVerifiedOwner(currentPubkey);
 
     void openActivity(ChannelMember bot) {
       final navigator = Navigator.of(context);
@@ -95,23 +105,16 @@ class MembersSheet extends HookConsumerWidget {
       });
     }
 
-    // Preload profiles for all members so avatars appear.
+    final memberKeys = allMembers.map((member) => member.pubkey).toList();
     useEffect(() {
-      if (allMembers.isNotEmpty) {
-        ref
-            .read(userCacheProvider.notifier)
-            .preload(allMembers.map((m) => m.pubkey).toList());
-        // Track user statuses for people (not bots).
-        final peoplePubkeys = allMembers
-            .where((m) => !m.isBot)
-            .map((m) => m.pubkey)
-            .toList();
-        if (peoplePubkeys.isNotEmpty) {
-          ref.read(userStatusCacheProvider.notifier).track(peoplePubkeys);
-        }
-      }
+      if (memberKeys.isEmpty) return null;
+      ref.read(userCacheProvider.notifier).preload(memberKeys);
+      ref.read(userStatusCacheProvider.notifier).track([
+        for (final member in allMembers)
+          if (!member.isBot) member.pubkey,
+      ]);
       return null;
-    }, [allMembers.length]);
+    }, [channel.id, ...memberKeys]);
 
     Widget tile(ChannelMember member) {
       final key = member.pubkey.toLowerCase();
@@ -121,7 +124,11 @@ class MembersSheet extends HookConsumerWidget {
         currentPubkey: currentPubkey,
         profile: userCache[key],
         canManage: canManage,
-        canRemoveDmAgent: canRemoveDmAgents,
+        canRemoveDmAgent:
+            canRemoveDmAgents &&
+            key != currentPubkey?.toLowerCase() &&
+            !member.isOwner &&
+            hasVerifiedOwner(key),
         isArchived: isArchived(member),
         isSelf: !member.isBot && key == currentPubkey?.toLowerCase(),
         channelId: channel.id,
@@ -209,7 +216,8 @@ class _MemberTile extends ConsumerWidget {
   final UserProfile? profile;
   final bool canManage;
 
-  /// The viewer is a person in this DM, so may remove it if it is an agent.
+  /// This member is a verified agent the viewer, a person in this DM, may
+  /// remove.
   final bool canRemoveDmAgent;
 
   /// Known-archived: the row says so, in text a screen reader reads too.
@@ -252,7 +260,7 @@ class _MemberTile extends ConsumerWidget {
         : (member.pubkey.isNotEmpty ? member.pubkey[0].toUpperCase() : '?');
     final isAgent = member.isBot || profile?.isAgent == true;
     final showManagementActions = canManage && !isSelf && !member.isOwner;
-    final showRemove = showManagementActions || (canRemoveDmAgent && isAgent);
+    final showRemove = showManagementActions || canRemoveDmAgent;
     final showMenu = showRemove || onViewActivity != null;
 
     return ListTile(
@@ -330,6 +338,19 @@ class _MemberTile extends ConsumerWidget {
         : ref
               .read(channelIdentityNamesProvider(channelId))
               .labelFor(member.pubkey);
+    // The notice follows a relay round trip, and this row may unmount first:
+    // the lazy roster recycles it, or the members sheet closes. The root
+    // overlay outlives both, and shows above every sheet.
+    final overlay = Overlay.of(context, rootOverlay: true);
+    Future<void> change(Future<void> Function() send) async {
+      try {
+        await send();
+      } on MembershipRequestPending catch (request) {
+        if (!overlay.mounted) return;
+        showBuzzToastOn(overlay, request.message, kind: ToastKind.generic);
+      }
+    }
+
     showBuzzModalBottomSheet<void>(
       context: context,
       title: label,
@@ -361,13 +382,14 @@ class _MemberTile extends ConsumerWidget {
                 selectedRole: member.isBot ? 'member' : member.role,
                 onChanged: (role) async {
                   Navigator.of(sheetContext).pop();
-                  await ref
-                      .read(channelActionsProvider)
-                      .changeMemberRole(
-                        channelId: channelId,
-                        pubkey: member.pubkey,
-                        role: role,
-                      );
+                  final actions = ref.read(channelActionsProvider);
+                  await change(
+                    () => actions.changeMemberRole(
+                      channelId: channelId,
+                      pubkey: member.pubkey,
+                      role: role,
+                    ),
+                  );
                 },
               ),
             ],
@@ -394,12 +416,13 @@ class _MemberTile extends ConsumerWidget {
                         confirmLabel: 'Remove',
                       );
                       if (confirmed == true) {
-                        await ref
-                            .read(channelActionsProvider)
-                            .removeMember(
-                              channelId: channelId,
-                              pubkey: member.pubkey,
-                            );
+                        final actions = ref.read(channelActionsProvider);
+                        await change(
+                          () => actions.removeMember(
+                            channelId: channelId,
+                            pubkey: member.pubkey,
+                          ),
+                        );
                       }
                     },
                   ),

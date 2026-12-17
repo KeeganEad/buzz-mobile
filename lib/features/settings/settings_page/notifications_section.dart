@@ -138,7 +138,7 @@ class _NotificationsSection extends ConsumerWidget {
                 right: Grid.xs,
                 child: Align(
                   alignment: Alignment.centerRight,
-                  child: Switch.adaptive(
+                  child: BuzzSwitch(
                     value: shownEnabled,
                     onChanged: canToggle ? setEnabled : null,
                   ),

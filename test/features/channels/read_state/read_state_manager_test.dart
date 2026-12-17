@@ -18,6 +18,37 @@ import '../../../helpers/signed_event.dart';
 const _relayUrl = 'https://relay.example';
 
 void main() {
+  test(
+    'grouped message reads emit once and leave unrelated messages alone',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final keys = nostr.Keys.generate();
+      var changes = 0;
+      final manager = ReadStateManager(
+        pubkey: keys.public,
+        relayUrl: _relayUrl,
+        prefs: await SharedPreferences.getInstance(),
+        crypto: ReadStateCrypto.tryCreate(
+          nsec: keys.nsec,
+          pubkey: keys.public,
+        )!,
+        relaySession: null,
+        signedEventRelay: null,
+        remoteEnabled: false,
+        onChanged: () => changes++,
+        now: () => 2000,
+      );
+      addTearDown(manager.dispose);
+      final marks = {for (var i = 1; i <= 1000; i++) 'event-$i': i};
+      manager.markMessagesRead(marks);
+      manager.markMessagesRead(marks);
+      expect(changes, 1);
+      expect(manager.effectiveContexts, {
+        for (final e in marks.entries) msgContextKey(e.key): e.value,
+      });
+    },
+  );
+
   test('dispose flushes a pending publish after marking disposed', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();

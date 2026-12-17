@@ -280,7 +280,10 @@ class _FakeChannelsNotifier extends ChannelsNotifier {
   Future<List<Channel>> build() => channels;
 
   @override
-  Future<Channel?> fetchOpenChannel(String channelId) async => null;
+  Future<Channel?> fetchOpenChannel(
+    String channelId, {
+    bool strong = false,
+  }) async => null;
 }
 
 final _channel = Channel(

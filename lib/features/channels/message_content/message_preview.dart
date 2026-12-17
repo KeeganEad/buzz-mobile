@@ -20,6 +20,9 @@ class MessagePreview extends HookConsumerWidget {
   /// Draws links as links that open their target, as in the thread view.
   final bool openLinks;
 
+  /// Compact lists can keep resolved mentions and channels inline.
+  final bool plainReferences;
+
   /// Opens a channel link; without it, the deep-link dispatcher does.
   final void Function(String channelId)? onChannelTap;
 
@@ -34,6 +37,7 @@ class MessagePreview extends HookConsumerWidget {
     this.baseStyle,
     this.textAlign,
     this.openLinks = false,
+    this.plainReferences = false,
     this.onChannelTap,
   });
 
@@ -166,6 +170,12 @@ class MessagePreview extends HookConsumerWidget {
                     cacheOnly: true,
                   )),
                 ),
+              ),
+              PreviewMention(:final label, :final semanticsLabel)
+                  when plainReferences =>
+                TextSpan(text: '@$label', semanticsLabel: '@$semanticsLabel'),
+              PreviewChannel(:final name) when plainReferences => TextSpan(
+                text: '#$name',
               ),
               PreviewMention(
                 :final pubkey,
