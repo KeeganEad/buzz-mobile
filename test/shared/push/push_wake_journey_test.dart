@@ -677,6 +677,58 @@ void main() {
     expect(result.notifications.map((n) => n.eventId), [wanted.id]);
   });
 
+  test('a group page that fails keeps the scan where it was, so the older '
+      'mention is found once the relay recovers', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(minutes: 50)),
+    );
+    // Older than a reorder window before this wake, so a scan moved on to
+    // now would never read it again.
+    final wanted = relay.message(
+      room,
+      friend,
+      '@eng the real one',
+      extraTags: [
+        ['g', eng],
+      ],
+      at: pushWakeClock.subtract(const Duration(minutes: 30)),
+    );
+    // A newer page of mentions past the lease's limit, judged quiet.
+    final crowd = relay.group(
+      'crowd',
+      others: List.generate(20, (_) => nostr.Keys.generate().public),
+    );
+    for (var i = 0; i < pushWakeMessagePageSize; i++) {
+      relay.message(
+        room,
+        friend,
+        '@eng @crowd noise $i',
+        extraTags: [
+          ['g', eng],
+          ['g', crowd],
+        ],
+        at: pushWakeClock.subtract(Duration(minutes: 10, seconds: i)),
+      );
+    }
+
+    // The page with the older mention fails.
+    relay.laterGroupPageStatus = 503;
+    expect((await fixture.wake()).notifications, isEmpty);
+
+    // The relay recovers; a later wake reads back to it.
+    relay.laterGroupPageStatus = null;
+    final later = pushWakeClock.add(const Duration(minutes: 5));
+    expect(
+      (await fixture.wake(at: later)).notifications.map((n) => n.eventId),
+      [wanted.id],
+    );
+  });
+
   test(
     'a group mention waiting behind an ordinary message still shows',
     () async {
@@ -1525,9 +1577,15 @@ void main() {
     ]);
   });
 
-  for (final missing in [false, true]) {
+  for (final (missing, newer) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
     test('a roster read that ${missing ? 'lacks the roster' : 'fails'} keeps '
-        'the scan\'s progress and waits its retry', () async {
+        'the scan\'s progress and waits its retry'
+        '${newer ? ', past a newer mention shown meanwhile' : ''}', () async {
       final relay = fixture.addCommunity();
       relay.groupMentions = true;
       final room = relay.channel();
@@ -1570,9 +1628,27 @@ void main() {
       relay.withoutRosters = false;
       relay.queries.clear();
       final soon = pushWakeClock.add(const Duration(minutes: 1));
-      expect((await fixture.wake(at: soon)).notifications, isEmpty);
+      if (newer) {
+        // A newer group mention shows meanwhile, which moves no read's start
+        // past the one waiting.
+        final fresh = relay.message(
+          room,
+          friend,
+          '@eng and another',
+          extraTags: [
+            ['g', eng],
+          ],
+          at: soon,
+        );
+        expect(
+          (await fixture.wake(at: soon)).notifications.map((n) => n.eventId),
+          [fresh.id],
+        );
+      } else {
+        expect((await fixture.wake(at: soon)).notifications, isEmpty);
+        expect(filters().where(rosters), isEmpty);
+      }
       expect(notices()['since'], isNotNull);
-      expect(filters().where(rosters), isEmpty);
 
       // After its retry, the mention, still within the scan, shows.
       final retry = pushWakeClock.add(pushWakeUnknownRetry);

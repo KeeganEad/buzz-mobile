@@ -329,34 +329,41 @@ Future<void> _groupCommunity(
       )
       .catchError((Object _) {});
 
-  // Group mentions keep their own start, so an ordinary message shown first
-  // doesn't move it past one still waiting: a reorder window before the
-  // newest group mention shown, but never earlier than the relay keeps a
-  // wake deliverable, nor than the time push was last set up or turned back
-  // on, which no shown message moves. Messages already read and judged are
-  // not read again: from a reorder window before the scan's progress.
+  // One rule for where group reads start: at the oldest message not yet
+  // resolved, which the scan's progress holds (less the reorder window), and
+  // never earlier than the relay keeps a wake deliverable, nor than the time
+  // push was last set up or turned back on. No shown message moves it, not
+  // even the newest group mention, so a message waiting its retry, or left
+  // unread by a read that stopped early, is read again.
   final since = [
     seconds(now.subtract(pushWakeDeliveryWindow)),
     if (progress.floor case final floor?) seconds(floor),
-    if (progress.newestGroupMention case final shown?) seconds(shown) - window,
     if (memory.scannedTo case final scanned?) scanned - window,
   ].reduce(max);
 
-  Future<List<NostrEvent>> messagesNaming(PushWakeGroups groups) =>
-      _readGroupMessages(
-        query,
-        since: since,
-        sources: [
-          for (final lease in leases)
-            (
-              query: pushWakeGroupQuery(lease, groups),
-              matches: (NostrEvent event) =>
-                  pushWakeGroupQueryMatches(lease, event, groups),
-            ),
-        ],
-        // Which of the groups are mentionable now.
-        firstPage: [pushWakeGroupMetadataFilter(groups)],
-      );
+  // Whether every read of group messages reached [since]. One that stopped
+  // early (a later page failed, or the page cap) left older messages unread,
+  // so the scan keeps the boundary it had.
+  final scannedBefore = memory.scannedTo;
+  var readToSince = true;
+  Future<List<NostrEvent>> messagesNaming(PushWakeGroups groups) async {
+    final read = await _readGroupMessages(
+      query,
+      since: since,
+      sources: [
+        for (final lease in leases)
+          (
+            query: pushWakeGroupQuery(lease, groups),
+            matches: (NostrEvent event) =>
+                pushWakeGroupQueryMatches(lease, event, groups),
+          ),
+      ],
+      // Which of the groups are mentionable now.
+      firstPage: [pushWakeGroupMetadataFilter(groups)],
+    );
+    if (!read.finished) readToSince = false;
+    return read.events;
+  }
 
   // The notices since the last read, less the reorder window, and, when the
   // viewer's groups are remembered, those groups' messages at the same time:
@@ -440,8 +447,17 @@ Future<void> _groupCommunity(
   // The scan holds at its oldest message still to judge, a deferred one
   // included, so a wake that stops before judging it, or a later one before
   // its retry, reads it again.
-  int scannedTo(Iterable<NostrEvent> unjudged) =>
-      [...unjudged, ...deferred].map((e) => e.createdAt).fold(nowSeconds, min);
+  // Only as far as the reads reached: past the old boundary only when they
+  // read back to [since].
+  int? scannedTo(Iterable<NostrEvent> unjudged) {
+    final judged = [
+      ...unjudged,
+      ...deferred,
+    ].map((e) => e.createdAt).fold(nowSeconds, min);
+    if (readToSince) return judged;
+    return scannedBefore == null ? null : min(judged, scannedBefore);
+  }
+
   memory = memory.copyWith(
     scannedTo: scannedTo([for (final c in candidates) c.event]),
   );
@@ -648,8 +664,9 @@ typedef _GroupSource = ({
 
 /// [sources]' group messages since [since], newest first, a page at a time,
 /// as the ordinary wake pages its leases, with [firstPage] on the first page
-/// only. A later page that fails ends the read with what it has.
-Future<List<NostrEvent>> _readGroupMessages(
+/// only. A later page that fails, or the page cap, ends the read with what it
+/// has, and [finished] false: older messages since [since] are still unread.
+Future<({List<NostrEvent> events, bool finished})> _readGroupMessages(
   Future<List<NostrEvent>> Function(List<Map<String, dynamic>> filters) query, {
   required int since,
   required List<_GroupSource> sources,
@@ -705,5 +722,5 @@ Future<List<NostrEvent>> _readGroupMessages(
       until[i] = next;
     }
   }
-  return found.values.toList();
+  return (events: found.values.toList(), finished: until.isEmpty);
 }
