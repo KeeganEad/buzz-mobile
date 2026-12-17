@@ -104,6 +104,36 @@ void main() {
         );
       }
       expect(partial.forRow({'text': 'ask @Helper'}), {'helper'});
+      const original = 'Please ask @Bo Smith today';
+      const replacement = 'Consult @Bo Smith tomorrow';
+      row['text'] = original;
+      saveQueueMentions(row, [(start: 11, end: 20, pubkey: 'smith')]);
+      moveQueueMentions(
+        row,
+        replacement,
+        TextSelection(baseOffset: 0, extentOffset: original.length),
+        TextSelection.collapsed(offset: replacement.length),
+        const [],
+      );
+      row['text'] = replacement;
+      expect(queueMentions(row), isEmpty);
+      final incomplete = QueueNames([
+        ('bo', 'Bo'),
+        ('smith', ''),
+      ], loading: false);
+      expect(incomplete.forRow(row), {'bo', 'smith'});
+      expect(names.forRow(row), {'long'});
+      expect(incomplete.forRow({'text': 'Consult @Bo.'}), {'bo'});
+      expect(
+        incomplete.forRow({'text': '``Consult @Bo Smith tomorrow``'}),
+        isEmpty,
+      );
+      expect(
+        incomplete.forRow({
+          'text': '[Consult @Bo Smith tomorrow](https://example.org)',
+        }),
+        isEmpty,
+      );
       final ready = Completer<void>();
       row['text'] = '`ping @Sam now` ' * 100 + 'ask @Bo Smith';
       expect(names.forRow(row, onReady: ready.complete), isNull);

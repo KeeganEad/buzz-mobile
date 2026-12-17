@@ -349,6 +349,13 @@ String _qualifiedMentionContent(
         : const <TextRange>[];
     final notifies = typedMentionFilter(text);
     final occurrences = mentionOccurrences(text, const [], known: index);
+    // Replacing a whole draft drops its saved ranges. A short match may
+    // still prefix a missing profile's longer name until profiles load.
+    final continuation = RegExp(r'[ -]+[\p{L}\p{N}_]', unicode: true);
+    final possiblePrefixes = {
+      for (final m in occurrences)
+        if (continuation.matchAsPrefix(text, m.end) != null) m.start: m.end,
+    };
     final typed = [
       for (final m in occurrences)
         if ((ends[m.start] ?? 0) < m.end &&
@@ -366,8 +373,12 @@ String _qualifiedMentionContent(
       },
       unresolved: _unresolvedOpeners(
         text,
-        {...ends.keys, for (final m in occurrences) m.start},
-        const {},
+        {
+          ...ends.keys,
+          for (final m in occurrences)
+            if (!possiblePrefixes.containsKey(m.start)) m.start,
+        },
+        possiblePrefixes,
         code,
       ).isNotEmpty,
     );
