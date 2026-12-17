@@ -3397,6 +3397,93 @@ void main() {
     });
   }
 
+  // Mentionable gates only new sends: a mention sent while the group was on
+  // still addresses its members once the group is turned off.
+  testWidgets('a channel’s earlier mention of a group keeps its attention '
+      'when the group is turned off', (tester) async {
+    final relayKeys = nostr.Keys.generate();
+    final avery = nostr.Keys.generate();
+    var clock = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    late AppJourney app;
+    NostrEvent engMetadata({required bool on, required int at}) =>
+        app.relay.sign(
+          kind: 39000,
+          author: relayKeys,
+          createdAt: at,
+          tags: [
+            ['d', _eng],
+            ['name', 'eng'],
+            ['t', 'group'],
+            if (on) ['t', 'mentionable'],
+            ['handle', 'eng'],
+            if (on) ['mentionable'],
+          ],
+        );
+    app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general', _random: 'random'},
+      overrides: [
+        relayDocumentOverride(
+          () => Future.value(
+            RelayInformation(
+              self: relayKeys.public,
+              extensions: const {'buzz-mentionable-groups'},
+            ),
+          ),
+        ),
+      ],
+      beforeLaunch: (launching) {
+        app = launching;
+        app.relay.seed([engMetadata(on: true, at: clock - 1000)]);
+        _setRoster(app.relay, relayKeys, _eng, [
+          app.relay.pubkey,
+          avery.public,
+        ], at: clock);
+      },
+    );
+    await app.openTab('Messages');
+    await app.settle(const Duration(seconds: 12));
+    app.relay.deliver(
+      app.relay.sign(
+        kind: EventKind.streamMessage,
+        content: '@eng standup moved',
+        createdAt: ++clock,
+        author: avery,
+        tags: [
+          ['h', _random],
+          ['g', _eng],
+        ],
+      ),
+    );
+    await app.settle();
+    expect(app.badges['random'], 'Needs your attention');
+
+    // Eng is turned off, and the phone reads its groups again.
+    app.relay.seed([engMetadata(on: false, at: ++clock)]);
+    app.relay.deliver(
+      app.relay.sign(
+        kind: EventKind.memberAddedNotification,
+        createdAt: ++clock,
+        author: relayKeys,
+        tags: [
+          ['p', app.relay.pubkey],
+          ['h', _eng],
+          ['t', 'group'],
+        ],
+      ),
+    );
+    await app.settle(_listReads);
+    final eng = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    ).read(channelGroupsProvider)[_eng];
+    expect(eng, isNotNull);
+    expect(eng!.group, isNull, reason: 'eng is off');
+    expect(eng.unknown, isFalse);
+    expect(app.badges['random'], 'Needs your attention');
+    await app.quit();
+  });
+
   // The Inbox's Summary keeps what it showed of a channel until that
   // channel's unread state changes. A muted DM is always high priority, so
   // leaving the group changes what counts of its message without changing the

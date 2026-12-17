@@ -29,7 +29,7 @@ class ChannelListSnapshot {
   final Set<String> hiddenDmIds;
   final Set<String> verifiedHuddleIds;
 
-  /// The mentionable groups the viewer was in when the list was saved, or
+  /// The groups the viewer was in when the list was saved, or
   /// null when they were not known then (a snapshot written before this was
   /// kept reads the same): the groups are then read from scratch. Like the
   /// rest, a cache of relay state, dropped with the snapshot.

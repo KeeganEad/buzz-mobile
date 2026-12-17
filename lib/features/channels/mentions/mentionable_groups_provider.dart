@@ -439,15 +439,13 @@ class _ScopeMemo {
   GroupMentionScope value = const {};
 }
 
-/// The viewer's mentionable groups: the groups it is in whose `g` mentions
-/// address it. The same set until it changes.
+/// The groups whose `g` mentions address the viewer: every group it is in,
+/// mentionable now or not. Mentionable gates only new sends, so a mention
+/// sent while a group was on still addresses its members after the group is
+/// turned off. The same set until it changes.
 final myMentionableGroupsProvider = Provider<GroupMentionScope>((ref) {
   final memo = ref.watch(_scopeMemoProvider);
-  final next = <String>{
-    for (final MapEntry(:key, :value)
-        in ref.watch(channelGroupsProvider).entries)
-      if (value.group != null) key,
-  };
+  final next = ref.watch(channelGroupsProvider).keys.toSet();
   if (!setEquals(memo.value, next)) memo.value = next;
   return memo.value;
 });

@@ -118,7 +118,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   final _listNotices = _NoticeSubscription();
   // The viewer's group notices, opened beside them when groups are enabled.
   final _groupNotices = _NoticeSubscription();
-  // What the list tracks about the viewer's mentionable groups.
+  // What the list tracks about the viewer's groups.
   final _groups = _GroupReads();
   final _liveChunksRetry = _Backoff();
   final Set<String> _reopenedLiveChunks = {};

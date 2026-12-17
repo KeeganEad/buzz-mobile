@@ -58,7 +58,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
       changed.forEach(_observedUnreadRevisions.touch);
       state = state.whenData((channels) => List<Channel>.of(channels));
     });
-    // Joining or leaving a mentionable group changes which kept messages
+    // Joining or leaving a group changes which kept messages
     // mention the viewer: each is judged again, both ways, from the event
     // kept. Listening also keeps the groups read while the channel list
     // lives.
@@ -103,7 +103,7 @@ extension _ChannelThreadFollows on ChannelsNotifier {
   Set<String> _mutedChannelIds() =>
       mutedChannelIdsOf(ref.read(channelMutesProvider));
 
-  /// The viewer's mentionable groups, whose `g` mentions address it.
+  /// The viewer's groups, whose `g` mentions address it.
   GroupMentionScope _mentionGroups() {
     final installed = ref.read(myMentionableGroupsProvider);
     final cached = _groups.cachedGroupIds;

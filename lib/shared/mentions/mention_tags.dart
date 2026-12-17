@@ -24,7 +24,7 @@ bool isMentionKey(String key) => _key.hasMatch(key);
 /// `is_workflow_owner_attribution`.
 ///
 /// A `["g", <group id>]` tag addresses the viewer too when the group is in
-/// [groups], the viewer's mentionable groups.
+/// [groups], the groups the viewer is in.
 ///
 /// Unread catch-up asks this of every message it reads, most of which carry
 /// no `p` tag, so it is one pass that does nothing for the other tags.
@@ -67,7 +67,7 @@ String? groupIdOfMentionKey(String key) => key.startsWith(_groupKeyPrefix)
     ? key.substring(_groupKeyPrefix.length)
     : null;
 
-/// The ids of the viewer's mentionable groups.
+/// The ids of the groups the viewer is in, mentionable now or not.
 typedef GroupMentionScope = Set<String>;
 
 /// The group ids a message's `["g", <id>]` tags name, in first-seen order.

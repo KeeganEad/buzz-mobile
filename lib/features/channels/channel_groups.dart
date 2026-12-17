@@ -63,7 +63,7 @@ class _GroupReads {
     return _union!;
   }
 
-  /// The mentionable groups the saved channel list says the viewer was in,
+  /// The groups the saved channel list says the viewer was in,
   /// judged with until the first complete read of them replaces them, and
   /// whether the groups are known at all (from that snapshot or a read), so
   /// that a snapshot saved before they are is saved as not knowing them.
