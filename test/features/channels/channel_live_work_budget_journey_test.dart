@@ -94,7 +94,22 @@ class _CountedTimeline extends ListBase<NostrEvent> {
 Future<void> verifyActivityLiveBudget(
   WidgetTester tester,
   ProviderContainer scope,
+  Set<void Function(NostrEvent)> observers,
 ) async {
+  expect(observers, hasLength(1));
+  observers.single(
+    const NostrEvent(
+      id: 'unscoped',
+      kind: EventKind.nip29DeleteEvent,
+      pubkey: 'alice',
+      createdAt: 1,
+      tags: [
+        ['e', 'mention-0'],
+      ],
+      content: '',
+      sig: '',
+    ),
+  );
   final snapshot = scope.read(channelTimelineSnapshotProvider('channel'));
   var builds = 0;
   final previous = debugOnRebuildDirtyWidget;
@@ -104,7 +119,21 @@ Future<void> verifyActivityLiveBudget(
     previous?.call(element, builtOnce);
   };
   final batches = List.generate(4, (_) => _CountedTimeline());
-  for (final batch in batches) {
+  for (final (i, batch) in batches.indexed) {
+    observers.single(
+      NostrEvent(
+        id: 'reaction-$i',
+        kind: EventKind.reaction,
+        pubkey: 'alice',
+        createdAt: i,
+        tags: const [
+          ['h', 'channel'],
+          ['e', 'mention-0'],
+        ],
+        content: '👍',
+        sig: '',
+      ),
+    );
     snapshot.value = batch;
     await tester.pump();
   }

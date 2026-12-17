@@ -4877,6 +4877,7 @@ void main() {
     required bool deny,
     bool solo = false,
     bool deleted = false,
+    bool liveDelete = false,
   }) async {
     tester.view.physicalSize = const Size(951, 669);
     tester.view.viewPadding = const FakeViewPadding(right: 76);
@@ -4885,6 +4886,7 @@ void main() {
     addTearDown(tester.view.reset);
     final reads = _DuoReads();
     final relay = _SoloRelay();
+    final observers = <void Function(NostrEvent)>{};
     final historyRequest = catchUpReactionHistoryProvider((
       channelId: 'channel',
       messageId: 'mention-0',
@@ -4895,6 +4897,11 @@ void main() {
         updatesHidden: deny,
         overrides: [
           readStateProvider.overrideWith(() => reads),
+          if (deny)
+            homeAuxObserverProvider.overrideWithValue((observer) {
+              observers.add(observer);
+              return () => observers.remove(observer);
+            }),
           if (deleted) historyRequest.overrideWith((ref) => result.future),
           if (solo) relaySessionProvider.overrideWith(() => relay),
         ],
@@ -4991,7 +4998,36 @@ void main() {
     }
     expect(scope.exists(historyRequest), isFalse);
     if (deny) {
-      await verifyActivityLiveBudget(tester, scope);
+      await verifyActivityLiveBudget(tester, scope, observers);
+      if (liveDelete) {
+        observers.single(
+          NostrEvent(
+            id: 'direct',
+            kind: EventKind.deletion,
+            pubkey: 'f' * 64,
+            createdAt: now + 1,
+            tags: const [
+              ['h', 'channel'],
+              ['e', 'mention-0'],
+            ],
+            content: '',
+            sig: '',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(row(0), findsNothing);
+        expect(row(1), findsOneWidget);
+        expect(observers, isEmpty);
+        await tester.tap(row(1));
+        await tester.pumpAndSettle();
+        expect(observers, hasLength(1));
+        tester
+            .widget<MessagesNavigationBar>(find.byType(MessagesNavigationBar))
+            .selectTab(MobileTab.messages);
+        await tester.pumpAndSettle();
+        expect(observers, isEmpty);
+        return;
+      }
       final timeline = scope.read(channelMessagesProvider('channel').notifier);
       timeline.state = AsyncError(
         StateError('Disconnected'),
@@ -5016,6 +5052,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(row(0), findsNothing);
       expect(row(1), findsOneWidget);
+      expect(observers, isEmpty);
       snapshot.value = const [];
       await tester.pumpAndSettle();
       expect(row(0), findsNothing);
@@ -5067,11 +5104,14 @@ void main() {
     (tester) => exerciseHeldActivity(tester, deny: true, solo: true),
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
-  testWidgets(
-    'Duo drops the saved Activity row on access denial',
-    (tester) => exerciseHeldActivity(tester, deny: true),
-    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
-  );
+  for (final liveDelete in [false, true]) {
+    testWidgets(
+      'Duo drops the saved Activity row on access denial or live deletion ($liveDelete)',
+      (tester) =>
+          exerciseHeldActivity(tester, deny: true, liveDelete: liveDelete),
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
 
   for (final (size, dark) in [
     (const Size(466, 678), false),

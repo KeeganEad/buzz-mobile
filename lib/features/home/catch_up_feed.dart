@@ -217,8 +217,9 @@ final catchUpReactionHistoryProvider = FutureProvider.autoDispose
           for (final event in [...batch, ...index.pendingDeletes.values])
             if ((event.kind == EventKind.deletion ||
                     event.kind == EventKind.nip29DeleteEvent) &&
-                (event.channelId == null ||
-                    event.channelId == target.channelId) &&
+                (event.channelId == target.channelId ||
+                    (event.channelId == null &&
+                        event.kind == EventKind.deletion)) &&
                 event.tags.any(
                   (t) =>
                       t.length >= 2 &&
@@ -455,20 +456,38 @@ final displayedMessageDeletedProvider = Provider.autoDispose
         return true;
       }
       bool deletesParent(NostrEvent event) =>
-          _deletesMessage(event, target.messageId);
-      final live = ref.watch(
-        _messageLiveAuxProvider(
-          target,
-        ).select((events) => events.values.any(deletesParent)),
-      );
+          _deletesMessage(event, target.messageId) &&
+          (event.channelId == target.channelId ||
+              (event.channelId == null && event.kind == EventKind.deletion));
+      // Activity needs deletions, but must not start a session-long cache
+      // of edits and reactions for every selection.
+      final live = _messageLiveAuxProvider(target);
+      if (ref.exists(live)) {
+        if (ref.watch(
+          live.select((events) => events.values.any(deletesParent)),
+        )) {
+          return true;
+        }
+      } else {
+        final snapshot = ref.watch(
+          channelTimelineSnapshotProvider(target.channelId),
+        );
+        final observe = ref.watch(homeAuxObserverProvider);
+        ref.onDispose(
+          observe((event) {
+            if (deletesParent(event)) {
+              snapshot.recordRemoved({target.messageId});
+            }
+          }),
+        );
+      }
       final history = catchUpReactionHistoryProvider(target);
-      return live ||
-          (ref.exists(history) &&
-              ref.watch(
-                history.select(
-                  (result) => result.value?.any(deletesParent) ?? false,
-                ),
-              ));
+      return ref.exists(history) &&
+          ref.watch(
+            history.select(
+              (result) => result.value?.any(deletesParent) ?? false,
+            ),
+          );
     });
 
 final channelThreadPreviewParentProvider = Provider.autoDispose

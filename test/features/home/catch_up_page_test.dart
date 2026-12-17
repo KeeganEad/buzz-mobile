@@ -102,6 +102,10 @@ class _Profiles extends UserCacheNotifier {
     ),
   };
 
+  void addAgent(String pk) {
+    state = {...state, pk: UserProfile(pubkey: pk, ownerPubkey: author)};
+  }
+
   @override
   void requestLinked(Iterable<String> pubkeys) {}
 }
@@ -734,6 +738,14 @@ void main() {
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
   for (final (selection, count, late) in [
+    ('attention swap', 2, 0),
+    ('channel veto', 17, 0),
+    ('channel veto', 18, 0),
+    ('channel veto dwell', 18, 0),
+    ('only broadcasts', 49, 0),
+    ('only broadcasts people', 49, 0),
+    ('late people', 20, 980),
+    ('late agent people', 20, 980),
     ('before dwell', 1, 0),
     ('after dwell', 1, 0),
     ('manual dwell', 1, 0),
@@ -805,8 +817,14 @@ void main() {
     ) async {
       final gap = selection == 'legacy gap people';
       final prefix = selection == 'legacy prefix people';
+      final veto = selection.startsWith('channel veto');
+      final onlyBroadcasts = selection.startsWith('only broadcasts');
+      final swap = selection == 'attention swap';
+      final lateAgent = selection == 'late agent people';
       final mixedAll =
-          selection == 'mixed all' || selection.startsWith('hidden broadcasts');
+          veto ||
+          selection == 'mixed all' ||
+          selection.startsWith('hidden broadcasts');
       final reverse = selection.startsWith('legacy reverse');
       final legacy = selection.startsWith('legacy');
       final mixed = selection.startsWith('legacy mixed');
@@ -843,7 +861,9 @@ void main() {
       FeedItem reply(int at) => FeedItem(
         id: isRoot(at) ? nestedParentId : 'r$at',
         kind: 9,
-        pubkey: (gap && at == 983) || (at == 999 && selection == 'refresh')
+        pubkey: lateAgent && at == late
+            ? 'late-agent'
+            : (gap && at == 983) || (at == 999 && selection == 'refresh')
             ? 'hidden-agent'
             : author,
         content: 'Reply $at',
@@ -857,12 +877,15 @@ void main() {
             const ['e', nestedParentId, '', 'reply'],
           if (selection == 'broadcasts' ||
               selection == 'dm broadcasts' ||
+              onlyBroadcasts ||
               (mixedAll && at != 1000) ||
               (legacy && !isRoot(at) && !dmGap && broadcast(at)))
             const ['broadcast', '1'],
         ],
         category:
             (mixedAll && at != 1000) ||
+                onlyBroadcasts ||
+                swap ||
                 selection == 'legacy mixed mentions' ||
                 (legacy &&
                     !ownOnly &&
@@ -968,7 +991,24 @@ void main() {
           child: ActivityPage(
             typeFilter: filter,
             senderFilter: sender,
-            attentionGroups: startup || selection == 'attention'
+            attentionGroups: swap
+                ? Provider<List<AttentionGroup>?>((ref) {
+                    final state = ref.watch(readStateProvider);
+                    return [
+                      (
+                        events: shown
+                            .where(
+                              (e) => !isInboxEventRead(
+                                e,
+                                markerOf: state.effectiveTimestamp,
+                              ),
+                            )
+                            .toList(),
+                        soloMessages: const <NostrEvent>[],
+                      ),
+                    ];
+                  })
+                : startup || selection == 'attention'
                 ? attentionGroupsProvider
                 : null,
           ),
@@ -994,6 +1034,39 @@ void main() {
         tester.element(row),
         listen: false,
       );
+      if (swap) {
+        expect(pane.selectedId, 'r999');
+        final drag = await tester.startGesture(tester.getCenter(row));
+        await drag.moveBy(const Offset(-40, 0));
+        await drag.moveBy(const Offset(-160, 0));
+        await tester.pump();
+        reads.markContextRead('msg:r1000', 1000);
+        inbox.value = buildInboxItems([
+          ...shown,
+          FeedItem(
+            id: 'incoming',
+            kind: 9,
+            pubkey: author,
+            content: 'New row',
+            createdAt: 1001,
+            channelId: 'mobile',
+            channelName: 'mobile',
+            tags: const [],
+            category: 'mention',
+          ),
+        ]);
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('activity-selection-r999')),
+          findsOneWidget,
+        );
+        expect(row, findsOneWidget);
+        await drag.moveBy(const Offset(-130, 0));
+        await drag.up();
+        await tester.pumpAndSettle();
+        expect(reads.explicitMessages, {'r999': 999, 'r1000': 1000});
+        return;
+      }
       if (selection.endsWith(' dwell') && count == 1) {
         void dwell() => reads.markContextRead('msg:r1000', 1000);
         if (selection != 'before dwell') dwell();
@@ -1070,10 +1143,28 @@ void main() {
       final swipe = tester.widget<InboxReadSwipe>(
         find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
       );
-      if (mixedAll && late != 983) {
+      if (onlyBroadcasts || (mixedAll && late != 983)) {
         (scope.read(channelsProvider.notifier) as _Channels).observed = false;
       }
+      if (veto) {
+        reads.apply(
+          ReadStateState(
+            isReady: true,
+            pubkey: 'reader',
+            contexts: {
+              if (selection == 'channel veto')
+                threadContextKey(nestedParentId): 1000,
+            },
+            version: 1,
+            forcedUnreadContexts: const {'msg:hidden': 'mobile'},
+          ),
+        );
+      }
       final confirm = swipe.captureAction?.call() ?? swipe.onAction;
+      if (selection == 'channel veto dwell') {
+        reads.markContextRead('msg:r1000', 1000);
+        reads.writes.clear();
+      }
       if (selection == 'hidden override' ||
           selection.startsWith('hidden broadcasts')) {
         reads.apply(
@@ -1087,7 +1178,15 @@ void main() {
         );
         reads.hiddenOverride = true;
       }
-      if (late > 0 && mixedAll && count == 18) {
+      if (selection == 'late people' || lateAgent) {
+        if (lateAgent) {
+          (scope.read(userCacheProvider.notifier) as _Profiles).addAgent(
+            'late-agent',
+          );
+        }
+        (scope.read(channelsProvider.notifier) as _Channels).observed = false;
+        inbox.value = buildInboxItems([...shown, reply(late)]);
+      } else if (late > 0 && mixedAll && count == 18) {
         inbox.value = buildInboxItems([
           ...shown,
           FeedItem(
@@ -1175,6 +1274,39 @@ void main() {
       confirm();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
+      if (veto) {
+        expect(
+          scope.read(readStateProvider).isForcedUnread('msg:hidden'),
+          isTrue,
+        );
+        expect(reads.writes, isEmpty);
+        expect(reads.explicitMessages, {
+          if (count == 17)
+            for (final e in shown.skip(1)) e.id: e.createdAt,
+        });
+        if (count == 18) {
+          expect(row, findsOneWidget);
+          expect(
+            find.textContaining('Open the conversation to mark it read'),
+            findsWidgets,
+          );
+        }
+        return;
+      }
+      if (lateAgent) {
+        expect(reads.writes, {threadContextKey(nestedParentId): late - 1});
+        expect(reads.explicitMessages, {
+          for (final e in shown) e.id: e.createdAt,
+        });
+        return;
+      }
+      if (onlyBroadcasts || selection == 'late people') {
+        expect(reads.writes, {
+          onlyBroadcasts ? 'mobile' : threadContextKey(nestedParentId): 1000,
+        });
+        expect(reads.explicitMessages, isEmpty);
+        return;
+      }
       if (gap) {
         expect(reads.writes, {threadContextKey(nestedParentId): 982});
         expect(reads.explicitMessages, {

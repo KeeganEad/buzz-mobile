@@ -14,6 +14,7 @@ const _inboxRowPadding = EdgeInsets.symmetric(
 
 class _InboxRow extends HookConsumerWidget {
   final InboxItem item;
+  final String swipeId;
   final DateTime today;
   final Channel? channel;
   final String? currentPubkey;
@@ -26,6 +27,7 @@ class _InboxRow extends HookConsumerWidget {
   const _InboxRow({
     super.key,
     required this.item,
+    required this.swipeId,
     required this.today,
     required this.channel,
     required this.currentPubkey,
@@ -129,7 +131,7 @@ class _InboxRow extends HookConsumerWidget {
     final splitDuo = selected != null;
     final radius = BorderRadius.circular(Radii.container);
     final row = InboxReadSwipe(
-      id: 'inbox-swipe-read-${item.id}',
+      id: 'inbox-swipe-read-$swipeId',
       isRead: isDone,
       onAction: isDone ? onMarkUnread : () => captureRead()(),
       captureAction: isDone ? null : captureRead,

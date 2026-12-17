@@ -102,17 +102,11 @@ bool _activityRowRead(
       localDoneSet: localState.doneIds,
     );
 
-// A full row can cross late arrivals after the shared allowance. The
-// thread's cost also includes exact IDs left over from the channel plan.
-bool _overGapLimit(Map<String, int> marks, int through, Set<String>? cost) {
-  var extra = 0;
-  for (final id in cost ?? marks.keys) {
-    final at = marks[id];
-    if (at == null || at > through) extra++;
-    if (extra > inboxSwipeExceptionLimit) return true;
-  }
-  return false;
-}
+// A null bound means the timestamp would release a hidden manual unread.
+// The ordinary limit also respects messages excluded by the current filter.
+typedef _ReadWindow = ({String frontier, int? through, int ordinary});
+
+typedef _SwipeWrites = ({Map<String, int> timestamps, Map<String, int> exact});
 
 void _writeInboxTimestamp(
   WidgetRef ref,
@@ -128,63 +122,118 @@ void _writeInboxTimestamp(
   }
 }
 
-void _applyPartialRead(
-  ReadStateNotifier notifier,
-  ({String frontier, int? watermark, Map<String, int> exceptions}) plan,
-) {
+void _applyPartialRead(ReadStateNotifier notifier, _PartialRead plan) {
   if (plan.watermark case final at?) {
     notifier.markContextRead(plan.frontier, at, explicit: true);
   }
   if (plan.exceptions.isNotEmpty) notifier.markMessagesRead(plan.exceptions);
 }
 
-// Only charge receipts replacing ordinary timestamps. A mixed row in All
-// can advance both the channel and the thread, including during replay.
-// Filtered thread rows already send broadcasts individually.
-(Set<String>, int?) _planSwipeMarks(
+// Separate the channel portion of a mixed All row. Dwell and own-mark
+// receipts never supply a timestamp or consume the extra receipt allowance.
+Map<String, int> _channelCandidates(
+  InboxItem item,
+  Map<String, int> marks,
+  Map<String, int> individual,
+) {
+  final channel = <String, int>{};
+  final thread = item.threadRootId != null;
+  for (final e in item.groupItems) {
+    if (!marks.containsKey(e.id)) continue;
+    if (readsByOwnMark(e)) {
+      individual[e.id] = marks.remove(e.id)!;
+    } else if (thread && !isThreadReply(e.tags)) {
+      channel[e.id] = marks.remove(e.id)!;
+    }
+  }
+  return channel;
+}
+
+typedef _PartialRead = ({
+  String frontier,
+  int? watermark,
+  Map<String, int> exceptions,
+});
+
+// Plan both scopes before clearing anything. Only receipts in excess of an
+// ordinary swipe count. A manual unread blocks its scope even on fallback.
+_SwipeWrites? _swipeWrites(
   InboxItem item,
   Map<String, int> marks,
   Map<String, int> individual, {
-  required bool dm,
-  required bool fullRow,
-  required int? seed,
-  required int? Function(Map<String, int>) channelLimit,
+  required Map<String, int> channel,
+  required _ReadWindow? channelWindow,
+  required _ReadWindow? primary,
+  required int? legacyThrough,
+  required bool history,
+  required _PartialRead Function(Map<String, int>?, Map<String, int>, int)?
+  filtered,
 }) {
-  final root = item.threadRootId;
-  final mixed =
-      fullRow &&
-      !dm &&
-      root != null &&
-      item.groupItems.any(
-        (e) => isChannelSentReply(e.tags) && !readsByOwnMark(e),
-      );
-  final cost = <String>{};
-  final channel = <String, int>{};
-  for (final e in item.groupItems) {
-    if (!marks.containsKey(e.id)) continue;
-    if (inboxTimestampCovers(e, dm: dm, root: root)) {
-      cost.add(e.id);
-    } else if (seed != null || mixed) {
-      marks.remove(e.id);
-      individual[e.id] = e.createdAt;
-      if (fullRow && !readsByOwnMark(e)) {
-        channel[e.id] = e.createdAt;
-        cost.add(e.id);
+  final timestamps = <String, int>{};
+  final exact = Map.of(individual);
+  final ordinary = <String>{
+    ...individual.keys,
+    if (!history || primary == null) ...marks.keys,
+    if (filtered != null && primary != null)
+      ...filtered(null, const {}, primary.ordinary).exceptions.keys,
+  };
+  bool overLimit(Map<String, int> receipts) =>
+      receipts.keys.where((id) => !ordinary.contains(id)).length >
+      inboxSwipeExceptionLimit;
+
+  // A channel timestamp can cover older replies too. A legacy seed by
+  // itself is never evidence for advancing either timestamp.
+  if (channelWindow != null) {
+    final cap = channelWindow.through;
+    final through =
+        cap != null &&
+            channel.values.where((v) => v > cap).length >
+                inboxSwipeExceptionLimit
+        ? channelWindow.ordinary
+        : cap;
+    if (through != null &&
+        channel.values.any(
+          (v) => v <= through && (legacyThrough == null || v > legacyThrough),
+        )) {
+      timestamps[channelWindow.frontier] = through;
+      if (legacyThrough != null) {
+        marks.removeWhere((_, v) => v <= legacyThrough);
       }
     }
+    final sent = timestamps[channelWindow.frontier];
+    for (final e in channel.entries) {
+      if (sent == null || e.value > sent) exact[e.key] = e.value;
+    }
   }
-  if (channel.isEmpty) return (cost, null);
-  final through = channelLimit(channel);
-  if (through != null) {
-    // The channel also covers older replies that cannot advance a
-    // thread timestamp on their own.
-    if (seed != null) marks.removeWhere((id, at) => at <= seed);
-    individual.removeWhere(
-      (id, at) => channel.containsKey(id) && at <= through,
-    );
-    cost.retainWhere(
-      (id) => marks.containsKey(id) || individual.containsKey(id),
-    );
+
+  _SwipeWrites propose(int? through) {
+    if (primary != null && through != null && marks.isNotEmpty) {
+      final frontier = primary.frontier;
+      final partial = filtered?.call(marks, exact, through);
+      final plan = partial == null
+          ? inboxReadPlan(item, frontier, through, marks, exact)
+          : (timestamp: partial.watermark, exceptions: partial.exceptions);
+      final at = plan.timestamp;
+      if (at != null &&
+          (legacyThrough == null ||
+              marks.values.any((v) => v > legacyThrough && v <= at))) {
+        return (
+          timestamps: {...timestamps, frontier: at},
+          exact: plan.exceptions,
+        );
+      }
+    }
+    return (timestamps: timestamps, exact: {...exact, ...marks});
   }
-  return (cost, through);
+
+  final bounded = propose(primary?.through);
+  if (!overLimit(bounded.exact)) return bounded;
+  // Cross matching late arrivals only as far as the ordinary writer would.
+  if (primary == null ||
+      primary.through == null ||
+      primary.through == primary.ordinary) {
+    return null;
+  }
+  final fallback = propose(primary.ordinary);
+  return overLimit(fallback.exact) ? null : fallback;
 }
