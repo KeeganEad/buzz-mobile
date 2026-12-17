@@ -89,6 +89,8 @@ Future<Channel?> _resolve(
       } catch (error) {
         failure = error;
       }
+      // The wait can outlast a community switch, and the notifier now reads
+      // the new community: stop before asking it for this one's channel.
       if (!context.mounted || !sameScope()) return null;
       channel = notifier.channelForLink(channelId);
     }

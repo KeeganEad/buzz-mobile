@@ -937,6 +937,77 @@ void main() {
     );
     await app.quit();
   });
+
+  // A tap on a mention in a channel the phone is not in waits for the channel
+  // list. If the community changes during the wait, the list's future follows
+  // the rebuild and answers for the new one: the old community's channel must
+  // not be asked for from it.
+  testWidgets('a tap in Activity that waits for the channel list asks the new '
+      'community for nothing after a switch', (tester) async {
+    const unjoined = '66666666-6666-4666-8666-666666666666';
+    bool readsMemberships(Map<String, dynamic> filter) =>
+        (filter['kinds'] as List?)?.contains(39002) == true &&
+        filter['#p'] != null &&
+        filter['#t'] == null;
+    final firstList = <Completer<void>>[];
+    final (app, other, _, second) = await _start(
+      tester,
+      seed: (app) {
+        app.relay.seed([
+          // An open channel the phone is not in, and a mention in it.
+          app.relay.sign(
+            kind: 39000,
+            tags: [
+              ['d', unjoined],
+              ['name', 'launch'],
+              ['t', 'stream'],
+              ['public'],
+            ],
+          ),
+          app.relay.sign(
+            kind: EventKind.streamMessage,
+            content: 'Ship it from launch',
+            createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 - 10,
+            author: nostr.Keys.generate(),
+            tags: [
+              ['h', unjoined],
+              ['p', app.relay.pubkey],
+            ],
+          ),
+        ]);
+        // The first community's channel list never answers: every read of
+        // the memberships is held.
+        for (var i = 0; i < 6; i++) {
+          firstList.add(app.relay.delayQuery(readsMemberships));
+        }
+      },
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(App)),
+      listen: false,
+    );
+    await tester.tap(find.bySemanticsLabel(RegExp('^Activity')).last);
+    await app.settle(const Duration(seconds: 1));
+    await tester.tap(find.text('All Activity').first);
+    await app.settle(const Duration(seconds: 1));
+    app.expectSees(['Ship it from launch']);
+    expect(container.read(channelsProvider).hasValue, isFalse);
+    // The tap waits for the list, and the community changes meanwhile.
+    await tester.tap(find.text('Ship it from launch').first);
+    await app.settle(const Duration(milliseconds: 500));
+    await container
+        .read(communityListProvider.notifier)
+        .switchCommunity(second.id);
+    await app.settle(const Duration(seconds: 12));
+    expect(container.read(activeCommunityProvider).value?.id, second.id);
+    expect(container.read(channelsProvider).hasValue, isTrue);
+    expect(other.reqs, isNotEmpty);
+    expectIsolated(other, {unjoined});
+    for (final held in firstList) {
+      held.complete();
+    }
+    await app.quit();
+  });
 }
 
 /// A reader who has muted [muted] channels.
