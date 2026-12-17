@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
 
 import 'dart:convert';
@@ -447,6 +448,81 @@ void main() {
     createdAt: DateTime(2026),
     memberCount: 2,
     isMember: true,
+  );
+
+  testWidgets(
+    'Duo keeps yesterday’s selected DM while Activity history is pending',
+    (tester) => withClock(Clock.fixed(DateTime(2026, 12, 15, 12)), () async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(951, 669);
+      tester.view.viewPadding = const FakeViewPadding(right: 76);
+      tester.view.padding = tester.view.viewPadding;
+      addTearDown(tester.view.reset);
+      final pane = ConversationPaneController();
+      addTearDown(pane.dispose);
+      final pending = Completer<HomeFeedResponse>();
+      final at = DateTime(2026, 12, 14, 12).millisecondsSinceEpoch ~/ 1000;
+      final observed = ValueNotifier(
+        buildInboxItems([
+          FeedItem(
+            id: 'live',
+            kind: 9,
+            pubkey: author,
+            content: 'Yesterday’s DM',
+            createdAt: at,
+            channelId: 'DM',
+            channelName: 'DM',
+            tags: const [],
+            category: 'activity',
+          ),
+        ], isDmChannel: (_) => true),
+      );
+      addTearDown(observed.dispose);
+      final reads = _Reads();
+      await _openHome(
+        tester,
+        includeDm: true,
+        viewer: root,
+        liveInbox: observed,
+        reads: () => reads,
+        activityLoad: () => pending.future,
+        page: AdaptiveConversationDestination(
+          controller: pane,
+          preferredListWidth: 375,
+          listToolbarSlots: 1,
+          child: const ActivityPage(),
+        ),
+      );
+      final row = find.byKey(const ValueKey('inbox-row-live'));
+      final scope = ProviderScope.containerOf(
+        tester.element(row),
+        listen: false,
+      );
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      reads.markContextRead('DM', at);
+      observed.value = [];
+      await tester.pumpAndSettle();
+      expect(scope.read(activityProvider).isLoading, isTrue);
+      expect(scope.read(observedInboxItemsProvider), isEmpty);
+      expect(
+        find.byKey(const ValueKey('activity-selection-live')),
+        findsOneWidget,
+      );
+      final stamp = find.byKey(const ValueKey('activity-timestamp-live'));
+      expect(tester.widget<Text>(stamp).data, 'Yesterday');
+      pending.complete(
+        HomeFeedResponse(
+          mentions: [],
+          needsAction: [],
+          activity: [],
+          agentActivity: [],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(row, findsOneWidget);
+    }),
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
   testWidgets(
