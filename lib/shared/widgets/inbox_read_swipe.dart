@@ -1,4 +1,4 @@
-import 'package:buzz/shared/widgets/reduce_motion.dart';
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -11,12 +11,14 @@ import 'package:flutter_hooks/flutter_hooks.dart';
 import '../theme/buzz_icons.dart';
 import '../theme/theme.dart';
 import 'adaptive_conversation_pane.dart';
+import 'reduce_motion.dart';
 
 class InboxReadSwipe extends HookWidget {
   const InboxReadSwipe({
     required this.id,
     required this.onAction,
     this.captureAction,
+    this.onDragStart,
     this.isRead = false,
     this.backgroundKey,
     super.key,
@@ -27,6 +29,9 @@ class InboxReadSwipe extends HookWidget {
 
   /// Capture state from non-reactive sources when the drag begins.
   final VoidCallback Function()? captureAction;
+
+  /// Keep the moving row mounted until the drag settles or is disposed.
+  final VoidCallback Function()? onDragStart;
   final bool isRead;
   final Key? backgroundKey;
   final Widget child;
@@ -34,7 +39,24 @@ class InboxReadSwipe extends HookWidget {
   @override
   Widget build(BuildContext context) {
     const threshold = .58;
-    final gestureRead = useRef<VoidCallback?>(null);
+    final gesture = useRef<({VoidCallback read, VoidCallback? release})?>(null);
+    final pointers = useMemoized(() => <int>{});
+    final released = useRef(false);
+    final retry = useRef(false);
+    void release(PointerEvent event) {
+      if (pointers.remove(event.pointer) && pointers.isEmpty) {
+        released.value = gesture.value != null;
+      }
+    }
+
+    void reset() {
+      gesture.value?.release?.call();
+      gesture.value = null;
+      released.value = false;
+      retry.value = false;
+    }
+
+    useEffect(() => reset, const []);
     final progress = useValueNotifier(0.0);
     final pulse = useAnimationController(
       duration: const Duration(milliseconds: 180),
@@ -54,17 +76,23 @@ class InboxReadSwipe extends HookWidget {
         direction: DismissDirection.endToStart,
         dismissThresholds: const {DismissDirection.endToStart: threshold},
         confirmDismiss: (_) async {
-          (gestureRead.value ?? onAction)();
-          gestureRead.value = null;
+          final read = gesture.value?.read ?? onAction;
+          reset();
+          read();
           return false;
         },
         onUpdate: (details) {
+          if (retry.value) reset();
           if (details.progress == 0) {
-            gestureRead.value = null;
-          } else {
-            gestureRead.value ??= captureAction?.call() ?? onAction;
+            reset();
+          } else if (details.progress > progress.value) {
+            // Returning to rest after confirmation is not a second drag.
+            gesture.value ??= (
+              read: captureAction?.call() ?? onAction,
+              release: onDragStart?.call(),
+            );
           }
-          progress.value = (details.progress / threshold).clamp(0.0, 1.0);
+          progress.value = details.progress;
           if (details.reached == details.previousReached) return;
           if (details.reached) {
             HapticFeedback.mediumImpact();
@@ -82,7 +110,7 @@ class InboxReadSwipe extends HookWidget {
               child: AnimatedBuilder(
                 animation: Listenable.merge([progress, pulse]),
                 builder: (context, _) {
-                  final amount = progress.value;
+                  final amount = (progress.value / threshold).clamp(0.0, 1.0);
                   return Opacity(
                     opacity: amount,
                     child: Transform.scale(
@@ -157,7 +185,20 @@ class InboxReadSwipe extends HookWidget {
         ),
       ),
     );
-    return inboxGestureSlop(context, swipe);
+    return Listener(
+      onPointerDown: (event) => pointers.add(event.pointer),
+      onPointerUp: release,
+      onPointerCancel: release,
+      // Dismissible can accept another drag before returning to zero.
+      // Only an update from this move starts a new swipe. A stray touch
+      // during the previous fling must leave its animation ticks alone.
+      onPointerMove: (_) {
+        if (!released.value) return;
+        retry.value = true;
+        scheduleMicrotask(() => retry.value = false);
+      },
+      child: inboxGestureSlop(context, swipe),
+    );
   }
 }
 

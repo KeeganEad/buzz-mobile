@@ -185,6 +185,7 @@ class ActivityPage extends HookConsumerWidget {
     final pane = splitDuo ? ConversationPaneScope.maybeOf(context) : null;
     final openedUnread = useState<({LocalKey key, FeedItem target})?>(null);
     final selectedId = pane?.selectedId;
+    final drag = useRef<_ActivityDrag?>(null);
 
     // The current read, whose `complete` says whether a source failed.
     final feed = feedAsync.asData?.value;
@@ -861,14 +862,7 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
       final sections = _activitySections(visibleItems, isDone, today);
-      // Attention and history can split into two rows for the same
-      // conversation. Keep the drag with the unread group in either split.
-      final (swipeKeys, indices) = _swipeKeys(
-        sections,
-        selectedId,
-        attentionRows,
-        selected,
-      );
+      final (swipeKeys, indices) = _swipeKeys(sections, drag.value);
       bodySliver = DecoratedSliver(
         decoration: BoxDecoration(
           color: context.colors.surface,
@@ -886,7 +880,7 @@ class ActivityPage extends HookConsumerWidget {
               final channel = item.item.channelId != null
                   ? channelById[item.item.channelId]
                   : null;
-              final key = swipeKeys[index];
+              final key = read ? null : swipeKeys[index];
               final id = key?.value ?? item.id;
               return Column(
                 key: key,
@@ -899,6 +893,7 @@ class ActivityPage extends HookConsumerWidget {
                     today: today,
                     key: ValueKey(id),
                     swipeId: id,
+                    onDragStart: () => _trackDrag(drag, id, item),
                     item: item,
                     channel: channel,
                     currentPubkey: myPk,

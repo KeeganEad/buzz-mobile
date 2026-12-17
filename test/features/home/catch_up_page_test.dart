@@ -789,8 +789,14 @@ void main() {
     ('attention swap', 2, 0),
     ('attention swap after return', 2, 0),
     ('attention swap opened after return', 2, 0),
+    ('attention swap finishing after return', 2, 0),
     ('attention swap cancel after return', 2, 0),
+    ('attention swap cancel retry after return', 2, 0),
+    ('attention swap cancel immediate after return', 2, 0),
     ('catchup people', 20, 980),
+    ('catchup unselected people', 20, 980),
+    ('catchup swipe cached people', 20, 980),
+    ('dm split after return', 2, 0),
     ('catchup solo people', 20, 980),
     ('catchup hidden people', 20, 980),
     ('catchup cached people', 20, 980),
@@ -883,6 +889,9 @@ void main() {
       final swap = selection.startsWith('attention swap');
       final visible = ValueNotifier(true);
       addTearDown(visible.dispose);
+      final dmSplit = selection == 'dm split after return';
+      final cachedSwipe = selection == 'catchup swipe cached people';
+      final unselected = selection == 'catchup unselected people';
       final catchup = selection.startsWith('catchup');
       final soloArrival = selection == 'catchup solo people';
       final combined = selection == 'legacy combined';
@@ -950,7 +959,7 @@ void main() {
         channelName: 'mobile',
         tags: [
           if (!isRoot(at) &&
-              !(selection == 'dm gap' && at == 999) &&
+              !((dmSplit || selection == 'dm gap') && at == 999) &&
               !(selection == 'dm manual all' && at == 998))
             const ['e', nestedParentId, '', 'reply'],
           if (selection == 'broadcasts' ||
@@ -984,7 +993,7 @@ void main() {
               combined && i == 16 ? 982 : 1000 - i - (prefix && i > 0 ? 1 : 0),
             ),
       ];
-      final separate = selection == 'catchup cached people';
+      final separate = cachedSwipe || selection == 'catchup cached people';
       List<AttentionGroup>? currentGroups = separate
           ? [
               (events: [reply(late)], soloMessages: const []),
@@ -1000,7 +1009,9 @@ void main() {
               ? [reply(1001)]
               : [...shown, if (selection == 'refresh') reply(999)],
           isDmChannel: (_) =>
-              selection == 'dm manual all' || selection == 'dm broadcasts',
+              dmSplit ||
+              selection == 'dm manual all' ||
+              selection == 'dm broadcasts',
         ),
       );
       addTearDown(inbox.dispose);
@@ -1014,6 +1025,7 @@ void main() {
         selection.endsWith('mentions')
             ? InboxFilter.mention
             : (dmGap &&
+                      !dmSplit &&
                       selection != 'dm manual all' &&
                       selection != 'dm broadcasts') ||
                   selection == 'retained pending threads' ||
@@ -1086,7 +1098,7 @@ void main() {
             child: ActivityPage(
               typeFilter: filter,
               senderFilter: sender,
-              attentionGroups: catchup
+              attentionGroups: catchup || dmSplit
                   ? arrivals
                   : swap
                   ? Provider<List<AttentionGroup>?>((ref) {
@@ -1126,13 +1138,15 @@ void main() {
         ]);
         await tester.pumpAndSettle();
       }
-      await tester.tap(row);
-      await tester.pumpAndSettle();
+      if (!unselected) {
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+      }
       final scope = ProviderScope.containerOf(
         tester.element(row),
         listen: false,
       );
-      if (swap) {
+      if (swap || dmSplit) {
         if (selection.endsWith('after return')) {
           visible.value = false;
           await tester.pump();
@@ -1144,9 +1158,16 @@ void main() {
         await drag.moveBy(const Offset(-40, 0));
         await drag.moveBy(const Offset(-160, 0));
         await tester.pump();
-        final opened = selection.contains('opened');
+        final opened = dmSplit || selection.contains('opened');
         final at = opened ? 999 : 1000;
         reads.markContextRead('msg:r$at', at);
+        reads.writes.clear();
+        if (dmSplit) {
+          currentGroups = [
+            (events: [reply(1000)], soloMessages: const []),
+          ];
+          scope.invalidate(arrivals);
+        }
         inbox.value = buildInboxItems([
           ...shown,
           if (!opened)
@@ -1161,17 +1182,35 @@ void main() {
               tags: const [],
               category: 'mention',
             ),
-        ]);
-        await tester.pump();
+        ], isDmChannel: (_) => dmSplit);
+        await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('activity-selection-r999')),
           findsOneWidget,
         );
         expect(row, findsOneWidget);
+        if (selection == 'attention swap after return') {
+          // Lifting another finger must not end this drag.
+          final other = await tester.startGesture(
+            tester.getTopRight(find.byKey(const ValueKey('inbox-row-r999'))) +
+                const Offset(-20, 20),
+          );
+          await other.up();
+        }
+        // Reverse with the same pointer, then either finish the drag or
+        // release below threshold and try again on the remaining row.
+        await drag.moveBy(const Offset(95, 0));
+        await tester.pump(const Duration(milliseconds: 300));
         if (selection.contains('cancel')) {
-          await drag.moveBy(const Offset(160, 0));
           await drag.up();
-          await tester.pumpAndSettle();
+          if (selection.contains('immediate')) {
+            await tester.pump();
+          } else if (selection.contains('retry')) {
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 15));
+          } else {
+            await tester.pumpAndSettle();
+          }
           expect(reads.explicitMessages, isEmpty);
           await tester.drag(
             find.byKey(const ValueKey('inbox-row-r999')),
@@ -1181,9 +1220,24 @@ void main() {
           expect(reads.explicitMessages, {'r999': 999});
           return;
         }
-        await drag.moveBy(const Offset(-130, 0));
+        await drag.moveBy(const Offset(-225, 0));
         await drag.up();
+        if (selection.contains('finishing')) {
+          await tester.pump();
+          final visibleRow = find.byKey(const ValueKey('inbox-row-r999'));
+          final touch = await tester.startGesture(
+            tester.getCenter(visibleRow) + const Offset(150, 0),
+          );
+          await touch.moveBy(const Offset(0, 1));
+          await tester.pump(const Duration(milliseconds: 16));
+          await touch.up();
+        }
         await tester.pumpAndSettle();
+        if (dmSplit) {
+          expect(reads.writes, {manualDm.id: 1000});
+          expect(reads.explicitMessages, isEmpty);
+          return;
+        }
         expect(reads.explicitMessages, {'r999': 999, 'r1000': 1000});
         return;
       }
@@ -1293,7 +1347,10 @@ void main() {
       }
       TestGesture? drag;
       if (catchup) {
-        drag = await tester.startGesture(tester.getCenter(row));
+        final target = cachedSwipe
+            ? find.byKey(ValueKey('inbox-row-r$late'))
+            : row;
+        drag = await tester.startGesture(tester.getCenter(target));
         await drag.moveBy(const Offset(-40, 0));
         await drag.moveBy(const Offset(-160, 0));
         await tester.pump();
@@ -1319,7 +1376,10 @@ void main() {
         reads.hiddenOverride = true;
       }
       if (catchup) {
-        final events = [for (var i = 1000; i >= late; i--) reply(i)];
+        final events = [
+          if (unselected) reply(1001),
+          for (var i = 1000; i >= late; i--) reply(i),
+        ];
         final arrival = NostrEvent(
           id: 'r$late',
           createdAt: late,
@@ -1484,6 +1544,11 @@ void main() {
           if (newest && late == 16)
             for (final e in shown.skip(1).take(late)) e.id: e.createdAt,
         });
+        return;
+      }
+      if (cachedSwipe) {
+        expect(reads.writes, isEmpty);
+        expect(reads.explicitMessages, {'r$late': late});
         return;
       }
       if (separate || soloArrival) {

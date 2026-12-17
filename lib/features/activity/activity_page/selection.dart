@@ -55,41 +55,64 @@ bool _usesThreadScope(
       );
 }
 
-(Map<int, ValueKey<String>>, Map<ValueKey<String>, int>) _swipeKeys(
-  List<({String? heading, InboxItem item, bool read})> sections,
-  String? selectedId,
-  Set<InboxItem> attentionRows,
-  bool Function(InboxItem) selected,
+// History and attention can show two rows for the same conversation.
+// Keep the mounted key of the one the user actually started dragging.
+typedef _ActivityDrag = ({String key, Set<String> ids, String? soloChannel});
+
+VoidCallback _trackDrag(
+  ObjectRef<_ActivityDrag?> active,
+  String key,
+  InboxItem item,
 ) {
-  final swipeKeys = <int, ValueKey<String>>{};
-  final indices = <ValueKey<String>, int>{};
-  if (selectedId != null) {
-    for (final (index, section) in sections.indexed) {
-      if (section.read) break;
-      final row = section.item;
-      final opened = selected(row);
-      if (!opened && !attentionRows.contains(row)) continue;
-      final key = ValueKey(_swipeId(row, selectedId));
-      // A selected history row takes priority over a separate preview
-      // until catch-up merges their messages.
-      final previous = indices[key];
-      if (previous != null && !opened) continue;
-      if (previous != null) swipeKeys.remove(previous);
-      swipeKeys[index] = key;
-      indices[key] = index;
-    }
-  }
-  return (swipeKeys, indices);
+  final drag = (
+    key: key,
+    ids: {for (final event in item.groupItems) event.id},
+    soloChannel: item.item.category == 'solo' ? item.item.channelId : null,
+  );
+  active.value = drag;
+  return () {
+    if (active.value == drag) active.value = null;
+  };
 }
 
-String _swipeId(InboxItem row, String selectedId) {
-  if (row.item.category == 'solo') return 'solo:${row.item.channelId}';
-  if (!row.conversationId.startsWith('dm:')) return row.conversationId;
-  final e = row.groupItems.firstWhere(
-    (e) => e.id == selectedId,
-    orElse: () => row.item,
-  );
-  return '${row.conversationId}:${threadReferenceOf(e.tags).rootId}';
+(List<ValueKey<String>?>, Map<ValueKey<String>, int>) _swipeKeys(
+  List<({String? heading, InboxItem item, bool read})> sections,
+  _ActivityDrag? drag,
+) {
+  final keys = <ValueKey<String>?>[];
+  final indices = <ValueKey<String>, int>{};
+  int? moving;
+  int? soloPreview;
+  for (final section in sections) {
+    if (section.read) break;
+    final row = section.item;
+    final index = keys.length;
+    if (drag != null) {
+      // A canceled swipe can leave a borrowed key on the next drag until
+      // the list rebuilds. Match the original messages, not the borrowed ID.
+      if (drag.ids.contains(row.id) && row.id == drag.key) {
+        moving = index;
+      } else if (moving == null &&
+          row.groupItems.any((e) => drag.ids.contains(e.id))) {
+        moving = index;
+      } else if (drag.soloChannel != null &&
+          row.item.category == 'solo' &&
+          row.item.channelId == drag.soloChannel) {
+        soloPreview ??= index;
+      }
+    }
+    final key = row.id == drag?.key ? null : ValueKey(row.id);
+    if (key != null) indices[key] = index;
+    keys.add(key);
+  }
+  moving ??= soloPreview;
+  if (drag != null && moving != null) {
+    final key = ValueKey(drag.key);
+    indices.remove(keys[moving]);
+    keys[moving] = key;
+    indices[key] = moving;
+  }
+  return (keys, indices);
 }
 
 Map<String, int> _displayedMarks(InboxItem item, List<NostrEvent>? solo) => {

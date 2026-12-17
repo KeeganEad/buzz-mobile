@@ -15,6 +15,7 @@ const _inboxRowPadding = EdgeInsets.symmetric(
 class _InboxRow extends HookConsumerWidget {
   final InboxItem item;
   final String swipeId;
+  final VoidCallback Function() onDragStart;
   final DateTime today;
   final Channel? channel;
   final String? currentPubkey;
@@ -28,6 +29,7 @@ class _InboxRow extends HookConsumerWidget {
     super.key,
     required this.item,
     required this.swipeId,
+    required this.onDragStart,
     required this.today,
     required this.channel,
     required this.currentPubkey,
@@ -135,6 +137,7 @@ class _InboxRow extends HookConsumerWidget {
       isRead: isDone,
       onAction: isDone ? onMarkUnread : () => captureRead()(),
       captureAction: isDone ? null : captureRead,
+      onDragStart: isDone ? null : onDragStart,
       backgroundKey: ValueKey('inbox-swipe-background-${item.id}'),
       child: Material(
         color: context.colors.surface,
