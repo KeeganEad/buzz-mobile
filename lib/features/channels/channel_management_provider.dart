@@ -24,6 +24,7 @@ import 'channel.dart';
 import 'channel_metadata_updates.dart';
 import 'channel_sections/channel_sections_provider.dart';
 import 'channels_provider.dart';
+import 'membership_authority_store.dart';
 import 'saved_channel_page.dart';
 
 export 'channel_metadata_updates.dart';
@@ -345,32 +346,63 @@ ChannelDetails channelDetailsFromEvent(NostrEvent event) {
     archivedAt: data.isArchived ? eventTime : null,
     ttlSeconds: data.ttlSeconds,
     ttlDeadline: data.ttlDeadline,
+    membershipAuthority: data.membershipAuthority,
+    metadataRevision: (createdAt: event.createdAt, id: event.id),
   );
 }
 
-/// Single channel's metadata via kind:39000.
-final channelDetailsProvider = FutureProvider.family<ChannelDetails, String>((
-  ref,
-  channelId,
-) async {
-  final session = ref.watch(relaySessionProvider.notifier);
-  final events = await session.fetchHistory(
-    NostrFilter(
-      kinds: [39000],
-      tags: {
-        '#d': [channelId],
-      },
-      limit: 1,
-    ),
-  );
-  if (events.isEmpty) {
-    // A channel that turned private or was deleted stays in the saved
-    // directory until its next full read. Opening it is how we learn early.
-    ref.read(channelsProvider.notifier).forgetDirectoryChannel(channelId);
-    throw Exception('Channel not found: $channelId');
-  }
-  return channelDetailsFromEvent(events.first);
-});
+/// Single channel's metadata via kind:39000. Its membership authority goes to
+/// [membershipAuthorityStoreProvider] if it is the newest seen.
+final channelDetailsProvider =
+    FutureProvider.family<ChannelDetails, (MembershipAuthorityStore, String)>((
+      ref,
+      key,
+    ) async {
+      final (authorities, channelId) = key;
+      // Successful entries have no dependency on the current community. Only
+      // an interrupted read or retry needs to resume when its scope returns.
+      void checkScope() {
+        if (!ref.mounted) throw const StaleChannelRefresh();
+        if (!identical(
+          authorities,
+          ref.read(membershipAuthorityStoreProvider),
+        )) {
+          ref.watch(
+            membershipAuthorityStoreProvider.select(
+              (store) => identical(authorities, store),
+            ),
+          );
+          throw StateError('Channel details belong to an inactive community');
+        }
+      }
+
+      checkScope();
+      final session = ref.watch(relaySessionProvider.notifier);
+      final events = await session.fetchHistory(
+        NostrFilter(
+          kinds: [39000],
+          tags: {
+            '#d': [channelId],
+          },
+          limit: 1,
+        ),
+      );
+      checkScope();
+      if (events.isEmpty) {
+        // A channel that turned private or was deleted stays in the saved
+        // directory until its next full read. Opening it is how we learn early.
+        ref.read(channelsProvider.notifier).forgetDirectoryChannel(channelId);
+        throw Exception('Channel not found: $channelId');
+      }
+      final details = channelDetailsFromEvent(events.first);
+      if (keepsMembershipAuthority(details.channelType, details.labels)) {
+        authorities.accept(channelId, (
+          authority: details.membershipAuthority,
+          revision: details.metadataRevision,
+        ));
+      }
+      return details;
+    });
 
 /// Channel members from kind:39002 NIP-29 members event.
 final channelMembersProvider = FutureProvider.autoDispose

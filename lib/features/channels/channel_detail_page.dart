@@ -123,6 +123,7 @@ import 'message_long_press_region.dart';
 import 'message_reply_drag_target.dart';
 import 'message_content.dart';
 import 'message_mention_pill.dart';
+import 'membership_authority_store.dart';
 import 'message_media_avatar.dart';
 import 'message_skeleton_body.dart';
 import '../../shared/read_state/deferred_read_state_update.dart';
@@ -191,6 +192,7 @@ double _conversationHeaderHeight(
 );
 
 class _ResolvedChannelDetailPage extends HookConsumerWidget {
+  final MembershipAuthorityStore openingAuthorities;
   final Channel channel;
 
   /// Uses personal assistant routing for a chat placed in Me.
@@ -212,6 +214,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
 
   const _ResolvedChannelDetailPage({
+    required this.openingAuthorities,
     super.key,
     required this.channel,
     required this.personalChat,
@@ -270,7 +273,9 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
       initial: initialAssistant,
       messages: relayMessagesState.value ?? const [],
     );
-    final detailsAsync = ref.watch(channelDetailsProvider(channel.id));
+    final detailsAsync = ref.watch(
+      channelDetailsProvider((openingAuthorities, channel.id)),
+    );
     final isOrdinaryStream = channel.isStream && !personalChat;
     final listedChannel = _watchListedChannel(
       ref,
@@ -684,6 +689,7 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
 
     Future<void> openChannelDetails() async {
       final shouldClose = await showChannelDetailsPage(
+        openingAuthorities: openingAuthorities,
         context: context,
         channel: resolvedChannel,
         currentPubkey: currentPubkey,

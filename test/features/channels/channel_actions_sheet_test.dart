@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
+import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_provider.dart';
 import 'package:buzz/features/channels/channel_sections/channel_sections_storage.dart';
 import 'package:buzz/features/channels/channel_sections/workspace_layout.dart';
@@ -84,8 +85,11 @@ Widget _modalApp({
   Future<ChannelCanvas>? pendingCanvas,
   List<Override>? sectionOverrides,
   String? sectionId,
+  FutureOr<void> Function(BuildContext context, String pubkey)? onMemberTap,
+  ChannelsNotifier Function()? channels,
 }) => ProviderScope(
   overrides: [
+    if (channels != null) channelsProvider.overrideWith(channels),
     currentPubkeyProvider.overrideWith((ref) => _currentPubkey),
     channelMembersProvider(channel.id).overrideWith((ref) => loadMembers()),
     ...sectionOverrides ??
@@ -118,7 +122,7 @@ Widget _modalApp({
                   context: context,
                   channel: channel,
                   currentPubkey: _currentPubkey,
-                  onMemberTap: (_, _) {},
+                  onMemberTap: onMemberTap ?? (_, _) {},
                   personalChat: soloDetails,
                   soloSettings: soloDetails
                       ? (rename, render) => render(
@@ -1065,6 +1069,198 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
 
+  // NIP-MA: the long-press sheet opens without a conversation, so it must not
+  // start the channel's metadata read, which main never sends from here. It
+  // shows the authority the channel list already has.
+  testWidgets('channel details sheet does not start a metadata read', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _modalApp(
+        channel: _channel(),
+        details: true,
+        loadMembers: () async => [],
+        createChannelActions: (ref) => _FakeChannelActions(ref),
+      ),
+    );
+    await tester.tap(find.text('Open actions'));
+    await tester.pumpAndSettle();
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ChannelDetailsPage)),
+    );
+    expect(
+      container.exists(
+        channelDetailsProvider((
+          container.read(membershipAuthorityStoreProvider),
+          _channel().id,
+        )),
+      ),
+      isFalse,
+    );
+  });
+
+  testWidgets(
+    'iPhone native details keep the membership authority row and its action',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 912);
+      tester.view.padding = const FakeViewPadding(top: 62);
+      tester.view.viewPadding = const FakeViewPadding(top: 62);
+      addTearDown(tester.view.reset);
+      final authority = 'b' * 64;
+      final managed = Channel.fromJson({
+        ..._channel().toJson(),
+        'membership_authority': authority,
+      });
+      final opened = <String>[];
+      await tester.pumpWidget(
+        _modalApp(
+          channel: managed,
+          details: true,
+          loadMembers: () async => [],
+          createChannelActions: (ref) => _FakeChannelActions(ref),
+          onMemberTap: (_, pubkey) => opened.add(pubkey),
+        ),
+      );
+      const bridge = MethodChannel('buzz/channel_actions_sheet');
+      final result = Completer<String?>();
+      Map? payload;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
+        call,
+      ) async {
+        // The sheet re-sends its model as members load; keep the latest.
+        if (call.method == 'present' || call.method == 'update') {
+          payload = call.arguments as Map;
+        }
+        return call.method == 'present' ? result.future : null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          bridge,
+          null,
+        ),
+      );
+      await tester.tap(find.text('Open actions'));
+      await tester.pumpAndSettle();
+      final sections = (payload!['sections'] as List)
+          .map((group) => (group as List).cast<Map>())
+          .toList();
+      final members = sections.firstWhere(
+        (rows) =>
+            rows.any((row) => row['id'] == 'membership-authority:$authority'),
+      );
+      final row = members.firstWhere(
+        (row) => row['id'] == 'membership-authority:$authority',
+      );
+      expect(row['label'], startsWith('Members managed by '));
+      expect(row['subtitle'], contains('requests it decides'));
+      expect(row['button'], isTrue);
+      expect(row['enabled'], isTrue);
+      expect(row.containsKey('agent'), isFalse);
+
+      // The embedded sheet renders the row as a button with its explanation.
+      final model = Map<String, dynamic>.from(payload!);
+      expect(
+        model['sections'].toString(),
+        isNot(contains('loading')),
+        reason: 'members have loaded',
+      );
+      result.complete('membership-authority:$authority');
+      await tester.pumpAndSettle();
+      expect(opened, [authority]);
+      final selected = <String>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('embedded-sheet-engine'),
+          child: MaterialApp(
+            theme: utilitySurfaceThemeData(AppTheme.light()),
+            home: ChannelSheetContent(data: model, onSelect: selected.add),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final label = find.textContaining('Members managed by ');
+      await tester.ensureVisible(label);
+      expect(find.textContaining('requests it decides'), findsOneWidget);
+      final handle = tester.ensureSemantics();
+      expect(
+        tester.getSemantics(
+          find.ancestor(of: label, matching: find.byType(Semantics)).first,
+        ),
+        isSemantics(isButton: true, hasTapAction: true),
+      );
+      handle.dispose();
+      await tester.tap(label);
+      expect(selected, ['membership-authority:$authority']);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'iPhone native details: a choice made before a handoff opens no one',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 912);
+      addTearDown(tester.view.reset);
+      final a = 'a' * 64;
+      final b = 'b' * 64;
+      Channel managedBy(String key) => Channel.fromJson({
+        ..._channel().toJson(),
+        'membership_authority': key,
+      });
+      final listed = _ListedChannels([managedBy(a)]);
+      final opened = <String>[];
+      await tester.pumpWidget(
+        _modalApp(
+          channel: managedBy(a),
+          details: true,
+          loadMembers: () async => [],
+          createChannelActions: (ref) => _FakeChannelActions(ref),
+          onMemberTap: (_, pubkey) => opened.add(pubkey),
+          channels: () => listed,
+        ),
+      );
+      const bridge = MethodChannel('buzz/channel_actions_sheet');
+      final result = Completer<String?>();
+      Map? payload;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
+        call,
+      ) async {
+        if (call.method == 'present' || call.method == 'update') {
+          payload = call.arguments as Map;
+        }
+        return call.method == 'present' ? result.future : null;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          bridge,
+          null,
+        ),
+      );
+      Iterable<String> ids() => (payload!['sections'] as List)
+          .expand((group) => group as List)
+          .map((row) => (row as Map)['id'] as String);
+      await tester.tap(find.text('Open actions'));
+      await tester.pumpAndSettle();
+      final tappedA = ids().singleWhere(
+        (id) => id.startsWith('membership-authority'),
+      );
+      expect(tappedA, 'membership-authority:$a');
+
+      // The channel list hands off to B while UIKit is still dismissing.
+      listed.setChannels([managedBy(b)]);
+      await tester.pumpAndSettle();
+      expect(ids(), contains('membership-authority:$b'));
+      expect(ids(), isNot(contains(tappedA)));
+
+      result.complete(tappedA);
+      await tester.pumpAndSettle();
+      expect(opened, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   // NIP-MA: the channel's membership authority stores a join or leave as a
   // request. The details sheet may still be open, so the notice must show
   // above it, where the page's snackbar would be covered, and it may be gone
@@ -1740,6 +1936,20 @@ class _FakeChannelActions extends ChannelActions {
 }
 
 /// Lists the sheet's channel with whatever [latest] holds when asked.
+class _ListedChannels extends ChannelsNotifier {
+  _ListedChannels(this._channels);
+
+  List<Channel> _channels;
+
+  @override
+  Future<List<Channel>> build() => SynchronousFuture(_channels);
+
+  void setChannels(List<Channel> channels) {
+    _channels = channels;
+    state = AsyncData(channels);
+  }
+}
+
 class _KnownTimesChannels extends ChannelsNotifier {
   int? latest;
 

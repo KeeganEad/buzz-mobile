@@ -72,7 +72,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
         _fetchChannelMemberships(session, pubkey, strong: strong),
       ),
       kind: 39002,
-    );
+    ).values.toList();
     Set<String> ids(List<NostrEvent> rosters) => rosters
         .map((event) => event.getTagValue('d'))
         .whereType<String>()

@@ -10,6 +10,9 @@ class _SavedDirectoryHarness {
   final File file;
   _FakeRelaySession session;
   final sessions = <_FakeRelaySession>[];
+
+  /// Every save the app has started, in order.
+  final writes = <Future<bool>>[];
   var now = DateTime.utc(2026, 1, 1);
   late ProviderContainer container;
 
@@ -42,7 +45,7 @@ class _SavedDirectoryHarness {
       session: session,
       overrides: [
         openChannelDirectoryStorageProvider.overrideWithValue(
-          storage ?? OpenChannelDirectoryStorage(Future.value(file)),
+          storage ?? _RecordingDirectoryStorage(Future.value(file), writes),
         ),
         channelDirectoryClockProvider.overrideWithValue(() => now),
       ],
@@ -86,10 +89,15 @@ class _SavedDirectoryHarness {
     ]..sort();
   }
 
-  /// Saving runs behind the list update, on real file I/O.
+  /// Saving runs behind the list update, on real file I/O: waits for every
+  /// save started so far to finish, however long the disk takes, rather than
+  /// for a fixed time.
   Future<void> expectSaved(List<String> expected) async {
-    for (var i = 0; i < 200 && !listEquals(saved(), expected); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+    await _settle();
+    for (var seen = -1; seen != writes.length;) {
+      seen = writes.length;
+      await Future.wait(writes);
+      await _settle();
     }
     expect(saved(), expected);
   }
@@ -102,6 +110,158 @@ class _SavedDirectoryHarness {
 }
 
 void _savedDirectoryCases() {
+  for (final failed in [true, false]) {
+    for (final (order, unlisted, full) in [
+      ('directory first', false, false),
+      ('search first', false, false),
+      if (failed) ...[
+        ('before tap', false, false),
+        ('before tap', true, false),
+        ('before tap', true, true),
+      ],
+    ]) {
+      final saveTarget = failed && !unlisted;
+      testWidgets(
+        'quiet removal during Search (failed list: $failed, $order, unlisted: $unlisted, full: $full)',
+        (tester) async {
+          final manager = 'a' * 64;
+          late _SavedDirectoryHarness app;
+          late Channel opened;
+          await tester.runAsync(() async {
+            final old = _meta(
+              id: _channelA,
+              name: 'general',
+              createdAt: 100,
+              membershipAuthority: manager,
+              unlisted: unlisted,
+            );
+            final other = _meta(id: _channelB, name: 'other');
+            app = await _SavedDirectoryHarness.create(
+              _FakeRelaySession(
+                memberships: const [],
+                metadata: [saveTarget ? old : other],
+              ),
+            );
+            await app.launch();
+            await app.open();
+            await app.expectSaved([saveTarget ? 'general' : 'other']);
+            app.container.dispose();
+            app.now = app.now.add(
+              full ? const Duration(hours: 25) : const Duration(minutes: 5),
+            );
+            app.session = _FakeRelaySession(
+              memberships: [if (unlisted) _membership(_channelA, 'me')],
+              membershipFailures: failed ? 1 : 0,
+              metadata: [old],
+            );
+            if (failed) {
+              await expectLater(app.launch(), throwsException);
+            } else {
+              await app.launch();
+            }
+
+            late Future<Channel?> hit;
+            if (order != 'before tap') {
+              app.session.pauseNextMemberMetadataQuery();
+              final started = app.session.nextMemberMetadataQueryStarted;
+              hit = app.channels.fetchOpenChannel(_channelA);
+              await started;
+            }
+            app.session.metadata = [
+              if (full) other,
+              _meta(
+                id: _channelA,
+                name: 'renamed',
+                createdAt: 200,
+                eventId: 'new',
+                unlisted: unlisted,
+              ),
+            ];
+            app.session.pauseNextDirectoryQuery();
+            await app.channels.ensureDirectoryLoaded();
+            await app.session.nextDirectoryQueryStarted;
+            Future<void> finishDirectory() async {
+              app.session.resumePausedDirectoryQuery();
+              await app.expectSaved([
+                if (!saveTarget) 'other',
+                if (!unlisted) 'renamed',
+              ]);
+              expect(app.reads().last == null, full);
+            }
+
+            if (order != 'search first') await finishDirectory();
+            if (order == 'before tap') {
+              // A held public row cannot authorize an open on its own.
+              app.session.metadata = [];
+              expect(await app.channels.fetchOpenChannel(_channelA), isNull);
+              expect(app.channels.channelForLink(_channelA), isNull);
+              expect(
+                app.container
+                    .read(membershipAuthorityStoreProvider)
+                    .tracks(_channelA),
+                unlisted,
+              );
+              // A lagging reader still names the former manager.
+              app.session.metadata = [old];
+              hit = app.channels.fetchOpenChannel(_channelA);
+            } else {
+              app.session.resumePausedMemberMetadataQuery();
+            }
+            opened = (await hit)!;
+            app.channels.rememberOpened(opened);
+            if (order == 'search first') await finishDirectory();
+            expect(app.container.read(channelsProvider).hasError, failed);
+          });
+
+          // Settings opens from the older answer before conversation details
+          // can repair it. Let the profile cache flush its 50 ms batch.
+          expect(
+            app.container
+                .read(userCacheProvider.notifier)
+                .needsLinkedLookup(manager),
+            isTrue,
+          );
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: app.container,
+              child: MaterialApp(
+                theme: AppTheme.light(),
+                home: ChannelDetailsPage(
+                  channel: opened,
+                  currentPubkey: 'me',
+                  onMemberTap: (_, _) {},
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(
+            app.session.historyFilters.where(
+              (f) =>
+                  f.kinds.contains(0) &&
+                  (f.authors?.contains(manager) ?? false),
+            ),
+            isEmpty,
+          );
+          expect(
+            find.byKey(
+              const ValueKey('channel-details-membership-authority-row'),
+            ),
+            findsNothing,
+          );
+          final winner = app.container.read(
+            membershipAuthorityStoreProvider,
+          )[_channelA];
+          expect(winner?.revision?.createdAt, 200);
+          expect(winner?.authority, isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+          app.container.dispose();
+        },
+      );
+    }
+  }
+
   test('the saved directory holds only discoverable channels', () async {
     final app = await _SavedDirectoryHarness.create(
       _FakeRelaySession(
@@ -141,6 +301,11 @@ void _savedDirectoryCases() {
     expect(app.reads().last, isNotNull);
     expect(app.unjoined(), isEmpty);
     await app.expectSaved([]);
+    final store = app.container.read(membershipAuthorityStoreProvider);
+    expect(store[_channelA]?.revision?.createdAt, 200);
+    expect(store.tracks(_channelD), isFalse);
+    expect(await app.channels.fetchOpenChannel(_channelA), isNull);
+    expect(app.channels.channelForLink(_channelA), isNull);
   });
 
   test('a catch-up starts before the last read, by device clock', () async {
@@ -305,7 +470,9 @@ void _savedDirectoryCases() {
       metadata: [_meta(id: _channelB, name: 'fresh', createdAt: 50)],
     );
     final file = Completer<File?>();
-    await app.launch(storage: OpenChannelDirectoryStorage(file.future));
+    await app.launch(
+      storage: _RecordingDirectoryStorage(file.future, app.writes),
+    );
     final opened = app.channels.ensureDirectoryLoaded();
     await _settle();
     app.session.pauseNextDirectoryQuery();
@@ -333,26 +500,49 @@ void _savedDirectoryCases() {
   test(
     'a full read in flight does not bring back a channel dropped on open',
     () async {
-      final app = await _SavedDirectoryHarness.create(
-        _FakeRelaySession(
-          memberships: const [],
-          metadata: [
-            _meta(id: _channelA, name: 'general', createdAt: 100),
-            _meta(id: _channelB, name: 'fresh', createdAt: 100),
-          ],
+      final first = [
+        _meta(
+          id: _channelA,
+          name: 'general',
+          createdAt: 100,
+          membershipAuthority: 'a' * 64,
         ),
+        _meta(id: _channelB, name: 'fresh', createdAt: 100),
+      ];
+      final received = Completer<void>();
+      late final _FakeRelaySession session;
+      session = _FakeRelaySession(
+        memberships: const [],
+        metadata: first,
+        metadataPageBuilder: (page) {
+          if (page == 0) return first;
+          if (page == 2) {
+            session.pauseNextDirectoryQuery();
+            received.complete();
+            return [
+              _meta(id: _channelA, name: 'general', createdAt: 200),
+              first.last,
+            ];
+          }
+          return const [];
+        },
       );
+      final app = await _SavedDirectoryHarness.create(session);
       await app.launch();
       await app.open();
       expect(app.unjoined(), ['fresh', 'general']);
 
-      // A full read starts, then opening a channel finds it gone.
-      app.session.pauseNextDirectoryQuery();
+      // The removal arrived on page one. Open the old result while the
+      // relay is serving page two, then let details forget the result.
       final retry = app.channels.retryDirectory(directoryOnly: true);
+      await received.future;
       await app.session.nextDirectoryQueryStarted;
+      final store = app.container.read(membershipAuthorityStoreProvider);
+      store.acceptChannel(app.channels.channelById(_channelA)!);
+      expect(store[_channelA]?.authority, 'a' * 64);
       app.session.metadata = [app.session.metadata.last];
       await expectLater(
-        app.container.read(channelDetailsProvider(_channelA).future),
+        app.container.read(_detailsFor(app.container).future),
         throwsException,
       );
       await _settle();
@@ -364,6 +554,22 @@ void _savedDirectoryCases() {
       await _settle();
       expect(app.unjoined(), ['fresh']);
       await app.expectSaved(['fresh']);
+      expect(store[_channelA]?.revision?.createdAt, 200);
+      expect(store[_channelA]?.authority, isNull);
     },
   );
+}
+
+/// The real file store, recording each save so a test can wait for it.
+class _RecordingDirectoryStorage extends OpenChannelDirectoryStorage {
+  _RecordingDirectoryStorage(super.file, this._writes);
+
+  final List<Future<bool>> _writes;
+
+  @override
+  Future<bool> write(SavedOpenChannelDirectory directory) {
+    final result = super.write(directory);
+    _writes.add(result.catchError((Object _) => false));
+    return result;
+  }
 }

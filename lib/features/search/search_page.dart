@@ -780,7 +780,7 @@ class _MessagesSection extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final profiles = ref.watch(userCacheProvider);
-    final channels = ref.watch(channelsProvider).value ?? [];
+    final channels = ref.watch(channelsProvider).asData?.value ?? [];
 
     // Preload author profiles.
     final preloadPubkeys = {
