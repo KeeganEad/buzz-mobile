@@ -556,25 +556,37 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       // The shared claim marker decides, so an event shown either way is
       // shown once. Won, it moves only the group reads' progress, and the
       // group reads' start has already bounded its age.
+      // A group-only claim's `o` marker first, so the claim is never
+      // visible unclassified: no trim of the app's records counts it as
+      // ordinary. One left by a claim that lost is removed.
+      final only = groupOnly ? _file(directory, 'o', created, eventId) : null;
+      var marked = false;
+      if (only != null) {
+        try {
+          await only.create(exclusive: true);
+          marked = true;
+        } on PathExistsException {
+          // Already classified.
+        }
+      }
       try {
         await _file(directory, 'c', created, eventId).create(exclusive: true);
       } on PathExistsException {
+        if (marked) await _delete(only!);
         return false;
       }
       // Won: the caller learns it now, before the bookkeeping, which can't
       // undo it. Bookkeeping only: without the watermark the group reads
-      // start earlier, and without `o` the claim is kept longer.
+      // start earlier.
       unawaited(() async {
         try {
+          await debugBeforeGroupBookkeeping?.call();
           await _file(
             watermarks,
             'g',
             capped ? now : created,
             eventId,
           ).create();
-          if (groupOnly) {
-            await _file(directory, 'o', created, eventId).create();
-          }
         } on Object {
           // Tried again by no one; see above.
         }
@@ -702,6 +714,10 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       }
     }
   }
+
+  /// Runs before a won group claim's bookkeeping, in tests.
+  @visibleForTesting
+  static Future<void> Function()? debugBeforeGroupBookkeeping;
 
   /// Runs before a group memory write's final check and rename, in tests.
   @visibleForTesting

@@ -615,6 +615,13 @@ void main() {
         );
       }
       // A background group claim, then one more message seen in the app.
+      final held = Completer<void>();
+      DirectoryShownMessageStore.debugBeforeGroupBookkeeping = () =>
+          held.future;
+      addTearDown(() {
+        DirectoryShownMessageStore.debugBeforeGroupBookkeeping = null;
+        if (!held.isCompleted) held.complete();
+      });
       expect(
         await store.claim(
           'community',
@@ -625,7 +632,7 @@ void main() {
         ),
         isTrue,
       );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // Before the claim's bookkeeping, which is held, finishes.
       await store.recordShown('community', _id(kept + 2), now);
       await DirectoryShownMessageStore(
         directory,
