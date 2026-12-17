@@ -13,6 +13,7 @@ NostrEvent _list(
   String channel = 'c1',
   String signer = 'relay',
   int kind = 39002,
+  String? authority,
 }) => NostrEvent(
   id: id,
   pubkey: signer,
@@ -20,6 +21,7 @@ NostrEvent _list(
   kind: kind,
   tags: [
     ['d', channel],
+    if (authority != null) ['membership_authority', authority],
   ],
   content: '',
   sig: '',
@@ -56,6 +58,25 @@ void main() {
               _list('9', at: 100, signer: 'owner'),
             ],
             '2',
+          ),
+          (
+            // The relay signs its own, newer list in the same step, so a
+            // reader that sees only the handoff has no list; an older one
+            // doesn't stand in.
+            'a newest handoff list naming no authority is no list',
+            [
+              _list('a', at: 100, signer: 'authority'),
+              _list('b', at: 200, signer: 'authority', authority: 'none'),
+            ],
+            null,
+          ),
+          (
+            "the relay's list after a handoff to no authority counts",
+            [
+              _list('b', at: 200, signer: 'authority', authority: 'none'),
+              _list('c', at: 201, signer: 'relay'),
+            ],
+            'c',
           ),
         ];
     for (final (name, lists, winner) in cases) {

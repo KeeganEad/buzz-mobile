@@ -283,6 +283,42 @@ void main() {
     },
   );
 
+  test(
+    'a handoff to no authority, then an owner removes the viewer: the channel '
+    'and everything kept for it go',
+    () async {
+      // A hands the channel back to the relay, which signs its own list in
+      // the same step. The viewer sees both.
+      late final NostrEvent ownList;
+      await start(
+        () => [
+          list(authorityA, 100, [teammates[0]], authority: 'none'),
+          ownList = list(nostr.Keys.generate(), 99, [teammates[0]]),
+        ],
+      );
+      final notifier = container.read(channelsProvider.notifier);
+      expect((await listed())?.isMember, isTrue);
+      expect(
+        notifier.cachedMembersForChannel(_channel).map((m) => m.pubkey),
+        contains(relay.pubkey),
+      );
+      final ticket = store.capture(_scope, _page);
+
+      // An owner's kind:9001 removes the viewer. The relay's next list leaves
+      // them out and, like the channel's kind:39000, is no longer served to
+      // them. All they can still read is A's handoff list, which names them.
+      relay.stored.removeWhere(
+        (event) => event.id == ownList.id || event.kind == 39000,
+      );
+      await notifier.refresh();
+
+      expect((await listed())?.isMember ?? false, isFalse);
+      expect(store.isCurrent(ticket), isFalse, reason: 'saved copy purged');
+      expect(notifier.cachedMembersForChannel(_channel), isEmpty);
+      expect(await headCount(), isA<StateError>());
+    },
+  );
+
   test('channels with no membership authority make no check for a newer '
       'list', () async {
     await start(

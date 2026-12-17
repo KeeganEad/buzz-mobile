@@ -41,6 +41,12 @@ bool _newer(NostrEvent a, NostrEvent b) =>
 /// upgrade or handoff list before it, and the relay signs a newer one after a
 /// handoff to no authority. Nothing here checks a signature.
 ///
+/// A handoff list naming no authority is never the membership: the relay
+/// signs a newer list of its own in the same step (NIP-MA). When it is the
+/// newest list someone can read, the relay is keeping its own from them, as
+/// it does from a member it has since removed, so the channel has no list
+/// for them. An older list doesn't stand in.
+///
 /// A list's `valid_until` tag is not read: mobile applies no expiry, so the
 /// newest list counts whether or not that time has passed. Channels come
 /// back in the order their newest list first appears.
@@ -52,7 +58,10 @@ List<NostrEvent> pickMemberLists(Iterable<NostrEvent> lists) {
     final current = newest[channelId];
     if (current == null || _newer(list, current)) newest[channelId] = list;
   }
-  return newest.values.toList();
+  return [
+    for (final list in newest.values)
+      if (list.getTagValue('membership_authority') != 'none') list,
+  ];
 }
 
 /// The list that counts for [channelId] among [lists], or null if the channel
