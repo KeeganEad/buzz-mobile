@@ -284,6 +284,10 @@ class FakePushRelay {
   /// Never answers a roster read. Signals `rosters`.
   bool rostersStall = false;
 
+  /// Leaves group metadata out of the group message read's answer, as a
+  /// relay answering from a lagging replica might.
+  bool groupMetadataMissing = false;
+
   /// Leaves group rosters (kind 39002) out of every answer, as a relay
   /// missing one would.
   bool withoutRosters = false;
@@ -578,6 +582,12 @@ class FakePushRelay {
       final matches =
           events
               .where((e) => !(withoutRosters && e.kind == 39002))
+              .where(
+                (e) =>
+                    !(groupMetadataMissing &&
+                        e.kind == 39000 &&
+                        filters.any((f) => f.containsKey('#g'))),
+              )
               .where((e) => _matches(filter, e))
               .toList()
             ..sort(

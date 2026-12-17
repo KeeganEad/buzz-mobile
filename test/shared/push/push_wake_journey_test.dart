@@ -1892,6 +1892,41 @@ void main() {
     });
   }
 
+  test('a mention whose group metadata the answer left out holds the scan, '
+      'and is found once the metadata comes', () async {
+    final relay = fixture.addCommunity();
+    relay.groupMentions = true;
+    final eng = relay.group(
+      'eng',
+      joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+    );
+    final mention = relay.message(
+      relay.channel(),
+      relay.person('Friend'),
+      '@eng ship it',
+      extraTags: [
+        ['g', eng],
+      ],
+      // Old enough that a scan moved on to now would never read it again.
+      age: const Duration(minutes: 35),
+    );
+
+    relay.groupMetadataMissing = true;
+    expect((await fixture.wake()).notifications, isEmpty);
+
+    relay.groupMetadataMissing = false;
+    final later = pushWakeClock.add(const Duration(minutes: 5));
+    expect(
+      (await fixture.wake(at: later)).notifications.map((n) => n.eventId),
+      [mention.id],
+    );
+    // The metadata is asked for as strongly as the messages beside it.
+    final metadata = [for (final query in relay.queries) ...query].firstWhere(
+      (f) => (f['kinds'] as List).contains(39000) && f['#d'] != null,
+    );
+    expect(metadata['consistency'], 'strong');
+  });
+
   test('each step a group read finishes is saved, so a stage that runs out '
       'of time resumes there', () async {
     final relay = fixture.addCommunity();

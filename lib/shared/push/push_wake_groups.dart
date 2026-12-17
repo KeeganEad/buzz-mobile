@@ -308,6 +308,13 @@ Set<String> pushWakeMentionableGroups(
     if (on) id,
 };
 
+/// The groups whose metadata the relay signed in [events], mentionable or
+/// not. A group missing here is unknown, not unmentionable.
+Set<String> pushWakeDescribedGroups(
+  Iterable<NostrEvent> events,
+  PushWakeGroupAuthority authority,
+) => _groupMetadata(events, authority).keys.toSet();
+
 Map<String, NostrEvent> _newestBy(Iterable<NostrEvent> events) {
   final newest = <String, NostrEvent>{};
   for (final event in events) {
@@ -336,6 +343,9 @@ Map<String, dynamic> pushWakeGroupMetadataFilter(PushWakeGroups groups) {
     '#d': ids,
     '#t': ['group'],
     'limit': ids.length,
+    // As the messages beside it are read, so a group's metadata isn't
+    // missing from an answer that has its messages.
+    'consistency': 'strong',
   };
 }
 

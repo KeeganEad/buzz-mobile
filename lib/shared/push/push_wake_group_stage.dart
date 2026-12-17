@@ -465,6 +465,16 @@ Future<void> _groupCommunity(
     return remember();
   }
   final groups = joined.withMetadata(fetched, authority);
+  final described = pushWakeDescribedGroups(fetched, authority);
+  // Whether [event] names a group the viewer was in, whose metadata the answer
+  // left out: whether it is mentionable is unknown, so it is unresolved.
+  bool undescribed(NostrEvent event) => event.tags.any(
+    (tag) =>
+        tag.length >= 2 &&
+        tag[0] == 'g' &&
+        (joined.joined[tag[1]] ?? 1 << 62) <= event.createdAt &&
+        !described.contains(tag[1]),
+  );
   final candidates =
       <({NostrEvent event, List<BuzzPushSubscription> leases})>[];
   // Messages waiting their retry after a failed roster read: not read again
@@ -489,7 +499,16 @@ Future<void> _groupCommunity(
       for (final lease in leases)
         if (pushWakeGroupMatches(lease, event, groups)) lease,
     ];
-    if (matching.isEmpty || !_hasValidIdAndSignature(event)) continue;
+    if (!_hasValidIdAndSignature(event)) continue;
+    if (matching.isEmpty) {
+      // Not rejected on missing metadata: it holds the scan until a read
+      // that has the metadata judges it.
+      if (undescribed(event) &&
+          leases.any((lease) => pushWakeGroupLeaseSelects(lease, event))) {
+        deferred.add(event);
+      }
+      continue;
+    }
     // A message already shown needs no rosters read again.
     final shown = await stage.before(
       store
