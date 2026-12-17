@@ -1565,13 +1565,14 @@ void main() {
       ];
 
       // A wake that finds nothing ordinary runs the group stage, whose reads
-      // stall. A DM arrives and its wake joins: it preempts the stage, the
-      // first wake answers at once with nothing, as main's would have, and the
-      // DM's wake gets a run of its own, with a fresh alert window, where the
-      // DM shows named. A wake joining meanwhile joins the DM's run.
+      // stall. A DM arrives and its wake joins: it cancels the stage at once
+      // and reruns in the same run, as main reruns for a wake joining an
+      // ordinary pass, so the DM shows, named, under the first push's timer
+      // (two seconds) and with its fallback still to come.
       b.groupsStall = true;
       final runner = fixture.runner();
       final staged = b.held('groups');
+      final clock = Stopwatch()..start();
       final first = runner.wake();
       await staged;
       final dmFirst = a.message(
@@ -1580,22 +1581,17 @@ void main() {
         'are you there?',
         age: Duration.zero,
       );
-      final clock = Stopwatch()..start();
+      final sinceJoin = Stopwatch()..start();
       final joined = runner.wake();
-      final alongside = runner.wake();
-      final answered = await first;
-      final answeredAfter = clock.elapsed;
-      expect(answered.notifications, isEmpty);
-      expect(answered.incomplete, isFalse);
-      final own = await joined;
+      final rerun = await first;
       clock.stop();
-      expect(identical(own, answered), isFalse);
-      expect(identical(await alongside, own), isTrue);
-      expect(own.notifications.map((n) => (n.eventId, n.title)), [
+      // The stage was cancelled at once, not left to its own deadline.
+      expect(sinceJoin.elapsed, lessThan(pushWakeGroupStageMax));
+      expect(identical(await joined, rerun), isTrue);
+      expect(rerun.notifications.map((n) => (n.eventId, n.title)), [
         (dmFirst.id, 'Alice'),
       ]);
-      expect(own.interrupted, isFalse);
-      expect(answeredAfter, lessThan(const Duration(milliseconds: 200)));
+      expect(rerun.interrupted, isFalse);
       expect(clock.elapsed, lessThan(const Duration(seconds: 2)));
 
       // Another DM, whose wake is joined while the first pass reads: pass one
@@ -1632,8 +1628,8 @@ void main() {
     },
   );
 
-  test('a wake joining after a group claim, which can\'t read everywhere, '
-      'gets the generic notification main would show', () async {
+  test('a wake joining after a group claim, whose rerun can\'t read '
+      'everywhere, keeps the generic notification main would show', () async {
     final a = fixture.addCommunity();
     final dm = a.dmChannel();
     final alice = a.person('Alice');
@@ -1657,28 +1653,24 @@ void main() {
     final naming = b.held('profiles');
     final run = runner.wake();
     await naming;
-    // A DM's wake joins, and can't reach A.
+    // A DM's wake joins, and its rerun, in the same run, can't reach A.
     a.message(dm, alice, 'are you there?', age: Duration.zero);
     a.unreachable = true;
     final joined = runner.wake();
     final result = await run;
+    expect(identical(await joined, result), isTrue);
 
-    // The first wake answers with the claimed mention, by its short key,
-    // complete, as its ordinary pass was.
+    // The claimed mention is shown, by its short key.
     expect(result.notifications.map((n) => (n.eventId, n.group)), [
       (mention.id, true),
     ]);
-    expect(result.incomplete, isFalse);
-    expect(result.ordinaryIncomplete, isFalse);
-    // The DM's wake runs on its own, as on main, where it found nothing and
-    // couldn't read everywhere: the native handler shows the generic
-    // notification for it, with its sound.
-    final own = await joined;
-    expect(identical(own, result), isFalse);
-    expect(own.notifications, isEmpty);
-    expect(own.failedCommunityIds, [a.communityId]);
-    expect(own.ordinaryIncomplete, isTrue);
-    expect(pushWakeChannelPayload(own)['ordinaryIncomplete'], isTrue);
+    expect(result.failedCommunityIds, [a.communityId]);
+    // The ordinary passes alone found nothing and couldn't read everywhere,
+    // where main shows the generic notification: the native handler shows it
+    // as main does, sound included, beside the mention.
+    expect(result.ordinaryIncomplete, isTrue);
+    expect(result.relayBusy, isFalse);
+    expect(pushWakeChannelPayload(result)['ordinaryIncomplete'], isTrue);
   });
 
   for (final protected in [false, true]) {
