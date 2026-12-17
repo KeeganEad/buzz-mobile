@@ -40,7 +40,7 @@ import '../../shared/profile/user_profile.dart';
 import 'channel.dart';
 import 'channel_management_provider.dart' show currentPubkeyProvider;
 import 'channel_identity_names_provider.dart';
-import 'channel_link_navigation.dart';
+import '../../shared/channels/channel_link_navigation.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'open_conversation.dart';
 import 'channel_messages_provider.dart';

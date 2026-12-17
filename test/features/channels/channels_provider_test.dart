@@ -15,7 +15,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/features/activity/activity_page.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_actions_sheet.dart';
-import 'package:buzz/features/channels/channel_link_navigation.dart';
+import 'package:buzz/shared/channels/channel_link_navigation.dart';
 import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/home/catch_up_feed.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';

@@ -4,9 +4,9 @@ import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 import 'package:flutter/material.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import 'channel.dart';
-import 'channels_provider.dart';
-import 'open_conversation.dart';
+import '../../features/channels/channel.dart';
+import '../../features/channels/channels_provider.dart';
+import '../../features/channels/open_conversation.dart';
 
 Future<void> openChannelLink({
   required BuildContext context,

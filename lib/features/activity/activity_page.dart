@@ -45,7 +45,8 @@ import '../../shared/widgets/use_scroll_to_top_on.dart';
 import '../channels/channel.dart';
 import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
-import '../channels/channel_link_navigation.dart' show resolveChannelToOpen;
+import '../../shared/channels/channel_link_navigation.dart'
+    show resolveChannelToOpen;
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
 import '../channels/me/me_page.dart';

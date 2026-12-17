@@ -33,7 +33,7 @@ import '../channels/channel.dart';
 import '../channels/channel_detail_page.dart';
 import '../channels/open_conversation.dart';
 import '../channels/channel_identity_names_provider.dart';
-import '../channels/channel_link_navigation.dart';
+import '../../shared/channels/channel_link_navigation.dart';
 import '../channels/channel_management_provider.dart';
 import '../channels/channels_provider.dart';
 import '../channels/small_avatar.dart';

@@ -91,7 +91,7 @@ import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/open_conversation.dart';
 import 'package:buzz/features/channels/voice_note_recording.dart';
-import 'package:buzz/features/channels/channel_link_navigation.dart';
+import 'package:buzz/shared/channels/channel_link_navigation.dart';
 import 'package:buzz/features/channels/channel_management_provider.dart';
 import 'package:buzz/features/channels/membership_authority_store.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
