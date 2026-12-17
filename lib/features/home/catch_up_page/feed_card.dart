@@ -221,7 +221,10 @@ class _FeedCard extends HookConsumerWidget {
           focusComposer: focusComposer || phoneThread,
           threadRootId: forumReply ? threadRootId ?? item.replyRootId : thread,
         ),
-        selectionId: messageId,
+        // “See all replies” opens a root that may be absent from this card.
+        selectionId: splitDuo && messageId == item.replyRootId
+            ? item.messageId
+            : messageId,
         onOpened: forumReply ? () => markRead(item) : null,
         // A split Duo opens cards in the detail pane. Compact threads push.
         usePane: !(inCenteredRoute || openOnStack || compactThread),

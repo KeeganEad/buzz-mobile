@@ -3184,8 +3184,9 @@ void main() {
     ('Which frame?', 'mention'),
     ('Update in Walkthrough prep', 'Walkthrough prep'),
     ('Keep the wide shot.', 'reply'),
+    ('See all replies', 'reply'),
   ]) {
-    testWidgets('Duo Summary opens $id beside its cards', (tester) async {
+    testWidgets('Duo Summary opens $text beside its cards', (tester) async {
       final pane = await _openDuoInbox(tester);
       final scope = ProviderScope.containerOf(
         tester.element(find.byType(CatchUpPage)),
@@ -3199,6 +3200,13 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(pane.selectedId, id);
+      if (text == 'See all replies') {
+        final page = tester.widget<ChannelDetailPage>(
+          find.byType(ChannelDetailPage),
+        );
+        expect(page.initialMessageId, root);
+        expect(page.initialThreadRootId, root);
+      }
       expect(tester.testTextInput.isVisible, isFalse);
       final list = tester.getRect(find.byType(CatchUpPage));
       expect(list.width, 375);
