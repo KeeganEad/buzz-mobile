@@ -17,6 +17,7 @@ import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -26,6 +27,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../helpers/fake_relay.dart';
 import '../../helpers/widget_helpers.dart';
 import '../../shared/community/community_storage_test.dart';
+
+part 'deep_link_dispatcher_test/open_chat_links.dart';
 
 void main() {
   for (final outcome in ['handled', 'declined', 'failed']) {
@@ -795,36 +798,14 @@ void main() {
     expect(tester.element(find.byType(ChannelDetailPage)), same(panePage));
   });
 
-  testWidgets('message and thread links focus their targets in an open chat', (
-    tester,
-  ) async {
-    final (open, navigator) = await _pumpChannelLinks(tester);
-    open(_channelLink);
-    await tester.pumpAndSettle();
-    final channelPage = tester.element(find.byType(ChannelDetailPage));
-    final message = find.text('Post 0').hitTestable();
-    expect(message, findsNothing);
-
-    open('$_messageLink&id=$_rootId');
-    await tester.pumpAndSettle();
-    expect(message, findsOneWidget);
-    expect(tester.element(find.byType(ChannelDetailPage)), same(channelPage));
-
-    final threadLink = '$_messageLink&id=$_replyId&thread=$_rootId';
-    for (var i = 0; i < 2; i++) {
-      open(threadLink);
-      await tester.pumpAndSettle();
-      expect(find.byType(ThreadDetailPage), findsOneWidget);
-      expect(find.text('Linked reply').hitTestable(), findsOneWidget);
-      navigator.pop();
-      await tester.pumpAndSettle();
-      expect(tester.element(find.byType(ChannelDetailPage)), same(channelPage));
-    }
-
-    navigator.pop();
-    await tester.pumpAndSettle();
-    expect(find.text('Start'), findsOneWidget);
-  });
+  testWidgets(
+    'message and thread links focus their targets in an open chat',
+    _openChatLinks,
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
 
   testWidgets('a link opens over a thread that took over its chat', (
     tester,

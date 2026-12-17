@@ -178,13 +178,21 @@ class VerifiedProfilesNotifier extends Notifier<Map<String, VerifiedProfile>> {
     ], authority);
   }
 
+  /// Whether [track] would add [pubkey]: it is a key this directory can
+  /// check and isn't tracked yet. Cheap, so a build can check it.
+  bool needsTracking(String pubkey) {
+    final key = pubkey.trim().toLowerCase();
+    return _validKey.hasMatch(key) && !_wanted.containsKey(key);
+  }
+
+  static final _validKey = RegExp(r'^[0-9a-f]{64}$');
+
   /// Marks [pubkeys] relevant. Repeated calls coalesce into one scheduling pass.
   void track(Iterable<String> pubkeys) {
-    final valid = RegExp(r'^[0-9a-f]{64}$');
     var added = false;
     for (final raw in pubkeys) {
       final key = raw.trim().toLowerCase();
-      if (!valid.hasMatch(key)) continue;
+      if (!_validKey.hasMatch(key)) continue;
       added |= !_wanted.containsKey(key);
       _wanted[key] ??= ++_interest;
     }

@@ -295,7 +295,7 @@ class _IdentityLinkPill extends HookConsumerWidget {
     final channelId = IdentityLinkChannel.of(context);
     useEffect(() {
       if (channelId != null &&
-          ref.read(userCacheProvider.notifier).needsLinkedLookup(pubkey)) {
+          ref.read(userCacheProvider.notifier).needsLinkedRequest(pubkey)) {
         Future.microtask(() {
           if (context.mounted) {
             ref.read(userCacheProvider.notifier).requestLinked([pubkey]);
@@ -345,5 +345,24 @@ Set<String> loadMentionProfiles(
     for (final pubkey in read.references)
       if (unnamed(pubkey)) pubkey,
   ]);
+  // A named key whose name only a background lookup cached still gets its
+  // verified name.
+  final cache = ref.read(userCacheProvider.notifier);
+  final seen = [
+    for (final pubkey in {
+      // A workflow's owner attribution draws no name.
+      for (final pubkey in read.mentions)
+        if (tagsAddress(tags, pubkey)) pubkey,
+      ...read.references,
+    })
+      if (!unnamed(pubkey) && cache.needsSeenTracking(pubkey)) pubkey,
+  ];
+  if (seen.isNotEmpty) {
+    Future.microtask(() {
+      if (ref.context.mounted) {
+        ref.read(userCacheProvider.notifier).trackSeen(seen);
+      }
+    });
+  }
   return {...read.mentions, ...read.references};
 }

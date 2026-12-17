@@ -5,6 +5,7 @@ class _FeedCard extends HookConsumerWidget {
     required super.key,
     required this.item,
     this.openOnStack = false,
+    this.onSwipedRead,
     required this.strokeColor,
     required this.cardColor,
   });
@@ -14,6 +15,9 @@ class _FeedCard extends HookConsumerWidget {
   final CatchUpEntry? item;
   final Color strokeColor, cardColor;
   final bool openOnStack;
+
+  /// A swipe marked this card read; the height is the slot it may vacate.
+  final ValueChanged<double>? onSwipedRead;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final duoRoute =
@@ -559,7 +563,23 @@ class _FeedCard extends HookConsumerWidget {
         padding: const EdgeInsets.only(bottom: Grid.half),
         child: InboxReadSwipe(
           id: item.id,
-          onAction: () => markRead(item),
+          onAction: () {
+            // The last laid-out height; a card resizing right now still has one.
+            // A card already scrolled above the screen leaves no gap to close:
+            // the feed holds its position when that card goes.
+            final box = context.findRenderObject();
+            var height = 0.0;
+            if (box is RenderBox && box.hasSize && box.attached) {
+              final Object? viewport = RenderAbstractViewport.maybeOf(box);
+              final top = viewport is RenderBox
+                  ? viewport.localToGlobal(Offset.zero).dy
+                  : 0.0;
+              final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+              if (bottom > top) height = box.size.height;
+            }
+            onSwipedRead?.call(height);
+            markRead(item);
+          },
           child: Card(
             margin: EdgeInsets.zero,
             elevation: 0,
@@ -574,7 +594,7 @@ class _FeedCard extends HookConsumerWidget {
   }
 }
 
-typedef _FeedRow = ({String id, String section});
+typedef _FeedRow = ({String id, String section, int at});
 
 final _feedIndexProvider = Provider(
   (ref) => {
@@ -584,18 +604,27 @@ final _feedIndexProvider = Provider(
 final _feedLayoutProvider = Provider(
   (ref) => _FeedLayout([
     for (final item in ref.watch(homeVisibleFeedProvider))
-      (id: item.id, section: item.section),
+      (id: item.id, section: item.section, at: item.at),
   ]),
 );
 
 class _FeedLayout {
   const _FeedLayout(this.rows);
   final List<_FeedRow> rows;
+  // A card's time alone does not change the layout: the page rebuilds only
+  // when a card arrives, leaves or moves, and reads the times then.
   @override
   bool operator ==(Object other) =>
-      other is _FeedLayout && listEquals(rows, other.rows);
+      other is _FeedLayout &&
+      rows.length == other.rows.length &&
+      Iterable<int>.generate(rows.length).every(
+        (i) =>
+            rows[i].id == other.rows[i].id &&
+            rows[i].section == other.rows[i].section,
+      );
   @override
-  int get hashCode => Object.hashAll(rows);
+  int get hashCode =>
+      Object.hashAll([for (final row in rows) (row.id, row.section)]);
 }
 
 class _SelectedEntry {

@@ -82,9 +82,12 @@ class _ThreadMessage extends HookConsumerWidget {
       message.pubkey,
       currentPubkey,
     );
+    final users = ref.read(userCacheProvider.notifier);
     final profile =
         ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
-        ref.read(userCacheProvider.notifier).get(pk);
+        users.get(pk);
+    // A name only a background lookup cached still gets its verified name.
+    if (users.needsSeenTracking(pk)) users.trackSeen([pk]);
     final displayName = watchChannelIdentityLabel(ref, channelId, pk);
     final isAgent =
         ref.watch(agentMentionPubkeysProvider(channelId)).contains(pk) ||

@@ -137,6 +137,7 @@ import 'package:buzz/features/profile/profile_provider.dart';
 import 'package:buzz/features/profile/presence_cache_provider.dart';
 import 'package:buzz/shared/agents/owned_agent_directory.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/features/profile/user_profile_sheet.dart';
@@ -15045,7 +15046,23 @@ void main() {
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       final media = _HuddleTestMedia();
       final transport = _HuddleTestTransport();
-      final relaySession = _ReconnectingRelaySession();
+      // The relay's member list: the viewer and an agent.
+      final relaySession = _ReconnectingRelaySession()
+        ..rosters = [
+          NostrEvent(
+            id: 'huddle-roster',
+            pubkey: 'relay',
+            createdAt: 1,
+            kind: 39002,
+            tags: const [
+              ['d', _huddleChannelId],
+              ['p', 'self', '', 'member'],
+              ['p', 'agent', '', 'bot'],
+            ],
+            content: '',
+            sig: 'sig',
+          ),
+        ];
       String? leftChannelId;
       String? archivedChannelId;
 
@@ -18475,6 +18492,100 @@ void main() {
       await tester.pumpAndSettle();
       expect(session.requested, isEmpty);
     });
+
+    testWidgets(
+      'an identity link to a profile only a background read cached tracks '
+      'its verified name',
+      (tester) async {
+        // Review of block/buzz-mobile#197: a quiet check can cache a
+        // nonmember's kind 0 in the background, which tracks no verified
+        // name. A link that shows them later must start tracking it, or the
+        // pill keeps the self-declared name, without reading kind 0 again.
+        final cached = 'd' * 64;
+        final session = _LinkedProfileSession({cached: 'Fresh'});
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: 'link',
+                pubkey: 'alice',
+                content: 'cc [@Written](nostr:${fullNpub(cached)})',
+                createdAt: 1000,
+              ),
+            ],
+            relayConfigNotifier: _LinkedProfileConfig(),
+            relaySessionNotifier: session,
+            userCacheNotifier: _PrecachedUsers(
+              UserProfile(pubkey: cached, displayName: 'Self'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widgetList<MessageMentionPill>(find.byType(MessageMentionPill))
+              .map((pill) => pill.label),
+          ['Self'],
+        );
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(MessageMentionPill)),
+        );
+        expect(
+          container
+              .read(verifiedProfilesProvider.notifier)
+              .needsTracking(cached),
+          isFalse,
+        );
+        expect(session.requested, isNot(contains(cached)));
+      },
+    );
+
+    testWidgets(
+      'a message row and a named mention track a name only a background '
+      'read cached',
+      (tester) async {
+        // Review of block/buzz-mobile#197: a quiet check can cache a
+        // person's kind 0 in the background, which tracks no verified name.
+        // A row that shows their name, as author or named mention, tracks it.
+        final author = 'd' * 64;
+        final named = 'e' * 64;
+        final owner = 'f' * 64;
+        final users = _SeenTrackingUsers({
+          author: UserProfile(pubkey: author, displayName: 'Self'),
+          named: UserProfile(pubkey: named, displayName: 'Named'),
+          owner: UserProfile(pubkey: owner, displayName: 'Owner'),
+        });
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: [
+              _textMsg(
+                id: 'seen',
+                pubkey: author,
+                content: 'cc @Named',
+                extraTags: [
+                  ['p', named],
+                ],
+              ),
+              // A workflow post's owner attribution draws no name.
+              _textMsg(
+                id: 'workflow',
+                pubkey: author,
+                content: 'Deploy finished',
+                createdAt: 1000,
+                extraTags: [
+                  ['buzz:workflow', 'true'],
+                  ['p', owner, '', 'owner'],
+                ],
+              ),
+            ],
+            userCacheNotifier: users,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(users.seen, containsAll([author, named]));
+        expect(users.seen, isNot(contains(owner)));
+      },
+    );
 
     testWidgets('a row loads only the identity links it draws as pills', (
       tester,
@@ -28154,8 +28265,18 @@ class _ReconnectingRelaySession extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     if (filter.kinds.contains(EventKind.huddleStarted)) lifecycleReads++;
+    if (filter.kinds.contains(39002)) {
+      final channels = filter.tags['#d'] ?? const <String>[];
+      return [
+        for (final list in rosters)
+          if (channels.contains(list.getTagValue('d'))) list,
+      ];
+    }
     return [];
   }
+
+  /// The member lists the relay serves.
+  List<NostrEvent> rosters = const [];
 
   @override
   Future<NostrEvent> publish(
@@ -28222,6 +28343,38 @@ class _LinkedProfileSession extends _IdentityUpdateRelaySession {
           ),
     ];
   }
+}
+
+/// A cache whose every profile only a background read stored: it records
+/// the keys a surface tracks as seen.
+class _SeenTrackingUsers extends _FakeUserCacheNotifier {
+  _SeenTrackingUsers(super.users);
+
+  final seen = <String>{};
+
+  @override
+  bool needsSeenTracking(String pubkey) => !seen.contains(pubkey);
+
+  @override
+  void trackSeen(Iterable<String> pubkeys) => seen.addAll(pubkeys);
+}
+
+/// A cache that already holds [profile], as a background lookup leaves it.
+class _PrecachedUsers extends UserCacheNotifier {
+  _PrecachedUsers(this.profile);
+
+  final UserProfile profile;
+
+  @override
+  Map<String, UserProfile> build() => {
+    ...super.build(),
+    profile.pubkey: profile,
+  };
+
+  @override
+  bool needsSeenTracking(String pubkey) =>
+      pubkey == profile.pubkey &&
+      ref.read(verifiedProfilesProvider.notifier).needsTracking(pubkey);
 }
 
 class _LinkedProfileConfig extends RelayConfigNotifier {

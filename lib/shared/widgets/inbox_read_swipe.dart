@@ -140,12 +140,17 @@ class InboxReadSwipe extends HookWidget {
             ),
           ),
         ),
-        child: android
-            ? MediaQueryOverride(
-                transform: (media) => media.copyWith(gestureSettings: gestures),
-                child: child,
-              )
-            : child,
+        // The swipe lays its child out loosely; a short card still fills the row.
+        child: SizedBox(
+          width: double.infinity,
+          child: android
+              ? MediaQueryOverride(
+                  transform: (media) =>
+                      media.copyWith(gestureSettings: gestures),
+                  child: child,
+                )
+              : child,
+        ),
       ),
     );
     return inboxGestureSlop(context, swipe);

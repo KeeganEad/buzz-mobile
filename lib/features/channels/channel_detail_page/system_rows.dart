@@ -38,8 +38,14 @@ class _SystemMessageRow extends HookConsumerWidget {
     final identityNames = ref.watch(channelIdentityNamesProvider(channelId));
     String resolveLabel(String? pubkey) {
       if (pubkey == null) return 'Someone';
-      if (userCache[pubkey.toLowerCase()] == null) {
-        ref.read(userCacheProvider.notifier).get(pubkey.toLowerCase());
+      final users = ref.read(userCacheProvider.notifier);
+      final key = pubkey.toLowerCase();
+      if (userCache[key] == null) {
+        users.get(key);
+      } else if (users.needsSeenTracking(key)) {
+        // A name only a background lookup cached still gets its verified
+        // name.
+        users.trackSeen([key]);
       }
       return identityNames.labelFor(pubkey);
     }
