@@ -798,16 +798,16 @@ class _QueueEditGuard extends InheritedWidget {
 
 class KeepQueuedButton extends StatelessWidget {
   const KeepQueuedButton({super.key, required this.onPressed});
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
     final guard = context.dependOnInheritedWidgetOfExactType<_QueueEditGuard>();
-    bool available() => guard?.available() ?? true;
+    bool available() => onPressed != null && (guard?.available() ?? true);
     return TextButton(
       onPressed: available()
           ? () {
-              if (available()) onPressed();
+              if (available()) onPressed?.call();
             }
           : null,
       child: const Text('Keep queued'),

@@ -100,6 +100,10 @@ class _QueueView {
   Set<String> recipients(SoloFollowUps destination, List<String> mentions) =>
       mentions.isEmpty ? {?destination.agent} : mentions.toSet();
   Set<String> targets(_Row row) {
+    if (identical(row, editing) || row['held'] == true) {
+      final reserved = row['reserved'] as List?;
+      if (reserved != null) return reserved.cast<String>().toSet();
+    }
     final mentions = (row['mentions'] as List).cast<String>();
     if (mentions.isNotEmpty) return mentions.toSet();
     return (row['agents'] as List?)?.cast<String>().toSet() ??
@@ -178,6 +182,7 @@ class _QueueView {
   _Row? get nextForAgent {
     final earlier = <String>{};
     for (final row in scheduled) {
+      if (identical(row, editing) && row['resolving'] == true) return null;
       final keys = targets(row);
       final held =
           identical(row, editing) ||
@@ -347,7 +352,7 @@ class _QueueView {
   }
 
   Future<void> keepQueued(_Row row) async {
-    if (!identical(editing, row)) return;
+    if (!identical(editing, row) || row['resolving'] == true) return;
     final held = {...row, 'held': true}..remove('editText');
     final index = (held.remove('position') as int? ?? 0).clamp(0, rows.length);
     rows.insert(index, held);
@@ -590,7 +595,11 @@ class _QueueView {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (queue != null) Flexible(child: queue),
-                  KeepQueuedButton(onPressed: () => keepQueued(row)),
+                  KeepQueuedButton(
+                    onPressed: row['resolving'] == true
+                        ? null
+                        : () => keepQueued(row),
+                  ),
                 ],
               ),
               (value) {

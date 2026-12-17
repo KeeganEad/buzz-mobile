@@ -19126,6 +19126,39 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('composer-audience')));
       await tester.pumpAndSettle();
       expect(tester.widget<ComposeBar>(bar).audience!.toolbar, ['other']);
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged([
+        'other',
+        'agent',
+      ]);
+      await tester.pumpAndSettle();
+      store.rows.add({
+        'text': 'Later for Helper',
+        'mentions': ['agent'],
+        'agent': 'agent',
+        'agents': ['agent'],
+        'implicit': ['agent'],
+        'media': [],
+      });
+      store.changed();
+      await tester.pumpAndSettle();
+      expect(solo.recipients, isEmpty);
+      await tester.tap(find.text('Keep queued'));
+      await tester.pumpAndSettle();
+      expect(solo.recipients, isEmpty);
+      await tester.tap(find.text('Hidden recipient'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ComposeBar>(bar).audience!.toolbar, [
+        'other',
+        'agent',
+      ]);
+      expect(solo.recipients, isEmpty);
+      tester.widget<ComposeBar>(bar).audience!.onToolbarChanged(['other']);
+      await tester.pumpAndSettle();
+      expect(solo.recipients, [
+        ['agent'],
+      ]);
+      solo.recipients.clear();
+      owned.clear();
       await submit('Revised');
       expect(store.rows.single['mentions'], ['other']);
       expect(solo.recipients, isEmpty);

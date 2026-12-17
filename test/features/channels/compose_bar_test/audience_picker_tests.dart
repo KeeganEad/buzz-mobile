@@ -69,7 +69,11 @@ void audiencePickerTests() {
         expect(sent.last, [tagged ? bo : ada]);
         expect(implicit.last, [if (!tagged) ada]);
       }
-      for (final text in ['ask @Carol hi', 'plain after switch']) {
+      for (final text in [
+        'ask @(QA) Bo about this',
+        'ask @Carol hi',
+        'plain after switch',
+      ]) {
         if (!text.contains('@')) {
           audience.value = ComposerAudience(
             agents: audience.value!.agents,
@@ -92,7 +96,13 @@ void audiencePickerTests() {
         );
         await store.beginUpload('channel-1', soloDestination: ada)!(false);
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Retry').last);
+        final retry = find.byWidgetPredicate(
+          (widget) =>
+              widget is Text && widget.semanticsLabel == 'Retry $text · GIF',
+        );
+        await tester.ensureVisible(retry);
+        await tester.pumpAndSettle();
+        await tester.tap(retry);
         await tester.pumpAndSettle();
         expect(sent, hasLength(2));
         expect(find.text('Retry'), findsWidgets);

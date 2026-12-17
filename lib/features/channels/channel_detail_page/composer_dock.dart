@@ -167,21 +167,50 @@ extension on _ResolvedChannelDetailPage {
                     .cast<String>()
                     .where((key) => audience.agents.any((a) => a.pubkey == key))
                     .toList());
+      void saveSelection() {
+        store.changed();
+        unawaited(
+          store.save().catchError((Object _) {
+            store.error =
+                'Couldn’t save recipients. Check the selection and retry.';
+            store.changed();
+          }),
+        );
+      }
+
       return ComposerAudience(
         agents: audience.agents,
         loading: audience.loading,
         toolbar: keys,
+        onQueueAudience: (resolved) {
+          if (!identical(store.editing, row)) return;
+          if (resolved == null) {
+            row['resolving'] = true;
+            return;
+          }
+          final pending = row.remove('resolving') == true;
+          if (!pending &&
+              listEquals(
+                (row['reserved'] as List?)?.cast<String>(),
+                resolved,
+              )) {
+            return;
+          }
+          // The scheduler runs after this frame. Update the reservation
+          // before it runs, and notify listeners outside the build.
+          row['reserved'] = resolved;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!identical(store.editing, row) ||
+                !identical(row['reserved'], resolved)) {
+              return;
+            }
+            saveSelection();
+          });
+        },
         onToolbarChanged: (next) {
           if (!identical(store.editing, row)) return;
           row['implicit'] = next;
-          store.changed();
-          unawaited(
-            store.save().catchError((Object _) {
-              store.error =
-                  'Couldn’t save recipients. Check the selection and retry.';
-              store.changed();
-            }),
-          );
+          saveSelection();
         },
       );
     }

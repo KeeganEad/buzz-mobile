@@ -20,6 +20,7 @@ class ComposerAudience {
     required this.agents,
     required this.toolbar,
     required this.onToolbarChanged,
+    this.onQueueAudience,
     this.loading = false,
   });
 
@@ -30,6 +31,10 @@ class ComposerAudience {
   final List<String> toolbar;
   final bool loading;
   final ValueChanged<List<String>> onToolbarChanged;
+
+  /// Reserve all resolved recipients, including tags outside the picker.
+  /// Null means a long draft is still being parsed.
+  final ValueChanged<List<String>?>? onQueueAudience;
 }
 
 /// Solo's recipient rule, matching desktop: a draft that opens with a tag is
@@ -389,6 +394,11 @@ Future<List<_ComposerMention>>? _useDeferredPreview(_PreviewInput? input) {
     [input, chips, pending, resolved.data],
   );
   if (audience == null) return (null, null);
+  audience.onQueueAudience?.call(
+    tags == null
+        ? null
+        : soloAudience(text, _typedTags(tags), audience.toolbar).recipients,
+  );
   final selected = tags == null
       ? <String>[]
       : _audienceSelected(controller, audience, tags);
@@ -490,7 +500,9 @@ _audienceRoute(
       // Older rows have no record of recipients resolved from plain text.
       // A matching name today cannot establish the original identity.
       final unbound = <MentionRange>[
-        for (final match in RegExp(r'@[^\s`\[\](){}<>]+').allMatches(draft))
+        // Mark just the opener so punctuation in a name cannot change
+        // the Markdown structure or make a possible recipient disappear.
+        for (final match in '@'.allMatches(draft))
           if (opensMentionAt(draft, match.start) &&
               !retry!.mentions.any(
                 (m) => m.start <= match.start && m.end > match.start,
