@@ -839,9 +839,13 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
       final sections = _activitySections(visibleItems, isDone, today);
-      // The newest attention event can become a separate history row
-      // while the finger is down. Keep the gesture with the opened target.
-      final heldKey = holding ? ValueKey(selectedId) : null;
+      // Follow the open message across tab changes, attention splits
+      // and newer Solo previews, even after the unread hold ends.
+      final swipeKey = selectedId == null ? null : ValueKey(selectedId);
+      bool ownsSwipe(InboxItem row) =>
+          selected(row) ||
+          (selectedId != null &&
+              (soloMessages[row]?.any((e) => e.id == selectedId) ?? false));
       bodySliver = DecoratedSliver(
         decoration: BoxDecoration(
           color: context.colors.surface,
@@ -854,8 +858,10 @@ class ActivityPage extends HookConsumerWidget {
           sliver: SliverList.builder(
             itemCount: sections.length,
             findChildIndexCallback: (key) {
-              if (key != heldKey) return null;
-              final index = sections.indexWhere((s) => selected(s.item));
+              if (key != swipeKey) return null;
+              final index = sections.indexWhere(
+                (s) => !s.read && ownsSwipe(s.item),
+              );
               return index < 0 ? null : index;
             },
             itemBuilder: (context, index) {
@@ -863,10 +869,10 @@ class ActivityPage extends HookConsumerWidget {
               final channel = item.item.channelId != null
                   ? channelById[item.item.channelId]
                   : null;
-              final held = keepInUnread(item);
-              final id = held ? selectedId! : item.id;
+              final key = !read && ownsSwipe(item) ? swipeKey : null;
+              final id = key?.value ?? item.id;
               return Column(
-                key: held ? heldKey : null,
+                key: key,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (heading != null &&

@@ -633,14 +633,16 @@ void main() {
     },
   );
 
-  for (final (broadcast, filtered) in [
-    (false, false),
-    (true, false),
-    (true, true),
+  for (final (broadcast, filtered, arrival) in [
+    (false, false, false),
+    (false, false, true),
+    (true, false, false),
+    (true, true, false),
   ]) {
-    testWidgets('Solo swipe (broadcast $broadcast, filtered $filtered)', (
-      tester,
-    ) async {
+    final scenario = arrival
+        ? 'new preview'
+        : 'broadcast $broadcast, filtered $filtered';
+    testWidgets('Solo swipe ($scenario)', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(951, 669);
       tester.view.viewPadding = const FakeViewPadding(right: 76);
@@ -708,6 +710,45 @@ void main() {
       await tester.tap(row);
       await tester.pumpAndSettle();
       expect(pane.selectedId, id);
+      if (arrival) {
+        final drag = await tester.startGesture(tester.getCenter(row));
+        await drag.moveBy(const Offset(-40, 0));
+        await drag.moveBy(const Offset(-160, 0));
+        await tester.pump();
+        directory.deliver(
+          const ObservedUnreadEvent(
+            id: 'new-solo',
+            createdAt: 101,
+            rootId: null,
+            highPriority: false,
+            countsTowardBadge: false,
+            channelCatchUp: true,
+            recapEvent: NostrEvent(
+              id: 'new-solo',
+              kind: 9,
+              pubkey: author,
+              createdAt: 101,
+              tags: [
+                ['h', id],
+              ],
+              content: 'Newer Solo',
+              sig: '',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('inbox-row-new-solo')),
+          findsOneWidget,
+        );
+        await drag.moveBy(const Offset(-130, 0));
+        await drag.up();
+        await tester.pumpAndSettle();
+        expect(scope.read(readStateProvider).contexts, {
+          activityContextKey(id): 100,
+        });
+        return;
+      }
       final swipe = tester.widget<InboxReadSwipe>(
         find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
       );
@@ -739,6 +780,7 @@ void main() {
   }
   for (final (selection, count, late) in [
     ('attention swap', 2, 0),
+    ('attention swap after return', 2, 0),
     ('channel veto', 17, 0),
     ('channel veto', 18, 0),
     ('channel veto dwell', 18, 0),
@@ -819,7 +861,9 @@ void main() {
       final prefix = selection == 'legacy prefix people';
       final veto = selection.startsWith('channel veto');
       final onlyBroadcasts = selection.startsWith('only broadcasts');
-      final swap = selection == 'attention swap';
+      final swap = selection.startsWith('attention swap');
+      final visible = ValueNotifier(true);
+      addTearDown(visible.dispose);
       final lateAgent = selection == 'late agent people';
       final mixedAll =
           veto ||
@@ -988,29 +1032,34 @@ void main() {
           controller: pane,
           preferredListWidth: 375,
           listToolbarSlots: 1,
-          child: ActivityPage(
-            typeFilter: filter,
-            senderFilter: sender,
-            attentionGroups: swap
-                ? Provider<List<AttentionGroup>?>((ref) {
-                    final state = ref.watch(readStateProvider);
-                    return [
-                      (
-                        events: shown
-                            .where(
-                              (e) => !isInboxEventRead(
-                                e,
-                                markerOf: state.effectiveTimestamp,
-                              ),
-                            )
-                            .toList(),
-                        soloMessages: const <NostrEvent>[],
-                      ),
-                    ];
-                  })
-                : startup || selection == 'attention'
-                ? attentionGroupsProvider
-                : null,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: visible,
+            builder: (_, enabled, child) =>
+                TickerMode(enabled: enabled, child: child!),
+            child: ActivityPage(
+              typeFilter: filter,
+              senderFilter: sender,
+              attentionGroups: swap
+                  ? Provider<List<AttentionGroup>?>((ref) {
+                      final state = ref.watch(readStateProvider);
+                      return [
+                        (
+                          events: shown
+                              .where(
+                                (e) => !isInboxEventRead(
+                                  e,
+                                  markerOf: state.effectiveTimestamp,
+                                ),
+                              )
+                              .toList(),
+                          soloMessages: const <NostrEvent>[],
+                        ),
+                      ];
+                    })
+                  : startup || selection == 'attention'
+                  ? attentionGroupsProvider
+                  : null,
+            ),
           ),
         ),
       );
@@ -1035,6 +1084,12 @@ void main() {
         listen: false,
       );
       if (swap) {
+        if (selection.endsWith('after return')) {
+          visible.value = false;
+          await tester.pump();
+          visible.value = true;
+          await tester.pumpAndSettle();
+        }
         expect(pane.selectedId, 'r999');
         final drag = await tester.startGesture(tester.getCenter(row));
         await drag.moveBy(const Offset(-40, 0));
@@ -1087,6 +1142,10 @@ void main() {
         await drag.moveBy(const Offset(-130, 0));
         await drag.up();
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('inbox-swipe-background-r1000')),
+          findsNothing,
+        );
         expect(reads.explicitMessages, {
           if (selection != 'after dwell') 'r1000': 1000,
         });
