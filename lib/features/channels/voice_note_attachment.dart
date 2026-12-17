@@ -13,6 +13,7 @@ import '../../shared/relay/app_lifecycle_provider.dart';
 import '../../shared/theme/theme.dart';
 import '../../shared/widgets/buzz_loading_indicator.dart';
 import '../../shared/widgets/skeleton.dart';
+import 'voice_note_duration.dart';
 import 'voice_note_play_pause_icon.dart';
 import 'voice_note_recording.dart';
 import 'voice_note_waveform.dart';
@@ -91,6 +92,9 @@ class VoiceNoteAttachment extends HookConsumerWidget {
     final state = playback.state;
     final resolvedDuration = state.duration > Duration.zero
         ? state.duration
+        : isRemote && duration == Duration.zero
+        ? ref.watch(voiceNoteDurationProvider(source)).asData?.value ??
+              Duration.zero
         : duration;
     final progress = resolvedDuration.inMilliseconds <= 0
         ? 0.0
@@ -273,6 +277,9 @@ class VoiceNoteAttachment extends HookConsumerWidget {
                     key: const ValueKey('voice-note-duration'),
                     state.hasError
                         ? 'Voice note unavailable'
+                        : resolvedDuration == Duration.zero &&
+                              state.position == Duration.zero
+                        ? '–:––'
                         : formatVoiceNoteDuration(
                             state.position > Duration.zero
                                 ? state.position

@@ -2059,6 +2059,66 @@ void main() {
         },
       );
 
+      testWidgets('untagged voice notes show MP4 duration before play', (
+        tester,
+      ) async {
+        final response = Completer<http.Response>();
+        final url = 'https://example.com/media/${'a' * 64}.mp4';
+        final requests = <http.Request>[];
+        await tester.pumpWidget(
+          _testable(
+            VoiceNoteAttachment.remote(url: url, duration: Duration.zero),
+            overrides: [
+              mediaGetAuthServiceProvider.overrideWithValue(
+                MediaGetAuthService(baseUrl: 'https://example.com', nsec: null),
+              ),
+              mediaHttpClientProvider.overrideWithValue(
+                MockClient((request) {
+                  requests.add(request);
+                  return response.future;
+                }),
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+        expect(find.text('–:––'), findsOneWidget);
+        // Fast-start MP4 with a movie timescale of 1000 and 17000 ticks.
+        response.complete(
+          http.Response.bytes([
+            0,
+            0,
+            0,
+            8,
+            ...ascii.encode('ftyp'),
+            0,
+            0,
+            0,
+            116,
+            ...ascii.encode('moov'),
+            0,
+            0,
+            0,
+            108,
+            ...ascii.encode('mvhd'),
+            ...List.filled(12, 0),
+            0,
+            0,
+            3,
+            232,
+            0,
+            0,
+            66,
+            104,
+            ...List.filled(80, 0),
+          ], 206),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('0:17'), findsOneWidget);
+        expect(requests.single.headers['Range'], 'bytes=0-4095');
+        expect(find.bySemanticsLabel('Play voice note'), findsOneWidget);
+      });
+
       testWidgets('remote voice notes renew an expired relay assertion', (
         tester,
       ) async {
