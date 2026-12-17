@@ -76,6 +76,10 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   public static let maximumBytes = 8 * 1024 * 1024
   public static let maximumAvatarBytes = 256 * 1024
   private static let processLock = NSLock()
+  /// The group stage's own lock (see ``GroupState``), never taken with ``processLock``
+  /// held, so its writes never hold up an ordinary claim or presentation.
+  private static let groupProcessLock = NSLock()
+  private static let lockFiles: Set<String> = ["cache.lock", "groups.lock"]
   private let root: URL
   private let now: () -> Date
   private let isCurrent: (BuzzNotificationCacheScope) -> Bool
@@ -88,14 +92,31 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     /// Messages already shown in a notification, newest first. Optional so stores
     /// written before it existed still decode.
     var presented: [PresentedMessage]?
+  }
+
+  /// What only group mention reads use, kept in its own file (`groups.json`) under its
+  /// own lock, apart from the shown messages, presentation and avatars every push uses.
+  private struct GroupState: Codable {
+    var version = 1
     /// The first time this extension resolved a push for the scope, less the reorder
     /// window: no shown message moves it. Group mention reads use it when the app
-    /// didn't say when push was turned on. Nil in stores written before it.
+    /// didn't say when push was turned on.
     var floor: Int?
     /// The viewer's groups as group mention reads last found them, so the next
-    /// reads only the notices since then. Nil in stores written before it.
-    var groups: GroupMemory?
+    /// reads only the notices since then.
+    var memory: GroupMemory?
+    /// Group mentions judged not to notify, newest first, kept only so later pushes
+    /// read no rosters for them: never shown, and no progress of any read.
+    var quiet: [QuietMessage]?
   }
+
+  private struct QuietMessage: Codable {
+    let id: String
+    let createdAt: Int
+  }
+
+  /// Largest group state kept; a larger file is discarded.
+  static let maximumGroupStateBytes = 256 * 1024
 
   /// The viewer's groups (`joined`, each with the time it joined) as of `asOf`,
   /// from notices the relay signed with `key`.
@@ -123,10 +144,9 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     /// from. Nil for any other.
     var group: Bool? = nil
     var isGroup: Bool { group == true }
-    /// True for a group mention judged not to notify, kept only so later pushes
-    /// read no rosters for it: never shown, and no progress of any read.
+    /// Set only by development builds that kept group mentions judged quiet here.
+    /// Such an entry was never shown, so it is dropped when read.
     var quiet: Bool? = nil
-    var isQuiet: Bool { quiet == true }
   }
 
   /// How far before the newest shown message a message may be and still be shown.
@@ -373,13 +393,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           NSLog("Notification dedupe unavailable: %@", String(describing: error))
           return index
         case .success(let entries):
-          // A group mention judged quiet was never shown: an ordinary filter that
-          // selects it later still may.
-          guard
-            !entries.contains(where: {
-              $0.id == candidate.event.id && (groupMentions || !$0.isQuiet)
-            })
-          else { continue }
+          guard !entries.contains(where: { $0.id == candidate.event.id }) else { continue }
           if let newestShown, watermark < Self.presentationCutoff(after: newestShown) {
             continue
           }
@@ -413,30 +427,50 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     (try? access(scope) { $0.presented ?? [] })?.contains { $0.id == event.id } ?? false
   }
 
-  /// What a group mention read needs from `scope`, from one read of the store: where
-  /// it starts (the later of the floor and the newest group mention shown less the
-  /// reorder window; the floor is `enabledAt`, when the app turned push on, if it gave
-  /// one, and the scope's own otherwise), the viewer's groups remembered with the relay
-  /// key `key`, and the ids already shown or judged quiet. Anything dated after now,
-  /// written while the clock ran fast, counts for nothing. A store that can't be read
-  /// gives none of it.
+  /// What a group mention read needs from `scope`: where it starts (the later of the
+  /// floor and the newest group mention shown less the reorder window; the floor is
+  /// `enabledAt`, when the app turned push on, if it gave one, and the scope's own
+  /// otherwise), the viewer's groups remembered with the relay key `key`, and the ids
+  /// already shown or judged quiet. One read of the shown messages, then one of the
+  /// group state, never both locks at once. Anything dated after now, written while
+  /// the clock ran fast, counts for nothing. A store that can't be read gives none of
+  /// what it holds.
   public func groupRead(
     scope: BuzzNotificationCacheScope, key: String, enabledAt: Int?
   ) -> (start: Int?, memory: GroupMemory?, presented: Set<String>) {
     let now = Int(now().timeIntervalSince1970)
     func valid(_ time: Int?) -> Int? { time.flatMap { $0 <= now ? $0 : nil } }
-    let state = try? access(scope) { state in
+    // Without the shared lock, so it never holds up an ordinary claim: every
+    // write replaces the file whole, and a stale view only costs a group
+    // candidate, which the group claim, under the lock, checks again.
+    let shown = presentedWithoutLock(scope).map { presented in
       (
-        floor: state.floor,
-        newest: state.presented?.filter { $0.isGroup && !$0.isQuiet }.map(\.watermark).max(),
-        memory: state.groups,
-        presented: Set((state.presented ?? []).map(\.id))
+        newest: presented.filter(\.isGroup).map(\.watermark).max(),
+        ids: Set(presented.map(\.id))
       )
     }
-    let floor = valid(enabledAt) ?? valid(state?.floor)
-    let start = [floor, state?.newest.map(Self.presentationCutoff(after:))].compactMap { $0 }.max()
-    let memory = state?.memory.flatMap { $0.key == key && $0.asOf <= now ? $0 : nil }
-    return (start, memory, state?.presented ?? [])
+    let group = try? groupAccess(scope) { $0 }
+    let floor = valid(enabledAt) ?? valid(group?.floor)
+    let start = [floor, shown?.newest.map(Self.presentationCutoff(after:))].compactMap { $0 }.max()
+    let memory = group?.memory.flatMap { $0.key == key && $0.asOf <= now ? $0 : nil }
+    let quiet = Set((group?.quiet ?? []).map(\.id))
+    return (start, memory, (shown?.ids ?? []).union(quiet))
+  }
+
+  /// `scope`'s shown entries as last written, read without the lock: nil when the
+  /// sign-in isn't current or the file can't be read. Nothing is repaired here;
+  /// that is for a locked access.
+  private func presentedWithoutLock(_ scope: BuzzNotificationCacheScope) -> [PresentedMessage]? {
+    guard isCurrent(scope) else { return nil }
+    let file = root.appendingPathComponent(scope.directoryName, isDirectory: true)
+      .appendingPathComponent("metadata.json")
+    guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+    guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+      size <= Self.maximumBytes,
+      let state = try? JSONDecoder().decode(State.self, from: Data(contentsOf: file)),
+      state.version == 1
+    else { return nil }
+    return (state.presented ?? []).filter { $0.quiet != true }
   }
 
   /// Where group mention reads for `scope` start; see ``groupRead(scope:key:enabledAt:)``.
@@ -453,22 +487,20 @@ public final class BuzzNotificationCache: @unchecked Sendable {
 
   /// Saves `memory` for `scope`. A store that can't be written forgets it.
   public func saveGroupMemory(_ memory: GroupMemory, scope: BuzzNotificationCacheScope) {
-    _ = try? access(scope, write: true) { $0.groups = memory }
+    _ = try? groupAccess(scope, write: true) { $0.memory = memory }
   }
 
-  /// Remembers `events`, group mentions judged not to notify, so later pushes read no
-  /// rosters for them; ``isPresented(_:scope:)`` then answers true. A store that can't
-  /// be written forgets them.
+  /// Remembers `events`, group mentions judged not to notify, so later group reads
+  /// read no rosters for them (``groupRead(scope:key:enabledAt:)`` lists them). They
+  /// were never shown, so no other read is affected. A store that can't be written
+  /// forgets them.
   public func rememberQuiet(_ events: [VerifiedNostrEvent], scope: BuzzNotificationCacheScope) {
-    let now = Int(now().timeIntervalSince1970)
-    _ = try? access(scope, write: true) { state in
-      let known = Set((state.presented ?? []).map(\.id))
-      state.presented =
+    _ = try? groupAccess(scope, write: true) { state in
+      let known = Set((state.quiet ?? []).map(\.id))
+      state.quiet =
         events.filter { !known.contains($0.id) }.map {
-          PresentedMessage(
-            id: $0.id, createdAt: $0.createdAt, watermark: min($0.createdAt, now),
-            group: true, quiet: true)
-        } + (state.presented ?? [])
+          QuietMessage(id: $0.id, createdAt: $0.createdAt)
+        } + (state.quiet ?? [])
     }
   }
 
@@ -482,16 +514,12 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   public func recordFloors(_ scopes: [BuzzNotificationCacheScope]) {
     let now = Int(now().timeIntervalSince1970)
     for scope in scopes {
-      _ = try? locked {
-        if let floor = try unlockedAccess(scope, { $0.floor }), floor <= now { return }
-        try unlockedAccess(scope, write: true) {
-          $0.floor = Self.presentationCutoff(after: now)
-        }
+      _ = try? groupAccess(scope, write: true) { state in
+        if let floor = state.floor, floor <= now { return }
+        state.floor = Self.presentationCutoff(after: now)
       }
     }
   }
-
-
 
   /// Deletes abandoned sign-ins on the extension's next execution.
   public func removeRevokedScopes(keeping scopes: [BuzzNotificationCacheScope]) throws {
@@ -499,7 +527,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       let retained = Set(scopes.map(\.directoryName))
       for url in try FileManager.default.contentsOfDirectory(
         at: root, includingPropertiesForKeys: [.isDirectoryKey]
-      ) where url.lastPathComponent != "cache.lock" {
+      ) where !Self.lockFiles.contains(url.lastPathComponent) {
         guard !retained.contains(url.lastPathComponent) else { continue }
         try FileManager.default.removeItem(at: url)
       }
@@ -564,6 +592,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         try FileManager.default.removeItem(at: file)
         throw BuzzNotificationCacheError.corruptStore
       }
+      state.presented = state.presented?.filter { $0.quiet != true }
     }
     let result = try operation(&state)
     guard isCurrent(scope) else { throw BuzzNotificationCacheError.revoked }
@@ -618,6 +647,67 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       guard try commit(publish) else { throw BuzzNotificationCacheError.withdrawn }
     }
     return result
+  }
+
+  /// Reads, and with `write` replaces, `scope`'s group state, under the group lock
+  /// only. Quiet entries no group read can reach any more are dropped, and the newest
+  /// ``maximumPresentedMessages`` kept. A file that is unreadable or too large is
+  /// discarded.
+  private func groupAccess<T>(
+    _ scope: BuzzNotificationCacheScope, write: Bool = false,
+    _ operation: (inout GroupState) throws -> T
+  ) throws -> T {
+    try groupLocked {
+      guard isCurrent(scope) else { throw BuzzNotificationCacheError.revoked }
+      let directory = root.appendingPathComponent(scope.directoryName, isDirectory: true)
+      let file = directory.appendingPathComponent("groups.json")
+      var state = GroupState()
+      if FileManager.default.fileExists(atPath: file.path) {
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        if let size, size <= Self.maximumGroupStateBytes,
+          let decoded = try? JSONDecoder().decode(GroupState.self, from: Data(contentsOf: file)),
+          decoded.version == 1
+        {
+          state = decoded
+        } else {
+          try FileManager.default.removeItem(at: file)
+        }
+      }
+      let result = try operation(&state)
+      guard write else { return result }
+      let oldest = Int(now().timeIntervalSince1970) - Self.retentionSeconds
+      state.quiet = state.quiet.map {
+        Array($0.filter { $0.createdAt >= oldest }.prefix(Self.maximumPresentedMessages))
+      }
+      let data = try JSONEncoder().encode(state)
+      guard data.count <= Self.maximumGroupStateBytes else {
+        throw BuzzNotificationCacheError.oversizedRecord
+      }
+      guard isCurrent(scope) else { throw BuzzNotificationCacheError.revoked }
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try data.write(to: file, options: .atomic)
+      // A removal of the sign-in that ran meanwhile, under the other lock, keeps its
+      // directory gone.
+      if !isCurrent(scope) {
+        try? FileManager.default.removeItem(at: file)
+        throw BuzzNotificationCacheError.revoked
+      }
+      return result
+    }
+  }
+
+  private func groupLocked<T>(_ operation: () throws -> T) throws -> T {
+    Self.groupProcessLock.lock()
+    defer { Self.groupProcessLock.unlock() }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let descriptor = open(root.appendingPathComponent("groups.lock").path, O_CREAT | O_RDWR, 0o600)
+    guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    defer { close(descriptor) }
+    guard flock(descriptor, LOCK_EX) == 0 else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    defer { flock(descriptor, LOCK_UN) }
+    return try operation()
   }
 
   /// Runs `operation` holding the process lock and the cache's file lock. With a

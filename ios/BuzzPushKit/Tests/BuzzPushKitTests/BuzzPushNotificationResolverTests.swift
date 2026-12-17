@@ -758,8 +758,8 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     release.signal()
   }
 
-  /// A group mention found while another community's group work holds the cache
-  /// (its group memory save stalls) claims nothing once the group deadline passes:
+  /// A group mention found while another wake's write holds the shown-message cache
+  /// (a presentation save that stalls) claims nothing once the group deadline passes:
   /// the push answers by the deadline with nothing (its generic text), and a later
   /// push, with the cache free, still claims and shows the mention. With the cache
   /// free, presentation ends by the deadline too, with what its lookups had by then.
@@ -799,7 +799,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
         notificationSessionID: "test-session")
     }
     let found = community("found", "found.example")
-    // Another community's group work, in another push, saving its group memory.
+    // Another community's presentation, in another push, saving a record.
     let other = try XCTUnwrap(
       BuzzNotificationCacheScope(community: community("other", "other.example")))
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -835,7 +835,7 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
           if firstPush, stage == .claim {
             // The other save takes the cache before this read answers.
             DispatchQueue.global().async {
-              stalled.saveGroupMemory(.init(key: relayPubkey, asOf: Self.now, joined: [:]), scope: other)
+              try? stalled.save(event: metadata, scope: other)
             }
             _ = holding.wait(timeout: .now() + 2)
           }
@@ -885,6 +885,72 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       XCTAssertEqual(result?.body, "@eng ship it")
       release.signal()
     }
+  }
+
+  /// Group state has its own file and lock, and group setup reads the shown messages
+  /// without the shared lock: neither a group memory save nor a group setup read that
+  /// stalls in one wake delays another wake's ordinary claim or its banner.
+  func testStalledGroupWorkNeverDelaysAnOrdinaryClaim() throws {
+    for stall in [GroupStall.memorySave, .setupRead] {
+      URLProtocolStub.reset()
+      try assertOrdinaryClaimUnheld(by: stall)
+    }
+  }
+
+  private enum GroupStall { case memorySave, setupRead }
+
+  private func assertOrdinaryClaimUnheld(by stall: GroupStall) throws {
+    let event = try JSONDecoder().decode(VerifiedNostrEvent.self, from: Data(Self.fixtureEvent.utf8))
+    URLProtocolStub.handler = { request in
+      Self.response(request, status: 200, data: try JSONEncoder().encode([event]))
+    }
+    let scope = try XCTUnwrap(BuzzNotificationCacheScope(community: community()))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    let release = DispatchSemaphore(value: 0)
+    let holding = DispatchSemaphore(value: 0)
+    addTeardownBlock { release.signal() }
+    let lock = NSLock()
+    var stalls = 1
+    // The other wake's cache, whose group work stalls at its first scope check.
+    let stalled = BuzzNotificationCache(
+      directory: root,
+      isCurrent: { _ in
+        lock.lock()
+        let stall = stalls > 0
+        stalls -= 1
+        lock.unlock()
+        if stall {
+          holding.signal()
+          _ = release.wait(timeout: .now() + 10)
+        }
+        return true
+      })
+    DispatchQueue.global().async {
+      switch stall {
+      case .memorySave:
+        stalled.saveGroupMemory(.init(key: "relay", asOf: 1, joined: [:]), scope: scope)
+      case .setupRead:
+        _ = stalled.groupRead(scope: scope, key: "relay", enabledAt: nil)
+      }
+    }
+    XCTAssertEqual(holding.wait(timeout: .now() + 2), .success, "\(stall)")
+
+    let started = Date()
+    let result = resolve(
+      makeResolver(
+        communitiesData: try snapshotData([community()]),
+        cacheOverride: BuzzNotificationCache(directory: root, isCurrent: { $0 == scope })))
+    XCTAssertEqual(result?.body, "Hello Buzz", "\(stall)")
+    XCTAssertLessThan(Date().timeIntervalSince(started), 1, "\(stall)")
+    // Claimed: a later push doesn't show it again.
+    XCTAssertNil(
+      resolve(
+        makeResolver(
+          communitiesData: try snapshotData([community()]),
+          cacheOverride: BuzzNotificationCache(directory: root, isCurrent: { $0 == scope }))),
+      "\(stall)")
+    release.signal()
   }
 
   /// Group memory written while the clock ran fast is dropped and the notices read

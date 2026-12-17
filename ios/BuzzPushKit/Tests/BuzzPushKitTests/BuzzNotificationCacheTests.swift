@@ -80,6 +80,33 @@ struct BuzzNotificationCacheTests {
     #expect(try cache.claimFirstUnpresented([(old, scope)], scopes: [scope]) == nil)
   }
 
+  @Test("A quiet entry from an earlier development build never holds back an ordinary claim")
+  func legacyQuietEntriesAreDropped() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let now = 1_700_000_000
+    let message = try signedEvent(privateKey: key, createdAt: now - 60, kind: 9, content: "hi")
+    let directory = root.appendingPathComponent(scope.directoryName, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let legacy: [String: Any] = [
+      "version": 1, "metadata": [], "avatars": [],
+      "presented": [[
+        "id": message.id, "createdAt": now - 60, "watermark": now - 60,
+        "group": true, "quiet": true,
+      ]],
+    ]
+    try JSONSerialization.data(withJSONObject: legacy).write(
+      to: directory.appendingPathComponent("metadata.json"))
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now)) },
+      isCurrent: { $0 == scope })
+
+    #expect(!cache.isPresented(message, scope: scope))
+    #expect(try cache.claimFirstUnpresented([(message, scope)], scopes: [scope]) == 0)
+    #expect(try cache.claimFirstUnpresented([(message, scope)], scopes: [scope]) == nil)
+  }
+
   @Test("The viewer's groups are remembered per sign-in and relay key")
   func groupMemoryBelongsToOneSignInAndKey() throws {
     let root = try directory()
@@ -319,6 +346,26 @@ struct BuzzNotificationCacheTests {
     try cache.removeRevokedScopes(keeping: [new])
     #expect(
       !FileManager.default.fileExists(atPath: root.appendingPathComponent(old.directoryName).path))
+  }
+
+  @Test("A removed sign-in's group state goes with it; the locks and the kept one stay")
+  func removedAccountGroupState() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let old = try scope()
+    let new = try scope("login-two")
+    let memory = BuzzNotificationCache.GroupMemory(key: "relay", asOf: 1_000, joined: ["eng": 900])
+    let both = BuzzNotificationCache(directory: root, isCurrent: { _ in true })
+    both.saveGroupMemory(memory, scope: old)
+    both.saveGroupMemory(memory, scope: new)
+    try BuzzNotificationCache(directory: root, isCurrent: { $0 == new })
+      .removeRevokedScopes(keeping: [new])
+    // Checked first: any later read opens them again.
+    for lock in ["cache.lock", "groups.lock"] {
+      #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(lock).path))
+    }
+    #expect(both.groupMemory(scope: old, key: "relay") == nil)
+    #expect(both.groupMemory(scope: new, key: "relay") == memory)
   }
 
   @Test("Incomplete cache file is reported, removed, and can be fetched again")
