@@ -31,8 +31,9 @@ class DmHeaderPortrait extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final portrait = _buildPortrait(context);
-    return isAgent && !standalone
-        ? Transform.scale(scale: 0.9, child: portrait)
+    // One wrapper in both modes, so switching modes keeps an agent's player.
+    return isAgent
+        ? Transform.scale(scale: standalone ? 1 : 0.9, child: portrait)
         : portrait;
   }
 

@@ -1,4 +1,5 @@
 import 'package:duo_kit/duo_kit.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -57,6 +58,15 @@ bool isCompactDuoWindow(BuildContext context) {
   MediaQuery.sizeOf(context);
   final view = View.of(context);
   return (view.physicalSize / view.devicePixelRatio).shortestSide < 600;
+}
+
+/// The Duo cover has a side rail and a phone-sized window.
+bool isIosDuoCover(BuildContext context) {
+  if (defaultTargetPlatform != TargetPlatform.iOS) return false;
+  final strip = context.getInheritedWidgetOfExactType<DuoToolbarScope>() == null
+      ? FoldGeometry.of(context).strip
+      : DuoToolbarScope.maybeStripOf(context);
+  return strip != null && isCompactDuoWindow(context);
 }
 
 /// Carries window geometry through the independently sized conversation panes.

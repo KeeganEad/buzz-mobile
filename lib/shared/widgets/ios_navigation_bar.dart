@@ -240,12 +240,17 @@ class IosNavigationBar extends HookConsumerWidget {
     );
     final inlinePortrait =
         (portraitHeader != null || coverPortrait) && titleAvatars.isNotEmpty;
+    // A slot reported for an earlier cover rail side or mode is stale.
     final portraitLayout = useMemoized(() => ++layoutCounter.value, [
       inlinePortrait,
       portraitHeader,
+      coverPortrait,
+      if (coverPortrait) titleInsets,
     ]);
     final slot = reportedSlot.value;
-    final portraitSlot = slot?.layout == portraitLayout ? slot?.rect : null;
+    final portraitSlot = inlinePortrait && slot?.layout == portraitLayout
+        ? slot?.rect
+        : null;
     final latest = useRef(this)..value = this;
     final offset = IosNavigationScrollScope.maybeOf(context);
     final collapseRange = IosNavigationMetrics.of(context).largeTitleHeight;
@@ -674,33 +679,37 @@ class IosNavigationBar extends HookConsumerWidget {
       fit: StackFit.expand,
       children: [
         nativeBar,
-        if (titleAvatars.isNotEmpty &&
-            (!inlinePortrait || portraitSlot != null))
+        if (titleAvatars.isNotEmpty)
           Positioned(
-            top: inlinePortrait
-                ? portraitSlot!.top
-                : MediaQuery.viewPaddingOf(context).top +
-                      portraitTopPadding -
-                      (payload['titleHasAnimatedPortrait'] == true ? 4 : 0),
-            left: inlinePortrait ? portraitSlot!.left : titleInsets.left,
-            right: inlinePortrait ? null : titleInsets.right,
-            width: inlinePortrait ? portraitSlot!.width : null,
-            height: inlinePortrait ? portraitSlot!.height : 64,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: ExcludeSemantics(
-                child: GestureDetector(
-                  key: const ValueKey('navigation-header-avatar-settings'),
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onTitlePressed,
-                  child: DmHeaderCluster(
-                    count: titleAvatars.length,
-                    builder: (i, size) => DmHeaderPortrait(
-                      imageUrl: titleAvatars[i].imageUrl,
-                      isAgent: titleAvatars[i].avatarIsAgent,
-                      initial: titleAvatars[i].avatarInitial ?? '?',
-                      size: size,
-                      standalone: titleAvatars.length == 1 && !inlinePortrait,
+            top:
+                portraitSlot?.top ??
+                MediaQuery.viewPaddingOf(context).top +
+                    portraitTopPadding -
+                    (payload['titleHasAnimatedPortrait'] == true ? 4 : 0),
+            left: portraitSlot?.left ?? titleInsets.left,
+            right: portraitSlot == null ? titleInsets.right : null,
+            width: portraitSlot?.width,
+            height: portraitSlot?.height ?? 64,
+            // Hidden, not removed, until UIKit reports the inline slot, so an
+            // agent's player keeps its clip through folds and rail changes.
+            child: Offstage(
+              offstage: inlinePortrait && portraitSlot == null,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: ExcludeSemantics(
+                  child: GestureDetector(
+                    key: const ValueKey('navigation-header-avatar-settings'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTitlePressed,
+                    child: DmHeaderCluster(
+                      count: titleAvatars.length,
+                      builder: (i, size) => DmHeaderPortrait(
+                        imageUrl: titleAvatars[i].imageUrl,
+                        isAgent: titleAvatars[i].avatarIsAgent,
+                        initial: titleAvatars[i].avatarInitial ?? '?',
+                        size: size,
+                        standalone: titleAvatars.length == 1 && !inlinePortrait,
+                      ),
                     ),
                   ),
                 ),
