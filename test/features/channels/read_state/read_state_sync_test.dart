@@ -1010,71 +1010,133 @@ void main() {
     );
   });
 
-  test('offline upgrade swipe avoids republishing 899 peer receipts', () async {
-    final old = await device('phone');
-    final desktop = await device('desktop');
-    final events = [
-      for (var i = 0; i < 900; i++)
-        FeedItem(
-          id: i.toRadixString(16).padLeft(64, '0'),
-          kind: 9,
-          pubkey: 'alice',
-          content: 'reply',
-          createdAt: clock - 900 + i,
-          channelId: channel,
-          channelName: '',
-          tags: [
-            ['e', 'a' * 64, '', 'reply'],
-          ],
-          category: 'activity',
-        ),
-    ];
-    desktop.markMessagesRead({
-      for (final e in events.take(899)) e.id: e.createdAt,
-    });
-    await sync(desktop, old);
-    old.markContextRead(
-      msgContextKey(events.last.id),
-      events.last.createdAt,
-      fromReadingDwell: true,
+  for (final channelRead in [false, true]) {
+    test(
+      'offline upgrade avoids 899 peer receipts, channel read $channelRead',
+      () async {
+        final old = await device('phone');
+        final desktop = await device('desktop');
+        final events = [
+          for (var i = 0; i < 900; i++)
+            FeedItem(
+              id: i.toRadixString(16).padLeft(64, '0'),
+              kind: 9,
+              pubkey: 'alice',
+              content: 'reply',
+              createdAt: clock - 900 + i,
+              channelId: channel,
+              channelName: '',
+              tags: channelRead
+                  ? const []
+                  : [
+                      ['e', 'a' * 64, '', 'reply'],
+                    ],
+              category: 'activity',
+            ),
+        ];
+        if (channelRead) {
+          desktop.markContextRead(channel, clock - 2, explicit: true);
+        } else {
+          desktop.markMessagesRead({
+            for (final e in events.take(899)) e.id: e.createdAt,
+          });
+        }
+        await sync(desktop, old);
+        old.markContextRead(
+          msgContextKey(events.last.id),
+          events.last.createdAt,
+          fromReadingDwell: true,
+        );
+        await old.flush(foldViewportReads: true);
+        final key = prefs.getKeys().singleWhere(
+          (k) =>
+              k.startsWith('buzz.nip-rs.journal.v1:') &&
+              k.contains('phone.example'),
+        );
+        final legacy = jsonDecode(prefs.getString(key)!) as Map;
+        legacy.remove('deviceOnly');
+        await prefs.setString(key, jsonEncode(legacy));
+        old.dispose(flushPending: false);
+        relay.offline = true;
+        final upgraded = await device('phone');
+        expect(upgraded.legacyReplayPending, isTrue);
+        upgraded.markContextRead(
+          msgContextKey(events.last.id),
+          events.last.createdAt,
+          fromReadingDwell: true,
+        );
+        await upgraded.flush(foldViewportReads: true);
+        upgraded.dispose(flushPending: false);
+        final phone = await device('phone');
+        expect(phone.loadPending, isTrue);
+        expect(phone.legacyReplayPending, isTrue);
+        final (marks, individual) = inboxSwipeMarks(
+          {for (final e in events) e.id: e.createdAt},
+          events,
+          markerOf: phone.getEffectiveTimestamp,
+          publishableMarkerOf: phone.publishableTimestamp,
+          legacyChannelThrough: phone.legacyReplayPending
+              ? phone.getEffectiveTimestamp(channel)
+              : null,
+        );
+        if (channelRead) {
+          expect(marks, hasLength(899));
+          expect(individual, {events.last.id: events.last.createdAt});
+          final row = buildInboxItems(
+            events,
+            isDmChannel: (id) => id == channel,
+          ).single;
+          final through = marks.values.reduce((a, b) => a > b ? a : b);
+          final plan = inboxReadPlan(
+            row,
+            channel,
+            through,
+            marks,
+            individual,
+            fullRow: true,
+          );
+          final filtered = partialInboxReadPlan(
+            row,
+            channel,
+            [row],
+            isDmRow: true,
+            markerOf: phone.getEffectiveTimestamp,
+            candidates: marks,
+            individual: individual,
+            limit: through,
+          );
+          expect(plan.timestamp, clock - 2);
+          expect(filtered.watermark, plan.timestamp);
+          expect(filtered.exceptions, plan.exceptions);
+          expect(plan.exceptions, individual);
+          phone.markContextRead(channel, plan.timestamp!);
+        } else {
+          expect(marks, isEmpty);
+          expect(individual, hasLength(900));
+        }
+        phone.markMessagesRead(individual);
+        final lastKey = msgContextKey(events.last.id);
+        relay.offline = false;
+        await sync(phone, desktop);
+        expect(phone.legacyReplayPending, isFalse);
+        expect((jsonDecode(prefs.getString(key)!) as Map)['local'], {
+          if (channelRead) channel: clock - 2,
+          lastKey: events.last.createdAt,
+        });
+        expect(desktop.getEffectiveTimestamp(lastKey), events.last.createdAt);
+        phone.markContextRead('another-channel', clock);
+        await sync(phone, desktop);
+        expect(
+          readStateBlobs().singleWhere((m) => m.containsKey('another-channel')),
+          {
+            if (channelRead) channel: clock - 2,
+            lastKey: events.last.createdAt,
+            'another-channel': clock,
+          },
+        );
+      },
     );
-    await old.flush(foldViewportReads: true);
-    final key = prefs.getKeys().singleWhere(
-      (k) =>
-          k.startsWith('buzz.nip-rs.journal.v1:') &&
-          k.contains('phone.example'),
-    );
-    final legacy = jsonDecode(prefs.getString(key)!) as Map;
-    legacy.remove('deviceOnly');
-    await prefs.setString(key, jsonEncode(legacy));
-    old.dispose(flushPending: false);
-    relay.offline = true;
-    final phone = await device('phone');
-    expect(phone.loadPending, isTrue);
-    final (marks, individual) = inboxSwipeMarks(
-      {for (final e in events) e.id: e.createdAt},
-      events,
-      markerOf: phone.getEffectiveTimestamp,
-      publishableMarkerOf: phone.publishableTimestamp,
-    );
-    expect(marks, isEmpty);
-    expect(individual, hasLength(900));
-    phone.markMessagesRead(individual);
-    final lastKey = msgContextKey(events.last.id);
-    relay.offline = false;
-    await sync(phone, desktop);
-    expect((jsonDecode(prefs.getString(key)!) as Map)['local'], {
-      lastKey: events.last.createdAt,
-    });
-    expect(desktop.getEffectiveTimestamp(lastKey), events.last.createdAt);
-    phone.markContextRead('another-channel', clock);
-    await sync(phone, desktop);
-    expect(
-      readStateBlobs().singleWhere((m) => m.containsKey('another-channel')),
-      {lastKey: events.last.createdAt, 'another-channel': clock},
-    );
-  });
-
+  }
   test('held swipe omits 899 replies covered by a peer channel read', () async {
     final phone = await device('phone');
     final desktop = await device('desktop');

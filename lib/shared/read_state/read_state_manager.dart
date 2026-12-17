@@ -269,6 +269,8 @@ class ReadStateManager {
   final Map<String, int> _effectiveState = {};
   final Map<String, int> _localContexts = {};
   final Map<String, int> _deviceOnly = {};
+  bool _legacyReplay = false;
+  bool get legacyReplayPending => _legacyReplay && loadPending;
   final List<String> _slots = [];
   List<Map<String, int>> _placement = [];
   final Map<String, Map<String, int>> _published = {};
@@ -670,6 +672,7 @@ class ReadStateManager {
       _mergeEvents(events, decrypt: decrypt);
       if (newest) _dropAbsentPeerFollows(heads, _capacitySnapshot = events);
       _followsLoaded = true;
+      _legacyReplay = false;
       _applySeedBaseline();
       _retryRefusedReadingClears();
       await _persistLocalState();

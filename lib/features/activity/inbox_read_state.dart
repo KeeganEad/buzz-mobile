@@ -48,6 +48,7 @@ bool isInboxEventRead(
   Iterable<FeedItem> held, {
   required int? Function(String) markerOf,
   required int? Function(String) publishableMarkerOf,
+  int? legacyChannelThrough,
 }) {
   final grouped = Map.of(displayed);
   final individual = <String, int>{};
@@ -63,6 +64,17 @@ bool isInboxEventRead(
     if (at != null && !isInboxEventRead(event, markerOf: shared)) {
       individual[event.id] = at;
     }
+  }
+  // Older journals cannot distinguish a peer channel read from a seed.
+  // Use the ordinary row plan only within that existing boundary. A
+  // newer dwell receipt must never advance it over an unseen reply.
+  if (legacyChannelThrough != null &&
+      individual.length > inboxSwipeExceptionLimit) {
+    individual.removeWhere((id, at) {
+      if (at > legacyChannelThrough) return false;
+      grouped[id] = at;
+      return true;
+    });
   }
   return (grouped, individual);
 }

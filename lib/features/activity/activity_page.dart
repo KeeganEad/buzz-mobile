@@ -511,6 +511,13 @@ class ActivityPage extends HookConsumerWidget {
           held ? item.groupItems : const [],
           markerOf: ref.read(readStateProvider).effectiveTimestamp,
           publishableMarkerOf: notifier.publishableTimestamp,
+          legacyChannelThrough:
+              held &&
+                  id != null &&
+                  !attentionRows.contains(item) &&
+                  notifier.legacyReplayPending
+              ? ref.read(readStateProvider).effectiveTimestamp(id)
+              : null,
         );
 
         // Bound only the extra writes needed to protect a gap. Ordinary

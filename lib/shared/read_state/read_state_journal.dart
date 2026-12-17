@@ -90,6 +90,9 @@ extension ReadStateJournal on ReadStateManager {
       _initialSeedComplete = seedPending != true && seedPending is! Map;
       if (seedPending is Map) _seedBaseline = contexts(seedPending);
       _clientId = journal['clientId'] as String;
+      // Preserve the upgrade boundary across offline restarts.
+      _legacyReplay =
+          journal['deviceOnly'] == null || journal['legacyReplay'] == true;
       _effectiveState.addAll(contexts(journal['observed']));
       _localContexts.addAll(contexts(journal['local']));
       if (journal['deviceOnly'] case final List indexes) {
@@ -319,6 +322,7 @@ extension ReadStateJournal on ReadStateManager {
         'clientId': _clientId,
         'observed': observed,
         'local': _localContexts,
+        if (_legacyReplay) 'legacyReplay': true,
         // JSON preserves the observed map’s insertion order. Store the
         // observed index, plus a lower shared timestamp if one exists.
         'deviceOnly': [

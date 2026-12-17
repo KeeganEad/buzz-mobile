@@ -440,6 +440,8 @@ class ReadStateNotifier extends Notifier<ReadStateState> {
     _currentManager?.seedContextRead(contextId, unixTimestamp);
   }
 
+  bool get legacyReplayPending => _currentManager?.legacyReplayPending ?? false;
+
   int? publishableTimestamp(String key) =>
       _currentManager?.publishableTimestamp(key);
 
