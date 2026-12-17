@@ -65,6 +65,8 @@ public enum BuzzNotificationCacheError: Error {
   case revoked, invalidRecord, oversizedRecord, corruptStore
   /// The write's commit check said no: the claim it would record no longer holds.
   case withdrawn
+  /// The cache stayed locked past the caller's deadline, so nothing was read or written.
+  case busy
 }
 
 /// Extension-owned metadata storage. Each operation reads current disk state under
@@ -333,16 +335,20 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// itself: it writes only while the claim still holds (the wake not cancelled, its
   /// session current) and says whether it did, so a wake invalidated at any point
   /// before claims nothing.
+  ///
+  /// With a `deadline`, a cache another writer holds past it throws ``BuzzNotificationCacheError/busy``
+  /// and claims nothing.
   public func claimFirstUnpresented(
     _ candidates: [(event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)],
     scopes: [BuzzNotificationCacheScope],
     groupMentions: Bool = false,
+    deadline: DispatchTime? = nil,
     commit: @escaping (Int, () throws -> Void) throws -> Bool = { _, write in
       try write()
       return true
     }
   ) throws -> Int? {
-    try locked {
+    try locked(until: deadline) {
       var shown: [String: Result<[PresentedMessage], Error>] = [:]
       func presented(_ scope: BuzzNotificationCacheScope) -> Result<[PresentedMessage], Error> {
         if let cached = shown[scope.directoryName] { return cached }
@@ -614,15 +620,39 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     return result
   }
 
-  private func locked<T>(_ operation: () throws -> T) throws -> T {
-    Self.processLock.lock()
+  /// Runs `operation` holding the process lock and the cache's file lock. With a
+  /// `deadline`, waits for them only until it, then throws ``BuzzNotificationCacheError/busy``.
+  private func locked<T>(
+    until deadline: DispatchTime? = nil, _ operation: () throws -> T
+  ) throws -> T {
+    func secondsLeft() -> TimeInterval {
+      guard let deadline else { return .infinity }
+      let now = DispatchTime.now().uptimeNanoseconds
+      return deadline.uptimeNanoseconds > now
+        ? TimeInterval(deadline.uptimeNanoseconds - now) / 1e9 : 0
+    }
+    if deadline == nil {
+      Self.processLock.lock()
+    } else if !Self.processLock.lock(before: Date(timeIntervalSinceNow: secondsLeft())) {
+      throw BuzzNotificationCacheError.busy
+    }
     defer { Self.processLock.unlock() }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     let descriptor = open(root.appendingPathComponent("cache.lock").path, O_CREAT | O_RDWR, 0o600)
     guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
     defer { close(descriptor) }
-    guard flock(descriptor, LOCK_EX) == 0 else {
-      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    if deadline == nil {
+      guard flock(descriptor, LOCK_EX) == 0 else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+      }
+    } else {
+      // Another process (the app, or a second extension process) may hold it.
+      while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+        let error = errno
+        guard error == EWOULDBLOCK else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(error)) }
+        guard secondsLeft() > 0 else { throw BuzzNotificationCacheError.busy }
+        usleep(5_000)
+      }
     }
     defer { flock(descriptor, LOCK_UN) }
     return try operation()

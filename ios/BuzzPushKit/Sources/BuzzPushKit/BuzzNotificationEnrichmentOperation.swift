@@ -21,6 +21,8 @@ final class BuzzNotificationEnrichmentOperation {
   private let isCurrent: () -> Bool
   private let refresh: Refresh
   private var completion: ((BuzzPushResolution?) -> Void)?
+  /// How long presentation waits for its sender and channel lookups.
+  static let lookupSeconds: TimeInterval = 1.5
   private let queue = DispatchQueue(label: "buzz.notification.enrichment")
   private let workQueue = DispatchQueue(
     label: "buzz.notification.enrichment.storage", qos: .utility)
@@ -38,7 +40,8 @@ final class BuzzNotificationEnrichmentOperation {
     now: @escaping () -> Date, isCurrent: @escaping () -> Bool,
     loadAvatar: LoadAvatar? = nil,
     scheduleDeadline: @escaping ScheduleDeadline = { queue, action in
-      queue.asyncAfter(deadline: .now() + 1.5, execute: DispatchWorkItem(block: action))
+      queue.asyncAfter(
+        deadline: .now() + BuzzNotificationEnrichmentOperation.lookupSeconds, execute: DispatchWorkItem(block: action))
     },
     refresh: @escaping Refresh, completion: @escaping (BuzzPushResolution?) -> Void
   ) {

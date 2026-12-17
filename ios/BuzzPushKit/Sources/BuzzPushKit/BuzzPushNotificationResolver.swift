@@ -150,17 +150,22 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         return
       }
       // Nothing of theirs shows, so look for group mentions on the relays that
-      // answered and offer them.
-      self.groupMentions(read) { found in
-        // Nothing found claims nothing, so it never waits on the cache.
+      // answered and offer them. Their claim and presentation end by the group
+      // deadline too.
+      let deadline = DispatchTime.now() + Self.groupSeconds
+      self.groupMentions(read, deadline: deadline - Self.groupPresentationSeconds) { found in
+        // Nothing found claims nothing, so it never waits on the cache. A cache
+        // held past the deadline claims nothing either: the push shows its
+        // generic text, and a later push can still claim the message.
         guard !found.isEmpty, !self.cancelled,
           let newest = self.firstUnpresented(
-            Self.newestFirst(found), communities: communities, groupMentions: true)
+            Self.newestFirst(found), communities: communities, groupMentions: true,
+            deadline: deadline)
         else {
           completion(nil)
           return
         }
-        self.present(newest, completion: completion)
+        self.present(newest, deadline: deadline, completion: completion)
       }
     }
   }
@@ -189,14 +194,18 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
   }
 
+  /// Presents `newest`, with what its sender and channel lookups have by
+  /// `deadline` when there is one.
   private func present(
     _ newest: (VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?),
+    deadline: DispatchTime? = nil,
     completion: @escaping (BuzzPushResolution?) -> Void
   ) {
     assertionLock.lock()
     resolvedAssertion = newest.2
     assertionLock.unlock()
-    resolvePresentation(event: newest.0, community: newest.1, completion: completion)
+    resolvePresentation(
+      event: newest.0, community: newest.1, deadline: deadline, completion: completion)
   }
 
   /// The push doesn't say which event it is for, so take the newest message not yet
@@ -209,10 +218,14 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// account, and its assertion still current, checked as the claim is written.
   /// `groupMentions` candidates were bounded by where group reads start instead of
   /// the other messages' reorder window.
+  ///
+  /// With a `deadline`, nothing is claimed after it: a cache held past it claims
+  /// nothing and returns nil.
   private func firstUnpresented(
     _ newestFirst: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)],
     communities: [PushLeaseCommunity],
-    groupMentions: Bool = false
+    groupMentions: Bool = false,
+    deadline: DispatchTime? = nil
   ) -> (VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)? {
     func holds(_ candidate: (VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)) -> Bool {
       !cancelled && matchingPrivateKey(for: candidate.1) != nil && isCurrent(candidate.2)
@@ -230,16 +243,20 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         candidates.map { (event: $0.candidate.0, scope: $0.scope) },
         scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:)),
         groupMentions: groupMentions,
+        deadline: deadline,
         commit: { index, write in
           // Under the lock cancel() takes, so a cancel lands wholly before this
           // check, and nothing is written, or after the write.
           self.retryLock.lock()
           defer { self.retryLock.unlock() }
           guard holds(candidates[index].candidate) else { return false }
+          if let deadline, DispatchTime.now() >= deadline { return false }
           try write()
           return true
         }
       ).map { candidates[$0].candidate }
+    } catch BuzzNotificationCacheError.busy {
+      return nil
     } catch {
       // Unusable storage must not hide new messages; it can only fail to dedupe them.
       NSLog("Notification dedupe unavailable: %@", String(describing: error))
@@ -318,13 +335,17 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
   }
 
-  /// Longest the group mention reads may take, from the first. Each read is
-  /// also short and not retried.
+  /// Longest a group mention wake may take, from its first read to its banner:
+  /// reads, claim and presentation. Each read is also short and not retried.
   /// Two seconds, as Android's wake has before its generic notification: a push
   /// whose ordinary read found nothing shows its banner at most this much later
   /// than main's, far inside the extension's roughly 30 s, and the ordinary read
   /// before it keeps main's own time.
-  static let groupReadSeconds: TimeInterval = 2
+  static let groupSeconds: TimeInterval = 2
+  /// Of ``groupSeconds``, what is kept for the claim and the presentation of a
+  /// group mention found: the reads end this much before the deadline.
+  static let groupPresentationSeconds: TimeInterval = 0.5
+  static var groupReadSeconds: TimeInterval { groupSeconds - groupPresentationSeconds }
   static let groupRequestSeconds: TimeInterval = 4
   /// How old the remembered groups' last read may get before an unchanged read is
   /// saved again.
@@ -340,9 +361,9 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// time has none.
   private func groupMentions(
     _ read: [(PushLeaseCommunity, BuzzRelayAssertion?)],
+    deadline: DispatchTime,
     completion: @escaping ([(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)]) -> Void
   ) {
-    let deadline = DispatchTime.now() + Self.groupReadSeconds
     let group = DispatchGroup()
     let lock = NSLock()
     var found: [(VerifiedNostrEvent, PushLeaseCommunity, BuzzRelayAssertion?)] = []
@@ -673,6 +694,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private func resolvePresentation(
     event: VerifiedNostrEvent,
     community: PushLeaseCommunity,
+    deadline: DispatchTime? = nil,
     completion: @escaping (BuzzPushResolution?) -> Void
   ) {
     guard matchingPrivateKey(for: community) != nil else {
@@ -689,6 +711,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         avatarLoader: avatarLoader, now: now,
         isCurrent: { [self] in
           matchingPrivateKey(for: community) != nil && isStillAuthorized()
+        },
+        // By the wake's deadline, if sooner than the lookups' own.
+        scheduleDeadline: { queue, action in
+          let own = DispatchTime.now() + BuzzNotificationEnrichmentOperation.lookupSeconds
+          queue.asyncAfter(
+            deadline: deadline.map { min($0, own) } ?? own, execute: DispatchWorkItem(block: action))
         },
         refresh: { [self] profile, channel, done in
           refreshPresentation(event: event, community: community,

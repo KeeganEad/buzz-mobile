@@ -758,6 +758,135 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     release.signal()
   }
 
+  /// A group mention found while another community's group work holds the cache
+  /// (its group memory save stalls) claims nothing once the group deadline passes:
+  /// the push answers by the deadline with nothing (its generic text), and a later
+  /// push, with the cache free, still claims and shows the mention. With the cache
+  /// free, presentation ends by the deadline too, with what its lookups had by then.
+  func testAFoundGroupMentionNeverWaitsPastTheGroupDeadline() throws {
+    for stage in [HeldGroupStage.claim, .presentation] {
+      URLProtocolStub.reset()
+      try assertFoundGroupMentionEndsByTheDeadline(stage)
+    }
+  }
+
+  private enum HeldGroupStage { case claim, presentation }
+
+  private func assertFoundGroupMentionEndsByTheDeadline(_ stage: HeldGroupStage) throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    let groupID = "223e4567-e89b-42d3-a456-426614174001"
+    func relayEvent(_ kind: Int, _ tags: [[String]]) throws -> VerifiedNostrEvent {
+      try Self.signedEvent(
+        privateKey: Self.relayPrivateKey, createdAt: Self.now - 600, kind: kind, tags: tags)
+    }
+    let joined = try relayEvent(44100, [["p", Self.ownPubkey], ["h", groupID], ["t", "group"]])
+    let metadata = try relayEvent(
+      39000,
+      [["d", groupID], ["t", "group"], ["t", "mentionable"], ["handle", "eng"], ["mentionable"]])
+    let roster = try relayEvent(39002, [["d", groupID], ["t", "group"], ["p", Self.ownPubkey]])
+    let mention = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now, kind: 9,
+      tags: [["h", Self.channelID], ["g", groupID]], content: "@eng ship it")
+    func community(_ id: String, _ host: String) -> PushLeaseCommunity {
+      PushLeaseCommunity(
+        id: id, name: id, relayUrl: "https://\(host)", relayMetadataPubkey: relayPubkey,
+        relayMentionableGroups: true, pushEnabledAt: Self.now - 3600, pubkey: Self.ownPubkey,
+        policies: [
+          PushResolutionPolicy(
+            filter: PushLeaseFilter(kinds: [9], pTags: [Self.ownPubkey]),
+            suppress: PushLeaseSuppression(pTagsMax: 20))
+        ],
+        notificationSessionID: "test-session")
+    }
+    let found = community("found", "found.example")
+    // Another community's group work, in another push, saving its group memory.
+    let other = try XCTUnwrap(
+      BuzzNotificationCacheScope(community: community("other", "other.example")))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    let now = Date(timeIntervalSince1970: TimeInterval(Self.now))
+    let release = DispatchSemaphore(value: 0)
+    let holding = DispatchSemaphore(value: 0)
+    addTeardownBlock { release.signal() }
+    let lock = NSLock()
+    var stalls = 1
+    let stalled = BuzzNotificationCache(
+      directory: root, now: { now },
+      isCurrent: { _ in
+        lock.lock()
+        let stall = stalls > 0
+        stalls -= 1
+        lock.unlock()
+        if stall {
+          holding.signal()
+          _ = release.wait(timeout: .now() + 10)
+        }
+        return true
+      })
+    var first = true
+    URLProtocolStub.handler = { request in
+      let body = String(decoding: Self.body(of: request), as: UTF8.self)
+      lock.lock()
+      let firstPush = first
+      lock.unlock()
+      var events: [VerifiedNostrEvent] = []
+      if Self.asksAboutGroups(body) {
+        if body.contains("39002") {
+          if firstPush, stage == .claim {
+            // The other save takes the cache before this read answers.
+            DispatchQueue.global().async {
+              stalled.saveGroupMemory(.init(key: relayPubkey, asOf: Self.now, joined: [:]), scope: other)
+            }
+            _ = holding.wait(timeout: .now() + 2)
+          }
+          // Late enough that presentation would run past the deadline.
+          if firstPush, stage == .presentation { Thread.sleep(forTimeInterval: 1.2) }
+          events = [metadata, roster]
+        } else if body.contains("#g") {
+          events = [metadata, mention]
+        } else {
+          events = [joined]
+        }
+      } else if firstPush, stage == .presentation, body.contains("\"kinds\":[0]") {
+        // The sender's profile never comes.
+        _ = release.wait(timeout: .now() + 10)
+      }
+      return Self.response(request, status: 200, data: try JSONEncoder().encode(events))
+    }
+    let cache = BuzzNotificationCache(directory: root, now: { now }, isCurrent: { _ in true })
+    let snapshot = try snapshotData([found])
+    let keys = ["found": Self.privateKey]
+    let completed = expectation(description: "resolver completed")
+    var result: BuzzPushResolution?
+    let started = Date()
+    var elapsed: TimeInterval = 0
+    makeResolver(communitiesData: snapshot, privateKeys: keys, cacheOverride: cache, now: now)
+      .resolve {
+        result = $0
+        elapsed = Date().timeIntervalSince(started)
+        completed.fulfill()
+      }
+    wait(for: [completed], timeout: 15)
+    XCTAssertLessThan(elapsed, BuzzPushNotificationResolver.groupSeconds + 0.4, "\(stage)")
+    switch stage {
+    case .claim:
+      XCTAssertNil(result, "nothing claimed while the cache was held")
+      release.signal()
+      lock.lock()
+      first = false
+      lock.unlock()
+      // A later push, with the cache free, still shows it.
+      XCTAssertEqual(
+        resolve(
+          makeResolver(communitiesData: snapshot, privateKeys: keys, cacheOverride: cache, now: now)
+        )?.body, "@eng ship it")
+    case .presentation:
+      // Shown, without the sender's name its lookup never brought.
+      XCTAssertEqual(result?.body, "@eng ship it")
+      release.signal()
+    }
+  }
+
   /// Group memory written while the clock ran fast is dropped and the notices read
   /// again, so a join before the correction still counts.
   func testGroupMemoryFromAFastClockIsReadAgain() throws {
