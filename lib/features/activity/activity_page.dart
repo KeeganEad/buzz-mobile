@@ -377,22 +377,12 @@ class ActivityPage extends HookConsumerWidget {
           : item.item.channelId;
     }
 
-    bool usesThreadScope(InboxItem item, String id) {
-      final root = item.threadRootId;
-      final dm = isDm(id);
-      // Partial DM reads advance the conversation even for a single thread.
-      return !(dm &&
-              !attentionRows.contains(item) &&
-              keepInUnread(item) &&
-              rowsArePartial) &&
-          root != null &&
-          (!dm ||
-              item.groupItems.every(
-                (e) =>
-                    isThreadReply(e.tags) &&
-                    threadReferenceOf(e.tags).rootId == root,
-              ));
-    }
+    bool usesThreadScope(InboxItem item, String id) => _usesThreadScope(
+      item,
+      dm: isDm(id),
+      partial:
+          rowsArePartial && !attentionRows.contains(item) && keepInUnread(item),
+    );
 
     // Recheck the window on release for manual unreads and late replies.
     (String, int, bool)? readFrontier(
@@ -400,6 +390,7 @@ class ActivityPage extends HookConsumerWidget {
       String id,
       Map<String, int> marks,
       Map<String, int> displayed,
+      int? seed,
     ) {
       final latest = marks.values.reduce(max);
       final directory = ref.read(channelsProvider.notifier);
@@ -448,7 +439,13 @@ class ActivityPage extends HookConsumerWidget {
       final root = item.threadRootId;
       final dm = isDm(id);
       final threadOnly = usesThreadScope(item, id);
-      if (!threadOnly && !dm) return null;
+      if (!threadOnly && !dm) {
+        if (seed == null ||
+            root != null ||
+            !item.groupItems.every((e) => isChannelSentReply(e.tags))) {
+          return null;
+        }
+      }
       bool hidden(FeedItem e) =>
           e.channelId == id &&
           missing(e.id, e.createdAt) &&
@@ -492,7 +489,7 @@ class ActivityPage extends HookConsumerWidget {
           }
         }
       }
-      if (through < latest && !history) return null;
+      if (through < latest && (!history || seed != null)) return null;
       return (frontier, through, fullRow);
     }
 
@@ -540,10 +537,27 @@ class ActivityPage extends HookConsumerWidget {
           return true;
         }
 
-        // A legacy channel boundary may be a local seed. Neither a
-        // channel nor a thread timestamp is safe until replay completes.
-        if (legacyThrough == null && id != null && marks.isNotEmpty) {
-          if (readFrontier(item, id, marks, displayed) case (
+        // Only a genuinely unread candidate can advance a legacy seed.
+        // Keep seed-only reads exact, even when newer receipts came from dwell.
+        final dm = id != null && isDm(id);
+        final root = dm ? null : item.threadRootId;
+        bool grouped(FeedItem e) =>
+            marks.containsKey(e.id) &&
+            inboxTimestampCovers(e, dm: dm, root: root);
+        final exactOnly =
+            legacyThrough != null &&
+            !item.groupItems.any(
+              (e) => e.createdAt > legacyThrough && grouped(e),
+            );
+        if (legacyThrough != null && !exactOnly) {
+          for (final e in item.groupItems) {
+            if (!grouped(e) && marks.remove(e.id) != null) {
+              individual[e.id] = e.createdAt;
+            }
+          }
+        }
+        if (!exactOnly && id != null && marks.isNotEmpty) {
+          if (readFrontier(item, id, marks, displayed, legacyThrough) case (
             final frontier,
             final through,
             final fullRow,
@@ -581,12 +595,10 @@ class ActivityPage extends HookConsumerWidget {
             return;
           }
         }
-        // An incomplete attention window needs precise message marks,
-        // just as it did before the row was selected. Only a known hidden
-        // override turns these into extra writes to protect an unread.
+        // Bound ambiguous replay and extra writes protecting hidden marks.
         final hiddenOverride =
             id != null &&
-            (item.threadRootId != null || isDm(id)) &&
+            (item.threadRootId != null || dm || legacyThrough != null) &&
             notifier.coversUndisplayedMark(
               id,
               usesThreadScope(item, id)
@@ -594,10 +606,10 @@ class ActivityPage extends HookConsumerWidget {
                   : id,
               displayed,
             );
-        final gapCount = legacyThrough != null || hiddenOverride
-            ? item.groupItems
-                  .where((e) => marks.containsKey(e.id) && !readsByOwnMark(e))
-                  .length
+        final gapCount = exactOnly && !hiddenOverride
+            ? marks.length
+            : hiddenOverride || legacyThrough != null
+            ? item.groupItems.where(grouped).length
             : 0;
         marks.addAll(individual);
         if (acceptRead(gapCount) && marks.isNotEmpty) {

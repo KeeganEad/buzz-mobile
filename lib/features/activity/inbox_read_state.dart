@@ -219,6 +219,19 @@ const inboxSwipeExceptionLimit = 16;
   return (timestamp: timestamp, exceptions: exceptions);
 }
 
+/// Only events normally covered by the row timestamp cost an extra
+/// receipt when a hidden unread rules out that timestamp.
+bool inboxTimestampCovers(
+  FeedItem event, {
+  required bool dm,
+  required String? root,
+}) =>
+    dm ||
+    (root == null
+        ? !readsByOwnMark(event)
+        : isThreadReply(event.tags) &&
+              threadReferenceOf(event.tags).rootId == root);
+
 /// Choose the same filtered read boundary before and after selection.
 /// Only displayed events beyond the boundary need their own receipts.
 ({String frontier, int? watermark, Map<String, int> exceptions})
@@ -239,10 +252,7 @@ partialInboxReadPlan(
   final rootId = isDmRow ? null : item.threadRootId;
   bool inContext(FeedItem e) =>
       e.channelId == channelId &&
-      (isDmRow || !readsByOwnMark(e)) &&
-      (rootId == null ||
-          (isThreadReply(e.tags) &&
-              threadReferenceOf(e.tags).rootId == rootId));
+      inboxTimestampCovers(e, dm: isDmRow, root: rootId);
   final events = {
     for (final e in [...allItems.expand((i) => i.groupItems), ...shown.values])
       if (inContext(e)) e.id: e,

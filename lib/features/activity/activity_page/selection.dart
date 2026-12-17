@@ -28,3 +28,18 @@ bool _canRetainActivity(
     !ref
         .read(channelsProvider.notifier)
         .isUnreadDeleted(target.id, channelId: channel.id);
+
+bool _usesThreadScope(
+  InboxItem item, {
+  required bool dm,
+  required bool partial,
+}) {
+  final root = item.threadRootId;
+  // Partial DM reads always advance the conversation, even for a single thread.
+  if (root == null || (dm && partial)) return false;
+  return !dm ||
+      item.groupItems.every(
+        (e) =>
+            isThreadReply(e.tags) && threadReferenceOf(e.tags).rootId == root,
+      );
+}

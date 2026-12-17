@@ -608,6 +608,9 @@ void main() {
     ('dm manual', 18, 0),
     ('dm manual', 17, 0),
     ('floor only', 17, 0),
+    ('legacy newer', 50, 0),
+    ('dm broadcasts', 17, 0),
+    ('hidden broadcasts people', 18, 0),
     ('legacy dm', 2, 0),
     ('legacy mixed', 2, 0),
     ('people', 900, 984),
@@ -632,7 +635,10 @@ void main() {
       final filteredMixed =
           mixed &&
           (selection.endsWith('people') || selection.endsWith('mentions'));
-      final unreadReply = selection == 'legacy mixed unread' || filteredMixed;
+      final unreadReply =
+          selection == 'legacy newer' ||
+          selection == 'legacy mixed unread' ||
+          filteredMixed;
       final alreadyRead =
           selection.startsWith('retained') || selection == 'restored';
       tester.view.devicePixelRatio = 1;
@@ -657,11 +663,14 @@ void main() {
               !(selection == 'dm manual all' && at == 998))
             const ['e', nestedParentId, '', 'reply'],
           if (selection == 'broadcasts' ||
+              selection == 'dm broadcasts' ||
+              (selection == 'hidden broadcasts people' && at != 1000) ||
               (legacy && !dmGap && (!mixed || at != 1000)))
             const ['broadcast', '1'],
         ],
         category:
-            selection == 'legacy mixed mentions' ||
+            (selection == 'hidden broadcasts people' && at != 1000) ||
+                selection == 'legacy mixed mentions' ||
                 (legacy &&
                     !dmGap &&
                     (!mixed || at != 1000) &&
@@ -679,7 +688,8 @@ void main() {
           alreadyRead
               ? [reply(1001)]
               : [...shown, if (selection == 'refresh') reply(999)],
-          isDmChannel: (_) => selection == 'dm manual all',
+          isDmChannel: (_) =>
+              selection == 'dm manual all' || selection == 'dm broadcasts',
         ),
       );
       addTearDown(inbox.dispose);
@@ -692,7 +702,9 @@ void main() {
       final filter = ValueNotifier(
         selection.endsWith('mentions')
             ? InboxFilter.mention
-            : (dmGap && selection != 'dm manual all') ||
+            : (dmGap &&
+                      selection != 'dm manual all' &&
+                      selection != 'dm broadcasts') ||
                   selection == 'retained pending threads' ||
                   selection == 'startup' ||
                   selection == 'threads' ||
@@ -826,7 +838,8 @@ void main() {
       final swipe = tester.widget<InboxReadSwipe>(
         find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
       );
-      if (selection == 'hidden override') {
+      if (selection == 'hidden override' ||
+          selection == 'hidden broadcasts people') {
         reads.apply(
           const ReadStateState(
             isReady: true,
@@ -867,12 +880,12 @@ void main() {
           reads.markContextRead(msgContextKey(e.id), e.createdAt);
         }
       }
-      if (selection.startsWith('dm manual')) {
+      if (selection.startsWith('dm manual') || selection == 'dm broadcasts') {
         reads.apply(
           ReadStateState(
             isReady: true,
             pubkey: 'reader',
-            contexts: {'msg:r1000': 1000},
+            contexts: {if (selection != 'dm broadcasts') 'msg:r1000': 1000},
             version: 2,
             forcedUnreadContexts: {'msg:hidden': manualDm.id},
           ),
@@ -903,13 +916,34 @@ void main() {
       swipe.onAction();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
+      if (selection == 'legacy newer') {
+        expect(reads.writes, {'mobile': 1000});
+        expect(reads.explicitMessages, isEmpty);
+        return;
+      }
+      if (selection == 'hidden broadcasts people') {
+        expect(reads.explicitMessages, {
+          for (final e in shown) e.id: e.createdAt,
+        });
+        expect(reads.writes, isEmpty);
+        return;
+      }
+      if (mixed && unreadReply) {
+        expect(reads.writes, {threadContextKey(nestedParentId): 1000});
+        expect(reads.explicitMessages, {
+          for (final e in shown.skip(1)) e.id: e.createdAt,
+        });
+        return;
+      }
       if (selection == 'floor only') {
         expect(reads.writes, {threadContextKey(nestedParentId): 1000});
         expect(reads.explicitMessages, isEmpty);
         return;
       }
-      if (legacy || selection.startsWith('dm manual')) {
-        final refused = count > 17;
+      if (legacy ||
+          selection.startsWith('dm manual') ||
+          selection == 'dm broadcasts') {
+        final refused = count > 17 || selection == 'dm broadcasts';
         expect(reads.writes, isEmpty);
         expect(reads.explicitMessages, {
           if (!refused)
