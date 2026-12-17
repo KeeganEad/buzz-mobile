@@ -60,6 +60,11 @@ class Community {
   final bool pushNotificationsEnabled;
   final BuzzPushLeaseSubscriptionState pushSubscriptionState;
 
+  /// When push was last turned on for this community, saved with the switch.
+  /// The iOS extension's group mention reads never reach back before it.
+  /// Records from older builds have none until push is next set up.
+  final DateTime? pushEnabledAt;
+
   /// Stable random address component for this community's relay push lease.
   ///
   /// Legacy records omit this value and continue using the endpoint grant's
@@ -82,6 +87,7 @@ class Community {
     this.sensitiveActionPolicy = SensitiveActionPolicy.disabledByUser,
     this.pushNotificationsEnabled = _defaultPushNotificationsEnabled,
     this.pushSubscriptionState = const BuzzPushLeaseSubscriptionState.desired(),
+    this.pushEnabledAt,
     this.pushLeaseInstallationId,
     this.starterSetupIncomplete = false,
     required this.addedAt,
@@ -120,6 +126,7 @@ class Community {
     SensitiveActionPolicy? sensitiveActionPolicy,
     bool? pushNotificationsEnabled,
     BuzzPushLeaseSubscriptionState? pushSubscriptionState,
+    DateTime? pushEnabledAt,
     Object? pushLeaseInstallationId = _sentinel,
     bool? starterSetupIncomplete,
   }) {
@@ -142,6 +149,7 @@ class Community {
           pushNotificationsEnabled ?? this.pushNotificationsEnabled,
       pushSubscriptionState:
           pushSubscriptionState ?? this.pushSubscriptionState,
+      pushEnabledAt: pushEnabledAt ?? this.pushEnabledAt,
       pushLeaseInstallationId: pushLeaseInstallationId == _sentinel
           ? this.pushLeaseInstallationId
           : pushLeaseInstallationId as String?,
@@ -163,6 +171,8 @@ class Community {
     'sensitiveActionPolicy': sensitiveActionPolicy.name,
     _pushNotificationsEnabledKey: pushNotificationsEnabled,
     'pushSubscriptionState': pushSubscriptionState.toJson(),
+    if (pushEnabledAt case final at?)
+      'pushEnabledAt': at.toUtc().toIso8601String(),
     if (pushLeaseInstallationId != null)
       'pushLeaseInstallationId': pushLeaseInstallationId,
     'starterSetupIncomplete': starterSetupIncomplete,
@@ -205,6 +215,10 @@ class Community {
       ),
       pushNotificationsEnabled: pushNotificationsEnabled,
       pushSubscriptionState: pushSubscriptionState,
+      pushEnabledAt: switch (json['pushEnabledAt']) {
+        final String at => DateTime.tryParse(at),
+        _ => null,
+      },
       pushLeaseInstallationId: pushLeaseInstallationId,
       starterSetupIncomplete: json['starterSetupIncomplete'] as bool? ?? false,
       addedAt: DateTime.parse(json['addedAt'] as String),

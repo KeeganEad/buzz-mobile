@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:buzz/features/channels/channels_provider.dart';
-import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/shared/read_state/read_state_manager.dart';
 import 'package:buzz/shared/relay/buzz_v1/activity_client.dart';
 import 'package:buzz/shared/relay/relay_provider.dart';
@@ -16,7 +15,6 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   debugRunActivityChecks = (checks) async => checks();
   debugRunReadStateDecrypts = (decrypts) async => decrypts();
   debugRunBuzzV1Decode = _inPlace;
-  debugReadPushFloors = false;
   await testMain();
 }
 

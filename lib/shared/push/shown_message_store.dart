@@ -24,58 +24,25 @@ const shownMessageRetention = Duration(hours: 1);
 /// back on ([floor]), which no shown message moves.
 typedef ShownGroupProgress = ({DateTime? floor});
 
-/// Starts [communityId]'s shown-message record at the time its push is set
-/// up, so a wake that comes long afterwards fetches from there and not only
-/// from its last 15 minutes. With [restart], as when the user turns push back
-/// on, it starts the record afresh even when one exists, so the first wake
-/// doesn't reach back into the time push was off. Either way it writes the
-/// floor group mention reads never reach back before. On iOS only the floor
-/// is used: the app exports it to the notification extension in its snapshot
-/// (see [readPushFloors]), which keeps its own record otherwise.
-Future<void> recordPushBaseline(
+/// Starts [communityId]'s shown-message record at the time its Android push
+/// is set up, so a wake that comes long afterwards fetches from there and not
+/// only from its last 15 minutes. With [restart], as when the user turns push
+/// back on, it starts the record afresh even when one exists, so the first
+/// wake doesn't reach back into the time push was off. Either way it writes
+/// the floor group mention reads never reach back before. It does nothing on
+/// iOS, whose notification extension keeps its own record.
+Future<void> recordAndroidPushBaseline(
   Future<ShownMessageStore> Function() openStore,
   String communityId, {
   bool restart = false,
   DateTime Function()? now,
 }) async {
-  Future<void> record() async => (await openStore()).recordBaseline(
+  if (defaultTargetPlatform != TargetPlatform.android) return;
+  await (await openStore()).recordBaseline(
     communityId,
     (now ?? DateTime.now)(),
     restart: restart,
   );
-  switch (defaultTargetPlatform) {
-    case TargetPlatform.android:
-      await record();
-    case TargetPlatform.iOS:
-      // Only the floor of group mention reads, which the extension then
-      // takes from its own first push instead, so slow or failing storage
-      // never holds up push.
-      try {
-        await record().timeout(const Duration(seconds: 2));
-      } on Object catch (error) {
-        debugPrint('Push floor not recorded: $error');
-      }
-    default:
-      return;
-  }
-}
-
-/// Each of [communityIds]' floors, the time push was last turned on for it
-/// (see [ShownGroupProgress]), for those that have one. A record that can't
-/// be read gives none.
-Future<Map<String, DateTime>> readPushFloors(
-  ShownMessageStore store,
-  Iterable<String> communityIds,
-) async {
-  final floors = <String, DateTime>{};
-  for (final id in communityIds) {
-    final floor = await store
-        .groupProgress(id)
-        .then<DateTime?>((progress) => progress.floor)
-        .catchError((Object _) => null);
-    if (floor != null) floors[id] = floor;
-  }
-  return floors;
 }
 
 /// The newest time recorded for a community, and whether that is only the

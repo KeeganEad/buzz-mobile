@@ -31,6 +31,7 @@ import 'package:buzz/shared/push/foreground_shown_recorder.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
 import 'package:buzz/shared/relay/signed_event_relay.dart'
     show SignedEventUnacknowledged;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:nostr/nostr.dart' as nostr;
@@ -77,6 +78,7 @@ void main() {
     List<Override> overrides = const [],
     CommunityPushLeaseRevocationEnqueuer? enqueueRevocation,
     CommunitySnapshotWriter? snapshotWriter,
+    bool appSnapshotWriter = false,
   }) {
     Future<void> writeSnapshot(List<Community> communities) async {
       snapshots.add(List.of(communities));
@@ -85,9 +87,10 @@ void main() {
     return ProviderContainer(
       overrides: [
         communityStorageProvider.overrideWithValue(communityStorage),
-        communitySnapshotWriterProvider.overrideWithValue(
-          snapshotWriter ?? writeSnapshot,
-        ),
+        if (!appSnapshotWriter)
+          communitySnapshotWriterProvider.overrideWithValue(
+            snapshotWriter ?? writeSnapshot,
+          ),
         communityPushLeaseDeactivatorProvider.overrideWithValue(deactivator),
         communityPushLeaseRevocationEnqueuerProvider.overrideWithValue(
           enqueueRevocation ??
@@ -143,7 +146,7 @@ void main() {
       );
       await communityStorage.save(kept);
       await communityStorage.save(removed);
-      // The export enrollment starts stalls, as its floor lookup can.
+      // The export enrollment starts stalls.
       final release = Completer<void>();
       var exports = 0;
       final exported = <List<String>>[];
@@ -168,6 +171,185 @@ void main() {
       await Future.wait([refreshing, removing]);
 
       expect(exported.last, [kept.id]);
+    });
+
+    test('turning push back on while the community is removed leaves it '
+        'removed', () async {
+      // Android records its baseline before the switch is saved, so the
+      // re-enable waits there while the removal finishes.
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final kept = Community.create(
+        name: 'Kept',
+        relayUrl: 'https://kept.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      );
+      final removed = Community.create(
+        name: 'Removed',
+        relayUrl: 'https://removed.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      ).copyWith(pushNotificationsEnabled: false);
+      await communityStorage.save(kept);
+      await communityStorage.save(removed);
+      final directory = Directory.systemTemp.createTempSync('shown-');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final opened = Completer<ShownMessageStore>();
+      container = createContainer(
+        overrides: [
+          shownMessageStoreOpenerProvider.overrideWithValue(
+            () => opened.future,
+          ),
+        ],
+      );
+      await container.read(communityListProvider.future);
+      final notifier = container.read(communityListProvider.notifier);
+
+      final enabling = notifier.setPushNotificationsEnabled(removed.id, true);
+      await Future<void>.delayed(Duration.zero);
+      await notifier.removeCommunity(removed.id);
+      opened.complete(DirectoryShownMessageStore(directory));
+      await enabling;
+
+      expect(
+        [for (final c in await communityStorage.loadAll()) c.id],
+        [kept.id],
+      );
+      expect(
+        [for (final c in container.read(communityListProvider).value!) c.id],
+        [kept.id],
+      );
+      expect([for (final c in snapshots.last) c.id], [kept.id]);
+    });
+
+    test('turning push back on keeps the new time with the switch, even when '
+        'the shown-message record fails', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final before = DateTime.utc(2020);
+      final community = Community.create(
+        name: 'Test',
+        relayUrl: 'https://test.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      ).copyWith(pushNotificationsEnabled: false, pushEnabledAt: before);
+      await communityStorage.save(community);
+      container = createContainer(
+        overrides: [
+          shownMessageStoreOpenerProvider.overrideWithValue(
+            () async => throw const FileSystemException('unavailable'),
+          ),
+        ],
+      );
+      await container.read(communityListProvider.future);
+      final turnedOn = DateTime.now().subtract(const Duration(seconds: 1));
+
+      await container
+          .read(communityListProvider.notifier)
+          .setPushNotificationsEnabled(community.id, true);
+      // A later export, such as enrollment's refresh, reads it back.
+      await container.read(communitySnapshotRefreshProvider)(
+        () => container.read(communityListProvider).value!,
+      );
+
+      final stored = (await communityStorage.loadAll()).single;
+      expect(stored.pushNotificationsEnabled, isTrue);
+      expect(stored.pushEnabledAt!.isAfter(turnedOn), isTrue);
+      expect(snapshots.last.single.pushEnabledAt, stored.pushEnabledAt);
+    });
+
+    test('push set up for the first time records when, once', () async {
+      final on = Community.create(
+        name: 'On',
+        relayUrl: 'https://on.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      );
+      final off = Community.create(
+        name: 'Off',
+        relayUrl: 'https://off.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      ).copyWith(pushNotificationsEnabled: false);
+      await communityStorage.save(on);
+      await communityStorage.save(off);
+      container = createContainer();
+      await container.read(communityListProvider.future);
+      final notifier = container.read(communityListProvider.notifier);
+
+      await notifier.recordPushEnabledAt(on.id);
+      await notifier.recordPushEnabledAt(off.id);
+      final first = (await communityStorage.loadAll())
+          .firstWhere((c) => c.id == on.id)
+          .pushEnabledAt;
+      // Enrolling again, as every renewal does, keeps the first.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await notifier.recordPushEnabledAt(on.id);
+
+      final stored = {
+        for (final c in await communityStorage.loadAll()) c.id: c.pushEnabledAt,
+      };
+      expect(first, isNotNull);
+      expect(stored, {on.id: first, off.id: null});
+      expect(
+        snapshots.last.firstWhere((c) => c.id == on.id).pushEnabledAt,
+        first,
+      );
+    });
+
+    test('sign-out and opt-out reach the extension while the shown-message '
+        'record is held', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const channel = MethodChannel('buzz/push');
+      final exported = <List<Object?>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'syncPushSnapshot') {
+              exported.add([
+                for (final c in (call.arguments as Map)['communities'] as List)
+                  (c as Map)['id'],
+              ]);
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final kept = Community.create(
+        name: 'Kept',
+        relayUrl: 'https://kept.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      ).copyWith(pushEnabledAt: DateTime.utc(2026));
+      final community = Community.create(
+        name: 'Test',
+        relayUrl: 'https://test.example.com',
+        nsec: nostr.Keys.generate().nsec,
+      ).copyWith(pushEnabledAt: DateTime.utc(2026));
+      await communityStorage.save(kept);
+      await communityStorage.save(community);
+      final held = Completer<ShownMessageStore>();
+      container = createContainer(
+        // The app's own export, to the native extension.
+        appSnapshotWriter: true,
+        overrides: [
+          shownMessageStoreOpenerProvider.overrideWithValue(() => held.future),
+        ],
+      );
+      await container.read(communityListProvider.future);
+      final notifier = container.read(communityListProvider.notifier);
+
+      // Opting out exports the community, pending, at once.
+      await notifier
+          .setPushNotificationsEnabled(kept.id, false)
+          .timeout(const Duration(seconds: 1));
+      // Signing out of the last one clears it.
+      await notifier
+          .removeCommunity(community.id)
+          .timeout(const Duration(seconds: 1));
+      await notifier
+          .removeCommunity(kept.id)
+          .timeout(const Duration(seconds: 1));
+
+      expect(exported.last, isEmpty);
+      expect(held.isCompleted, isFalse);
     });
 
     test('skips an unchanged snapshot after provider invalidation', () async {

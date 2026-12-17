@@ -183,6 +183,24 @@ class CommunityStorage {
     await _saveList(all);
   });
 
+  /// Saves [community] over the stored one only while the same sign-in is
+  /// still saved, so a write begun before its removal never puts it, or its
+  /// key, back. Returns whether it saved.
+  Future<bool> saveIfPresent(Community community) =>
+      _pendingInvites.run(() async {
+        final all = await loadAll();
+        final index = all.indexWhere(
+          (w) =>
+              w.id == community.id &&
+              w.nsec == community.nsec &&
+              w.pubkey == community.pubkey,
+        );
+        if (index < 0) return false;
+        all[index] = community;
+        await _saveList(all);
+        return true;
+      });
+
   /// Replaces the complete stored community list in one secure-storage write.
   Future<void> saveAll(List<Community> communities) =>
       _pendingInvites.run(() => _saveList(communities));

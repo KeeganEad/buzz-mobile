@@ -18,6 +18,7 @@ void main() {
     expect(community.pushLeaseInstallationId, isNull);
     expect(community.pushNotificationsEnabled, isTrue);
     expect(community.pushSubscriptionState.pendingTombstoneGeneration, isNull);
+    expect(community.pushEnabledAt, isNull);
   });
 
   test('new community gets a unique canonical push lease address id', () {
@@ -44,6 +45,7 @@ void main() {
       sensitiveActionPolicy: SensitiveActionPolicy.enabled,
       pushLeaseInstallationId: 'a' * 32,
       starterSetupIncomplete: true,
+      pushEnabledAt: DateTime.utc(2026, 8, 6, 12),
       addedAt: DateTime.utc(2026, 8, 5),
     );
 
@@ -51,6 +53,12 @@ void main() {
     expect(roundTrip.sensitiveActionPolicy, SensitiveActionPolicy.enabled);
     expect(roundTrip.starterSetupIncomplete, isTrue);
     expect(roundTrip.pushLeaseInstallationId, 'a' * 32);
+    expect(roundTrip.pushEnabledAt, DateTime.utc(2026, 8, 6, 12));
+    // Copying for another setting keeps it.
+    expect(
+      roundTrip.copyWith(starterSetupIncomplete: false).pushEnabledAt,
+      DateTime.utc(2026, 8, 6, 12),
+    );
   });
 
   for (final enabled in [true, false]) {

@@ -16,8 +16,6 @@ import 'package:buzz/shared/relay/signed_event_relay.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
 import 'package:buzz/shared/push/push_relay_capability_provider.dart';
 import 'package:buzz/shared/push/push_subscription.dart';
-import 'package:buzz/shared/push/shown_message_store.dart';
-import 'package:buzz/shared/push/foreground_shown_recorder.dart';
 import 'package:buzz/shared/relay/app_lifecycle_provider.dart';
 import 'package:buzz/shared/relay/relay_provider.dart';
 import 'package:buzz/shared/relay/relay_socket.dart';
@@ -193,10 +191,6 @@ void main() {
             ),
             relaySessionProvider.overrideWith(() => session),
             myPubkeyProvider.overrideWithValue(nostr.Keys('1' * 64).public),
-            // Enrollment records the push floor, which needs no disk here.
-            shownMessageStoreOpenerProvider.overrideWithValue(
-              () async => _NoShownMessages(),
-            ),
             buzzPushDescriptorFetcherProvider.overrideWithValue((_) async {
               discoveries++;
               return _descriptor;
@@ -232,6 +226,9 @@ void main() {
             '${container.read(activeCommunityProvider)} / ${container.read(communityListProvider)}',
       );
       expect(session.leases.single['active'], isTrue);
+      // Push set up with the community records when, and exports it to the
+      // extension.
+      expect(snapshots.last.single.pushEnabledAt, isNotNull);
       // Capability discovery plus the active publication.
       expect(discoveries, 2);
       expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
@@ -537,50 +534,4 @@ class _FailableSecureStorage extends FakeSecureStorage {
     if (failWrites) throw Exception('No space left on device');
     return super.write(key: key, value: value);
   }
-}
-
-/// A shown-message record that keeps nothing.
-class _NoShownMessages implements ShownMessageStore {
-  @override
-  Future<ShownRecordNewest?> newestShown(String community) async => null;
-
-  @override
-  Future<void> recordBaseline(
-    String community,
-    DateTime at, {
-    bool restart = false,
-  }) async {}
-
-  @override
-  Future<bool> claim(
-    String community,
-    String eventId,
-    DateTime createdAt, {
-    bool groupMention = false,
-    bool groupOnly = false,
-  }) async => true;
-
-  @override
-  Future<ShownGroupProgress> groupProgress(String community) async =>
-      (floor: null, newestGroupMention: null);
-
-  @override
-  Future<String?> readGroupMemory(String community) async => null;
-
-  @override
-  Future<void> writeGroupMemory(String community, String memory) async {}
-
-  @override
-  Future<bool> isShown(
-    String community,
-    String eventId,
-    DateTime createdAt,
-  ) async => false;
-
-  @override
-  Future<void> recordShown(
-    String community,
-    String eventId,
-    DateTime createdAt,
-  ) async {}
 }

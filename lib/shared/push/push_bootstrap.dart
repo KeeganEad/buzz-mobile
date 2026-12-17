@@ -620,15 +620,16 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     // would create authority nothing revokes. Asked again before each step.
     bool stillWanted() => (ref.read(communityListProvider).value ?? const [])
         .any((c) => c.id == community.id && c.pushNotificationsEnabled);
-    if (!stillWanted()) return null;
-    // Before the lease is published, so no wake can come before the record
-    // it starts from, and before enrollment, whose snapshot refresh exports
-    // its floor to the iOS extension. Enrolling again leaves the first one in
-    // place.
-    await recordPushBaseline(
-      ref.read(shownMessageStoreOpenerProvider),
-      community.id,
-    );
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      // Before enrollment, whose snapshot refresh exports it to the iOS
+      // extension as the floor of its group mention reads. Kept with the
+      // community, so it never waits on the shown-message record; enrolling
+      // again keeps the first.
+      await ref
+          .read(communityListProvider.notifier)
+          .recordPushEnabledAt(community.id);
+      if (!stillWanted()) return null;
+    }
     final grant = await enrollBuzzPush(
       config.wsUrl,
       Env.pushGatewayUrl,
@@ -649,6 +650,12 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
       ),
     );
     if (grant == null || !stillWanted()) return null;
+    // Before the lease is published, so no wake can come before the record
+    // it starts from. Enrolling again leaves the first one in place.
+    await recordAndroidPushBaseline(
+      ref.read(shownMessageStoreOpenerProvider),
+      community.id,
+    );
     // Relay lease replacement and gateway delegation are independent state
     // machines. Subscription changes advance only the kind-30350 generation;
     // the opaque grant remains reusable until its own authority changes.

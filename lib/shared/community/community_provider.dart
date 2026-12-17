@@ -113,9 +113,7 @@ typedef CommunitySnapshotWriter =
 final communitySnapshotWriterProvider = Provider<CommunitySnapshotWriter>((
   ref,
 ) {
-  final openStore = ref.read(shownMessageStoreOpenerProvider);
-  return (communities) =>
-      registerBuzzPushCommunitySnapshot(communities, openStore: openStore);
+  return registerBuzzPushCommunitySnapshot;
 });
 
 final _communitySnapshotSyncProvider = Provider<_CommunitySnapshotSync>((ref) {
@@ -385,6 +383,8 @@ class _CommunitySnapshotSync {
             community.pubkey,
             community.nsec,
             community.pushNotificationsEnabled,
+            // Exported as the floor of the extension's group mention reads.
+            community.pushEnabledAt?.toIso8601String(),
             buzzPushSubscriptionStateFingerprint(
               community.pushSubscriptionState,
             ),
@@ -855,7 +855,7 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
         // Before the switch is saved, so no publication can start from the
         // old record: the first wake would reach back into the time push was
         // off and notify for messages sent then.
-        await recordPushBaseline(
+        await recordAndroidPushBaseline(
           ref.read(shownMessageStoreOpenerProvider),
           id,
           restart: true,
@@ -864,15 +864,49 @@ class CommunityListNotifier extends AsyncNotifier<List<Community>> {
       final updated = community.copyWith(
         pushNotificationsEnabled: enabled,
         pushSubscriptionState: pushState,
+        // Saved with the switch, so the floor of the iOS extension's group
+        // mention reads is never the one from before push was off.
+        pushEnabledAt: enabled ? DateTime.now().toUtc() : null,
       );
-      await storage.save(updated);
-      final updatedList = [...current]..[index] = updated;
-      state = AsyncData(updatedList);
-      await syncCommunitySnapshot(ref, updatedList);
+      // Only while the same sign-in is still saved: a removal that finished
+      // while this waited stays finished.
+      if (!await _savePresent(updated)) return;
       shouldDeactivate =
           !enabled && pushState.pendingTombstoneGeneration != null;
     });
     return shouldDeactivate;
+  }
+
+  /// Records when push was turned on for [id], once, when it has no time yet
+  /// (a community set up before the time was kept, or set up with push on).
+  Future<void> recordPushEnabledAt(String id) =>
+      _serializePushMutation(() async {
+        final storage = ref.read(communityStorageProvider);
+        final current = state.value ?? await storage.loadAll();
+        final community = current.where((c) => c.id == id).firstOrNull;
+        if (community == null ||
+            !community.pushNotificationsEnabled ||
+            community.pushEnabledAt != null) {
+          return;
+        }
+        await _savePresent(
+          community.copyWith(pushEnabledAt: DateTime.now().toUtc()),
+        );
+      });
+
+  /// Saves [updated] only while its sign-in is still saved, then publishes
+  /// the current list with it. Returns whether it saved.
+  Future<bool> _savePresent(Community updated) async {
+    if (!await ref.read(communityStorageProvider).saveIfPresent(updated)) {
+      return false;
+    }
+    final latest = state.value ?? const <Community>[];
+    final index = latest.indexWhere((c) => c.id == updated.id);
+    if (index < 0) return false;
+    final updatedList = [...latest]..[index] = updated;
+    state = AsyncData(updatedList);
+    await syncCommunitySnapshot(ref, updatedList);
+    return true;
   }
 
   /// Makes one explicit attempt to finish a failed opt-out, for the user's
