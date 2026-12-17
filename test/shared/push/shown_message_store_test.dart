@@ -573,6 +573,33 @@ void main() {
       expect(left([1]), 2);
     });
 
+    test('a long session of group-only records in the app stays bounded, '
+        'sidecars included', () async {
+      const kept = DirectoryShownMessageStore.maxGroupOnlyRecorded;
+      final store = open();
+      for (var n = 1; n <= kept + 700; n++) {
+        await store.recordShown(
+          'community',
+          _id(n),
+          now.subtract(Duration(milliseconds: (kept + 700 - n) * 100)),
+          groupOnly: true,
+        );
+      }
+      final trimmer = DirectoryShownMessageStore(directory, now: () => now);
+      for (var i = 0; i < 4; i++) {
+        await trimmer.trimRecorded('community');
+      }
+      int count(String kind) =>
+          Directory(
+                '${directory.path}/${sha256.convert('community'.codeUnits)}',
+              )
+              .listSync()
+              .where((e) => e.uri.pathSegments.last.startsWith('$kind-'))
+              .length;
+      expect(count('c'), kept);
+      expect(count('o'), kept);
+    });
+
     test('group-only claims never take an ordinary record\'s place', () async {
       const kept = DirectoryShownMessageStore.maxRecorded;
       final store = open();

@@ -817,10 +817,16 @@ class DirectoryShownMessageStore implements ShownMessageStore {
   @visibleForTesting
   Future<void> trimRecorded(String community) async {
     final markers = await _markers(_directory(community));
-    final groupOnly = {
+    // Each group-only claim's `o` sidecar, deleted with it, so neither the
+    // directory nor this listing grows past the caps.
+    final sidecars = <String, List<File>>{
       for (final marker in markers)
-        if (marker.kind == 'o') marker.id,
+        if (marker.kind == 'o') marker.id: [],
     };
+    for (final marker in markers) {
+      if (marker.kind == 'o') sidecars[marker.id]!.add(marker.file);
+    }
+    final groupOnly = sidecars.keys.toSet();
     List<_Marker> claims({required bool group}) => [
       for (final marker in markers)
         if (marker.kind == 'c' && groupOnly.contains(marker.id) == group)
@@ -835,6 +841,9 @@ class DirectoryShownMessageStore implements ShownMessageStore {
       for (final marker in all.take((all.length - kept).clamp(0, left))) {
         left--;
         await _delete(marker.file);
+        for (final sidecar in sidecars[marker.id] ?? const <File>[]) {
+          await _delete(sidecar);
+        }
       }
     }
   }
