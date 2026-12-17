@@ -45,6 +45,7 @@ const _expired = 'invalid: event timestamp too far from server time';
 TextOutboxDraft _draft(
   String text, {
   String channelId = 'channel',
+  bool personal = false,
   List<String> recipients = const [],
   List<String>? dmPartners,
   List<String>? mentions,
@@ -58,7 +59,7 @@ TextOutboxDraft _draft(
   tags: [
     ['mention', _reference],
   ],
-  personal: false,
+  personal: personal,
   implicitSoloAgents: const [],
   dmPartners: dmPartners,
   mentions: mentions,
@@ -1212,8 +1213,7 @@ void main() {
       await store.enqueue(
         _scope,
         'carol',
-        _draft('independent', recipients: [carol]),
-        ordered: true,
+        _draft('independent', recipients: [carol], personal: true),
       );
       await store.enqueue(_scope, 'third', _draft('third', channelId: 'other'));
       reopen();

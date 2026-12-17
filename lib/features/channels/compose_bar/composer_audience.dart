@@ -379,10 +379,12 @@ Future<List<_ComposerMention>?> _removeAudienceTags(
   String pubkey,
   List<_ComposerMention> tags,
 ) async {
-  var text = controller.text;
+  final original = controller.text;
+  final edited = StringBuffer();
+  var cursor = 0;
   var caret = controller.selection.isValid
       ? controller.selection.extentOffset
-      : text.length;
+      : original.length;
   final kept = <_ComposerMention>[];
   final remaining = <_ComposerMention>[];
   final live = {for (final tag in tags) tag.start};
@@ -407,11 +409,16 @@ Future<List<_ComposerMention>?> _removeAudienceTags(
       if (live.contains(m.start)) remaining.add(shifted);
       continue;
     }
-    // The tag and one space after it.
-    final cut = end < text.length && text[end] == ' ' ? end + 1 : end;
-    cuts.add(TextRange(start: m.start, end: cut + shift));
-    text = text.replaceRange(start, cut, '');
-    final removed = cut - start;
+    // Copy each retained span once. Cuts use original offsets, while
+    // the caret and surviving bindings track the shortened draft.
+    final until = m.end < original.length && original[m.end] == ' '
+        ? m.end + 1
+        : m.end;
+    edited.write(original.substring(cursor, m.start));
+    cursor = until;
+    cuts.add(TextRange(start: m.start, end: until));
+    final cut = until - shift;
+    final removed = until - m.start;
     if (caret >= cut) {
       caret -= removed;
     } else if (caret > start) {
@@ -419,6 +426,8 @@ Future<List<_ComposerMention>?> _removeAudienceTags(
     }
     shift += removed;
   }
+  edited.write(original.substring(cursor));
+  final text = edited.toString();
   if (!await _replaceAudienceDraft(
     controller,
     TextEditingValue(

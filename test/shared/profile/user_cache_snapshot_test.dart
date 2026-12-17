@@ -358,18 +358,18 @@ void main() {
         content: jsonEncode({'name': 'Bobby'}),
         sig: 'sig',
       );
-      final session = _ProfileSession([
-        Future.value([malformed('m2'), renamed]),
-      ]);
+      final response = Completer<List<NostrEvent>>();
+      final session = _ProfileSession([response.future]);
       final launch3 = cacheScope(session);
       final looked = launch3.read(userCacheProvider.notifier);
       expect(looked.state['b0b']?.displayName, 'Bob');
       looked.requestInBackground(const [_alice, 'b0b']);
-      for (var i = 0; i < 200; i++) {
-        if (looked.state['b0b']?.displayName == 'Bobby') break;
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-      await pumpEventQueue();
+      await session.started.future.timeout(const Duration(seconds: 5));
+      final skipped = looked.verifyQueueNames(const [_alice]);
+      final valid = looked.verifyQueueNames(const ['b0b']);
+      response.complete([malformed('m2'), renamed]);
+      expect(await valid, isTrue);
+      expect(await skipped, isFalse);
       expect(session.requests, 1);
       expect(looked.state['b0b']?.displayName, 'Bobby');
       // The batch is settled: the peer is answered and no longer pending.
@@ -706,6 +706,7 @@ class _ProfileSession extends RelaySessionNotifier {
   final List<Future<List<NostrEvent>>> _results;
   final bool fail;
   int requests = 0;
+  final started = Completer<void>();
 
   @override
   SessionState build() => const SessionState(status: SessionStatus.connected);
@@ -715,6 +716,7 @@ class _ProfileSession extends RelaySessionNotifier {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
+    if (!started.isCompleted) started.complete();
     requests++;
     if (fail) throw StateError('offline');
     return _results.isEmpty ? const [] : await _results.removeAt(0);

@@ -82,7 +82,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 
   /// Completes when the batch query on the wire has finished.
   Completer<bool>? _flightCompleter;
-  Completer<bool>? _backgroundFlight;
+  Completer<Set<String>>? _backgroundFlight;
   void Function()? _snapshotWriter;
   Timer? _snapshotTimer;
   Map<String, UserProfile> _latest = const {};
@@ -514,6 +514,16 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         _rememberCheck(key, batch);
       }
     }
+    // A background batch can salvage valid peers of a malformed record.
+    // Join by key so a skipped profile never verifies its restored label.
+    for (final key in keys) {
+      if (_backgroundInFlight.contains(key) && !_checks.containsKey(key)) {
+        _rememberCheck(
+          key,
+          _backgroundFlight!.future.then((failed) => !failed.contains(key)),
+        );
+      }
+    }
     final joined = _joinChecks(keys);
     for (final key in keys) {
       if (_checks.containsKey(key)) continue;
@@ -530,9 +540,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         else if (_pending.contains(key))
           _batchCompleter!.future
         else if (_inFlight.contains(key))
-          _flightCompleter!.future
-        else if (_backgroundInFlight.contains(key))
-          _backgroundFlight!.future,
+          _flightCompleter!.future,
     };
     return (await Future.wait(waits)).every((ok) => ok);
   }
@@ -741,18 +749,24 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _backgroundPending.clear();
     if (pubkeys.isEmpty) return;
     _backgroundFlushing = true;
-    final flight = _backgroundFlight = Completer<bool>();
+    final flight = _backgroundFlight = Completer<Set<String>>();
+    final skipped = <String>{};
     _backgroundInFlight.addAll(pubkeys);
     final generation = _generation;
     var result = (unanswered: pubkeys.toSet(), failed: false);
     try {
-      result = await _fetchProfiles(pubkeys, generation, background: true);
+      result = await _fetchProfiles(
+        pubkeys,
+        generation,
+        background: true,
+        skipped: skipped,
+      );
     } finally {
       if (_isCurrent(generation)) {
         _backgroundInFlight.removeAll(pubkeys);
         _afterFlight(result.unanswered, failed: result.failed);
       }
-      flight.complete(result.unanswered.isEmpty);
+      flight.complete({...result.unanswered, ...skipped});
       _backgroundFlight = null;
       _backgroundFlushing = false;
       if (ref.mounted) _scheduleBackgroundBatch();
@@ -767,9 +781,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     int generation, {
     void Function()? onAnswered,
     bool background = false,
+    Set<String>? skipped,
   }) async {
     final unanswered = pubkeys.toSet();
-    final malformed = <String>{};
+    final malformed = skipped ?? <String>{};
     try {
       final session = ref.read(relaySessionProvider.notifier);
       var remaining = pubkeys.length;

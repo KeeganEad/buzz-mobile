@@ -286,11 +286,18 @@ void audiencePickerTests() {
     );
     await _expandComposer(tester);
     final sample = '`@ωmega` ' * 150;
-    await tester.enterText(find.byType(TextField), 'ask @ωmega now $sample');
+    final repeated = '@ωmega ' * 1200;
+    await tester.enterText(
+      find.byType(TextField),
+      'ask ${repeated}now $sample',
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     await _pumpUntilUpload(tester, () => reserved != null);
     expect(reserved, [ada, bo]);
+    final draft = tester.widget<TextField>(find.byType(TextField)).controller!;
+    tester.widget<TextField>(find.byType(TextField)).focusNode!.unfocus();
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('composer-audience')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(ValueKey('audience-row-$bo')));
@@ -298,12 +305,10 @@ void audiencePickerTests() {
     await tester.pump(const Duration(milliseconds: 100));
     await _pumpUntilUpload(tester, () => reserved != null);
     expect(reserved, [ada]);
-    expect(
-      tester.widget<TextField>(find.byType(TextField)).controller!.text,
-      'ask now $sample',
-    );
+    expect(draft.text, 'ask now $sample');
     await tester.tap(find.byKey(const ValueKey('composer-audience')));
     await tester.pumpAndSettle();
+    await _expandComposer(tester);
     await tester.enterText(
       find.byType(TextField),
       '@ωmega hi ${'word ' * 225}',

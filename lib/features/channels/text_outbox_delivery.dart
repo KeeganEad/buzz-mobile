@@ -194,7 +194,7 @@ final class TextOutboxDelivery {
         final channel = message.draft.channelId;
         final earlier = deferred[channel];
         final keys = <String>{
-          if (message.ordered) ...[
+          if (message.ordered || message.draft.personal) ...[
             ...message.draft.recipients,
             ...message.draft.implicitSoloAgents,
           ],
