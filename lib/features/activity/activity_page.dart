@@ -119,7 +119,7 @@ class ActivityPage extends HookConsumerWidget {
     this.senderFilter,
     this.attentionGroups,
     this.manualChannels,
-    this.accessDenied,
+    this.previewUnavailable,
     this.leading,
     this.actions = const [],
     super.key,
@@ -131,7 +131,7 @@ class ActivityPage extends HookConsumerWidget {
   final bool showSegments;
   final Provider<List<AttentionGroup>?>? attentionGroups;
   final Provider<List<Channel>>? manualChannels;
-  final bool Function(WidgetRef, String)? accessDenied;
+  final bool Function(WidgetRef, String, String)? previewUnavailable;
 
   /// Community and search controls for the top-level tab.
   final Widget? leading;
@@ -201,7 +201,7 @@ class ActivityPage extends HookConsumerWidget {
           ref,
           target,
           channelById[target.channelId],
-          accessDenied,
+          previewUnavailable,
         );
     useEffect(() {
       if (!holding) openedUnread.value = null;
@@ -219,16 +219,7 @@ class ActivityPage extends HookConsumerWidget {
     bool isDone(InboxItem item) =>
         !keepInUnread(item) &&
         !attentionRows.contains(item) &&
-        !item.groupItems.any(
-          (e) => readState.isForcedUnread(msgContextKey(e.id)),
-        ) &&
-        isInboxItemDone(
-          item,
-          markerOf: markerOf,
-          rawMarkerOf: (contextId) => readState.contexts[contextId],
-          localUnreadOverrides: localState.unreadBaselines,
-          localDoneSet: localState.doneIds,
-        );
+        _activityRowRead(item, readState, localState);
 
     // Rows mark channel bot members as agents, so the sender filter does too.
     final channelAgents = <String, Set<String>>{};
@@ -493,6 +484,12 @@ class ActivityPage extends HookConsumerWidget {
 
     void markItemRead(InboxItem item) {
       final held = keepInUnread(item);
+      if (held &&
+          _activityRowRead(item, readState, localState) &&
+          _soloRead(soloMarks[item], item, readState, localState)) {
+        openedUnread.value = null;
+        return;
+      }
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
       // A held row may already have left attention. Never fall through

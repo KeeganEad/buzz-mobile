@@ -317,14 +317,9 @@ final catchUpMessageAuxProvider = Provider.autoDispose
 
 /// Both timelines can deny access or learn of a deletion on reconnect.
 /// Observe only changes to the requested status, without a preview index.
-final activityAccessDeniedProvider = Provider.autoDispose.family(
-  (ref, String id) =>
-      ref.watch(_previewUnavailableProvider((channelId: id, messageId: null))),
-);
-
-final _previewUnavailableProvider = Provider.autoDispose.family((
+final previewUnavailableProvider = Provider.autoDispose.family((
   ref,
-  ({String channelId, String? messageId}) target,
+  CatchUpReactionTarget target,
 ) {
   final id = target.channelId;
   final message = target.messageId;
@@ -333,7 +328,8 @@ final _previewUnavailableProvider = Provider.autoDispose.family((
   bool unavailable() =>
       snapshot.value == null ||
       solo.value == null ||
-      (message != null && (snapshot.deleted(message) || solo.deleted(message)));
+      snapshot.deleted(message) ||
+      solo.deleted(message);
   final missing = unavailable();
   void changed() {
     if (unavailable() == missing) return;
@@ -442,7 +438,7 @@ final displayedMessageDeletedProvider = Provider.autoDispose
           ),
         ),
       );
-      if (inUnread || ref.watch(_previewUnavailableProvider(target))) {
+      if (inUnread || ref.watch(previewUnavailableProvider(target))) {
         return true;
       }
       bool deletesParent(NostrEvent event) =>

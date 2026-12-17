@@ -108,17 +108,21 @@ class _FeedCard extends HookConsumerWidget {
     // The swipe captures its entry at drag start. The animation may be
     // replaced before confirmation when Reduce Motion changes.
     final retire = useRef(onRetire)..value = onRetire;
-    void markRead(CatchUpEntry item) {
+    void markRead(
+      CatchUpEntry item, {
+      double height = 0,
+      bool localOnly = false,
+    }) {
       if (!context.mounted ||
           ref.read(myPubkeyProvider) != viewer ||
           ref.read(relayConfigProvider).baseUrl != community.baseUrl) {
         return;
       }
-      retire.value?.call(item, swipedHeight: context.size?.height);
+      if (height > 0) retire.value?.call(item, swipedHeight: height);
       if (preview?.value case final selected?) {
         if (_sameSummaryGroup(selected.entry, item)) preview!.value = null;
       }
-      _markSummaryRead(ref, item);
+      if (!localOnly) _markSummaryRead(ref, item);
     }
 
     // Home's column may be narrower than the window on tablets.
@@ -545,6 +549,27 @@ class _FeedCard extends HookConsumerWidget {
         ),
       ),
     );
+    VoidCallback captureSwipe() {
+      final localOnly = isSelected && _summaryAlreadyRead(ref, item);
+      return () {
+        // The last laid-out height; a card resizing right now still has one.
+        // A card already scrolled above the screen leaves no gap to close:
+        // the feed holds its position when that card goes.
+        final box = context.findRenderObject();
+        var height = 0.0;
+        if (box is RenderBox && box.hasSize && box.attached) {
+          final Object? viewport = RenderAbstractViewport.maybeOf(box);
+          final top = viewport is RenderBox
+              ? viewport.localToGlobal(Offset.zero).dy
+              : 0.0;
+          final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+          if (bottom > top) height = box.size.height;
+        }
+        onSwipedRead?.call(height);
+        markRead(item, height: height, localOnly: localOnly);
+      };
+    }
+
     return Semantics(
       container: true,
       explicitChildNodes: true,
@@ -555,23 +580,8 @@ class _FeedCard extends HookConsumerWidget {
         padding: const EdgeInsets.only(bottom: Grid.half),
         child: InboxReadSwipe(
           id: item.id,
-          onAction: () {
-            // The last laid-out height; a card resizing right now still has one.
-            // A card already scrolled above the screen leaves no gap to close:
-            // the feed holds its position when that card goes.
-            final box = context.findRenderObject();
-            var height = 0.0;
-            if (box is RenderBox && box.hasSize && box.attached) {
-              final Object? viewport = RenderAbstractViewport.maybeOf(box);
-              final top = viewport is RenderBox
-                  ? viewport.localToGlobal(Offset.zero).dy
-                  : 0.0;
-              final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
-              if (bottom > top) height = box.size.height;
-            }
-            onSwipedRead?.call(height);
-            markRead(item);
-          },
+          onAction: () => captureSwipe()(),
+          captureAction: captureSwipe,
           child: Card(
             margin: EdgeInsets.zero,
             elevation: 0,
@@ -626,6 +636,42 @@ bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
       )),
     ),
   );
+}
+
+bool _summaryAlreadyRead(WidgetRef ref, CatchUpEntry item) {
+  final reads = ref.read(readStateProvider);
+  final overrides = ref.read(inboxLocalStateProvider).unreadBaselines;
+  final channel = item.channel.id;
+  final observed = ref
+      .read(channelsProvider.notifier)
+      .observedUnreadEventsByChannel[channel];
+  if (item.marks.isEmpty || overrides.containsKey(item.id)) return false;
+  return item.marks.entries.every((mark) {
+    final key = msgContextKey(mark.key);
+    if (reads.isForcedUnread(key) || overrides.containsKey(mark.key)) {
+      return false;
+    }
+    final event = observed?[mark.key];
+    if (event != null) {
+      return (observedUnreadEventReadAt(
+                event,
+                channel,
+                reads.effectiveTimestamp,
+              ) ??
+              0) >=
+          mark.value;
+    }
+    return [
+      channel,
+      key,
+      if (item.threadId != null &&
+          mark.key != item.replyRootId &&
+          item.section != 'Solo') ...[
+        threadContextKey(item.replyRootId),
+        threadActivityContextKey(item.replyRootId),
+      ],
+    ].any((key) => (reads.effectiveTimestamp(key) ?? 0) >= mark.value);
+  });
 }
 
 void _markSummaryRead(WidgetRef ref, CatchUpEntry item) {

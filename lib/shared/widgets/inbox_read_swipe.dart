@@ -16,6 +16,7 @@ class InboxReadSwipe extends HookWidget {
   const InboxReadSwipe({
     required this.id,
     required this.onAction,
+    this.captureAction,
     this.isRead = false,
     this.backgroundKey,
     super.key,
@@ -23,6 +24,9 @@ class InboxReadSwipe extends HookWidget {
   });
   final String id;
   final VoidCallback onAction;
+
+  /// Capture state from non-reactive sources when the drag begins.
+  final VoidCallback Function()? captureAction;
   final bool isRead;
   final Key? backgroundKey;
   final Widget child;
@@ -58,7 +62,7 @@ class InboxReadSwipe extends HookWidget {
           if (details.progress == 0) {
             gestureRead.value = null;
           } else {
-            gestureRead.value ??= onAction;
+            gestureRead.value ??= captureAction?.call() ?? onAction;
           }
           progress.value = (details.progress / threshold).clamp(0.0, 1.0);
           if (details.reached == details.previousReached) return;

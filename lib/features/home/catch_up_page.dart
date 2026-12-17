@@ -12,6 +12,7 @@ import '../../shared/widgets/skeleton.dart';
 
 import 'dart:ui' as ui;
 
+import '../channels/unread_badge/observed_unread_event.dart';
 import '../channels/message_content.dart';
 import '../channels/message_actions.dart';
 import '../channels/edit_authority.dart';

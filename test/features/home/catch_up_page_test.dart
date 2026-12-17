@@ -479,9 +479,11 @@ void main() {
       );
       addTearDown(observed.dispose);
       final reads = _Reads();
+      final relay = _ReactionRelay();
       await _openHome(
         tester,
         includeDm: true,
+        relay: relay,
         viewer: root,
         liveInbox: observed,
         reads: () => reads,
@@ -490,7 +492,11 @@ void main() {
           controller: pane,
           preferredListWidth: 375,
           listToolbarSlots: 1,
-          child: const ActivityPage(),
+          child: ActivityPage(
+            previewUnavailable: (ref, id, message) => ref.watch(
+              previewUnavailableProvider((channelId: id, messageId: message)),
+            ),
+          ),
         ),
       );
       final row = find.byKey(const ValueKey('inbox-row-live'));
@@ -521,6 +527,27 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(row, findsOneWidget);
+      relay.parentEvents.add(
+        const NostrEvent(
+          id: 'delete-live',
+          kind: EventKind.deletion,
+          createdAt: 101,
+          pubkey: author,
+          tags: [
+            ['h', 'DM'],
+            ['e', 'live'],
+          ],
+          content: '',
+          sig: '',
+        ),
+      );
+      scope.invalidate(channelMessagesProvider('DM'));
+      await tester.pumpAndSettle();
+      expect(
+        scope.read(channelMessagesProvider('DM')).requireValue.map((e) => e.id),
+        contains('delete-live'),
+      );
+      expect(row, findsNothing);
     }),
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
@@ -655,6 +682,9 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   for (final (selection, count, late) in [
+    ('before dwell', 1, 0),
+    ('after dwell', 1, 0),
+    ('manual dwell', 1, 0),
     ('restored', 0, 0),
     ('retained', 0, 0),
     ('retained', 1, 0),
@@ -882,6 +912,41 @@ void main() {
         tester.element(row),
         listen: false,
       );
+      if (selection.endsWith(' dwell') && count == 1) {
+        void dwell() => reads.markContextRead('msg:r1000', 1000);
+        if (selection != 'before dwell') dwell();
+        if (selection == 'manual dwell') {
+          scope.read(inboxLocalStateProvider.notifier).markUnread([
+            'r1000',
+          ], baseline: 1000);
+        }
+        await tester.pumpAndSettle();
+        final drag = await tester.startGesture(tester.getCenter(row));
+        await drag.moveBy(const Offset(-40, 0));
+        await tester.pump();
+        await drag.moveBy(const Offset(-160, 0));
+        await tester.pump();
+        if (selection == 'before dwell') dwell();
+        reads.writes.clear();
+        await tester.pump();
+        await drag.moveBy(const Offset(-130, 0));
+        await drag.up();
+        await tester.pumpAndSettle();
+        expect(reads.explicitMessages, {
+          if (selection != 'after dwell') 'r1000': 1000,
+        });
+        expect(reads.writes, isEmpty);
+        expect(scope.read(inboxLocalStateProvider).unreadBaselines, isEmpty);
+        expect(
+          tester
+              .widget<InboxReadSwipe>(
+                find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
+              )
+              .isRead,
+          isTrue,
+        );
+        return;
+      }
       if (selection == 'dm gap' || selection == 'refresh') {
         final drag = await tester.startGesture(tester.getCenter(row));
         await drag.moveBy(const Offset(-40, 0));
@@ -3832,6 +3897,7 @@ void main() {
     'reduced',
     'expanded reduced',
     'expanded close',
+    'expanded swipe',
     'expanded top reduced',
     'expanded top close',
     'expanded tall close',
@@ -3972,6 +4038,24 @@ void main() {
       var gap = 0.0;
       if (expanded) {
         await tester.tap(find.text('See more').first);
+        if (mode == 'expanded swipe') {
+          await tester.pump();
+          final scope = ProviderScope.containerOf(
+            tester.element(card(0)),
+            listen: false,
+          );
+          final swipe = tester.widget<InboxReadSwipe>(
+            find.ancestor(of: card(0), matching: find.byType(InboxReadSwipe)),
+          );
+          tester
+              .element(find.byKey(const ValueKey(('card-body', 'm0'))))
+              .findRenderObject()!
+              .markNeedsLayout();
+          swipe.onAction();
+          await tester.pumpAndSettle();
+          expect(scope.read(readStateProvider).contexts['msg:m0'], 200);
+          return;
+        }
         await tester.pumpAndSettle();
         expect(tester.getSize(card(0)).height, greaterThan(700));
         if (tall) {
@@ -4268,6 +4352,46 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
+  }
+
+  for (final timing in ['before dwell', 'after dwell', 'manual']) {
+    testWidgets('Duo Summary held swipe $timing', (tester) async {
+      final reads = _Reads();
+      await _openDuoSummary(tester, reads: reads);
+      final row = find.text('Which frame?');
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      final scope = ProviderScope.containerOf(
+        tester.element(row),
+        listen: false,
+      );
+      void dwell() => reads.markContextRead('msg:mention', 99);
+      if (timing != 'before dwell') dwell();
+      if (timing == 'manual') {
+        scope.read(inboxLocalStateProvider.notifier).markUnread([
+          'mention',
+        ], baseline: 99);
+      }
+      await tester.pumpAndSettle();
+      final drag = await tester.startGesture(tester.getCenter(row));
+      await drag.moveBy(const Offset(-40, 0));
+      await tester.pump();
+      await drag.moveBy(const Offset(-160, 0));
+      await tester.pump();
+      if (timing == 'before dwell') dwell();
+      reads.writes.clear();
+      await tester.pump();
+      await drag.moveBy(const Offset(-130, 0));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(
+        reads.explicitMessages.containsKey('mention'),
+        timing != 'after dwell',
+      );
+      expect(reads.writes, isEmpty);
+      expect(scope.read(inboxLocalStateProvider).unreadBaselines, isEmpty);
+      expect(row, findsNothing);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
 
   testWidgets(

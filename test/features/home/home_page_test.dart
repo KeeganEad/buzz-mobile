@@ -4996,8 +4996,8 @@ void main() {
     reads.contexts.clear();
     tester.widget<InboxReadSwipe>(swipe).onAction();
     await tester.pumpAndSettle();
-    // A passive viewport mark still needs an explicit write for peers.
-    expect(reads.messages, {'mention-0': now});
+    // The swipe began after dwell and only releases the selection.
+    expect(reads.messages, isEmpty);
     expect(reads.contexts, isNot(contains('channel')));
     expect(tester.widget<InboxReadSwipe>(swipe).isRead, isTrue);
     expect(

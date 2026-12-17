@@ -19,12 +19,12 @@ bool _canRetainActivity(
   WidgetRef ref,
   FeedItem target,
   Channel? channel,
-  bool Function(WidgetRef, String)? accessDenied,
+  bool Function(WidgetRef, String, String)? previewUnavailable,
 ) =>
     channel != null &&
     channel.isMember &&
     !channel.isArchived &&
-    !(accessDenied?.call(ref, channel.id) ?? false) &&
+    !(previewUnavailable?.call(ref, channel.id, target.id) ?? false) &&
     !ref
         .read(channelsProvider.notifier)
         .isUnreadDeleted(target.id, channelId: channel.id);
@@ -43,3 +43,39 @@ bool _usesThreadScope(
             isThreadReply(e.tags) && threadReferenceOf(e.tags).rootId == root,
       );
 }
+
+bool _soloRead(
+  Map<String, int>? marks,
+  InboxItem item,
+  ReadStateState reads,
+  InboxLocalState local,
+) {
+  if (marks == null) return true;
+  final channel = item.item.channelId!;
+  return marks.entries.every(
+    (e) =>
+        !reads.isForcedUnread(msgContextKey(e.key)) &&
+        !local.unreadBaselines.containsKey(e.key) &&
+        [
+          channel,
+          activityContextKey(channel),
+          msgContextKey(e.key),
+        ].any((key) => (reads.effectiveTimestamp(key) ?? 0) >= e.value),
+  );
+}
+
+bool _activityRowRead(
+  InboxItem item,
+  ReadStateState readState,
+  InboxLocalState localState,
+) =>
+    !item.groupItems.any(
+      (e) => readState.isForcedUnread(msgContextKey(e.id)),
+    ) &&
+    isInboxItemDone(
+      item,
+      markerOf: readState.effectiveTimestamp,
+      rawMarkerOf: (contextId) => readState.contexts[contextId],
+      localUnreadOverrides: localState.unreadBaselines,
+      localDoneSet: localState.doneIds,
+    );
