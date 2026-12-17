@@ -19429,6 +19429,18 @@ void main() {
           expect(restored.rows.first['reserved'], ['other', 'agent']);
           if (shorter) {
             expect(queueMentions(restored.rows.first).single.end, 16);
+            await tester.tap(find.text(storedText));
+            await tester.pumpAndSettle();
+            await tester.enterText(field, 'Consult @Helper Smith tomorrow');
+            await tester.pumpAndSettle();
+            expect(queueMentions(restored.editing!), [
+              (start: 8, end: 15, pubkey: 'short'),
+            ]);
+            await tester.tap(find.text('Keep queued'));
+            await tester.pumpAndSettle();
+            await tester.pump(const Duration(seconds: 10));
+            await tester.pumpAndSettle();
+            expect(restored.rows, hasLength(2));
           }
           expect(solo.recipients, isEmpty);
         }

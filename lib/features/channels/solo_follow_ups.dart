@@ -701,8 +701,10 @@ class QueueNames {
       known.add(key);
       (byName[foldMentionLabel(label.trim())] ??= {}).add(key);
     }
+    memberLabels = byName.keys.toList();
     for (final (key, label) in aliases) {
       if (known.contains(key) || label.trim().isEmpty) continue;
+      aliasLabels.add(foldMentionLabel(label.trim()));
       (byName[foldMentionLabel(label.trim())] ??= {}).add(key);
     }
   }
@@ -710,7 +712,9 @@ class QueueNames {
   final missing = <String>{};
   final bool loading;
   final byName = <String, Set<String>>{};
-  late final index = MentionLabelIndex(byName.keys);
+  late final List<String> memberLabels;
+  final aliasLabels = <String>{};
+  late final lookup = _QueueLookup(memberLabels, aliasLabels);
   final _pending = Expando<_QueueParse>();
   Set<String>? forRow(
     QueueRow row, {
@@ -742,7 +746,7 @@ class QueueNames {
     };
     if (text.length <= 1024 &&
         (text.length < 256 || !text.contains(RegExp(r'`|~~~|\]|://')))) {
-      return parse.keys = keys(queueProseNames(text, index, ends));
+      return parse.keys = keys(lookup.parse(text, ends));
     }
     void enqueue() {
       if (_disposed || !identical(_pending[row], parse)) return;
@@ -780,7 +784,8 @@ class QueueNames {
     final work = _batch.toList();
     _batch.clear();
     final results = await compute(_parseQueueNames, (
-      byName.keys.toList(),
+      memberLabels,
+      aliasLabels,
       [for (final job in work) job.$1],
     ));
     for (final (i, result) in results.indexed) {
@@ -798,9 +803,30 @@ class _QueueParse {
 
 typedef _QueueInput = (String, Map<int, int>);
 typedef _QueueResult = ({Set<String> labels, bool unresolved});
-List<_QueueResult> _parseQueueNames((List<String>, List<_QueueInput>) input) {
-  final index = MentionLabelIndex(input.$1);
-  return [
-    for (final (text, ends) in input.$2) queueProseNames(text, index, ends),
-  ];
+
+// Match inventory separately so a longer alias cannot mask Send's
+// channel member match or resolve a missing profile on its behalf.
+class _QueueLookup {
+  _QueueLookup(List<String> names, Set<String> inventory)
+    : members = MentionLabelIndex(names),
+      aliases = inventory.isEmpty ? null : MentionLabelIndex(inventory);
+
+  final MentionLabelIndex members;
+  final MentionLabelIndex? aliases;
+
+  _QueueResult parse(String text, Map<int, int> ends) {
+    final result = queueProseNames(text, members, ends);
+    final inventory = aliases;
+    if (inventory != null) {
+      result.labels.addAll(queueProseNames(text, inventory, ends).labels);
+    }
+    return result;
+  }
+}
+
+List<_QueueResult> _parseQueueNames(
+  (List<String>, Set<String>, List<_QueueInput>) input,
+) {
+  final lookup = _QueueLookup(input.$1, input.$2);
+  return [for (final (text, ends) in input.$3) lookup.parse(text, ends)];
 }

@@ -134,6 +134,14 @@ void main() {
         }),
         isEmpty,
       );
+      final withAlias = QueueNames(
+        [('bo', 'Bo')],
+        loading: false,
+        aliases: const [('outside', 'Bo Smith')],
+      );
+      expect(withAlias.forRow(row), {'bo', 'outside'});
+      saveQueueMentions(row, [(start: 8, end: 11, pubkey: 'bo')]);
+      expect(incomplete.forRow(row), {'smith'});
       final ready = Completer<void>();
       row['text'] = '`ping @Sam now` ' * 100 + 'ask @Bo Smith';
       expect(names.forRow(row, onReady: ready.complete), isNull);

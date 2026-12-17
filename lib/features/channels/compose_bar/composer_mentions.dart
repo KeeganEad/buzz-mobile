@@ -374,7 +374,8 @@ String _qualifiedMentionContent(
       unresolved: _unresolvedOpeners(
         text,
         {
-          ...ends.keys,
+          for (final start in ends.keys)
+            if (!possiblePrefixes.containsKey(start)) start,
           for (final m in occurrences)
             if (!possiblePrefixes.containsKey(m.start)) m.start,
         },
