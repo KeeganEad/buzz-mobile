@@ -6841,6 +6841,113 @@ void main() {
     await app.quit();
   });
 
+  // The relay says it follows two groups live but admits one REQ. The one that
+  // opens is the group mentionable now, though one that is off sorts first:
+  // when it is on at launch, and when it is turned on while the other holds
+  // the slot.
+  for (final onAtLaunch in [true, false]) {
+    testWidgets(
+      'a group REQ refused for the connection’s cap leaves the live slot to '
+      'the group that is mentionable'
+      '${onAtLaunch ? '' : ' once it is turned on'}',
+      (tester) async {
+        final relayKeys = nostr.Keys.generate();
+        final avery = nostr.Keys.generate();
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        late AppJourney app;
+        NostrEvent group(
+          String id,
+          String handle, {
+          required bool on,
+          int? at,
+        }) => app.relay.sign(
+          kind: 39000,
+          author: relayKeys,
+          createdAt: at ?? now - 100,
+          tags: [
+            ['d', id],
+            ['name', handle],
+            ['t', 'group'],
+            if (on) ['t', 'mentionable'],
+            ['handle', handle],
+            if (on) ['mentionable'],
+          ],
+        );
+        NostrEvent joined(String id, int at) => app.relay.sign(
+          kind: EventKind.memberAddedNotification,
+          createdAt: at,
+          author: relayKeys,
+          tags: [
+            ['p', app.relay.pubkey],
+            ['h', id],
+            ['t', 'group'],
+          ],
+        );
+        app = await AppJourney.start(
+          tester,
+          channels: {_general: 'general'},
+          overrides: [
+            relayDocumentOverride(
+              () => Future.value(
+                RelayInformation(
+                  self: relayKeys.public,
+                  extensions: const {
+                    'buzz-mentionable-groups',
+                    'buzz-live-mentions',
+                  },
+                  liveMentionsMaxGroups: 1,
+                  liveMentionsMaxSubscriptions: 2,
+                ),
+              ),
+            ),
+          ],
+          beforeLaunch: (launching) {
+            app = launching;
+            // Eng, which is off, sorts before ops.
+            assert(_eng.compareTo(_ops) < 0);
+            app.relay.liveMentionSubscriptionLimit = 1;
+            app.relay.seed([
+              group(_eng, 'eng', on: false),
+              group(_ops, 'ops', on: onAtLaunch),
+              for (final id in [_eng, _ops]) ...[
+                joined(id, now - 1000),
+                app.relay.sign(
+                  kind: 39002,
+                  author: relayKeys,
+                  tags: [
+                    ['d', id],
+                    ['t', 'group'],
+                    ['p', app.relay.pubkey],
+                    ['p', avery.public],
+                  ],
+                ),
+              ],
+            ]);
+          },
+        );
+        await app.openTab('Messages');
+        await app.settle(const Duration(seconds: 12));
+        await tester.tap(find.bySemanticsLabel(RegExp('^Activity')).first);
+        await app.settle(const Duration(seconds: 12));
+        if (!onAtLaunch) {
+          // Eng holds the slot, as nothing better wants it.
+          expect(openGroupReqs(app.relay), [
+            [_eng],
+          ]);
+          final at = fake_time.clock.now().millisecondsSinceEpoch ~/ 1000;
+          app.relay.seed([group(_ops, 'ops', on: true, at: at)]);
+          app.relay.deliver(joined(_ops, at));
+        }
+        // The refused REQ is tried again on the backoff.
+        await app.settle(const Duration(minutes: 3));
+        expect(openGroupReqs(app.relay), [
+          [_ops],
+        ]);
+        await app.quit();
+      },
+    );
+  }
+
   // The phone left a group on the writer without a notice reaching it: the
   // REQ the session replays on reconnecting is refused for it, as the relay
   // does, and the groups are read again from the writer.

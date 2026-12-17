@@ -90,6 +90,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   // The chunks the relay refused for good (see [_GroupClose.permanent]), kept
   // until their group ids or the relay's descriptor change.
   final Set<String> _refusedGroupChunks = {};
+  // The chunks the relay just refused for want of a subscription slot, read
+  // by the pass that opened them.
+  final Set<String> _capacityRefusedGroupChunks = {};
   // What the parked chunks were refused for, and why the feed is rebuilding:
   // a change of the DM list alone leaves them parked, anything else (a new
   // connection, another account or relay) may let the viewer in.
@@ -349,13 +352,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // More than the relay follows: groups mentionable now go first, as only
     // they get new mentions. One that is off carries only earlier ones, which
     // the feed's reads cover.
-    final mine = ref.read(channelGroupsProvider);
-    bool on(String id) => mine[id]?.group != null;
     return [
-      ...ids.where(on),
-      ...ids.where((id) => !on(id)),
+      ...ids.where(_mentionableNow),
+      ...ids.where((id) => !_mentionableNow(id)),
     ].take(capacity).toList()..sort();
   }
+
+  /// Whether [id] is mentionable now, so it gets new mentions: a group that
+  /// is off carries only earlier ones, which the feed's reads cover.
+  bool _mentionableNow(String id) =>
+      ref.read(channelGroupsProvider)[id]?.group != null;
 
   /// The addressed filter: mentions of the viewer by key, as on main. It is
   /// not marked: NIP-LM's opt-in for `#p` is not used here.
@@ -431,11 +437,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         if (!desired.containsKey(key)) key,
     ];
     _refusedGroupChunks.retainAll(desired.keys);
+    _capacityRefusedGroupChunks.clear();
     // The periodic read covers the groups the relay can follow live, whether
     // or not their REQs are open yet.
     _updateGroupRecovery(generation);
     var complete = true;
-    for (final MapEntry(key: key, value: chunk) in desired.entries) {
+    // Chunks holding a group mentionable now open first, so they get the
+    // slots the relay admits.
+    final entries = desired.entries.toList();
+    for (final MapEntry(key: key, value: chunk) in [
+      ...entries.where((entry) => entry.value.any(_mentionableNow)),
+      ...entries.where((entry) => !entry.value.any(_mentionableNow)),
+    ]) {
       if (_groupSubscriptions.containsKey(key) ||
           _refusedGroupChunks.contains(key)) {
         continue;
@@ -448,11 +461,31 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         complete = false;
         break;
       }
-      if (!await _openGroupSubscription(generation, myPk, key, chunk, since)) {
+      var opened = await _openGroupSubscription(
+        generation,
+        myPk,
+        key,
+        chunk,
+        since,
+      );
+      if (generation != _subscriptionGeneration) return;
+      // The relay admits fewer REQs than it says: a chunk with a group
+      // mentionable now takes the slot of one that has none.
+      if (!opened &&
+          _capacityRefusedGroupChunks.remove(key) &&
+          chunk.any(_mentionableNow) &&
+          _stopChunkWithoutMentionableGroup(desired)) {
+        opened = await _openGroupSubscription(
+          generation,
+          myPk,
+          key,
+          chunk,
+          since,
+        );
         if (generation != _subscriptionGeneration) return;
-        // A refusal for good waits for its inputs to change, not for a retry.
-        if (!_refusedGroupChunks.contains(key)) complete = false;
       }
+      // A refusal for good waits for its inputs to change, not for a retry.
+      if (!opened && !_refusedGroupChunks.contains(key)) complete = false;
     }
     for (final key in stale) {
       _groupSubscriptions.remove(key)?.stop();
@@ -462,6 +495,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     } else {
       _scheduleGroupRetry();
     }
+  }
+
+  /// Stops an open chunk that holds no group mentionable now, if there is
+  /// one, and whether it did.
+  bool _stopChunkWithoutMentionableGroup(Map<String, List<String>> desired) {
+    final key = _groupSubscriptions.keys
+        .where((key) => !(desired[key]?.any(_mentionableNow) ?? false))
+        .firstOrNull;
+    if (key == null) return false;
+    _groupSubscriptions.remove(key)?.stop();
+    return true;
   }
 
   /// Opens the REQ for one chunk of group ids, and whether it is open. It is
@@ -500,6 +544,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
                   ref.read(channelsProvider.notifier).rereadGroups();
                   _scheduleGroupRetry();
                 case _GroupClose.capacity:
+                  _capacityRefusedGroupChunks.add(key);
+                  _scheduleGroupRetry();
                 case _GroupClose.other:
                   _scheduleGroupRetry();
                 case _GroupClose.permanent:
