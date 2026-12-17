@@ -7934,7 +7934,7 @@ void main() {
           '(Browse $browse, ${beforeSettings ? 'before' : 'during'} '
           'settings)',
           (tester) async {
-            final relay = FakeRelay();
+            final relay = FakeRelay(membershipAuthority: true);
             final manager = FakeRelay().keys;
             final operator = FakeRelay().keys;
             final owner = FakeRelay().keys;
@@ -8004,6 +8004,7 @@ void main() {
                 messages: const [],
                 useRealChannelProviders: true,
                 watchChannelMembershipUpdates: true,
+                relaySupportsMembershipAuthority: null,
                 extraOverrides: relay.overrides,
                 signingPubkey: relay.pubkey,
                 providerRetry: relayProviderRetry,
@@ -8171,7 +8172,7 @@ void main() {
             'from the list ($via${crowded ? ', crowded Browse' : ''})', (
           tester,
         ) async {
-          final relay = FakeRelay();
+          final relay = FakeRelay(membershipAuthority: true);
           final manager = FakeRelay().keys;
           final operator = FakeRelay().keys;
           final owner = FakeRelay().keys;
@@ -8220,6 +8221,7 @@ void main() {
               messages: const [],
               useRealChannelProviders: true,
               watchChannelMembershipUpdates: true,
+              relaySupportsMembershipAuthority: null,
               extraOverrides: relay.overrides,
               signingPubkey: relay.pubkey,
               providerRetry: relayProviderRetry,
@@ -8373,7 +8375,7 @@ void main() {
         if (from == 'a link' && before == 'an empty first read') continue;
         testWidgets('a removal of an unjoined channel\'s manager opened from '
             '$from holds in settings ($before)', (tester) async {
-          final relay = FakeRelay();
+          final relay = FakeRelay(membershipAuthority: true);
           final manager = FakeRelay().keys;
           final operator = FakeRelay().keys;
           final owner = FakeRelay().keys;
@@ -8458,6 +8460,7 @@ void main() {
               messages: const [],
               useRealChannelProviders: true,
               watchChannelMembershipUpdates: true,
+              relaySupportsMembershipAuthority: null,
               extraOverrides: relay.overrides,
               signingPubkey: relay.pubkey,
               providerRetry: relayProviderRetry,
@@ -8656,7 +8659,7 @@ void main() {
     for (final removed in [true, false]) {
       testWidgets('covered settings waits for its reveal to follow a new '
           'manager${removed ? ' removed again' : ''}', (tester) async {
-        final relay = FakeRelay();
+        final relay = FakeRelay(membershipAuthority: true);
         final operator = FakeRelay().keys;
         final owner = FakeRelay().keys;
         final b = FakeRelay().keys.public;
@@ -8696,6 +8699,7 @@ void main() {
           _buildTestable(
             messages: const [],
             useRealChannelProviders: true,
+            relaySupportsMembershipAuthority: null,
             extraOverrides: relay.overrides,
             signingPubkey: relay.pubkey,
             providerRetry: relayProviderRetry,
