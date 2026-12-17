@@ -19295,6 +19295,8 @@ void main() {
         'double',
         'reference',
         'multi',
+        'added',
+        'plus',
         'shorter',
       ]) {
         final shorter = action == 'shorter' || action == 'multi';
@@ -19308,7 +19310,16 @@ void main() {
         final saved = reopen();
         saved.rows.clear();
         saved.editing = null;
-        if (removeName) {
+        final added = action == 'added' || action == 'plus';
+        final fullName = action == 'plus' ? 'Bo++' : 'Bo Smith';
+        if (added) {
+          saved.rows.add({
+            'text': 'Plain draft',
+            'agent': 'other',
+            'mentions': <String>[],
+            'media': [],
+          });
+        } else if (removeName) {
           saved.rows.add(queuedBeforeRestart);
         } else {
           saved.editing = {
@@ -19325,7 +19336,7 @@ void main() {
           };
         }
         saved.rows.add({
-          'text': 'Second for Helper',
+          'text': added ? '@$fullName second' : 'Second for Helper',
           'agent': 'agent',
           'mentions': ['agent'],
           'media': [],
@@ -19344,9 +19355,15 @@ void main() {
               initialStatus: SessionStatus.connected,
             ),
             loadMembers: () => loading.future,
-            soloAgents: const [
-              AgentDirectoryEntry(pubkey: 'agent', displayName: 'Helper'),
-              AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
+            soloAgents: [
+              if (!added)
+                const AgentDirectoryEntry(
+                  pubkey: 'agent',
+                  displayName: 'Helper',
+                ),
+              if (added)
+                const AgentDirectoryEntry(pubkey: 'short', displayName: 'Bo'),
+              const AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
             ],
             extraOverrides: [
               soloQueueStore(scope).overrideWithValue(queueStore),
@@ -19359,6 +19376,34 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();
+        if (added) {
+          loading.complete([
+            for (final (key, label) in [
+              ('short', 'Bo'),
+              ('agent', null),
+              ('other', 'Scout'),
+            ])
+              ChannelMember(
+                pubkey: key,
+                displayName: label,
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
+          ]);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Plain draft'));
+          await tester.pumpAndSettle();
+          await tester.enterText(field, 'Consult @$fullName tomorrow');
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Keep queued'));
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 10));
+          await tester.pumpAndSettle();
+          expect(solo.recipients, isEmpty);
+          expect(restored.rows, hasLength(2));
+          await tester.pumpWidget(const SizedBox.shrink());
+          continue;
+        }
         if (removeName) {
           await tester.tap(find.text(original));
           await tester.pumpAndSettle();

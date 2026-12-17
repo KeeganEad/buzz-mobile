@@ -142,6 +142,43 @@ void main() {
       expect(withAlias.forRow(row), {'bo', 'outside'});
       saveQueueMentions(row, [(start: 8, end: 11, pubkey: 'bo')]);
       expect(incomplete.forRow(row), {'smith'});
+      final collision = QueueNames(
+        [('bo', 'Bo'), ('smith', '')],
+        loading: false,
+        aliases: const [('outside', 'Bo.Smith Jr')],
+      );
+      for (final prefix in ['Consult ', 'word ' * 250]) {
+        final draft = <String, dynamic>{
+          'text': '$prefix@Bo.Smith Jr',
+          'queueLabels': {'smith': 'Bo.Smith'},
+        };
+        final done = Completer<void>();
+        final keys = collision.forRow(draft, onReady: done.complete);
+        if (keys == null) await done.future;
+        expect(collision.forRow(draft), {'bo', 'smith', 'outside'});
+      }
+      expect(incomplete.forRow({'text': 'Consult @Bo++'}), {'smith'});
+      final upgraded = <String, dynamic>{
+        'text': 'Consult @Bo Smith tomorrow',
+        'mentions': <String>[],
+      };
+      rememberQueueNames(upgraded, [
+        {
+          'text': '@Bo Smith second',
+          'mentions': ['smith', 'scout'],
+        },
+        {
+          'text': '@Carol third',
+          'mentions': ['carol'],
+        },
+      ]);
+      final roster = QueueNames([
+        ('bo', 'Bo'),
+        ('smith', ''),
+        ('carol', ''),
+        ('scout', 'Scout'),
+      ], loading: false);
+      expect(roster.forRow(upgraded), {'bo', 'smith'});
       final directory = QueueNames(
         [('bo', 'Bo'), ('carol', ''), ('design', 'Design @Ops')],
         loading: false,

@@ -770,6 +770,8 @@ class QueueNames {
         );
       }
 
+      final legacy = row['legacyPrefixes'] as Map?;
+      final whitespace = RegExp(r'[ \t]');
       parse.excluded = result.excluded;
       return {
         for (final label in result.labels) ...{
@@ -779,7 +781,11 @@ class QueueNames {
         if (result.unresolved)
           ...missing.difference(known)
         else if (result.partial.isNotEmpty)
-          for (final key in row['mentions'] as List? ?? const [])
+          for (final key in {
+            ...row['mentions'] as List? ?? const [],
+            for (final prefix in result.partial)
+              ...?legacy?[prefix.split(whitespace).first] as List?,
+          })
             if (missing.contains(key) &&
                 !known.contains(key) &&
                 possiblePrefix(key as String))
@@ -856,20 +862,17 @@ typedef _QueueResult = ({
 // Match inventory separately so a longer alias cannot mask Send's
 // channel member match or resolve a missing profile on its behalf.
 class _QueueLookup {
-  _QueueLookup(List<String> names, this.inventory)
+  _QueueLookup(List<String> names, Set<String> inventory)
     : members = MentionLabelIndex(names),
       aliases = inventory.isEmpty ? null : MentionLabelIndex(inventory);
 
-  final Set<String> inventory;
   final MentionLabelIndex members;
   final MentionLabelIndex? aliases;
 
   _QueueResult parse(_QueueInput input) {
     final (text, ends, labels) = input;
-    final fallback = labels.isEmpty
-        ? aliases
-        : MentionLabelIndex([...inventory, ...labels]);
-    return queueProseNames(text, members, ends, fallback);
+    final remembered = labels.isEmpty ? null : MentionLabelIndex(labels);
+    return queueProseNames(text, members, ends, aliases, remembered);
   }
 }
 

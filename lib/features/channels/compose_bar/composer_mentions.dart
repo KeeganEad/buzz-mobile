@@ -342,7 +342,8 @@ queueProseNames(
   String text,
   MentionLabelIndex index,
   Map<int, int> ends, [
-  MentionLabelIndex? fallback,
+  MentionLabelIndex? aliases,
+  MentionLabelIndex? remembered,
 ]) {
   final editor = _MarkdownEditingController();
   try {
@@ -351,14 +352,16 @@ queueProseNames(
         : const <TextRange>[];
     final spans = {...ends};
     final labels = <String>{};
-    for (final source in [index, ?fallback]) {
+    for (final source in [index, ?aliases, ?remembered]) {
       final notifies = typedMentionFilter(text);
       final occurrences = mentionOccurrences(text, const [], known: source);
       final typed = <MentionRange>[];
       var cursor = 0;
       for (final m in occurrences) {
+        // An invalid boundary can be part of a longer name such as Bo++.
+        if (!notifies(m.start, m.end)) continue;
         if ((spans[m.start] ?? 0) < m.end) spans[m.start] = m.end;
-        if ((ends[m.start] ?? 0) >= m.end || !notifies(m.start, m.end)) {
+        if ((ends[m.start] ?? 0) >= m.end) {
           continue;
         }
         while (cursor < code.length && code[cursor].end <= m.start) {
@@ -378,7 +381,7 @@ queueProseNames(
         }
       }
     }
-    // A word after whitespace is only evidence for a previous recipient.
+    // A following word can extend a name seen in another queued message.
     // Internal punctuation may instead be part of an unknown single token.
     final internal = RegExp(r'[^\s\p{L}\p{N}]+[\p{L}\p{N}]', unicode: true);
     final more = RegExp(r'[ \t]+\S');

@@ -35,8 +35,21 @@ void rememberQueueNames(QueueRow row, Iterable<QueueRow> sources) {
   final labels = <String, dynamic>{
     ...?row['queueLabels'] as Map<String, dynamic>?,
   };
+  final prefixes = <String, Set<String>>{};
   for (final source in sources) {
     final text = (source['editText'] ?? source['text']) as String;
+    // Main saved delivery keys but no offsets. Use the first token of
+    // each possible name only as ordering evidence for those keys.
+    if (source['reservedRanges'] == null && !identical(row, source)) {
+      final keys = (source['mentions'] as List? ?? const []).cast<String>();
+      if (keys.isNotEmpty) {
+        for (final match in RegExp(r'@(\S+)').allMatches(text)) {
+          if (!opensMentionAt(text, match.start)) continue;
+          final prefix = foldMentionLabel(match[1]!);
+          (prefixes[prefix] ??= {}).addAll(keys);
+        }
+      }
+    }
     for (final m in queueMentions(source)) {
       if (m.start >= 0 &&
           m.end <= text.length &&
@@ -45,6 +58,11 @@ void rememberQueueNames(QueueRow row, Iterable<QueueRow> sources) {
         labels[m.pubkey] = text.substring(m.start + 1, m.end);
       }
     }
+  }
+  if (prefixes.isNotEmpty) {
+    row['legacyPrefixes'] = {
+      for (final e in prefixes.entries) e.key: e.value.toList(),
+    };
   }
   if (labels.isNotEmpty) row['queueLabels'] = labels;
 }
