@@ -196,6 +196,10 @@ class ActivityPage extends HookConsumerWidget {
     final pane = splitDuo ? ConversationPaneScope.maybeOf(context) : null;
     final openedUnread = useState<({LocalKey key, FeedItem target})?>(null);
     final selectedId = pane?.selectedId;
+
+    // The current read, whose `complete` says whether a source failed.
+    final feed = feedAsync.asData?.value;
+
     final channels = channelsAsync.asData?.value ?? const <Channel>[];
     final channelById = {for (final c in channels) c.id: c};
     final target = openedUnread.value?.target;
@@ -865,7 +869,11 @@ class ActivityPage extends HookConsumerWidget {
         onDelete: (draft) =>
             ref.read(composeDraftsProvider.notifier).remove(draft.key),
       );
-    } else if (feedAsync.hasError && allItems.isEmpty && visibleItems.isEmpty) {
+    } else if (allItems.isEmpty &&
+        visibleItems.isEmpty &&
+        (feedAsync.hasError || feed?.complete == false)) {
+      // A read that failed with nothing to show offers Retry, not an empty
+      // inbox.
       bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
     } else if (!hasLoaded && allItems.isEmpty && visibleItems.isEmpty) {
       bodySliver = const _LoadingSkeleton();

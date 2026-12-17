@@ -37,6 +37,10 @@ import 'package:buzz/features/channels/thread_follows/thread_follows_provider.da
 import 'package:buzz/features/channels/unread_badge/observed_unread_event.dart';
 import 'package:buzz/shared/read_state/read_state_format.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
+import 'package:buzz/shared/agents/quiet_agent_messages.dart';
+import 'package:buzz/shared/mentions/agent_identity_provider.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
@@ -3726,6 +3730,325 @@ void main() {
       expect(session.messageHistoryCount, 0);
     });
 
+    test('a refresh dates the conversation by its newest message, an '
+        '`audience: agents` one included, as on main', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [message('m1', 30)],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      await _settle();
+      session.recentMessages = [
+        message('person', 45),
+        message('agents-only', 50, quiet: true),
+      ];
+      await container.read(channelsProvider.notifier).refresh();
+      await _settle();
+      expect(
+        container.read(channelsProvider).value!.single.lastMessageAt,
+        DateTime.fromMillisecondsSinceEpoch(50 * 1000, isUtc: true),
+      );
+    });
+
+    test('with no known time, a window of only quiet messages dates the '
+        'conversation by its newest message', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [message('agents-only', 60, quiet: true)],
+      );
+      final container = _buildContainer(session: session);
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      await _settle();
+      expect(
+        container.read(channelsProvider).value!.single.lastMessageAt,
+        DateTime.fromMillisecondsSinceEpoch(60 * 1000, isUtc: true),
+      );
+    });
+
+    // Senders' messages count until their profiles show agents. A full
+    // window that then turns quiet can hide an older unread message, so it
+    // keeps a backlog marker, as catch-up does, even when the window filled
+    // with messages that were quiet already or that turned quiet earlier.
+    NostrEvent post(String id, int at, {String by = 'alice'}) => NostrEvent(
+      id: id,
+      pubkey: by,
+      createdAt: at,
+      kind: EventKind.streamMessageV2,
+      tags: const [
+        ['h', _channelA],
+      ],
+      content: 'hi',
+      sig: 'sig',
+    );
+    for (final (name, posts, held, found, expected, latest) in [
+      (
+        '999 from one sender',
+        [for (var i = 0; i < 999; i++) post('m-$i', 100 + i)],
+        999,
+        ['alice'],
+        <String>[],
+        null,
+      ),
+      (
+        '1,000 from one sender',
+        [for (var i = 0; i < 1000; i++) post('m-$i', 100 + i)],
+        1000,
+        ['alice'],
+        ['m-0'],
+        100,
+      ),
+      (
+        '999 quiet already and one from a sender',
+        [
+          post('m-0', 100),
+          for (var i = 1; i < 1000; i++) message('m-$i', 100 + i, quiet: true),
+        ],
+        1,
+        ['alice'],
+        ['m-0'],
+        100,
+      ),
+      (
+        '500 each from two senders found one at a time',
+        [
+          for (var i = 0; i < 500; i++) post('m-$i', 100 + i),
+          for (var i = 500; i < 1000; i++) post('m-$i', 100 + i, by: 'bob'),
+        ],
+        1000,
+        ['alice', 'bob'],
+        ['m-500'],
+        600,
+      ),
+    ]) {
+      test('$name, found to be agents later, leave $expected', () async {
+        final session = _FakeRelaySession(
+          memberships: [_membership(_channelA, myPk)],
+          metadata: [_meta(id: _channelA, name: 'general')],
+          recentMessages: posts.reversed.toList(),
+        );
+        final container = _buildContainer(
+          session: session,
+          overrides: [
+            quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+            knownAgentPubkeysProvider.overrideWith(
+              (ref) => ref.watch(_laterAgentsProvider),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        // The channel list is on screen, so it hears classifier changes.
+        container.listen(channelsProvider, (_, _) {});
+        await container.read(channelsProvider.future);
+        await _waitUntil(() => session.queryBatches.any(isUnread));
+        await _settle();
+        final notifier = container.read(channelsProvider.notifier);
+        expect(notifier.observedUnreadEventsByChannel[_channelA]?.length, held);
+
+        for (final sender in found) {
+          container.read(_laterAgentsProvider.notifier).found(sender);
+          await _settle();
+        }
+        final kept = notifier.observedUnreadEventsByChannel[_channelA];
+        expect(kept?.keys ?? const [], expected);
+        for (final event in kept?.values ?? const <ObservedUnreadEvent>[]) {
+          expect(event.highPriority, isFalse);
+          expect(event.recapEvent, isNull);
+        }
+        expect(notifier.latestObservedByChannel[_channelA], latest);
+      });
+    }
+
+    test('a window live posts filled stays unread when its senders turn '
+        'quiet one at a time', () async {
+      // One person and 998 from alice; two live posts from bob then fill the
+      // window and push the person's message out.
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 998; i >= 1; i--) post('m-$i', 100 + i),
+          post('m-0', 100, by: 'carol'),
+        ],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      await _waitUntil(() => session.queryBatches.any(isUnread));
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.length, 999);
+
+      session
+        ..emit(post('b-0', 2000, by: 'bob'))
+        ..emit(post('b-1', 2001, by: 'bob'));
+      await _settle();
+      final held = notifier.observedUnreadEventsByChannel[_channelA]!;
+      expect(held.length, 1000);
+      expect(held.keys, isNot(contains('m-0')));
+
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      expect(
+        notifier.observedUnreadEventsByChannel[_channelA]?.keys,
+        unorderedEquals(['b-0', 'b-1']),
+      );
+      container.read(_laterAgentsProvider.notifier).found('bob');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['b-0']);
+      expect(notifier.latestObservedByChannel[_channelA], 2000);
+    });
+
+    test('a window live posts filled during a catch-up stays unread when '
+        'its senders turn quiet one at a time', () async {
+      // The catch-up returns 999 messages, but two live posts from bob landed
+      // while it ran, so the merge fills the window and pushes carol out.
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 998; i >= 1; i--) post('m-$i', 100 + i),
+          post('m-0', 100, by: 'carol'),
+        ],
+      )..pauseNextUnreadCatchUpQuery();
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      await session.nextUnreadCatchUpQueryStarted;
+      session
+        ..emit(post('b-0', 2000, by: 'bob'))
+        ..emit(post('b-1', 2001, by: 'bob'));
+      await _settle();
+      session.resumePausedUnreadCatchUpQuery();
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      final held = notifier.observedUnreadEventsByChannel[_channelA]!;
+      expect(held.length, 1000);
+      expect(held.keys, isNot(contains('m-0')));
+
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      container.read(_laterAgentsProvider.notifier).found('bob');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['b-0']);
+      expect(notifier.latestObservedByChannel[_channelA], 2000);
+    });
+
+    test('a window live posts overflowed during a catch-up that turned '
+        'short stays incomplete and unread', () async {
+      // The read mark is recent, so each refresh rereads the whole window.
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 998; i >= 0; i--) post('a-$i', now - 1000 + i),
+        ],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          readStateProvider.overrideWith(_ActivityReadState.new),
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      (container.read(readStateProvider.notifier) as _ActivityReadState)
+          .markReadThrough(_channelA, now - 1200);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.length, 999);
+      expect(notifier.hasCompleteUnreadWindow(_channelA), isTrue);
+
+      // While a refresh reads, carol's delayed post fills the window and
+      // bob's newer one pushes it out; then alice turns out to be an agent,
+      // so the read comes back with nothing to hold.
+      session.pauseNextUnreadCatchUpQuery();
+      final refreshing = notifier.refresh();
+      await session.nextUnreadCatchUpQueryStarted;
+      session
+        ..emit(post('c-0', now - 1100, by: 'carol'))
+        ..emit(post('b-0', now, by: 'bob'));
+      await _settle();
+      expect(
+        notifier.observedUnreadEventsByChannel[_channelA]?.keys,
+        isNot(contains('c-0')),
+      );
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      session.resumePausedUnreadCatchUpQuery();
+      await refreshing;
+      await notifier.waitForUnreadCatchUp();
+      await _settle();
+      expect(notifier.hasCompleteUnreadWindow(_channelA), isFalse);
+
+      container.read(_laterAgentsProvider.notifier).found('bob');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['b-0']);
+    });
+
+    test('a read channel forgets that its window filled', () async {
+      final session = _FakeRelaySession(
+        memberships: [_membership(_channelA, myPk)],
+        metadata: [_meta(id: _channelA, name: 'general')],
+        recentMessages: [
+          for (var i = 999; i >= 0; i--) message('m-$i', 100 + i, quiet: true),
+        ],
+      );
+      final container = _buildContainer(
+        session: session,
+        overrides: [
+          quietAgentScopesProvider.overrideWith(_NamedForAgents.new),
+          knownAgentPubkeysProvider.overrideWith(
+            (ref) => ref.watch(_laterAgentsProvider),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.listen(channelsProvider, (_, _) {});
+      await container.read(channelsProvider.future);
+      await _waitUntil(() => session.queryBatches.any(isUnread));
+      await _settle();
+      final notifier = container.read(channelsProvider.notifier);
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['m-0']);
+
+      notifier.clearObservedUnreadForChannel(_channelA);
+      session.emit(post('live', 2000));
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA]?.keys, ['live']);
+      container.read(_laterAgentsProvider.notifier).found('alice');
+      await _settle();
+      expect(notifier.observedUnreadEventsByChannel[_channelA], isNull);
+    });
+
     test(
       'a cold-start latest-message deadline is filled by unread catch-up',
       () async {
@@ -4964,6 +5287,25 @@ ProviderContainer _buildContainer({
       myPubkeyProvider.overrideWith((ref) => ref.watch(_testPubkeyProvider)),
     ],
   );
+}
+
+/// Agents a test finds after the app has read their messages.
+final _laterAgentsProvider = NotifierProvider<_LaterAgents, Set<String>>(
+  _LaterAgents.new,
+);
+
+class _LaterAgents extends Notifier<Set<String>> {
+  @override
+  Set<String> build() => const {};
+
+  void found(String pubkey) => state = {...state, pubkey};
+}
+
+/// Names the test's first channel quiet for agents.
+class _NamedForAgents extends QuietAgentScopesNotifier {
+  @override
+  QuietAgentScopes build() =>
+      QuietAgentScopes.of([const QuietAgentConversation.channel(_channelA)]);
 }
 
 /// Channel mutes a test sets directly.

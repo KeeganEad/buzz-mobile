@@ -67,9 +67,12 @@ IdentityNames watchIdentityNames(
           for (final key in shown)
             if (names.candidates.contains(key.toLowerCase())) key.toLowerCase(),
         };
+  final cache = ref.read(userCacheProvider.notifier);
   final missing = {
     for (final key in loadFor)
-      if (!facts.profiles.containsKey(key)) key,
+      // A profile only a background read cached still gets its verified
+      // name: preload tracks it and reads no kind 0 for a current profile.
+      if (!facts.profiles.containsKey(key) || cache.needsSeenTracking(key)) key,
     ...names.missingOwnerProfiles(loadFor),
   };
   if (missing.isNotEmpty) {

@@ -3,8 +3,12 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:buzz/shared/profile/profile_event_parser.dart';
 import 'package:buzz/shared/relay/relay.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
@@ -457,6 +461,388 @@ void main() {
     expect(cache.state.keys, ['a']);
   });
 
+  test(
+    'a background lookup waits for the foreground and never delays it',
+    () async {
+      final foreground = Completer<List<NostrEvent>>();
+      final background = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [
+          foreground.future,
+          background.future,
+          Future.value([
+            _profileEvent(id: 'b', pubkey: 'b', createdAt: 1, name: 'B'),
+          ]),
+        ],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      final first = cache.preload(['a']);
+      await session.firstRequest.future;
+
+      // Asked while a preload is on the wire, it waits for it to end.
+      cache.requestInBackground(['x']);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(session.requestCount, 1);
+      foreground.complete([
+        _profileEvent(id: 'a', pubkey: 'a', createdAt: 1, name: 'A'),
+      ]);
+      expect(await first, isTrue);
+      await session.secondRequest.future;
+      expect(session.requestedFilter?.authors, ['x']);
+
+      // A preload while it is on the wire goes out at once and ends first.
+      expect(await cache.preload(['b']), isTrue);
+      expect(session.requestCount, 3);
+      expect(session.requestedFilter?.authors, ['b']);
+      expect(background.isCompleted, isFalse);
+      background.complete([
+        _profileEvent(id: 'x', pubkey: 'x', createdAt: 1, name: 'X'),
+      ]);
+      await _untilCached(container, 'x');
+      expect(cache.state.keys, containsAll(['a', 'b', 'x']));
+    },
+  );
+
+  test('a preload takes over a background key, which is asked once', () async {
+    final foreground = Completer<List<NostrEvent>>();
+    final session = _RecordingProfileSession(results: [foreground.future]);
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    final first = cache.preload(['a']);
+    await session.firstRequest.future;
+    cache.requestInBackground(['x']);
+
+    // Someone now waits on x: it rides the next foreground batch.
+    final waited = cache.preload(['x']);
+    foreground.complete([
+      _profileEvent(id: 'a', pubkey: 'a', createdAt: 1, name: 'A'),
+    ]);
+    expect(await Future.wait([first, waited]), everyElement(isTrue));
+    expect(session.requestCount, 2);
+    expect(session.requestedFilter?.authors, ['x']);
+
+    // x has no profile, and the background asks nothing more for it.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 2);
+  });
+
+  test('a background parse never holds up a preload', () async {
+    final heldParse = Completer<void>();
+    final parsing = Completer<void>();
+    final session = _RecordingProfileSession(
+      results: [
+        Future.value([
+          _profileEvent(id: 'x', pubkey: 'x', createdAt: 1, name: 'X'),
+        ]),
+        Future.value([
+          _profileEvent(id: 'b', pubkey: 'b', createdAt: 1, name: 'B'),
+        ]),
+      ],
+    );
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        profileEventBatchParserProvider.overrideWithValue((events) async {
+          if (events.any((event) => event.pubkey == 'x')) {
+            parsing.complete();
+            await heldParse.future;
+          }
+          return parseProfileEventBatch(events);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground(['x']);
+    await parsing.future;
+
+    // x's profile is parsing; a preload someone waits on doesn't queue
+    // behind it.
+    expect(
+      await cache.preload(['b']).timeout(const Duration(seconds: 2)),
+      isTrue,
+    );
+    expect(cache.state.keys, ['b']);
+    heldParse.complete();
+    await _untilCached(container, 'x');
+    expect(cache.state.keys, containsAll(['b', 'x']));
+  });
+
+  test(
+    'a link someone sees moves a background key to the foreground',
+    () async {
+      final foreground = Completer<List<NostrEvent>>();
+      final session = _RecordingProfileSession(
+        results: [foreground.future, Future.value(const <NostrEvent>[])],
+      );
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      final first = cache.preload(['a']);
+      await session.firstRequest.future;
+      cache.requestInBackground(['x']);
+      final next = cache.preload(['b']);
+
+      // A visible link to x asks once more, now with the foreground.
+      expect(cache.needsLinkedLookup('x'), isTrue);
+      cache.requestLinked(['x']);
+      expect(cache.needsLinkedLookup('x'), isFalse);
+      foreground.complete(const []);
+      expect(await Future.wait([first, next]), everyElement(isTrue));
+      expect(session.requestCount, 2);
+      expect(session.requestedFilter?.authors, unorderedEquals(['b', 'x']));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(session.requestCount, 2, reason: 'nothing left in the background');
+    },
+  );
+
+  test('a background lookup tracks no verified names; a visible link does', () {
+    final verified = _TrackedVerified();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(_RecordingProfileSession.new),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground(['x']);
+    expect(verified.tracked, isEmpty);
+    cache.requestLinked(['x']);
+    expect(verified.tracked, ['x']);
+  });
+
+  test(
+    'a link to a profile a background lookup cached tracks its verified name '
+    'without reading kind 0 again',
+    () async {
+      final key = 'd' * 64;
+      final verified = _TrackedVerified();
+      final session = _RecordingProfileSession(
+        result: Future.value([
+          _profileEvent(id: 'p', pubkey: key, createdAt: 1, name: 'Self'),
+        ]),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          relaySessionProvider.overrideWith(() => session),
+          verifiedProfilesProvider.overrideWith(() => verified),
+        ],
+      );
+      addTearDown(container.dispose);
+      final cache = container.read(userCacheProvider.notifier);
+      cache.requestInBackground([key]);
+      await _untilCached(container, key);
+      expect(cache.state[key]?.displayName, 'Self');
+      expect(verified.tracked, isEmpty);
+
+      // The profile is current, but its verified name isn't tracked yet, so
+      // a visible link still asks, and tracking starts.
+      expect(cache.needsLinkedLookup(key), isFalse);
+      expect(cache.needsLinkedRequest(key), isTrue);
+      cache.requestLinked([key]);
+      expect(verified.tracked, [key]);
+      expect(cache.needsLinkedRequest(key), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(session.requestCount, 1);
+    },
+  );
+
+  test('a name only a background read cached is tracked once someone sees '
+      'it, without reading kind 0 again', () async {
+    final looked = 'd' * 64;
+    final admitted = 'e' * 64;
+    final loaded = 'f' * 64;
+    final verified = _TrackedVerified();
+    final session = _RecordingProfileSession(
+      results: [
+        Future.value([
+          _profileEvent(id: 'p', pubkey: looked, createdAt: 1, name: 'Seen'),
+        ]),
+        Future.value([
+          _profileEvent(id: 'l', pubkey: loaded, createdAt: 1, name: 'L'),
+        ]),
+      ],
+    );
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground([looked]);
+    await _untilCached(container, looked);
+    expect(
+      await cache.admit([
+        _profileEvent(id: 'a', pubkey: admitted, createdAt: 1, name: 'A'),
+      ]),
+      isTrue,
+    );
+    expect(verified.tracked, isEmpty);
+    expect(cache.needsSeenTracking(looked), isTrue);
+    expect(cache.needsSeenTracking(admitted), isTrue);
+
+    cache.trackSeen([looked, admitted, loaded]);
+    expect(verified.tracked, unorderedEquals([looked, admitted]));
+    expect(cache.needsSeenTracking(looked), isFalse);
+    expect(cache.needsSeenTracking(admitted), isFalse);
+    expect(session.requestCount, 1);
+
+    // A key a foreground read loaded is tracked by it, never noted.
+    await cache.preload([loaded]);
+    expect(cache.needsSeenTracking(loaded), isFalse);
+  });
+
+  test('every name background reads cached stays marked for seen tracking, '
+      'past the bound on absent answers', () async {
+    String key(int i) => i.toRadixString(16).padLeft(64, '0');
+    final verified = _TrackedVerified();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(_RecordingProfileSession.new),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    for (var i = 0; i <= 1000; i++) {
+      expect(
+        await cache.admit([
+          _profileEvent(id: 'p$i', pubkey: key(i), createdAt: 1, name: 'N$i'),
+        ]),
+        isTrue,
+      );
+    }
+    expect(cache.state, hasLength(1001));
+    // The oldest is still cached, so seeing it tracks its verified name.
+    expect(cache.needsSeenTracking(key(0)), isTrue);
+    expect(cache.needsLinkedRequest(key(0)), isTrue);
+    cache.trackSeen([key(0)]);
+    expect(verified.tracked, [key(0)]);
+  });
+
+  test('with no background read, a link to a cached profile tracks nothing '
+      'more than main does', () {
+    final key = 'd' * 64;
+    final verified = _TrackedVerified();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(_RecordingProfileSession.new),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.put(UserProfile(pubkey: key, displayName: 'Cached'));
+    expect(cache.needsLinkedRequest(key), isFalse);
+    cache.requestLinked([key]);
+    expect(verified.tracked, isEmpty);
+  });
+
+  test('a link to a key a background read found has no profile tracks its '
+      'verified name', () async {
+    final key = 'd' * 64;
+    final verified = _TrackedVerified();
+    final session = _RecordingProfileSession(
+      result: Future.value(const <NostrEvent>[]),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        verifiedProfilesProvider.overrideWith(() => verified),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    cache.requestInBackground([key]);
+    await session.firstRequest.future;
+    for (var i = 0; i < 50 && !cache.needsSeenTracking(key); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(cache.needsLinkedLookup(key), isFalse, reason: 'answered absent');
+    expect(cache.needsLinkedRequest(key), isTrue);
+    cache.requestLinked([key]);
+    expect(verified.tracked, [key]);
+    expect(session.requestCount, 1);
+  });
+
+  test('a repeated background ask never resends a failed lookup', () {
+    fakeAsync((async) {
+      final session = _CountingFailingSession();
+      final container = ProviderContainer(
+        overrides: [relaySessionProvider.overrideWith(() => session)],
+      );
+      final cache = container.read(userCacheProvider.notifier);
+      cache.requestInBackground(['x']);
+      async.elapse(const Duration(seconds: 1));
+      // The lookup and its one retry.
+      expect(session.requestCount, 2);
+      cache.requestInBackground(['x']);
+      async.elapse(const Duration(seconds: 1));
+      expect(session.requestCount, 2);
+      container.dispose();
+    });
+  });
+
+  test('a malformed admitted profile leaves its peers stored', () async {
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(_RecordingProfileSession.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+    expect(
+      await cache.admit([
+        const NostrEvent(
+          id: 'bad',
+          pubkey: 'bad',
+          createdAt: 1,
+          kind: 0,
+          tags: [],
+          content: '{"name":7}',
+          sig: 'sig',
+        ),
+        _profileEvent(id: 'y', pubkey: 'y', createdAt: 1, name: 'Y'),
+      ]),
+      isTrue,
+    );
+    expect(cache.state['y']?.displayName, 'Y');
+    expect(cache.state.containsKey('bad'), isFalse);
+  });
+
+  test('admitted profiles are stored and never asked for', () async {
+    final session = _RecordingProfileSession();
+    final container = ProviderContainer(
+      overrides: [relaySessionProvider.overrideWith(() => session)],
+    );
+    addTearDown(container.dispose);
+    final cache = container.read(userCacheProvider.notifier);
+
+    expect(
+      await cache.admit([
+        _profileEvent(id: 'x', pubkey: 'x', createdAt: 1, name: 'X'),
+      ]),
+      isTrue,
+    );
+    expect(cache.state['x']?.displayName, 'X');
+    cache.requestInBackground(['x']);
+    cache.requestLinked(['x']);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(session.requestCount, 0);
+  });
+
   test('a link joining a pending preload is retried after reconnect', () async {
     final firstBatch = Completer<List<NostrEvent>>();
     final liveRetry = Completer<List<NostrEvent>>();
@@ -730,6 +1116,34 @@ void main() {
   });
 }
 
+/// Completes once [key]'s profile is in the cache.
+Future<void> _untilCached(ProviderContainer container, String key) async {
+  if (container.read(userCacheProvider).containsKey(key)) return;
+  final cached = Completer<void>();
+  final sub = container.listen(userCacheProvider, (_, next) {
+    if (next.containsKey(key) && !cached.isCompleted) cached.complete();
+  });
+  try {
+    await cached.future;
+  } finally {
+    sub.close();
+  }
+}
+
+/// Records the keys whose verified names are tracked.
+class _TrackedVerified extends VerifiedProfilesNotifier {
+  final tracked = <String>[];
+
+  @override
+  Map<String, VerifiedProfile> build() => {};
+
+  @override
+  void track(Iterable<String> pubkeys) => tracked.addAll(pubkeys);
+
+  @override
+  bool needsTracking(String pubkey) => !tracked.contains(pubkey);
+}
+
 NostrEvent _profileEvent({
   required String id,
   required int createdAt,
@@ -793,6 +1207,22 @@ class _RecordingProfileSession extends RelaySessionNotifier {
   }
 
   void setStatus(SessionStatus status) => state = SessionState(status: status);
+}
+
+class _CountingFailingSession extends RelaySessionNotifier {
+  int requestCount = 0;
+
+  @override
+  SessionState build() => const SessionState(status: SessionStatus.connected);
+
+  @override
+  Future<List<NostrEvent>> fetchHistory(
+    NostrFilter filter, {
+    Duration timeout = const Duration(seconds: 8),
+  }) {
+    requestCount++;
+    return Future.error('profile unavailable');
+  }
 }
 
 class _FailingProfileSession extends RelaySessionNotifier {

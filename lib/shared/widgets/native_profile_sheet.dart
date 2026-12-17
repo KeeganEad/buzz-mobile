@@ -204,9 +204,8 @@ Future<T?> showNativeProfileSheet<T>({
       pushed = true;
       // Insert the marker in the push build so it rides the profile's first
       // frame instead of adding a frame before presentation. Marker creation
-      // and the 2 s deadline both start a frame earlier: the platform view
-      // can still compose after the profile's first build, and a long pause
-      // before that first frame falls back instead of presenting.
+      // starts a frame earlier, so the platform view can still compose after
+      // the profile's first build. The deadline waits for that first frame.
       final composed = marker == null
           ? Future.value(true)
           : _waitForComposition(
@@ -297,6 +296,17 @@ Future<bool> _waitForComposition(
   );
   overlay.insert(entry);
   try {
+    if (cancelled != null) {
+      // Start the deadline after a profile frame drawn with frames enabled. A
+      // frame requested before the app paused can still draw while paused, and
+      // must not start it. A frame drawn while inactive on the way into the
+      // background does start it, as before.
+      var closed = false;
+      unawaited(cancelled.then((_) => closed = true));
+      do {
+        await Future.any([WidgetsBinding.instance.endOfFrame, cancelled]);
+      } while (!closed && !WidgetsBinding.instance.framesEnabled);
+    }
     // A detached window may never display the marker. Release the cover
     // and let the ordinary fallback handle a failed presentation.
     return await Future.any([

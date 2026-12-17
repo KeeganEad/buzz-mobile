@@ -656,13 +656,19 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     NostrEvent event,
     String myPk, {
     bool countQuiet = false,
+    QuietAgentMessages? quiet,
   }) {
     if (_unscopedUnreadDeletedIds.contains(event.id) ||
         _unreadDeletedIdsByChannel[channel.id]?.contains(event.id) == true) {
       return (recorded: false, inserted: false);
     }
-    if (!countQuiet && isQuietAgentMessage(event.tags)) {
-      return (recorded: false, inserted: false);
+    if (!countQuiet) {
+      // A loop over many events passes the classifier it read once.
+      final classifier = quiet ?? _quietAgents;
+      if (_isQuiet(event, channel, classifier)) {
+        return (recorded: false, inserted: false);
+      }
+      _loadUnknownSender(event, channel, classifier);
     }
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.
@@ -715,6 +721,15 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       if (_observedUnreadEventsByChannel[channel.id]!.length >=
           _unreadCatchUpLimit) {
         _completeWindows.remove(channel.id);
+        // A full window may have pushed an older unread message out. Recheck
+        // passes that later drop its messages as quiet, one sender at a
+        // time, still need to know it filled ([_requiet]).
+        _fullUnreadWindows.add(channel.id);
+        _unreadOverflows.update(
+          channel.id,
+          (count) => count + 1,
+          ifAbsent: () => 1,
+        );
       }
     }
 

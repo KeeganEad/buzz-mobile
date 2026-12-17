@@ -5,6 +5,20 @@ preview: a minor version (0.1 to 0.2) may break extensions, and a patch
 version won't. Each entry says what changed in meaning, not just in shape.
 The compiler catches renames and removals; read the entry for the rest.
 
+## 0.1.3
+
+- `BuzzExtension.quietAgentConversations` lets an extension name
+  conversations, whole channels or threads, where agents' messages are
+  quiet for the active identity: they don't count as unread, earn
+  attention (mentions of the user included), show in Activity or the Home
+  recap, or move the conversation up the list. They still draw normally, and
+  people's messages there are unaffected. Direct messages are never quiet:
+  a named DM, or a thread in one, is ignored. The app decides who is an agent,
+  and a message it found quiet stays quiet for the rest of the run, among
+  the newest 10,000 it found per community and identity. Push
+  notifications don't change. It defaults to `null`, so existing extensions
+  are unchanged.
+
 ## 0.1.2
 
 - `ExtensionHost.subscribe` takes `verified`, `false` unless set. With it,
