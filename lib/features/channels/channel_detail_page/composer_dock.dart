@@ -131,22 +131,23 @@ extension on _ResolvedChannelDetailPage {
     final inventory = personalChat
         ? ref.watch(meAssistantsProvider).value
         : null;
-    final roster = personalChat
-        ? ref.watch(channelMembersProvider(channel.id)).value
-        : null;
-    final labels = [
+    final labels = personalChat
+        ? queueMemberLabels(ref, channel.id)
+        : const <(String, String)>[];
+    final directory = [
       for (final a in inventory ?? const <AgentDirectoryEntry>[])
         (a.pubkey, a.displayName ?? ''),
-      for (final m in roster ?? const <ChannelMember>[])
-        (m.pubkey, m.displayName ?? ''),
       for (final a in audience?.agents ?? const <ComposerAudienceAgent>[])
         (a.pubkey, a.label),
     ];
-    final loadingNames = inventory == null || roster == null || roster.isEmpty;
+    final loadingNames = labels.isEmpty;
     final queueNames = useMemoized(
-      () => personalChat ? QueueNames(labels, loading: loadingNames) : null,
-      [personalChat, loadingNames, ...labels],
+      () => personalChat
+          ? QueueNames(labels, loading: loadingNames, aliases: directory)
+          : null,
+      [personalChat, loadingNames, ...labels, null, ...directory],
     );
+    useEffect(() => queueNames?.dispose, [queueNames]);
     final queueScope =
         '${ref.watch(relayConfigProvider).baseUrl}/$currentPubkey/${channel.id}';
     // A cached composer still sends with the current channel and outbox scope.

@@ -152,7 +152,8 @@ _Preview _previewAudience(_PreviewInput input, Map<int, int> saved) {
     // Send records matched names before excluding code, links and invalid
     // boundaries. Those known literals must not revive a saved reservation.
     final starts = {
-      ...result.nameEnds.keys,
+      for (final entry in result.nameEnds.entries)
+        if (entry.value >= (saved[entry.key] ?? 0)) entry.key,
       for (final chip in chips) chip.start,
     };
     return (

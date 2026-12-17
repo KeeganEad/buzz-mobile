@@ -325,6 +325,7 @@ _QueueData _load(
     final holds = db.select('SELECT slots FROM queue_holds WHERE scope=?', [
       scope,
     ]);
+    int? missingPosition;
     if (holds.isNotEmpty) {
       final slots = jsonDecode(holds.single['slots'] as String) as List;
       final original = slots.isNotEmpty && slots.first.length > 2
@@ -338,8 +339,19 @@ _QueueData _load(
         for (final (i, id) in original.indexed) {
           (positions[id] ??= []).add(i);
         }
+        // Only the longest subsequence prefix can be surviving rows.
+        // A new tail may reuse an earlier row's encrypted record ID.
+        var start = 0, prefix = 0;
+        for (final id in ids) {
+          while (start < original.length && original[start] != id) {
+            start++;
+          }
+          if (start == original.length) break;
+          prefix++;
+          start++;
+        }
         var limit = original.length;
-        for (final id in ids.reversed) {
+        for (final id in ids.take(prefix).toList().reversed) {
           final candidates = positions[id];
           if (candidates == null) continue;
           while (candidates.isNotEmpty && candidates.last >= limit) {
@@ -348,6 +360,18 @@ _QueueData _load(
           if (candidates.isEmpty) continue;
           limit = candidates.removeLast();
           surviving.add(limit);
+        }
+      }
+      if (original != null && surviving.length + 1 == original.length) {
+        var gap = 0;
+        while (surviving.contains(gap)) {
+          gap++;
+        }
+        missingPosition = gap;
+        for (final (i, slot) in slots.indexed) {
+          if ((slot[0] as int) - i <= gap) {
+            missingPosition = missingPosition! + 1;
+          }
         }
       }
       var cursor = 0;
@@ -384,7 +408,9 @@ _QueueData _load(
         if (!editing.containsKey('position')) {
           // Main appends the editor without a slot. Keep it before any
           // possible successor, after the recovered leading holds.
-          editing['position'] = rows.takeWhile((r) => r['held'] == true).length;
+          editing['position'] =
+              missingPosition ??
+              rows.takeWhile((r) => r['held'] == true).length;
         } else if (replacing) {
           editing['position'] = rows.length;
         }

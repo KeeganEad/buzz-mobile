@@ -152,6 +152,7 @@ class _QueueView {
     if (names == null) return keys;
     final extra = names.forRow(
       row,
+      editing: identical(row, editing),
       onReady: () {
         if (mounted && identical(widget.queueNames, names)) store.changed();
       },
@@ -209,9 +210,15 @@ class _QueueView {
 
   _Row? get nextForAgent {
     final earlier = <String>{};
+    var pending = false;
     for (final row in scheduled) {
       final keys = reservations(row);
-      if (keys == null) return null;
+      if (keys == null) {
+        // Start all pending holds in this pass so the worker sees one batch.
+        pending = true;
+        continue;
+      }
+      if (pending) continue;
       final held =
           identical(row, editing) ||
           row['held'] == true ||
@@ -677,7 +684,11 @@ class _QueueView {
 // directory again before dispatch, including longer names missing from a
 // partial channel roster. These keys never become delivery instructions.
 class QueueNames {
-  QueueNames(Iterable<(String, String)> names, {required this.loading}) {
+  QueueNames(
+    Iterable<(String, String)> names, {
+    required this.loading,
+    Iterable<(String, String)> aliases = const [],
+  }) {
     for (final (key, label) in names) {
       if (label.trim().isEmpty ||
           label == key ||
@@ -690,6 +701,10 @@ class QueueNames {
       known.add(key);
       (byName[foldMentionLabel(label.trim())] ??= {}).add(key);
     }
+    for (final (key, label) in aliases) {
+      if (known.contains(key) || label.trim().isEmpty) continue;
+      (byName[foldMentionLabel(label.trim())] ??= {}).add(key);
+    }
   }
   final known = <String>{};
   final missing = <String>{};
@@ -697,7 +712,11 @@ class QueueNames {
   final byName = <String, Set<String>>{};
   late final index = MentionLabelIndex(byName.keys);
   final _pending = Expando<_QueueParse>();
-  Set<String>? forRow(QueueRow row, {VoidCallback? onReady}) {
+  Set<String>? forRow(
+    QueueRow row, {
+    VoidCallback? onReady,
+    bool editing = false,
+  }) {
     final text = row['text'] as String;
     if (!text.contains('@')) return {};
     if (loading &&
@@ -721,22 +740,52 @@ class QueueNames {
       for (final label in result.labels) ...byName[label]!,
       if (result.unresolved) ...missing.difference(known),
     };
-    if (text.length <= 1024) {
+    if (text.length <= 1024 &&
+        (text.length < 256 || !text.contains(RegExp(r'`|~~~|\]|://')))) {
       return parse.keys = keys(queueProseNames(text, index, ends));
     }
-    // Coalesce rapid edits before starting work and ignore superseded runs.
-    Timer(const Duration(milliseconds: 50), () async {
-      if (!identical(_pending[row], parse)) return;
-      final labels = await compute(_parseQueueNames, (
-        text,
-        byName.keys.toList(),
-        ends,
+    void enqueue() {
+      if (_disposed || !identical(_pending[row], parse)) return;
+      if (_batch.isEmpty) scheduleMicrotask(_flush);
+      _batch.add((
+        (text, ends),
+        (result) {
+          if (_disposed || !identical(_pending[row], parse)) return;
+          parse.keys = keys(result);
+          onReady?.call();
+        },
       ));
-      if (!identical(_pending[row], parse)) return;
-      parse.keys = keys(labels);
-      onReady?.call();
-    });
+    }
+
+    if (editing) {
+      _debounce?.cancel();
+      _debounce = Timer(const Duration(milliseconds: 50), enqueue);
+    } else {
+      enqueue();
+    }
     return null;
+  }
+
+  bool _disposed = false;
+  Timer? _debounce;
+  final _batch = <(_QueueInput, void Function(_QueueResult))>[];
+  void dispose() {
+    _disposed = true;
+    _debounce?.cancel();
+    _batch.clear();
+  }
+
+  Future<void> _flush() async {
+    if (_disposed || _batch.isEmpty) return;
+    final work = _batch.toList();
+    _batch.clear();
+    final results = await compute(_parseQueueNames, (
+      byName.keys.toList(),
+      [for (final job in work) job.$1],
+    ));
+    for (final (i, result) in results.indexed) {
+      work[i].$2(result);
+    }
   }
 }
 
@@ -747,6 +796,11 @@ class _QueueParse {
   Set<String>? keys;
 }
 
-({Set<String> labels, bool unresolved}) _parseQueueNames(
-  (String, List<String>, Map<int, int>) input,
-) => queueProseNames(input.$1, MentionLabelIndex(input.$2), input.$3);
+typedef _QueueInput = (String, Map<int, int>);
+typedef _QueueResult = ({Set<String> labels, bool unresolved});
+List<_QueueResult> _parseQueueNames((List<String>, List<_QueueInput>) input) {
+  final index = MentionLabelIndex(input.$1);
+  return [
+    for (final (text, ends) in input.$2) queueProseNames(text, index, ends),
+  ];
+}

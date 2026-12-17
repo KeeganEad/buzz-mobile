@@ -80,13 +80,18 @@ void main() {
         const [],
       );
       expect(queueMentions(row), [(start: 4, end: 10, pubkey: 'carol')]);
-      final partial = QueueNames([
-        ('helper', 'Helper'),
-        ('carol', ''),
-      ], loading: false);
+      final partial = QueueNames(
+        [('helper', 'Helper'), ('carol', '')],
+        loading: false,
+        aliases: const [('carol', 'Different label')],
+      );
       expect(partial.forRow({'text': 'ask @Carol'}), contains('carol'));
       expect(partial.forRow({'text': 'dev@example.org'}), isEmpty);
       for (final literal in [
+        'ping @',
+        'ping @ today',
+        'ping [x](@Carol) now',
+        '[ping @Carol now][site]\n\n[site]: https://example.org',
         '`ping @Carol now`',
         '``ping @Carol now``',
         '~~~\nping @Carol now\n~~~',
@@ -105,6 +110,23 @@ void main() {
       expect(names.forRow(row), isNull);
       await ready.future;
       expect(names.forRow(row), {'long'});
+      final results = List.generate(8, (_) => Completer<void>());
+      final holds = [
+        for (final _ in results) {'text': '`x` ' * 254 + '@Sam'},
+      ];
+      for (final (i, hold) in holds.indexed) {
+        expect(names.forRow(hold, onReady: results[i].complete), isNull);
+      }
+      await Future.wait(results.map((r) => r.future));
+      for (final hold in holds) {
+        expect(names.forRow(hold), {'one', 'two'});
+      }
+      names.forRow(
+        {'text': '@Sam ' * 300},
+        editing: true,
+        onReady: () => fail('disposed'),
+      );
+      names.dispose();
     },
   );
   test(
@@ -282,6 +304,48 @@ void main() {
       final restored = reopen();
       expect(restored.rows.first['text'], 'A1');
       expect(restored.editing!['position'], 0);
+      store.editing = null;
+      store.rows
+        ..clear()
+        ..addAll([
+          {'text': 'B'},
+          {'text': 'prerequisite'},
+          {'text': 'hold', 'held': true},
+          {'text': 'later'},
+        ]);
+      await store.save();
+      final order =
+          jsonDecode(db.select('SELECT ids FROM queue_order').single['ids'])
+              as List;
+      db.execute('UPDATE queue_order SET ids=?', [
+        jsonEncode([...order, order.first]),
+      ]);
+      final appended = reopen();
+      expect(appended.rows.map((r) => r['text']), [
+        'B',
+        'prerequisite',
+        'hold',
+        'later',
+        'B',
+      ]);
+      appended.dispose();
+      final edit = jsonEncode({
+        'edit': true,
+        'row': {'text': 'later revised'},
+      });
+      db.execute('INSERT INTO queue_records(scope,id,chunks) VALUES(?,?,?)', [
+        'duplicate',
+        'older',
+        jsonEncode([
+          nip44Encrypt(Uint8List(32), base64Encode(utf8.encode(edit))),
+        ]),
+      ]);
+      db.execute('UPDATE queue_order SET ids=?', [
+        jsonEncode([...order.take(2), 'older']),
+      ]);
+      final opened = reopen();
+      expect(opened.editing!['position'], 3);
+      opened.dispose();
       restored.dispose();
       store.dispose();
     },

@@ -19288,8 +19288,12 @@ void main() {
       final db = storage.read(queueDatabase);
       SoloQueueStore reopen() =>
           SoloQueueStore(scope, _testPrefs, () => Uint8List(32), db);
-      for (final action in ['legacy', 'delete', 'code', 'double']) {
-        final removeName = action != 'legacy';
+      for (final action in ['legacy', 'delete', 'code', 'double', 'shorter']) {
+        final shorter = action == 'shorter';
+        final removeName = action != 'legacy' && !shorter;
+        final storedText = shorter
+            ? 'ping @Helper-bot now'
+            : 'Please ask @Helper';
         final fence = action == 'double' ? '``' : '`';
         final saved = reopen();
         saved.rows.clear();
@@ -19298,7 +19302,11 @@ void main() {
           saved.rows.add(queuedBeforeRestart);
         } else {
           saved.editing = {
-            'text': 'Please ask @Helper',
+            'text': storedText,
+            if (shorter)
+              'reservedRanges': [
+                [5, 16, 'agent'],
+              ],
             'position': 0,
             'agent': 'other',
             'implicit': ['other'],
@@ -19392,13 +19400,36 @@ void main() {
             ['agent'],
           ]);
         } else {
-          loading.complete([]);
+          loading.complete([
+            if (shorter) ...[
+              ChannelMember(
+                pubkey: 'short',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+                displayName: 'Helper',
+              ),
+              ChannelMember(
+                pubkey: 'agent',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+              ),
+              ChannelMember(
+                pubkey: 'other',
+                role: 'bot',
+                joinedAt: DateTime(2026),
+                displayName: 'Scout',
+              ),
+            ],
+          ]);
           await tester.pumpAndSettle();
-          await tester.tap(find.text('Please ask @Helper'));
+          await tester.tap(find.text(storedText));
           await tester.pumpAndSettle();
           await tester.tap(find.text('Keep queued'));
           await tester.pumpAndSettle();
           expect(restored.rows.first['reserved'], ['other', 'agent']);
+          if (shorter) {
+            expect(queueMentions(restored.rows.first).single.end, 16);
+          }
           expect(solo.recipients, isEmpty);
         }
         await tester.pumpWidget(const SizedBox.shrink());
