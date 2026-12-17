@@ -214,6 +214,7 @@ class SoloQueueStore extends ChangeNotifier {
   final Uint8List Function() key;
   String get oldKey => 'solo-follow-ups.v1.$scope';
   final rows = <QueueRow>[];
+  final submitting = Set<QueueRow>.identity();
   final views = <Object>[];
   QueueRow? editing, delivering;
   String? error;

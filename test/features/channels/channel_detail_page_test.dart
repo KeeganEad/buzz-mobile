@@ -37,6 +37,7 @@ import 'package:buzz/features/channels/bestie_welcome_storage.dart';
 import 'package:buzz/shared/me/default_agent.dart';
 import 'package:buzz/features/channels/compose_bar.dart';
 import 'package:buzz/features/channels/solo_follow_ups.dart';
+import 'package:buzz/features/channels/queued_follow_up_row.dart';
 import 'package:buzz/features/channels/solo_queue_store.dart';
 import 'package:buzz/features/channels/send_message_provider.dart';
 import 'package:buzz/features/channels/agent_reply_handoff.dart';
@@ -19825,6 +19826,20 @@ void main() {
         expect(store.rows, hasLength(5));
         final pendingId = store.rows.last['draftId'] as String;
         expect(store.committedDraftIds, isNot(contains(pendingId)));
+        QueuedFollowUpRow pendingRow() => tester.widget<QueuedFollowUpRow>(
+          find.byKey(ObjectKey(store.rows.last), skipOffstage: false),
+        );
+        session.connect();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.widget<SoloFollowUps>(queue).connected, isTrue);
+        expect(pendingRow().edit, isNull);
+        expect(pendingRow().send, isNull);
+        expect(pendingRow().remove, isNull);
+        expect(store.editing, isNull);
+        expect(store.delivering, isNull);
+        session.setReconnecting();
+        await tester.pump();
         // Cancel snapshots the pending submission. Fail only the submission.
         final drop = store.pending.then(
           (_) => db.execute('DROP TRIGGER reject_b'),
@@ -19851,6 +19866,11 @@ void main() {
           store.rows.where((row) => row['draftId'] == pendingId),
           hasLength(1),
         );
+        session.connect();
+        await tester.pumpAndSettle();
+        expect(pendingRow().edit, isNotNull);
+        expect(pendingRow().send, isNotNull);
+        expect(pendingRow().remove, isNotNull);
         store.rows.first['text'] = 'Edited earlier';
         await store.save();
         final afterEdit = SoloQueueStore(scope, _testPrefs, store.key, db);

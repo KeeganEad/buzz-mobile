@@ -251,6 +251,7 @@ class _QueueView {
       }
       if (pending) continue;
       final held =
+          store.submitting.contains(row) ||
           identical(row, editing) ||
           row['held'] == true ||
           row['unconfirmed'] == true ||
@@ -344,19 +345,29 @@ class _QueueView {
           ComposerSendOrigin.implicitAgents ??
           [if (mentions.isEmpty) keys.first],
     };
+    // Reserve the recipients immediately across all views, but keep the
+    // original row intact until the submission can survive a restart.
+    store.submitting.add(row);
     setState(() => rows.add(row));
     try {
       await store.save(submittingDraftId: draftId);
     } catch (_) {
       removeRow(row);
-      store.changed();
       rethrow;
+    } finally {
+      store.submitting.remove(row);
+      store.changed();
     }
     if (offline != null) ComposerSendOrigin.didInsertLocalMessage();
   }
 
   Future<void> deliver(_Row row, {bool automatic = false}) async {
-    if (sending || !rows.contains(row) || !widget.connected) return;
+    bool available() =>
+        mounted &&
+        widget.connected &&
+        rows.contains(row) &&
+        !store.submitting.contains(row);
+    if (sending || !available()) return;
     if (!canRoute(row)) {
       setState(
         () => error = 'Select the original agent to send this follow-up.',
@@ -378,15 +389,18 @@ class _QueueView {
         save(),
         if (animate) Future<void>.delayed(QueuedFollowUpRow.transitionDuration),
       ]);
-      if (!mounted || !canRoute(row) || (automatic && blocked(targets(row)))) {
+      if (!available() ||
+          !canRoute(row) ||
+          (automatic && blocked(targets(row)))) {
         return;
       }
       if (row['draftId'] case final String id) {
+        if (!store.committedDraftIds.contains(id)) return;
         final released = await ref
             .read(composeDraftsProvider.notifier)
             .releaseOutboxDraft(widget.channelId, id);
         if (!released) throw StateError('Couldn’t retire queued draft.');
-        if (!mounted || (automatic && blocked(targets(row)))) return;
+        if (!available() || (automatic && blocked(targets(row)))) return;
       }
       final journal = QueuedEventJournal(
         row['signed'] == null || (!automatic && row['unconfirmed'] == true)
@@ -614,7 +628,9 @@ class _QueueView {
                             ? 'Attachment'
                             : row['text'] as String,
                         sendAgain: row['unconfirmed'] == true,
-                        status: row['held'] == true
+                        status: store.submitting.contains(row)
+                            ? 'Saving…'
+                            : row['held'] == true
                             ? 'On hold · Edit to send'
                             : row['unconfirmed'] == true
                             ? 'Possibly sent. Check the chat before sending again.'
@@ -624,7 +640,8 @@ class _QueueView {
                             ? 'Check the chat before retrying'
                             : null,
                         edit:
-                            sending ||
+                            store.submitting.contains(row) ||
+                                sending ||
                                 editing != null ||
                                 row['signed'] != null ||
                                 row['sending'] == true
@@ -644,7 +661,7 @@ class _QueueView {
                                 });
                                 await save();
                               },
-                        remove: sending
+                        remove: store.submitting.contains(row) || sending
                             ? null
                             : () async {
                                 setState(() {
@@ -655,7 +672,10 @@ class _QueueView {
                                 scheduleDelivery();
                               },
                         send:
-                            row['held'] == true || sending || !widget.connected
+                            store.submitting.contains(row) ||
+                                row['held'] == true ||
+                                sending ||
+                                !widget.connected
                             ? null
                             : () => deliver(row),
                       ),
