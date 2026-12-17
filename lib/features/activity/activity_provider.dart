@@ -109,6 +109,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   // Reads are numbered as they start; one publishes only if no read that
   // started after it has published, so a slow older answer never replaces
   // what a newer one found.
+  // Where the replay of this setup's live subscriptions starts, from before
+  // its history read; none once the setup is done.
+  int? _setupSince;
   int _feedReads = 0;
   int _feedPublished = 0;
   // The account and relay the published feed was read for: a rebuild for the
@@ -206,8 +209,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     ref.listen(channelsProvider.select(_channelTypesKey), (_, _) => requiet());
 
     // The read can page, so live delivery replays from the start of the
-    // read: nothing that arrives while it runs is missed.
-    final liveSince = clock.now().millisecondsSinceEpoch ~/ 1000 - 5;
+    // read: nothing that arrives while it runs is missed. The group sync's
+    // first pass takes the same start for every chunk it opens.
+    final liveSince = _setupSince = _replayStart();
     final read = ++_feedReads;
     final response = await _fetch();
     if (sessionState.status == SessionStatus.connected &&
@@ -228,11 +232,15 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     return kept;
   }
 
+  /// Where a live subscription's replay starts: a few seconds back from now.
+  int _replayStart() => clock.now().millisecondsSinceEpoch ~/ 1000 - 5;
+
   Future<void> _subscribeLive(int generation, int since) async {
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null || generation != _subscriptionGeneration) return;
 
     final session = ref.read(relaySessionProvider.notifier);
+
     try {
       if (!await _subscribeOrdinarySources(session, generation, myPk, since)) {
         return;
@@ -361,10 +369,21 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _groupSyncQueued = true;
     _groupSync = _groupSync.then((_) async {
       _groupSyncQueued = false;
+      final generation = _subscriptionGeneration;
+      // Whether this pass is the setup's, as it starts: the live setup is
+      // under way, and the pass opens its chunks.
+      final live = _groupsLive;
       try {
         await _syncGroupSubscriptionsNow();
       } catch (error) {
         debugPrint('[ActivityNotifier] group subscriptions failed: $error');
+      } finally {
+        // The setup's first pass has opened every chunk it could, all from
+        // the replay start taken before the read: one opened later (a retry)
+        // replays from then.
+        if (live && generation == _subscriptionGeneration) {
+          _setupSince = null;
+        }
       }
     });
   }
@@ -373,6 +392,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final generation = _subscriptionGeneration;
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null || !_groupsLive) return;
+    // Every chunk this pass opens replays from the same place: the setup's,
+    // from before its history read, however long an earlier chunk takes.
+    final since = _setupSince ?? _replayStart();
     final live = ref.read(liveGroupMentionsProvider);
     final size = live?.maxGroups ?? 1;
     final cap = live?.maxSubscriptions ?? 0;
@@ -404,7 +426,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         complete = false;
         break;
       }
-      if (!await _openGroupSubscription(generation, myPk, key, chunk)) {
+      if (!await _openGroupSubscription(generation, myPk, key, chunk, since)) {
         if (generation != _subscriptionGeneration) return;
         // A refusal for good waits for its inputs to change, not for a retry.
         if (!_refusedGroupChunks.contains(key)) complete = false;
@@ -430,9 +452,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     String myPk,
     String key,
     List<String> chunk,
+    int since,
   ) async {
     final subscription = _GroupSubscription();
-    final since = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 5;
     try {
       subscription.stop = await ref
           .read(relaySessionProvider.notifier)
