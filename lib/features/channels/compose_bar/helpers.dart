@@ -978,7 +978,7 @@ Future<_NonMemberMentionScan> _scanNonMemberMentions(
 class _OutgoingMentions {
   List<String> pubkeys;
   List<String>? implicitAgents;
-  bool Function(List<String>)? validAfterDemotion;
+
   final List<List<String>> referenceTags = [];
   List<MentionCandidate> _invited = const [];
 
@@ -1039,7 +1039,7 @@ class _OutgoingMentions {
     final notices = [...outcome.errors, ...outcome.requests.toSet()];
     if (implicitAgents != null &&
         outcome.notAdded.isNotEmpty &&
-        validAfterDemotion?.call(pubkeys) != true) {
+        pubkeys.isEmpty) {
       throw StateError(
         [
           ...notices,

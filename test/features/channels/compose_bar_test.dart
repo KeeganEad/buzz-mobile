@@ -8231,12 +8231,13 @@ void main() {
 
       Future<void> mentionAndSend(
         WidgetTester tester,
-        List<(String query, String name)> people,
-      ) async {
+        List<(String query, String name)> people, {
+        bool opening = false,
+      }) async {
         await _expandComposer(tester);
-        var text = 'hello';
+        var text = opening ? '' : 'hello';
         for (final (query, name) in people) {
-          text = '$text @$query';
+          text = '$text @$query'.trimLeft();
           await tester.enterText(find.byType(TextField), text);
           await tester.pump();
           await tester.pump(mentionSearchDebounce * 2);
@@ -8310,15 +8311,15 @@ void main() {
             );
 
             await mentionAndSend(tester, [
-              ('Mary J', 'Mary Jane'),
               ('Ned', 'Ned Nest'),
-            ]);
+              ('Mary J', 'Mary Jane'),
+            ], opening: solo);
 
             expect(
               publishedEvents.where((event) => event['kind'] == 9000),
               hasLength(2),
             );
-            if (solo) expect(sentMentionPubkeys, contains('a'));
+            if (solo) expect(sentMentionPubkeys, isNot(contains('a')));
             expect(sentMentionPubkeys, contains(maryJane.pubkey));
             expect(sentMentionPubkeys, isNot(contains(ned.pubkey)));
             expect(sentTags, contains(orderedEquals(['mention', ned.pubkey])));

@@ -116,8 +116,27 @@ class _QueueView {
         (key == widget.agent && widget.busy) ||
         leases.containsKey(key),
   );
+  int get editSlot => (editing?['position'] as int? ?? 0).clamp(0, rows.length);
+
+  // The editor occupies a logical slot even though it is rendered separately.
+  Iterable<_Row> get scheduled sync* {
+    final edit = editing;
+    for (final (index, row) in rows.indexed) {
+      if (edit != null && index == editSlot) yield edit;
+      yield row;
+    }
+    if (edit != null && editSlot == rows.length) yield edit;
+  }
+
+  void removeRow(_Row row) {
+    final index = rows.indexOf(row);
+    if (index < 0) return;
+    if (index < editSlot) editing!['position'] = editSlot - 1;
+    rows.removeAt(index);
+  }
+
   bool overlaps(Set<String> keys) =>
-      rows.any((r) => targets(r).any(keys.contains));
+      scheduled.any((r) => targets(r).any(keys.contains));
 
   void holdForActivity(Duration duration, [Iterable<String>? agents]) {
     if (!ref.read(followUpBehavior) && rows.isEmpty) return;
@@ -158,9 +177,10 @@ class _QueueView {
 
   _Row? get nextForAgent {
     final earlier = <String>{};
-    for (final row in rows) {
+    for (final row in scheduled) {
       final keys = targets(row);
       final held =
+          identical(row, editing) ||
           row['held'] == true ||
           row['unconfirmed'] == true ||
           (row['sending'] == true && row['signed'] == null);
@@ -236,7 +256,7 @@ class _QueueView {
     try {
       await save();
     } catch (_) {
-      rows.remove(row);
+      removeRow(row);
       store.changed();
       rethrow;
     }
@@ -305,11 +325,13 @@ class _QueueView {
         ),
       );
       final index = rows.indexOf(row);
-      rows.remove(row);
+      final beforeEdit = index < editSlot;
+      removeRow(row);
       try {
         await save();
       } catch (_) {
-        rows.insert(index, row);
+        if (beforeEdit && editing != null) editing!['position'] = editSlot + 1;
+        rows.insert(index.clamp(0, rows.length), row);
         rethrow;
       }
     } on QueuedDeliveryUnconfirmed {
@@ -348,8 +370,11 @@ class _QueueView {
     final row = editing;
     if (row == null) return;
     final keys = mentions.isEmpty ? targets(row) : recipients(widget, mentions);
+    final slot = editSlot;
     final immediate =
-        !ref.read(followUpBehavior) || (!blocked(keys) && !overlaps(keys));
+        !ref.read(followUpBehavior) ||
+        (!blocked(keys) &&
+            !rows.take(slot).any((r) => targets(r).any(keys.contains)));
     final replacement = <String, dynamic>{
       ...draftFields(content),
       'text': content,
@@ -372,7 +397,7 @@ class _QueueView {
       'implicit': ComposerSendOrigin.implicitAgents ?? row['implicit'],
     };
     // Commit both sides of the edit in one index update.
-    rows.add(replacement);
+    rows.insert(slot, replacement);
     final submittedDraft = ComposerSendOrigin.draft;
     if (submittedDraft == null || submittedDraft.text == row['text']) {
       editing = null;
@@ -502,7 +527,7 @@ class _QueueView {
                             : () async {
                                 setState(() {
                                   final position = rows.indexOf(row);
-                                  rows.remove(row);
+                                  removeRow(row);
                                   editing = {
                                     ...row,
                                     'position': position,
@@ -516,7 +541,7 @@ class _QueueView {
                             ? null
                             : () async {
                                 setState(() {
-                                  rows.remove(row);
+                                  removeRow(row);
                                   error = null;
                                 });
                                 await save();
@@ -565,10 +590,7 @@ class _QueueView {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (queue != null) Flexible(child: queue),
-                  TextButton(
-                    onPressed: () => keepQueued(row),
-                    child: const Text('Keep queued'),
-                  ),
+                  KeepQueuedButton(onPressed: () => keepQueued(row)),
                 ],
               ),
               (value) {

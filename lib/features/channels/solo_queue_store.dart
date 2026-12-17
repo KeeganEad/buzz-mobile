@@ -16,6 +16,9 @@ final queueDatabase = Provider<Database>((ref) {
   final path = ref.watch(queueDatabasePath);
   final db = _openQueueDatabase(path);
   ref.onDispose(db.close);
+  db.execute(
+    'CREATE TABLE IF NOT EXISTS queue_holds (scope TEXT PRIMARY KEY, slots TEXT NOT NULL)',
+  );
   return db;
 });
 
@@ -28,6 +31,9 @@ Database _openQueueDatabase(String? path) {
   );
   db.execute(
     'CREATE TABLE IF NOT EXISTS queue_order (scope TEXT PRIMARY KEY, ids TEXT NOT NULL)',
+  );
+  db.execute(
+    'CREATE TABLE IF NOT EXISTS queue_holds (scope TEXT PRIMARY KEY, slots TEXT NOT NULL)',
   );
   return db;
 }
@@ -101,15 +107,17 @@ class SoloQueueStore extends ChangeNotifier {
 
   Future<void> save() {
     final snapshot = [
-      for (final row in rows) jsonEncode({'row': row}),
-      if (editing != null) jsonEncode({'edit': true, 'row': editing}),
+      for (final row in rows)
+        (json: jsonEncode({'row': row}), held: row['held'] == true),
+      if (editing != null)
+        (json: jsonEncode({'edit': true, 'row': editing}), held: false),
     ];
     final operation = pending.then((_) => _write(snapshot));
     pending = operation.catchError((Object _) {});
     return operation;
   }
 
-  Future<void> _write(List<String> snapshot) async {
+  Future<void> _write(List<({String json, bool held})> snapshot) async {
     final location = path;
     final next = location == null
         ? _commit(db!, scope, key(), snapshot, records)
@@ -125,7 +133,7 @@ Future<Map<String, String>> _commitOnDisk(
   String path,
   String scope,
   Uint8List key,
-  List<String> snapshot,
+  List<({String json, bool held})> snapshot,
   Map<String, String> records,
 ) => Isolate.run(() {
   final db = sqlite3.open(path);
@@ -142,14 +150,18 @@ Map<String, String> _commit(
   Database db,
   String scope,
   Uint8List key,
-  List<String> snapshot,
+  List<({String json, bool held})> snapshot,
   Map<String, String> records,
 ) {
   final next = <String, String>{};
   final ids = <String>[];
   db.execute('BEGIN IMMEDIATE');
   try {
-    for (final json in snapshot) {
+    // Old clients deliver everything in queue_order except an active edit.
+    // Keep held record IDs out of that index in the same transaction.
+    final slots = <List<Object>>[];
+    for (final (position, entry) in snapshot.indexed) {
+      final json = entry.json;
       var id = records[json] ?? next[json];
       if (id == null) {
         id = const Uuid().v4();
@@ -168,13 +180,22 @@ Map<String, String> _commit(
         ]);
       }
       next[json] = id;
-      ids.add(id);
+      if (entry.held) {
+        slots.add([position, id]);
+      } else {
+        ids.add(id);
+      }
     }
+    db.execute('INSERT OR REPLACE INTO queue_holds(scope,slots) VALUES(?,?)', [
+      scope,
+      jsonEncode(slots),
+    ]);
     db.execute('INSERT OR REPLACE INTO queue_order(scope,ids) VALUES(?,?)', [
       scope,
       jsonEncode(ids),
     ]);
-    for (final id in records.values.where((id) => !ids.contains(id))) {
+    final retained = next.values.toSet();
+    for (final id in records.values.where((id) => !retained.contains(id))) {
       db.execute('DELETE FROM queue_records WHERE scope=? AND id=?', [
         scope,
         id,
@@ -225,7 +246,16 @@ _QueueData _load(
       ))
         record['id']: record['chunks'],
     };
-    for (final id in jsonDecode(index.single['ids'] as String) as List) {
+    final ids = jsonDecode(index.single['ids'] as String) as List;
+    final holds = db.select('SELECT slots FROM queue_holds WHERE scope=?', [
+      scope,
+    ]);
+    if (holds.isNotEmpty) {
+      for (final slot in jsonDecode(holds.single['slots'] as String) as List) {
+        ids.insert((slot[0] as int).clamp(0, ids.length), slot[1]);
+      }
+    }
+    for (final id in ids) {
       final chunks = jsonDecode(entries[id] as String) as List;
       final data = chunks.map((c) => nip44Decrypt(key(), c as String)).join();
       final json = utf8.decode(base64Decode(data));

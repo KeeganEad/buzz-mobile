@@ -14,21 +14,49 @@ export 'mention_label_index.dart';
 /// and the bubble's pill pattern all read this one rule.
 const mentionNameContinuation = r'(?:[\p{L}\p{M}\p{N}]|_+[\p{L}\p{M}\p{N}])';
 
-final _typedMentionEnd = RegExp(r'^(?:\|\||[\s,;.!?:)\]}*_]|$)');
-final _markdownLinkLabel = RegExp(r'\[[^\]\n]*\]\(');
+final _typedMentionEnd = RegExp(r'(?:\|\||[\s,;.!?:)\]}*_]|$)');
 
-/// Whether a typed, unpicked name at `[start, end)` of [text] may notify by
-/// name alone. A picked chip keeps its recipient before any suffix; a name
-/// nobody picked must end as it always has, at whitespace, sentence
-/// punctuation, a closing bracket or a Markdown delimiter, so the `@Alice` of
-/// `@Alice@example.org` or `@Alice's` is prose. The label of a Markdown link
-/// (`[@Alice](url)`) is link text, not a mention.
-bool typedMentionNotifies(String text, int start, int end) {
-  if (!_typedMentionEnd.hasMatch(text.substring(end))) return false;
-  return !_markdownLinkLabel
-      .allMatches(text)
-      .any((link) => link.start < start && end < link.end - 1);
+/// Check ordered occurrences with one forward scan of inline link labels.
+/// An opening bracket can only match up to the next newline or closing bracket.
+bool Function(int, int) typedMentionFilter(String text) {
+  var cursor = 0, start = -1, end = -1;
+  bool nextLabel() {
+    var open = -1;
+    while (cursor < text.length) {
+      final i = cursor++;
+      switch (text.codeUnitAt(i)) {
+        case 91:
+          if (open < 0) open = i;
+        case 10:
+          open = -1;
+        case 93:
+          if (open >= 0 && text.startsWith('(', cursor)) {
+            start = open;
+            end = i;
+            return true;
+          }
+          open = -1;
+      }
+    }
+    return false;
+  }
+
+  return (a, b) {
+    if (_typedMentionEnd.matchAsPrefix(text, b) == null) return false;
+    while (end < a) {
+      if (!nextLabel()) return true;
+    }
+    return !(start < a && b <= end);
+  };
 }
+
+bool typedMentionNotifies(String text, int start, int end) =>
+    typedMentionFilter(text)(start, end);
+
+bool opensMentionAt(String text, int at) =>
+    at == 0 ||
+    _opensMention.matchAsPrefix(text, at - 1) != null ||
+    at >= 2 && text.startsWith('||', at - 2);
 
 final _opensMention = RegExp(r'[\s(\[{*_]', unicode: true);
 final _nameContinues = RegExp(mentionNameContinuation, unicode: true);
@@ -77,11 +105,7 @@ List<({int start, int end, String label})> mentionOccurrences(
           ..sort((a, b) => b.compareTo(a)));
   while (at >= 0) {
     var next = at + 1;
-    final opens =
-        at == 0 ||
-        _opensMention.matchAsPrefix(text, at - 1) != null ||
-        at >= 2 && text.startsWith('||', at - 2);
-    if (opens) {
+    if (opensMentionAt(text, at)) {
       for (final length in lengths) {
         final end = at + 1 + length;
         if (end > text.length) continue;

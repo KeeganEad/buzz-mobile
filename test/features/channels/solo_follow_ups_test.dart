@@ -95,6 +95,21 @@ void main() {
       final reopened = SoloQueueStore(scope, prefs, () => key, db);
       expect(reopened.rows.single, legacy);
       expect(reopened.editing!['text'], 'changed');
+      reopened.editing = null;
+      reopened.rows.insert(0, {...legacy, 'held': true, 'text': 'unfinished'});
+      await reopened.save();
+      // Older readers deliver every non-edit entry in this index.
+      final ids = jsonDecode(
+        db.select('SELECT ids FROM queue_order WHERE scope=?', [
+              scope,
+            ]).single['ids']
+            as String,
+      );
+      expect(ids, [before.first]);
+      expect(
+        SoloQueueStore(scope, prefs, () => key, db).rows.map((r) => r['text']),
+        ['unfinished', 'legacy'],
+      );
     },
   );
   testWidgets(
@@ -196,6 +211,41 @@ void main() {
         store.rows.map((row) => row['text']),
         containsAll(['same', 'external']),
       );
+      store.rows.clear();
+      for (final name in ['first', 'second']) {
+        store.rows.add({
+          'text': name,
+          'agent': 'idle',
+          'mentions': ['idle'],
+          'media': [],
+          'held': name == 'first',
+        });
+      }
+      store.changed();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('first'));
+      await tester.pumpAndSettle();
+      expect(sent, isNot(contains('second')));
+      await tester.tap(find.text('Keep queued'));
+      await tester.pumpAndSettle();
+      store.rows.insert(0, {
+        'text': 'other',
+        'agent': 'other',
+        'mentions': ['other'],
+        'media': [],
+        'held': true,
+      });
+      store.changed();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('first'));
+      await tester.pumpAndSettle();
+      store.rows.first.remove('held');
+      store.changed();
+      await tester.pumpAndSettle();
+      expect(sent.last, 'other');
+      await tester.tap(find.text('Keep queued'));
+      await tester.pumpAndSettle();
+      expect(store.rows.map((r) => r['text']), ['first', 'second']);
     },
   );
 

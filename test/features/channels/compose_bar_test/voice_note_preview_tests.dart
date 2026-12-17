@@ -147,6 +147,8 @@ void voiceNotePreviewTests() {
       final players = <_FakeVoiceNotePlayer>[];
       await tester.pumpWidget(
         _buildComposeBar(
+          queuedEditText: 'caption',
+          aboveComposer: KeepQueuedButton(onPressed: () => fail('lost media')),
           uploadService: _TrayPickerService(),
           voiceNoteRecorderFactory: _FakeVoiceNoteRecorder.new,
           voiceNotePlayerFactory: () {
@@ -165,6 +167,8 @@ void voiceNotePreviewTests() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('voice-note-recorder-stop')));
       await tester.pumpAndSettle();
+      final keep = find.widgetWithText(TextButton, 'Keep queued');
+      expect(tester.widget<TextButton>(keep).onPressed, isNull);
       await tester.tap(find.byTooltip('Play voice note'));
       await players.single.seek(const Duration(seconds: 1));
       await _expandComposer(tester);

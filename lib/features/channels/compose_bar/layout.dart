@@ -788,3 +788,33 @@ class _RemoveQueuedMessageButton extends StatelessWidget {
     );
   }
 }
+
+class _QueueEditGuard extends InheritedWidget {
+  const _QueueEditGuard({required this.available, required super.child});
+  final bool Function() available;
+  @override
+  bool updateShouldNotify(_QueueEditGuard oldWidget) => true;
+}
+
+class KeepQueuedButton extends StatelessWidget {
+  const KeepQueuedButton({super.key, required this.onPressed});
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final guard = context.dependOnInheritedWidgetOfExactType<_QueueEditGuard>();
+    bool available() => guard?.available() ?? true;
+    return TextButton(
+      onPressed: available()
+          ? () {
+              if (available()) onPressed();
+            }
+          : null,
+      child: const Text('Keep queued'),
+    );
+  }
+}
+
+Widget _guardedQueue(Widget child, bool Function() available) => Flexible(
+  child: _QueueEditGuard(available: available, child: child),
+);

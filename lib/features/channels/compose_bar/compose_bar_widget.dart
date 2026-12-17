@@ -1066,6 +1066,16 @@ class ComposeBar extends HookConsumerWidget {
         uploadError,
       ),
     );
+    bool canLeave() =>
+        attachments.current &&
+        !lockedNow.value &&
+        !isSending.value &&
+        uploadingCount.value == 0 &&
+        preparingAttachments.value == 0 &&
+        !voiceNote.isPreparing &&
+        voiceNote.recorder == null &&
+        !attachments.hasMedia &&
+        !attachments.drafts.cameraOpen(draftKey);
     final turns = _useDictationTurns(voiceNote, reducedMotion);
     // After the draft hooks: hydrating a saved draft notifies during this
     // build, which cannot schedule another, so select the text once it is in.
@@ -1100,23 +1110,13 @@ class ComposeBar extends HookConsumerWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (aboveComposer != null) Flexible(child: aboveComposer!),
+            if (aboveComposer != null) _guardedQueue(aboveComposer!, canLeave),
             if (queuedEditText == null)
               Flexible(
                 child: _FailedSends(
                   editor: draftKey,
                   audience: audience,
-                  canEdit: () =>
-                      attachments.current &&
-                      !lockedNow.value &&
-                      !isSending.value &&
-                      uploadingCount.value == 0 &&
-                      preparingAttachments.value == 0 &&
-                      !voiceNote.isPreparing &&
-                      voiceNote.recorder == null &&
-                      controller.text.isEmpty &&
-                      !attachments.hasMedia &&
-                      !attachments.drafts.cameraOpen(draftKey),
+                  canEdit: () => canLeave() && controller.text.isEmpty,
                   retry: sending || interactionLocked ? null : send,
                 ),
               ),

@@ -46,7 +46,7 @@ void audiencePickerTests() {
         store.save(
           key: 'channel-1',
           channelId: 'channel-1',
-          text: tagged ? 'ask @Bo hi' : 'photo',
+          text: tagged ? 'ask @Bo hi' : 'dev@example.org `@override`',
           mentions: [
             if (tagged) ComposeDraftMention(start: 4, end: 7, pubkey: bo),
           ],
@@ -65,6 +65,7 @@ void audiencePickerTests() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Retry'));
         await tester.pumpAndSettle();
+        expect(sent, hasLength(tagged ? 1 : 2));
         expect(sent.last, [tagged ? bo : ada]);
         expect(implicit.last, [if (!tagged) ada]);
       }
@@ -265,6 +266,35 @@ void audiencePickerTests() {
     expect(drafts.draftFor('channel-1')!.soloToolbar, ['a']);
     pick(['a']);
     await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField),
+      'hello [@Bo][ref]\n\n[ref]: https://example.org',
+    );
+    await tester.pumpAndSettle();
+    await tap(stack);
+    expect(tester.widget<AppMenuRow>(bob).selected, isFalse);
+    await tap(stack);
+    await tester.enterText(
+      find.byType(TextField),
+      'text\n~~~\n@Bo this is a longer example',
+    );
+    await tester.pumpAndSettle();
+    await tap(stack);
+    expect(tester.widget<AppMenuRow>(bob).selected, isFalse);
+    await tap(stack);
+    // Replacing a long paste before its preview runs cancels that revision.
+    await tester.enterText(find.byType(TextField), '${'[' * 7200} @Bo hi');
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'see ~~~ @Bo hi ~~~ now');
+    await tester.pumpAndSettle();
+    await tap(stack);
+    expect(tester.widget<AppMenuRow>(bob).selected, isTrue);
+    await tap(bob);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isNot(contains('@Bo')),
+    );
+    await tap(stack);
     await tester.enterText(find.byType(TextField), '@Bo hello');
     await tester.pumpAndSettle();
     await tap(stack);

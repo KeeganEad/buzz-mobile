@@ -65,18 +65,34 @@ List<_ComposerMention> _audienceMentions(
   _MarkdownEditingController controller,
   _MemberMentions Function() members,
 ) {
-  final chips = controller.mentions;
-  final text = controller.text;
+  return _previewAudience((
+    controller.text,
+    controller.mentions,
+    controller.mentionsInvalid,
+    members(),
+  ));
+}
+
+typedef _PreviewInput = (String, List<_ComposerMention>, bool, _MemberMentions);
+List<_ComposerMention> _previewAudience(_PreviewInput input) {
+  final (text, chips, invalid, roster) = input;
   if (!text.contains('@')) return chips;
   try {
     final result = _resolveComposerMentions(
       text,
       chips,
-      mentionsInvalid: controller.mentionsInvalid,
-      members: members(),
+      mentionsInvalid: invalid,
+      members: roster,
       restoredCandidates: [for (final chip in chips) chip.candidate],
-      code: () => const [],
-      preview: true,
+      code: () {
+        if (!text.contains('`')) return const [];
+        final editor = _MarkdownEditingController();
+        try {
+          return editor._styledCodeRanges(text);
+        } finally {
+          editor.dispose();
+        }
+      },
     );
     return [
       ...chips,
@@ -284,6 +300,22 @@ List<String> _audienceRecipients(
   ComposerAudience? audience,
 ) => (useState(false), useRef(audience)..value = audience);
 
+// Don't copy the roster to a worker for every keystroke in a long paste.
+Future<List<_ComposerMention>>? _useDeferredPreview(_PreviewInput? input) {
+  final job = useMemoized(
+    () => input == null ? null : Completer<List<_ComposerMention>>(),
+    [input],
+  );
+  useEffect(() {
+    if (job == null || input == null) return null;
+    final timer = Timer(const Duration(milliseconds: 100), () {
+      job.complete(compute(_previewAudience, input));
+    });
+    return timer.cancel;
+  }, [job]);
+  return job?.future;
+}
+
 /// The picker in the chooser's slot and the stack beside the emoji button.
 /// A tap on the stack takes the slot
 /// from whatever tag, channel or emoji query holds it; the next change to the
@@ -338,21 +370,30 @@ List<String> _audienceRecipients(
   final roster = audience != null && controller.text.contains('@')
       ? members()
       : null;
+  final text = controller.text;
+  final chips = controller.mentions;
+  final invalid = controller.mentionsInvalid;
+  final input = useMemoized(
+    () => roster == null ? null : (text, chips, invalid, roster),
+    [text, chips, invalid, roster],
+  );
+  // Parse long drafts off the UI isolate. useFuture drops results from superseded revisions.
+  final pending = _useDeferredPreview(text.length > 1024 ? input : null);
+  final resolved = useFuture(pending, preserveState: false);
   final tags = useMemoized(
-    () => roster == null
-        ? controller.mentions
-        : _audienceMentions(controller, () => roster),
-    [
-      controller,
-      controller.text,
-      controller.mentions,
-      controller.mentionsInvalid,
-      roster,
-    ],
+    () => input == null
+        ? chips
+        : pending == null
+        ? _previewAudience(input)
+        : resolved.data,
+    [input, chips, pending, resolved.data],
   );
   if (audience == null) return (null, null);
-  final selected = _audienceSelected(controller, audience, tags);
+  final selected = tags == null
+      ? <String>[]
+      : _audienceSelected(controller, audience, tags);
   void toggle(String pubkey) {
+    if (tags == null || text != controller.text) return;
     final current = latest.value;
     if (current == null || !current.agents.any((a) => a.pubkey == pubkey)) {
       return;
@@ -368,7 +409,7 @@ List<String> _audienceRecipients(
   final visible = audience.toolbar
       .where((key) => audience.agents.any((a) => a.pubkey == key))
       .toList();
-  final picker = !show && !closing.value
+  final picker = tags == null || !show && !closing.value
       ? null
       : _AudiencePicker(
           key: const ValueKey('audience-picker'),
@@ -394,20 +435,31 @@ List<String> _audienceRecipients(
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop && show) open.value = false;
           },
-          child: _AudienceStack(
-            reducedMotion: reducedMotion,
-            agents: audience.agents,
-            selected: selected,
-            enabled: enabled,
-            onTap: () {
-              final box = source.currentContext?.findRenderObject();
-              if (box is RenderBox && box.attached && box.hasSize) {
-                center.value = box.localToGlobal(box.size.center(Offset.zero));
-              }
-              coveredQuery.value = query;
-              open.value = !open.value;
-            },
-          ),
+          child: tags == null
+              ? SizedBox.square(
+                  dimension: Grid.md,
+                  child: Center(
+                    child: resolved.hasError
+                        ? const Icon(Icons.error_outline)
+                        : const CircularProgressIndicator.adaptive(),
+                  ),
+                )
+              : _AudienceStack(
+                  reducedMotion: reducedMotion,
+                  agents: audience.agents,
+                  selected: selected,
+                  enabled: enabled,
+                  onTap: () {
+                    final box = source.currentContext?.findRenderObject();
+                    if (box is RenderBox && box.attached && box.hasSize) {
+                      center.value = box.localToGlobal(
+                        box.size.center(Offset.zero),
+                      );
+                    }
+                    coveredQuery.value = query;
+                    open.value = !open.value;
+                  },
+                ),
         ),
       ),
       width: _AudienceStack.widthFor(selected.length),
@@ -437,8 +489,17 @@ _audienceRoute(
     if (_legacyUpload(retry)) {
       // Older rows have no record of recipients resolved from plain text.
       // A matching name today cannot establish the original identity.
-      for (final at in '@'.allMatches(draft)) {
-        if (!retry!.mentions.any((m) => m.start == at.start)) return false;
+      final unbound = <MentionRange>[
+        for (final match in RegExp(r'@[^\s`\[\](){}<>]+').allMatches(draft))
+          if (opensMentionAt(draft, match.start) &&
+              !retry!.mentions.any(
+                (m) => m.start <= match.start && m.end > match.start,
+              ))
+            (start: match.start, end: match.end),
+      ];
+      if (mentionsInsideMarkdownLinks(draft, unbound).length !=
+          unbound.length) {
+        return false;
       }
       if (placed.isNotEmpty && outgoing.pubkeys.isEmpty) return false;
       final saved = retry!.soloDestination!;
@@ -450,16 +511,6 @@ _audienceRoute(
       return outgoing.pubkeys.isNotEmpty;
     }
     final explicit = outgoing.pubkeys.toSet();
-    outgoing.validAfterDemotion = (remaining) {
-      final resolved = _audienceRecipients(
-        draft,
-        placed,
-        explicit.where(remaining.contains).toList(),
-        audience.toolbar,
-      );
-      return remaining.isNotEmpty &&
-          setEquals(resolved.toSet(), remaining.toSet());
-    };
     outgoing.pubkeys = _audienceRecipients(
       draft,
       placed,
