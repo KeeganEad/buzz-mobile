@@ -687,6 +687,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           index: cursor,
       },
       dmChannels: dmChannelIdSet,
+      covered: refill.covered,
     );
     _requestUnknownSenders(
       response,
@@ -711,9 +712,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// than its last page that loaded, so a row gone from that part isn't
   /// brought back, or any row when even its first page failed. So a DM that
   /// mentions the reader, shown as a mention, stays when the DM read fails
-  /// though the mention read loads. Each category keeps no more rows than the
-  /// larger of its two reads showed, so failing again and again never grows
-  /// it. The result reports the read incomplete.
+  /// though the mention read loads. But a row a source that loaded could
+  /// have returned, and read past without returning, is gone ([_Coverage]),
+  /// so a failed source never brings it back. Each category keeps no more
+  /// rows than the larger of its two reads showed, so failing again and
+  /// again never grows it. The result reports the read incomplete.
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final failed = _failedSources[next];
     if (next.complete || failed == null) return next;
@@ -724,7 +727,8 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
           (source) =>
               _sourceSupplies(source.key, item, failed.dmChannels) &&
               (source.value == null || source.value!.precedes(item)),
-        );
+        ) &&
+        !failed.covered.any((coverage) => coverage.omits(item));
     List<FeedItem> rows(HomeFeedResponse feed, String category) => [
       for (final item in feed.all)
         if (item.category == category) item,
@@ -814,9 +818,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// filter's newest `limit` matches), then pages past a window that lost
   /// items to the quiet filter, a few pages at most, refilling only up to the
   /// original limit. A filter whose first read failed isn't paged. Returns
-  /// the non-quiet events found on those pages, and the sources (by index) a
-  /// page read failed for, each with the cursor that page started from.
-  Future<({List<NostrEvent> events, Map<int, _Cursor> failed})>
+  /// the non-quiet events found on those pages, the sources (by index) a
+  /// page read failed for, each with the cursor that page started from, and
+  /// what each filter's pages that loaded covered.
+  Future<
+    ({
+      List<NostrEvent> events,
+      Map<int, _Cursor> failed,
+      List<_Coverage> covered,
+    })
+  >
   _refillPastQuiet(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
@@ -826,6 +837,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const maxPages = 3;
     final found = <NostrEvent>[];
     final failed = <int, _Cursor>{};
+    final covered = <_Coverage>[];
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
@@ -872,8 +884,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         found.addAll(kept);
         visible += kept.length;
       }
+      // Through the last page that loaded: all of history when it was short,
+      // else up to its last event, even when a later page failed.
+      covered.add((
+        filter: filter,
+        seen: seen,
+        end: page.length < filter.limit
+            ? null
+            : (createdAt: page.last.createdAt, id: page.last.id),
+      ));
     }
-    return (events: found, failed: failed);
+    return (events: found, failed: failed, covered: covered);
   }
 
   /// Newest first, ties by ascending id: the relay's history order.
@@ -970,7 +991,27 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 /// after it, as `until` with `before_id` does.
 typedef _Cursor = ({int createdAt, String id});
 
-typedef _FailedSources = ({Map<int, _Cursor?> sources, Set<String> dmChannels});
+typedef _FailedSources = ({
+  Map<int, _Cursor?> sources,
+  Set<String> dmChannels,
+  List<_Coverage> covered,
+});
+
+/// What a filter's pages that loaded read: every event they returned
+/// ([seen], quiet ones and ones past the visible limit included), through
+/// [end], their last event, or through all of history when [end] is null
+/// (the last page came back short).
+typedef _Coverage = ({NostrFilter filter, Set<String> seen, _Cursor? end});
+
+extension on _Coverage {
+  /// Whether [item] is gone from the relay: [filter] matches it, by the
+  /// relay's exact tag match, it lies within what the pages read, and they
+  /// didn't return it.
+  bool omits(FeedItem item) =>
+      !seen.contains(item.id) &&
+      (end == null || !end!.precedes(item)) &&
+      ActivityNotifier._matchesFilter(filter, _itemEvent(item));
+}
 
 extension on _Cursor {
   /// Whether this cursor comes before [item] in relay order (newest first,
