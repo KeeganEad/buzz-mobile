@@ -13,6 +13,8 @@ import '../relay/relay_provider.dart';
 import '../relay/relay_session.dart';
 import 'push_subscription.dart';
 import 'push_wake_eligibility.dart';
+import 'push_wake_groups.dart'
+    show pushWakeGroupLeaseSelects, pushWakeIsMentionLease;
 import 'shown_message_store.dart';
 
 /// Records the messages the app receives while it is in the foreground as
@@ -24,7 +26,8 @@ import 'shown_message_store.dart';
 /// background, and notify for something the user already saw.
 ///
 /// It records what a wake would claim: a message from someone else that one of
-/// the subscriptions selects. A wake claims a message with no text too, then
+/// the subscriptions selects, or that a mention subscription selects as a
+/// group mention, as the wake's group stage would ([pushWakeGroupLeaseSelects]). A wake claims a message with no text too, then
 /// skips it. It records through [ShownMessageStore.recordShown], which shares
 /// the claim marker a wake creates, so a wake that runs at the same moment
 /// notifies at most once, and which leaves the wake's fetch window alone:
@@ -86,7 +89,10 @@ class ForegroundShownRecorder {
     if (!_isForeground()) return;
     if (event.pubkey.toLowerCase() == myPubkey.toLowerCase()) return;
     if (event.channelId == null) return;
-    if (!subscriptions.any((s) => pushSubscriptionMatches(s, event))) return;
+    if (!subscriptions.any((s) => pushSubscriptionMatches(s, event)) &&
+        !_groupMention(event)) {
+      return;
+    }
     final id = event.id;
     if (!_eventId.hasMatch(id)) return;
     if (!_handled.add(id)) return;
@@ -101,6 +107,15 @@ class ForegroundShownRecorder {
       createdAt,
     ).whenComplete(() => _pending.remove(recording));
     _pending.add(recording);
+  }
+
+  bool _groupMention(NostrEvent event) {
+    final mine = myPubkey.toLowerCase();
+    return subscriptions.any(
+      (s) =>
+          pushWakeIsMentionLease(s, mine) &&
+          pushWakeGroupLeaseSelects(s, event),
+    );
   }
 
   Future<void> _record(String id, DateTime createdAt) async {

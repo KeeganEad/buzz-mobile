@@ -69,6 +69,53 @@ void main() {
           reporter: const NoopDiagnosticReporter(),
         );
 
+    test('a group mention seen in the app does not notify from a later, '
+        'unrelated wake', () async {
+      final relay = fixture.addCommunity();
+      relay.groupMentions = true;
+      final room = relay.channel();
+      final friend = relay.person('Friend');
+      final eng = relay.group(
+        'eng',
+        joinedAt: pushWakeClock.subtract(const Duration(hours: 1)),
+      );
+      final mention = relay.message(
+        room,
+        friend,
+        '@eng ship it',
+        extraTags: [
+          ['g', eng],
+        ],
+        age: const Duration(minutes: 2),
+      );
+      // Seen live while the app was open; then the app goes to the
+      // background.
+      var foreground = true;
+      final recording = ForegroundShownRecorder(
+        communityId: relay.communityId,
+        myPubkey: relay.me.pubkey,
+        subscriptions: relay.community.pushSubscriptionState.authoritative,
+        isForeground: () => foreground,
+        openStore: () async => fixture.openStore(),
+        reporter: const NoopDiagnosticReporter(),
+      )..observe(mention);
+      await recording.idle;
+      foreground = false;
+
+      // A push for something else in another community wakes the phone.
+      final other = fixture.addCommunity();
+      final unrelated = other.message(
+        other.dmChannel(),
+        other.person('Other'),
+        'hello',
+      );
+      final result = await fixture.wake();
+
+      expect(result.notifications.map((n) => n.eventId), [unrelated.id]);
+      // And once nothing ordinary is waiting, still no banner for it.
+      expect((await fixture.wake()).notifications, isEmpty);
+    });
+
     test('does not notify on the first wake, which still looks back one '
         'reorder window from now', () async {
       final relay = fixture.addCommunity();

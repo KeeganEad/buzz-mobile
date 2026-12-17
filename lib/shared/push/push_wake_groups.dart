@@ -380,18 +380,29 @@ bool pushWakeGroupQueryMatches(
     groups.names(event) &&
     pushFilterMatches(_asMention(subscription.filter), event);
 
+/// Whether the mention lease [subscription] selects [event] as a group
+/// mention, whichever groups it names: it names one, and the lease's filter
+/// and ignore filters apply as they do to a `p` mention. The group stage
+/// adds the viewer's groups ([pushWakeGroupMatches]); the app, which sees the
+/// message live, records it as shown on this alone, so a later wake never
+/// notifies for it.
+bool pushWakeGroupLeaseSelects(
+  BuzzPushSubscription subscription,
+  NostrEvent event,
+) =>
+    pushWakeMentionedGroups([event]).isNotEmpty &&
+    pushFilterMatches(_asMention(subscription.filter), event) &&
+    !subscription.ignore.any((ignore) => pushFilterMatches(ignore, event));
+
 /// Whether the mention lease [subscription] selects [event] as a mention of
-/// one of the viewer's mentionable [groups]: the lease's filter and ignore
-/// filters apply as they do to a `p` mention. Its `p_tags_max` is checked by
-/// [pushWakeWithinReach], as for every message that names a group.
+/// one of the viewer's mentionable [groups] ([pushWakeGroupLeaseSelects]).
+/// Its `p_tags_max` is checked by [pushWakeWithinReach], as for every
+/// message that names a group.
 bool pushWakeGroupMatches(
   BuzzPushSubscription subscription,
   NostrEvent event,
   PushWakeGroups groups,
-) =>
-    groups.mentions(event) &&
-    pushFilterMatches(_asMention(subscription.filter), event) &&
-    !subscription.ignore.any((ignore) => pushFilterMatches(ignore, event));
+) => groups.mentions(event) && pushWakeGroupLeaseSelects(subscription, event);
 
 /// The groups [events] mention, for reading their members.
 Set<String> pushWakeMentionedGroups(Iterable<NostrEvent> events) => {
