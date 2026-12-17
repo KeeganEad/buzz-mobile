@@ -761,8 +761,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     0 => item.category == 'mention',
     1 => item.category == 'needs_action',
     2 => item.category == 'agent_activity',
+    // The DM read asks for chat messages (kind 9) only.
     _ =>
-      (item.category == 'activity' || item.category == 'mention') &&
+      item.kind == 9 &&
+          (item.category == 'activity' || item.category == 'mention') &&
           dmChannels.contains(item.channelId),
   };
 
