@@ -1,3 +1,5 @@
+import '../channels/channel_live_work_budget_journey_test.dart'
+    show verifyActivityLiveBudget;
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:buzz/shared/widgets/android_expanding_menu_button.dart';
@@ -4804,10 +4806,13 @@ void main() {
     addTearDown(tester.view.reset);
     final reads = _DuoReads();
     await tester.pumpWidget(
-      await buildHome(overrides: [readStateProvider.overrideWith(() => reads)]),
+      await buildHome(
+        updatesHidden: deny,
+        overrides: [readStateProvider.overrideWith(() => reads)],
+      ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('All Activity'));
+    if (!deny) await tester.tap(find.text('All Activity'));
     await tester.pumpAndSettle();
     final scope = ProviderScope.containerOf(
       tester.element(find.byType(HomePage)),
@@ -4871,6 +4876,7 @@ void main() {
     expect(tester.getRect(row(0)), before);
     expect(highlight(0), findsOneWidget);
     if (deny) {
+      await verifyActivityLiveBudget(tester, scope);
       final timeline = scope.read(channelMessagesProvider('channel').notifier);
       timeline.state = AsyncError(
         StateError('Disconnected'),

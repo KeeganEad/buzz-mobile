@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:buzz/features/channels/channel.dart';
@@ -61,6 +62,50 @@ typedef _BurstCase = ({
   bool expectUntouchedRowReuse,
   void Function(WidgetTester tester)? verifyVisible,
 });
+
+class _CountedTimeline extends ListBase<NostrEvent> {
+  int reads = 0;
+  @override
+  int get length => 500;
+  @override
+  set length(int value) => throw UnsupportedError('immutable');
+  @override
+  NostrEvent operator [](int index) {
+    reads++;
+    return NostrEvent(
+      id: 'post-$index',
+      kind: 9,
+      pubkey: 'a' * 64,
+      createdAt: index,
+      tags: const [],
+      content: '',
+      sig: '',
+    );
+  }
+
+  @override
+  void operator []=(int index, NostrEvent value) =>
+      throw UnsupportedError('immutable');
+}
+
+/// Run inside the Home journey with Updates hidden and a held mention.
+Future<void> verifyActivityLiveBudget(
+  WidgetTester tester,
+  ProviderContainer scope,
+) async {
+  final snapshot = scope.read(channelTimelineSnapshotProvider('channel'));
+  final batches = List.generate(4, (_) => _CountedTimeline());
+  for (final batch in batches) {
+    snapshot.value = batch;
+    await tester.pump();
+  }
+  await tester.pumpAndSettle();
+  expect(
+    batches.map((batch) => batch.reads),
+    everyElement(0),
+    reason: 'Activity denial checks must never scan loaded messages',
+  );
+}
 
 void main() {
   testWidgets('selected Summary thread bounds live preview work per burst', (

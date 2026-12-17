@@ -315,6 +315,26 @@ final catchUpMessageAuxProvider = Provider.autoDispose
       return mergeThreadEvents(history, live);
     });
 
+/// Activity only needs access transitions, never the preview indexes.
+final activityAccessDeniedProvider = Provider.autoDispose.family((
+  ref,
+  String id,
+) {
+  final snapshot = ref.watch(channelTimelineSnapshotProvider(id));
+  final denied = snapshot.value == null;
+  void changed() {
+    if ((snapshot.value == null) == denied) return;
+    // Publication can occur during a provider lifecycle callback.
+    scheduleMicrotask(() {
+      if (ref.mounted) ref.invalidateSelf();
+    });
+  }
+
+  snapshot.addListener(changed);
+  ref.onDispose(() => snapshot.removeListener(changed));
+  return denied;
+});
+
 // The Messages drill-down previews the activity already on this device. Only
 // Home initiates the additional history requests used by its richer recaps.
 final channelThreadPreviewSnapshotProvider = Provider.autoDispose.family((

@@ -889,11 +889,8 @@ class HomePage extends HookConsumerWidget {
                         child: slide(
                           1,
                           ActivityPage(
-                            accessDenied: (ref, id) => ref.watch(
-                              channelThreadPreviewSnapshotProvider(
-                                id,
-                              ).select((snapshot) => snapshot.denied),
-                            ),
+                            accessDenied: (ref, id) =>
+                                ref.watch(activityAccessDeniedProvider(id)),
                             attentionGroups: attentionGroupsProvider,
                             manualChannels: manualInboxChannelsProvider,
                             showClose: false,
