@@ -4565,7 +4565,20 @@ void main() {
       ],
       beforeLaunch: (launching) {
         app = launching;
-        app.relay.seed([engMetadata(on: true, at: clock - 1000)]);
+        app.relay.seed([
+          engMetadata(on: true, at: clock - 1000),
+          // The phone has been in eng since before the mention.
+          app.relay.sign(
+            kind: EventKind.memberAddedNotification,
+            createdAt: clock - 500,
+            author: relayKeys,
+            tags: [
+              ['p', app.relay.pubkey],
+              ['h', _eng],
+              ['t', 'group'],
+            ],
+          ),
+        ]);
         _setRoster(app.relay, relayKeys, _eng, [
           app.relay.pubkey,
           avery.public,
@@ -4704,6 +4717,75 @@ void main() {
     await app.settle();
     await app.tapText('All Activity');
     app.expectSees(['the beta ships friday']);
+    await app.quit();
+  });
+
+  // The relay follows fewer groups live than the phone is in: the one
+  // mentionable now is followed, though a group turned off sorts first.
+  testWidgets('Activity follows a mentionable group live before one turned '
+      'off when the relay cannot follow both', (tester) async {
+    final relayKeys = nostr.Keys.generate();
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final app = await AppJourney.start(
+      tester,
+      channels: {_general: 'general'},
+      overrides: [
+        relayDocumentOverride(
+          () => Future.value(
+            RelayInformation(
+              self: relayKeys.public,
+              extensions: const {
+                'buzz-mentionable-groups',
+                'buzz-live-mentions',
+              },
+              liveMentionsMaxGroups: 1,
+              liveMentionsMaxSubscriptions: 1,
+            ),
+          ),
+        ),
+      ],
+      beforeLaunch: (app) {
+        NostrEvent group(String id, String handle, {required bool on}) =>
+            app.relay.sign(
+              kind: 39000,
+              author: relayKeys,
+              createdAt: now - 100,
+              tags: [
+                ['d', id],
+                ['name', handle],
+                ['t', 'group'],
+                if (on) ['t', 'mentionable'],
+                ['handle', handle],
+                if (on) ['mentionable'],
+              ],
+            );
+        app.relay.seed([
+          group(_eng, 'eng', on: false),
+          group(_ops, 'ops', on: true),
+          for (final id in [_eng, _ops])
+            app.relay.sign(
+              kind: 39002,
+              author: relayKeys,
+              tags: [
+                ['d', id],
+                ['t', 'group'],
+                ['p', app.relay.pubkey],
+              ],
+            ),
+        ]);
+      },
+    );
+    await app.openTab('Messages');
+    await app.settle(const Duration(seconds: 12));
+    await tester.tap(find.bySemanticsLabel(RegExp('^Activity')).first);
+    await app.settle();
+    final liveGroups = {
+      for (final req in app.relay.reqs)
+        for (final filter in req.skip(2).whereType<Map>())
+          if ((filter['#t'] as List?)?.contains('buzz:mentions') ?? false)
+            ...?(filter['#g'] as List?)?.cast<String>(),
+    };
+    expect(liveGroups, {_ops});
     await app.quit();
   });
 

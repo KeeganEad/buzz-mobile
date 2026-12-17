@@ -168,6 +168,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       _syncGroupSubscriptions();
       _scheduleLiveRefresh(generation);
     });
+    // A group turned on or off changes which are followed live first.
+    ref.listen(channelGroupsProvider, (_, _) {
+      if (generation != _subscriptionGeneration) return;
+      _syncGroupSubscriptions();
+    });
     // A group REQ whose retry came due in the background opens on return.
     ref.listen(appForegroundProvider, (_, foreground) {
       if (generation != _subscriptionGeneration || !foreground) return;
@@ -331,8 +336,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   List<String> _liveGroupIds() {
     final live = ref.read(liveGroupMentionsProvider);
     if (live == null) return const [];
+    final capacity = live.maxGroups * live.maxSubscriptions;
     final ids = ref.read(myMentionableGroupsProvider).keys.toList()..sort();
-    return ids.take(live.maxGroups * live.maxSubscriptions).toList();
+    if (ids.length <= capacity) return ids;
+    // More than the relay follows: groups mentionable now go first, as only
+    // they get new mentions. One that is off carries only earlier ones, which
+    // the feed's reads cover.
+    final mine = ref.read(channelGroupsProvider);
+    bool on(String id) => mine[id]?.group != null;
+    return [
+      ...ids.where(on),
+      ...ids.where((id) => !on(id)),
+    ].take(capacity).toList()..sort();
   }
 
   /// The addressed filter: mentions of the viewer by key, as on main. It is
