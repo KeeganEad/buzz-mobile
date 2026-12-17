@@ -15,6 +15,7 @@ bool _shouldQueueText(WidgetRef ref, String draftKey, String text) {
 typedef _ComposerOutbox = ({
   Future<String?> Function(String text) claim,
   bool Function(String text) shouldQueue,
+  bool Function() hasClaim,
 });
 
 Future<void> _sendTextOnlyDraft({
@@ -32,6 +33,7 @@ Future<void> _sendTextOnlyDraft({
   required ComposeBarOnSend onSend,
   required ComposeBarOnQueueText? onQueueText,
   required _ComposerOutbox outbox,
+  required bool soloFollowUps,
   required ScaffoldMessengerState? messenger,
 }) async {
   TextEditingValue? clearedDraftText;
@@ -75,20 +77,33 @@ Future<void> _sendTextOnlyDraft({
     }
     final tags = [...payload.mediaTags, ...outgoing.referenceTags];
     if (onQueueText != null && outbox.shouldQueue(submittedText)) {
-      final id = await outbox.claim(submittedText);
-      if (!context.mounted || draftChanged()) {
-        return;
+      Future<void> enqueue() async {
+        if (!context.mounted || draftChanged()) return;
+        final id = await outbox.claim(submittedText);
+        if (!context.mounted || draftChanged()) {
+          return;
+        }
+        if (id == null) {
+          throw StateError('Couldn’t save the draft to this device.');
+        }
+        await onQueueText(
+          id,
+          submittedText,
+          payload.content,
+          outgoing.pubkeys,
+          tags,
+        );
       }
-      if (id == null) {
-        throw StateError('Couldn’t save the draft to this device.');
+
+      // A restored claim already belongs to the outbox. Reuse its ID.
+      if (soloFollowUps && !outbox.hasClaim()) {
+        await ComposerSendOrigin.withOfflineOutbox(
+          enqueue,
+          () => onSend(payload.content, outgoing.pubkeys, mediaTags: tags),
+        );
+      } else {
+        await enqueue();
       }
-      await onQueueText(
-        id,
-        submittedText,
-        payload.content,
-        outgoing.pubkeys,
-        tags,
-      );
       if (context.mounted && !draftChanged()) {
         clearComposer();
       }
@@ -366,6 +381,9 @@ _ComposerOutbox _useComposeDraftLifecycle({
   );
   return (
     claim: (text) => claimOutboxSend.value(text),
+    hasClaim: () =>
+        ref.read(composeDraftsProvider.notifier).draftFor(draftKey)?.outboxId !=
+        null,
     shouldQueue: (text) => _shouldQueueText(ref, draftKey, text),
   );
 }

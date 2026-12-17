@@ -412,6 +412,23 @@ void audiencePickerTests() {
 
     final ada = find.byKey(const ValueKey('audience-row-a'));
     final bob = find.byKey(ValueKey('audience-row-$bo'));
+    await tester.tap(find.byType(TextField));
+    await tester.pumpAndSettle();
+    await tap(stack);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+    expect(await tester.sendKeyDownEvent(LogicalKeyboardKey.keyX), isFalse);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyX);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(ada, findsNothing);
+    await tap(stack);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(ada, findsNothing);
+    await _expandComposer(tester);
     await tap(stack);
     await tap(ada);
     expect(audience.value!.toolbar, ['a']);

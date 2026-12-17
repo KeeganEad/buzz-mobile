@@ -11,6 +11,7 @@ KeyEventResult _handleComposerHardwareKey(
   KeyEvent event,
   TextEditingController controller, {
   required bool inputOwned,
+  VoidCallback? dismissAudience,
   required (String?, String?) query,
   required (String?, String?) renderedQuery,
   required bool pickerVisible,
@@ -19,6 +20,21 @@ KeyEventResult _handleComposerHardwareKey(
   void Function(String prefix, [String? suffix])? format,
 }) {
   if (inputOwned) return KeyEventResult.handled;
+  if (dismissAudience != null) {
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.tab) {
+      if (event is KeyDownEvent) dismissAudience();
+      return key == LogicalKeyboardKey.escape
+          ? KeyEventResult.handled
+          : KeyEventResult.ignored;
+    }
+    // Never submit behind the picker. Ordinary editing belongs to the field.
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
   // A new query must render its own rows before a key can select one.
   if (query != renderedQuery) {
     pickerVisible = query != (null, null);

@@ -298,6 +298,7 @@ extension on _ResolvedChannelDetailPage {
       VoidCallback? removeEmptyEdit,
     ]) => ComposeBar(
       soloDestination: personalChat ? soloDestination : null,
+      soloFollowUps: personalChat && editText == null,
       focusOnOpen:
           focusComposer && (personalChat || initialThreadRootId == null),
       audience: !personalChat

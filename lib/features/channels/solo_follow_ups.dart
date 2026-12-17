@@ -308,9 +308,11 @@ class _QueueView {
   }) async {
     if (ref.read(followUpBehavior)) await store.ready;
     final keys = recipients(destination, mentions);
-    if (!ref.read(followUpBehavior) ||
-        keys.isEmpty ||
-        (!blocked(keys) && !overlaps(keys))) {
+    final offline = ComposerSendOrigin.offlineOutbox;
+    final enabled = ref.read(followUpBehavior) && keys.isNotEmpty;
+    if (offline != null) {
+      if (!enabled || !overlaps(keys)) return offline();
+    } else if (!enabled || (!blocked(keys) && !overlaps(keys))) {
       holdForActivity(typingGrace, keys);
       await destination.send(content, mentions, mediaTags: mediaTags);
       return;

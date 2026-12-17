@@ -18,6 +18,16 @@ class ComposerSendOrigin {
     Future<void> Function() send,
   ) => runZoned(send, zoneValues: {_audienceKey: agents});
 
+  // Let Solo check ordering with the resolved draft and recipient keys
+  // before an independent outbox claims a new offline send.
+  static final _offlineKey = Object();
+  static Future<void> Function()? get offlineOutbox =>
+      Zone.current[_offlineKey] as Future<void> Function()?;
+  static Future<void> withOfflineOutbox(
+    Future<void> Function() enqueue,
+    Future<void> Function() submit,
+  ) => runZoned(submit, zoneValues: {_offlineKey: enqueue});
+
   static final _rangeKey = Object();
   static List<List<Object>>? get schedulingRanges =>
       Zone.current[_rangeKey] as List<List<Object>>?;

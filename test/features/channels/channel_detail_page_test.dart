@@ -19582,6 +19582,13 @@ void main() {
   for (final outbox in [false, true]) {
     testWidgets('Solo sends address the stack unless a tag opens the draft: '
         'outbox=$outbox', (tester) async {
+      const helperKey =
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final session = _ReconnectingRelaySession();
+      if (outbox) {
+        await _testPrefs.setBool('solo-queue-follow-ups', true);
+        addTearDown(() => _testPrefs.remove('solo-queue-follow-ups'));
+      }
       final solo = _RecordingOrdinarySender();
       final queued = <(List<String>, List<String>)>[];
       final owned = <String>[];
@@ -19589,18 +19596,19 @@ void main() {
         _buildTestable(
           messages: [],
           personalChat: true,
+          relaySessionNotifier: outbox ? session : null,
           soloAgents: const [
-            AgentDirectoryEntry(pubkey: 'agent', displayName: 'Helper'),
+            AgentDirectoryEntry(pubkey: helperKey, displayName: 'Helper'),
             AgentDirectoryEntry(pubkey: 'other', displayName: 'Scout'),
           ],
           users: const {
             'person': UserProfile(pubkey: 'person', displayName: 'Alice'),
-            'agent': UserProfile(pubkey: 'agent', displayName: 'Helper'),
+            helperKey: UserProfile(pubkey: helperKey, displayName: 'Helper'),
             'other': UserProfile(pubkey: 'other', displayName: 'Scout'),
           },
           members: [
             for (final (key, role) in [
-              ('agent', 'bot'),
+              (helperKey, 'bot'),
               ('other', 'bot'),
               ('person', 'member'),
             ])
@@ -19665,10 +19673,10 @@ void main() {
       await tester.pumpAndSettle();
       await send('Both');
       const recipients = [
-        ['agent'],
+        [helperKey],
         ['person'],
-        ['agent', 'person'],
-        ['agent', 'other'],
+        [helperKey, 'person'],
+        [helperKey, 'other'],
       ];
       if (outbox) {
         // Queued, the stack's agents are rechecked as owned on delivery;
@@ -19677,17 +19685,92 @@ void main() {
         expect(
           [for (final (_, implicit) in queued) implicit],
           [
-            ['agent'],
+            [helperKey],
             <String>[],
-            ['agent'],
-            ['agent', 'other'],
+            [helperKey],
+            [helperKey, 'other'],
           ],
         );
         expect(solo.recipients, isEmpty);
+        final queue = find.byType(SoloFollowUps);
+        final scope = tester.widget<SoloFollowUps>(queue).scope;
+        final container = ProviderScope.containerOf(tester.element(queue));
+        final store = container.read(soloQueueStore(scope));
+        await store.ready;
+        store.rows.add({
+          'held': true,
+          'text': 'Earlier',
+          'mentions': [helperKey],
+          'reserved': [helperKey],
+          'agent': helperKey,
+          'media': [],
+        });
+        await store.save();
+        store.changed();
+        session.connect();
+        await tester.pumpAndSettle();
+        session.setReconnecting();
+        await tester.pumpAndSettle();
+        await send('Both offline');
+        container
+            .read(composeDraftsProvider.notifier)
+            .save(
+              key: _channelId,
+              channelId: _channelId,
+              text: '@Helper later',
+              mentions: const [
+                ComposeDraftMention(start: 0, end: 7, pubkey: helperKey),
+              ],
+            );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(editor).controller!.text,
+          '@Helper later',
+        );
+        await tester.tap(find.byTooltip('Send'));
+        await tester.pumpAndSettle();
+        expect(store.rows.last['bindings'], isNotEmpty);
+        await send('@Alice independent');
+        expect(queued.skip(4).map((r) => r.$1), [
+          ['person'],
+        ]);
+        expect(store.rows.map((row) => row['text']), [
+          'Earlier',
+          'Both offline',
+          '@Helper later',
+        ]);
+        expect(store.rows[1]['implicit'], [helperKey, 'other']);
+        expect(store.rows.last['implicit'], isEmpty);
+        await store.pending;
+        final reopened = SoloQueueStore(
+          scope,
+          _testPrefs,
+          store.key,
+          container.read(queueDatabase),
+        );
+        expect(reopened.rows, hasLength(3));
+        expect(reopened.rows.last['bindings'], store.rows.last['bindings']);
+        reopened.dispose();
+        session.connect();
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        expect(solo.recipients, isEmpty);
+        expect(store.rows, hasLength(3));
+        store.rows.removeAt(0);
+        store.changed();
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        expect(solo.recipients, [
+          [helperKey, 'other'],
+          [helperKey],
+        ]);
+        expect(store.rows, isEmpty);
       } else {
         expect(solo.recipients, recipients);
         // Only the stack's agents need the viewer's ownership.
-        expect(owned.toSet(), {'agent', 'other'});
+        expect(owned.toSet(), {helperKey, 'other'});
         expect(queued, isEmpty);
       }
     });

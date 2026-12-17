@@ -12,6 +12,7 @@ class ComposeBar extends HookConsumerWidget {
   final String? hintText;
   final ComposeBarOnSend onSend;
   final ComposeBarOnQueueText? onQueueText;
+  final bool soloFollowUps;
   final String? soloDestination;
   final Future<void> Function()? onMissingRecipient;
 
@@ -81,6 +82,7 @@ class ComposeBar extends HookConsumerWidget {
     this.textStyle,
     required this.onSend,
     this.onQueueText,
+    this.soloFollowUps = false,
     this.soloDestination,
     this.onMissingRecipient,
     this.audience,
@@ -718,6 +720,7 @@ class ComposeBar extends HookConsumerWidget {
             outgoing: outgoing,
             onSend: sendWithOrigin,
             onQueueText: queue,
+            soloFollowUps: soloFollowUps,
             outbox: outbox,
             messenger: messenger,
           );
@@ -942,10 +945,10 @@ class ComposeBar extends HookConsumerWidget {
         _handleComposerHardwareKey(
           event,
           controller,
-          inputOwned:
-              audienceOpen.value ||
-              iosAttachmentPopover.isActive ||
-              isEmojiPickerOpen.value,
+          dismissAudience: audienceOpen.value
+              ? () => audienceOpen.value = false
+              : null,
+          inputOwned: iosAttachmentPopover.isActive || isEmojiPickerOpen.value,
           query: (mentionChooser.liveQuery.value, activeQuery()),
           renderedQuery: pickerQuery,
           pickerVisible: pickerVisible,
