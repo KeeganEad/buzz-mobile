@@ -363,12 +363,19 @@ public final class BuzzNotificationCache: @unchecked Sendable {
     scopes: [BuzzNotificationCacheScope],
     groupMentions: Bool = false,
     deadline: DispatchTime? = nil,
+    expired: (() -> Bool)? = nil,
     commit: @escaping (Int, () throws -> Void) throws -> Bool = { _, write in
       try write()
       return true
     }
   ) throws -> Int? {
-    try locked(until: deadline) {
+    // Whether the claim's time is up: `expired` when the caller gives one,
+    // otherwise whether `deadline` has passed.
+    func isExpired() -> Bool {
+      if let expired { return expired() }
+      return deadline.map { DispatchTime.now() >= $0 } ?? false
+    }
+    return try locked(until: deadline) {
       var shown: [String: Result<[PresentedMessage], Error>] = [:]
       func presented(_ scope: BuzzNotificationCacheScope) -> Result<[PresentedMessage], Error> {
         if let cached = shown[scope.directoryName] { return cached }
@@ -387,7 +394,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
       for (index, candidate) in candidates.enumerated() {
         // Past the deadline the whole scan ends, so the lock ordinary claims
         // need isn't held for the rest.
-        if let deadline, DispatchTime.now() >= deadline { return nil }
+        if isExpired() { return nil }
         let watermark = min(candidate.event.createdAt, now)
         switch presented(candidate.scope) {
         case .failure(BuzzNotificationCacheError.revoked):
@@ -401,6 +408,8 @@ public final class BuzzNotificationCache: @unchecked Sendable {
             continue
           }
         }
+        // Nor is a write prepared (another decode and encode) once it is up.
+        if isExpired() { return nil }
         do {
           try unlockedAccess(
             candidate.scope, write: true, commit: { write in try commit(index, write) }

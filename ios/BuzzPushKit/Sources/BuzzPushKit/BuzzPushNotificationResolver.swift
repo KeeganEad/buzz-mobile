@@ -94,6 +94,8 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   /// How long presentation waits for its lookups, when sooner than the wake's
   /// deadline.
   private let presentationLookupSeconds: TimeInterval
+  /// The clock the group deadlines and budget checks read; tests control it.
+  private let uptime: () -> DispatchTime
 
   /// Creates a resolver around the notification extension's App Group and Keychain I/O.
   public init(
@@ -106,8 +108,10 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     now: @escaping () -> Date = Date.init,
     makeRetrySession: (() -> URLSession)? = nil,
     scheduleGroupDeadline: ((DispatchTime, @escaping () -> Void) -> Void)? = nil,
-    presentationLookupSeconds: TimeInterval? = nil
+    presentationLookupSeconds: TimeInterval? = nil,
+    uptime: (() -> DispatchTime)? = nil
   ) {
+    self.uptime = uptime ?? { DispatchTime.now() }
     self.scheduleGroupDeadline = scheduleGroupDeadline
     self.presentationLookupSeconds =
       presentationLookupSeconds ?? BuzzNotificationEnrichmentOperation.lookupSeconds
@@ -163,7 +167,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       // Nothing of theirs shows, so look for group mentions on the relays that
       // answered and offer them. Their claim and presentation end by the group
       // deadline too.
-      let deadline = DispatchTime.now() + Self.groupSeconds
+      let deadline = self.uptime() + Self.groupSeconds
       self.groupMentions(read, deadline: deadline - Self.groupPresentationSeconds) { found in
         // Nothing found claims nothing, so it never waits on the cache. A cache
         // held past the deadline claims nothing either: the push shows its
@@ -255,13 +259,17 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         scopes: communities.compactMap(BuzzNotificationCacheScope.init(community:)),
         groupMentions: groupMentions,
         deadline: deadline,
+        expired: deadline.map { deadline in { self.uptime() >= deadline } },
         commit: { index, write in
+          // Past the deadline, not even the credentials are checked again.
+          if let deadline, self.uptime() >= deadline { return false }
           // Under the lock cancel() takes, so a cancel lands wholly before this
           // check, and nothing is written, or after the write.
           self.retryLock.lock()
           defer { self.retryLock.unlock() }
           guard holds(candidates[index].candidate) else { return false }
-          if let deadline, DispatchTime.now() >= deadline { return false }
+          // And the last check, right before the write.
+          if let deadline, self.uptime() >= deadline { return false }
           try write()
           return true
         }
@@ -453,7 +461,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
       cached?.start ?? community.pushEnabledAt.flatMap { $0 <= now ? $0 : nil } ?? .min)
     func read(_ filters: [[String: Any]], then: @escaping ([VerifiedNostrEvent]?) -> Void) {
       let left = Double(deadline.uptimeNanoseconds) / 1e9
-        - Double(DispatchTime.now().uptimeNanoseconds) / 1e9
+        - Double(self.uptime().uptimeNanoseconds) / 1e9
       // Never signed with a key or assertion that is no longer current.
       guard left > 0.1, self.stillValid(community, privateKey: privateKey, assertion: assertion),
         let body = try? JSONSerialization.data(withJSONObject: filters)
@@ -729,7 +737,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
         },
         // By the wake's deadline, if sooner than the lookups' own.
         scheduleDeadline: { [self] queue, action in
-          let own = DispatchTime.now() + presentationLookupSeconds
+          let own = uptime() + presentationLookupSeconds
           let at = deadline.map { min($0, own) } ?? own
           if deadline != nil, let scheduleGroupDeadline {
             scheduleGroupDeadline(at) { queue.async(execute: action) }

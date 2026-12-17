@@ -129,6 +129,38 @@ struct BuzzNotificationCacheTests {
     #expect(read.presented.contains(mention.id))
   }
 
+  @Test("A claim whose time runs out during its read prepares no write")
+  func expiryDuringTheReadPreparesNoWrite() throws {
+    let root = try directory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let scope = try scope()
+    let now = 1_700_000_000
+    var expired = false
+    var accesses = 0
+    // Each access of the scope checks it; the first check, in the read of what
+    // was shown, is where the time runs out.
+    let cache = BuzzNotificationCache(
+      directory: root, now: { Date(timeIntervalSince1970: TimeInterval(now)) },
+      isCurrent: { candidate in
+        accesses += 1
+        expired = true
+        return candidate == scope
+      })
+    let message = try signedEvent(privateKey: key, createdAt: now - 10, kind: 9, content: "m")
+    var commits = 0
+    let claimed = try cache.claimFirstUnpresented(
+      [(message, scope)], scopes: [scope], groupMentions: true,
+      expired: { expired },
+      commit: { _, _ in
+        commits += 1
+        return false
+      })
+    #expect(claimed == nil)
+    #expect(commits == 0)
+    // Only the read's own checks, before and after it: no second access began.
+    #expect(accesses == 2)
+  }
+
   @Test("A claim scan ends at its deadline, and a later wake claims what it left")
   func claimScanEndsAtTheDeadline() throws {
     let root = try directory()
