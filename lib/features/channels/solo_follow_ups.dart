@@ -346,7 +346,7 @@ class _QueueView {
     };
     setState(() => rows.add(row));
     try {
-      await save();
+      await store.save(submittingDraftId: draftId);
     } catch (_) {
       removeRow(row);
       store.changed();

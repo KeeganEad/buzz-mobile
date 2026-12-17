@@ -223,7 +223,7 @@ class SoloQueueStore extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> save() {
+  Future<void> save({String? submittingDraftId}) {
     // Main copies unknown row fields into its appended editor. Persist a
     // random identity so its original slot survives unrelated deletions.
     final seen = <String>{};
@@ -233,21 +233,44 @@ class SoloQueueStore extends ChangeNotifier {
         seen.add(row['queueId'] as String);
       }
     }
-    final snapshot = [
-      for (final row in rows)
-        (json: jsonEncode({'row': row}), held: row['held'] == true),
-      if (editing != null && editing!['position'] == null)
-        (json: jsonEncode({'edit': true, 'row': editing}), held: false),
-    ];
-    // Keep a positioned editor in the same hidden order as held rows.
-    if (editing?['position'] case final int position) {
-      snapshot.insert(position.clamp(0, rows.length), (
-        json: jsonEncode({'edit': true, 'row': editing}),
-        held: true,
-      ));
+    // A later save (for example Cancel) may snapshot an optimistic send.
+    // Only its own submission may introduce a draft ID. Keep the association
+    // with each encoded entry so rollback also applies to waiting snapshots.
+    final ids = <String>{};
+    final provisional = Map<String, String>.identity();
+    ({String json, bool held}) encode(QueueRow row, {bool edit = false}) {
+      final json = jsonEncode({if (edit) 'edit': true, 'row': row});
+      if (row['draftId'] case final String id) {
+        ids.add(id);
+        if (id != submittingDraftId && !committedDraftIds.contains(id)) {
+          provisional[json] = id;
+        }
+      }
+      return (
+        json: json,
+        held: edit ? row['position'] != null : row['held'] == true,
+      );
     }
-    final ids = _draftIds();
-    final operation = pending.then((_) => _write(snapshot, ids));
+
+    final snapshot = [for (final row in rows) encode(row)];
+    if (editing case final editor?) {
+      final position = editor['position'] as int? ?? rows.length;
+      snapshot.insert(
+        position.clamp(0, rows.length),
+        encode(editor, edit: true),
+      );
+    }
+    final operation = pending.then((_) {
+      if (provisional.isNotEmpty) {
+        snapshot.removeWhere((entry) {
+          final id = provisional[entry.json];
+          if (id == null || committedDraftIds.contains(id)) return false;
+          ids.remove(id);
+          return true;
+        });
+      }
+      return _write(snapshot, ids);
+    });
     pending = operation.catchError((Object _) {});
     return operation;
   }

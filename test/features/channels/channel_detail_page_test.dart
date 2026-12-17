@@ -19628,6 +19628,11 @@ void main() {
               return true;
             }),
             textOutboxSupportedProvider.overrideWithValue(outbox),
+            textOutboxScopeProvider.overrideWithValue((
+              communityId: 'one',
+              pubkey: 'self',
+            )),
+            textOutboxDirectoryProvider.overrideWith((ref) async => null),
             queueConversationTextProvider.overrideWithValue(({
               required scope,
               required id,
@@ -19795,6 +19800,14 @@ void main() {
         // own SQLite transaction fails, so its draft must survive restart.
         container.invalidate(soloQueueStore(scope));
         store = container.read(soloQueueStore(scope));
+        final unrelated = <String, dynamic>{
+          'text': 'Cancel this',
+          'mentions': ['person'],
+          'agent': 'person',
+          'media': [],
+        };
+        store.rows.add(unrelated);
+        await store.save();
         final gate = Completer<void>();
         store.pending = gate.future;
         final firstSave = store.save();
@@ -19806,16 +19819,23 @@ void main() {
         await tester.enterText(editor, '@Helper pending');
         await tester.pumpAndSettle();
         await tester.tap(find.byTooltip('Send'));
-        for (var i = 0; i < 20 && store.rows.length < 4; i++) {
+        for (var i = 0; i < 20 && store.rows.length < 5; i++) {
           await tester.pump(const Duration(milliseconds: 20));
         }
-        expect(store.rows, hasLength(4));
+        expect(store.rows, hasLength(5));
         final pendingId = store.rows.last['draftId'] as String;
         expect(store.committedDraftIds, isNot(contains(pendingId)));
+        // Cancel snapshots the pending submission. Fail only the submission.
+        final drop = store.pending.then(
+          (_) => db.execute('DROP TRIGGER reject_b'),
+        );
+        store.rows.remove(unrelated);
+        final cancel = store.save();
         gate.complete();
         await firstSave;
         await tester.pumpAndSettle();
-        db.execute('DROP TRIGGER reject_b');
+        await drop;
+        await cancel;
         expect(store.rows, hasLength(3));
         expect(store.committedDraftIds, isNot(contains(pendingId)));
         await container.read(composeDraftsProvider.notifier).pendingWrite;
@@ -19823,21 +19843,43 @@ void main() {
         final surviving = container.read(composeDraftsProvider.notifier);
         expect(surviving.draftFor(_channelId)?.text, '@Helper pending');
         expect(surviving.draftFor(_channelId)?.outboxId, pendingId);
-        await tester.enterText(editor, '');
+        ScaffoldMessenger.of(tester.element(editor)).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Send'));
+        await tester.pumpAndSettle();
+        expect(
+          store.rows.where((row) => row['draftId'] == pendingId),
+          hasLength(1),
+        );
+        store.rows.first['text'] = 'Edited earlier';
+        await store.save();
+        final afterEdit = SoloQueueStore(scope, _testPrefs, store.key, db);
+        expect(
+          afterEdit.rows.where((row) => row['draftId'] == pendingId),
+          hasLength(1),
+        );
+        expect(
+          afterEdit.rows.any((row) => row['text'] == 'Cancel this'),
+          isFalse,
+        );
+        afterEdit.dispose();
         await tester.pumpAndSettle();
         session.connect();
         await tester.pumpAndSettle();
         await tester.pump(const Duration(seconds: 10));
         await tester.pumpAndSettle();
         expect(solo.recipients, isEmpty);
-        expect(store.rows, hasLength(3));
+        expect(store.rows, hasLength(4));
         store.rows.removeAt(0);
         store.changed();
         await tester.pumpAndSettle();
         await tester.pump(const Duration(seconds: 10));
         await tester.pumpAndSettle();
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
         expect(solo.recipients, [
           [helperKey, 'other'],
+          [helperKey],
           [helperKey],
         ]);
         expect(store.rows, isEmpty);
