@@ -50,7 +50,7 @@ void main() {
     );
     await storage.save(community);
     await storage.saveActiveId(community.id);
-    relay = _Relay(starterId);
+    relay = _Relay(starterId, keys.public);
     directory = _Directory(starterId, relay.joined);
     final container = ProviderContainer(
       overrides: [
@@ -143,8 +143,9 @@ class _Directory extends ChannelsNotifier {
 }
 
 class _Relay extends RelaySessionNotifier {
-  _Relay(this.starterId);
+  _Relay(this.starterId, this.me);
   final String starterId;
+  final String me;
   final joined = <String>[];
   bool writerHasStarter = false;
   int writerReads = 0;
@@ -196,11 +197,13 @@ class _Relay extends RelaySessionNotifier {
           ]),
       ];
     }
-    // The join confirmation reads the roster.
+    // The join confirmation reads the channel's lists by `d`; the newest
+    // must name the joiner.
     expect(filter.kinds, [39002]);
     return [
       _event(39002, [
         ['d', starterId],
+        if (joined.contains(starterId)) ['p', me],
       ]),
     ];
   }
