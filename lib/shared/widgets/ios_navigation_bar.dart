@@ -251,6 +251,20 @@ class IosNavigationBar extends HookConsumerWidget {
     final portraitSlot = inlinePortrait && slot?.layout == portraitLayout
         ? slot?.rect
         : null;
+    // Only a portrait already placed for these avatars stays mounted, hidden,
+    // while its inline slot is pending, so its player keeps its clip. A new
+    // portrait waits for its slot and starts nothing for a header that never
+    // shows.
+    final portraitPending = inlinePortrait && portraitSlot == null;
+    final avatarsKey = [
+      for (final a in titleAvatars)
+        '${a.avatarIsAgent} ${a.avatarInitial} ${a.imageUrl}',
+    ].join('\n');
+    final placedAvatars = useRef<String?>(null);
+    if (!portraitPending) placedAvatars.value = avatarsKey;
+    final mountPortrait =
+        titleAvatars.isNotEmpty &&
+        (!portraitPending || placedAvatars.value == avatarsKey);
     final latest = useRef(this)..value = this;
     final offset = IosNavigationScrollScope.maybeOf(context);
     final collapseRange = IosNavigationMetrics.of(context).largeTitleHeight;
@@ -679,7 +693,7 @@ class IosNavigationBar extends HookConsumerWidget {
       fit: StackFit.expand,
       children: [
         nativeBar,
-        if (titleAvatars.isNotEmpty)
+        if (mountPortrait)
           Positioned(
             top:
                 portraitSlot?.top ??
@@ -690,10 +704,8 @@ class IosNavigationBar extends HookConsumerWidget {
             right: portraitSlot == null ? titleInsets.right : null,
             width: portraitSlot?.width,
             height: portraitSlot?.height ?? 64,
-            // Hidden, not removed, until UIKit reports the inline slot, so an
-            // agent's player keeps its clip through folds and rail changes.
             child: Offstage(
-              offstage: inlinePortrait && portraitSlot == null,
+              offstage: portraitPending,
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 child: ExcludeSemantics(
