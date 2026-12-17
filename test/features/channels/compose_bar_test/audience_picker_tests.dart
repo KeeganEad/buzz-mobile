@@ -430,7 +430,10 @@ void audiencePickerTests() {
     expect(ada, findsNothing);
     await _expandComposer(tester);
     await tap(stack);
-    await tap(ada);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
     expect(audience.value!.toolbar, ['a']);
     await tap(stack);
     await tester.enterText(find.byType(TextField), 'draft');

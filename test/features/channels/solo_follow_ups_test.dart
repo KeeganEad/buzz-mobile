@@ -141,7 +141,7 @@ void main() {
       );
       expect(withAlias.forRow(row), {'bo', 'outside'});
       saveQueueMentions(row, [(start: 8, end: 11, pubkey: 'bo')]);
-      expect(incomplete.forRow(row), {'smith'});
+      expect(incomplete.forRow(row), {'bo', 'smith'});
       final collision = QueueNames(
         [('bo', 'Bo'), ('smith', '')],
         loading: false,
@@ -195,7 +195,7 @@ void main() {
             [4, 7, 'bo'],
           ],
         }),
-        isEmpty,
+        {'bo'},
       );
       for (final punctuation in ['.', '/', '+', '-']) {
         expect(
@@ -203,6 +203,99 @@ void main() {
           contains('smith'),
         );
       }
+      final both = QueueNames(
+        [('smith', ''), ('jr', '')],
+        loading: false,
+        aliases: const [('smith', 'Scout'), ('jr', 'Helper')],
+      );
+      expect(
+        both.forRow({
+          'text': 'Consult @Bo Smith Jr',
+          'queueLabels': {'smith': 'Bo Smith', 'jr': 'Bo Smith Jr'},
+        }),
+        {'jr', 'smith'},
+      );
+      final hold = <String, dynamic>{
+        'text': 'ask @Helper today',
+        'queueLabels': {'carol': 'Carol', 'smith': 'Helper Smith'},
+      };
+      for (final current in [
+        QueueNames([
+          ('helper', 'Helper'),
+          ('carol', ''),
+          ('smith', ''),
+        ], loading: false),
+        QueueNames(
+          [('carol', ''), ('smith', '')],
+          loading: false,
+          aliases: const [('helper', 'Helper')],
+        ),
+      ]) {
+        hold['text'] = 'ask @Helper today';
+        expect(current.forRow(hold), {'helper'});
+        expect(current.unlocated(hold), isEmpty);
+        hold['text'] = 'ask @Helper';
+        expect(current.forRow(hold), {'helper'});
+        expect(current.unlocated(hold), isEmpty);
+        hold['text'] = 'ask @Helper Jones';
+        expect(current.forRow(hold), {'helper'});
+        expect(current.unlocated(hold), isEmpty);
+      }
+      expect(
+        partial.forRow({
+          'text': 'ping [@Helper] now\n\n[@HELPER]: https://example.org',
+        }),
+        {'helper'},
+      );
+      expect(
+        partial.forRow({
+          'text': "ask @Helper's",
+          'reservedRanges': [
+            [4, 11, 'helper'],
+          ],
+          'bindings': [
+            {'pubkey': 'helper', 'start': 4, 'end': 11},
+          ],
+        }),
+        isEmpty,
+      );
+      for (final name in ['Helper.Bot', 'Design @Ops', 'Helper Smith.']) {
+        final draft = <String, dynamic>{
+          'text': 'ask @$name',
+          'reservedRanges': [
+            [4, 5 + name.length, 'full'],
+          ],
+          'queueLabels': {'full': name, 'carol': 'Carol'},
+        };
+        final lookup = QueueNames([
+          ('short', name == 'Design @Ops' ? 'Design' : 'Helper'),
+          ('full', ''),
+          ('carol', ''),
+        ], loading: false);
+        expect(lookup.forRow(draft), contains('full'));
+        expect(lookup.unlocated(draft), isEmpty);
+      }
+      final renamed = QueueNames([
+        ('a', 'Former'),
+        ('b', 'Helper'),
+      ], loading: false);
+      expect(
+        renamed.forRow({
+          'text': 'ask @Helper today',
+          'reservedRanges': [
+            [4, 11, 'a'],
+          ],
+        }),
+        {'b'},
+      );
+      final longCode = <String, dynamic>{'text': 'edit'};
+      rememberQueueNames(longCode, [
+        {
+          'text': '```\n${List.generate(4980, (i) => '@Foo$i').join(' ')}\n```',
+          'mentions': List.generate(20, (i) => 'agent$i'),
+        },
+      ]);
+      expect(jsonEncode(longCode).length, lessThan(100));
       final ready = Completer<void>();
       row['text'] = '`ping @Sam now` ' * 100 + 'ask @Bo Smith';
       expect(names.forRow(row, onReady: ready.complete), isNull);
@@ -443,6 +536,15 @@ void main() {
           nip44Encrypt(Uint8List(32), base64Encode(utf8.encode(edit))),
         ]),
       ]);
+      db.execute('UPDATE queue_order SET ids=?', [
+        jsonEncode([...order.take(2), 'older']),
+      ]);
+      db.execute('UPDATE queue_order SET ids=?', [
+        jsonEncode([order[1], order[2], 'older']),
+      ]);
+      final appendedEdit = reopen();
+      expect(appendedEdit.editing!['position'], 3);
+      appendedEdit.dispose();
       db.execute('UPDATE queue_order SET ids=?', [
         jsonEncode([...order.take(2), 'older']),
       ]);

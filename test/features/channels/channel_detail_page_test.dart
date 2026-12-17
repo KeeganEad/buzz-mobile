@@ -19305,7 +19305,7 @@ void main() {
         final shorter = action == 'shorter' || action == 'multi';
         final removeName = action != 'legacy' && !shorter;
         final storedText = action == 'multi'
-            ? 'ping @Helper Smith now'
+            ? 'ping @Helper Smith now ' * 17
             : shorter
             ? 'ping @Helper-bot now'
             : 'Please ask @Helper';
@@ -19333,7 +19333,11 @@ void main() {
             'text': storedText,
             if (shorter)
               'reservedRanges': [
-                [5, action == 'multi' ? 18 : 16, 'agent'],
+                if (action == 'multi')
+                  for (var i = 0; i < 17; i++)
+                    [5 + 23 * i, 18 + 23 * i, 'agent']
+                else
+                  [5, 16, 'agent'],
               ],
             'position': 0,
             'agent': 'other',
@@ -19534,12 +19538,15 @@ void main() {
             for (var i = 0; i < 24; i++) {
               await tester.pump();
             }
-            expect(queueMentions(restored.editing!), hasLength(2));
+            expect(queueMentions(restored.editing!), hasLength(34));
+            final snapshot = restored.pending;
+            await tester.pump();
+            expect(restored.pending, same(snapshot));
             await tester.tap(find.text('Keep queued'));
             await tester.pumpAndSettle();
             await restored.pending;
             final check = reopen();
-            expect(queueMentions(check.rows.first), hasLength(2));
+            expect(queueMentions(check.rows.first), hasLength(34));
             check.dispose();
             await tester.pumpWidget(const SizedBox.shrink());
             continue;

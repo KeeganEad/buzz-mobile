@@ -12,6 +12,7 @@ KeyEventResult _handleComposerHardwareKey(
   TextEditingController controller, {
   required bool inputOwned,
   VoidCallback? dismissAudience,
+  ValueChanged<LogicalKeyboardKey>? navigateAudience,
   required (String?, String?) query,
   required (String?, String?) renderedQuery,
   required bool pickerVisible,
@@ -30,7 +31,10 @@ KeyEventResult _handleComposerHardwareKey(
     }
     // Never submit behind the picker. Ordinary editing belongs to the field.
     if (key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.numpadEnter) {
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.arrowUp) {
+      if (event is KeyDownEvent) navigateAudience?.call(key);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;

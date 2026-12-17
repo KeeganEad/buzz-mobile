@@ -7,12 +7,50 @@ class _AudiencePicker extends StatelessWidget {
   const _AudiencePicker({
     super.key,
     required this.source,
+    required this.cursor,
+    required this.scroll,
     required this.removeUnavailable,
     required this.zoom,
     required this.agents,
     required this.selected,
     required this.onToggle,
   });
+
+  final ValueNotifier<int?> cursor;
+  final ScrollController scroll;
+
+  // Keep focus in the field so typing and Escape work during navigation.
+  void navigate(LogicalKeyboardKey key) {
+    final count = agents.length + (removeUnavailable == null ? 0 : 1);
+    if (count == 0) return;
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      final i = cursor.value;
+      if (i == null || i >= count) return;
+      if (i == agents.length) {
+        removeUnavailable?.call();
+      } else {
+        onToggle(agents[i].pubkey);
+      }
+      return;
+    }
+    final down = key == LogicalKeyboardKey.arrowDown;
+    final next = ((cursor.value ?? (down ? -1 : 0)) + (down ? 1 : -1)) % count;
+    cursor.value = next;
+    if (scroll.hasClients) {
+      final pos = scroll.position;
+      final top = next * (Grid.xl + _rowGap);
+      final bottom = top + Grid.xl + 2 * appMenuInset;
+      if (top < pos.pixels || bottom > pos.pixels + pos.viewportDimension) {
+        scroll.jumpTo(
+          (top < pos.pixels ? top : bottom - pos.viewportDimension).clamp(
+            0.0,
+            pos.maxScrollExtent,
+          ),
+        );
+      }
+    }
+  }
 
   final Offset? source;
   final VoidCallback? removeUnavailable;
@@ -56,6 +94,7 @@ class _AudiencePicker extends StatelessWidget {
                     ),
                   )
                 : ListView.separated(
+                    controller: scroll,
                     shrinkWrap: true,
                     padding: const EdgeInsets.all(appMenuInset),
                     itemCount:
@@ -63,22 +102,35 @@ class _AudiencePicker extends StatelessWidget {
                     separatorBuilder: (context, index) =>
                         const SizedBox(height: _rowGap),
                     itemBuilder: (context, index) {
+                      Widget highlight(Widget child) => Semantics(
+                        focused: cursor.value == index,
+                        child: ColoredBox(
+                          color: cursor.value == index
+                              ? context.buzz.affordanceFloatingHover
+                              : Colors.transparent,
+                          child: child,
+                        ),
+                      );
                       if (index == agents.length) {
-                        return AppMenuRow(
-                          label: 'Remove unavailable agents',
-                          onTap: removeUnavailable!,
+                        return highlight(
+                          AppMenuRow(
+                            label: 'Remove unavailable agents',
+                            onTap: removeUnavailable!,
+                          ),
                         );
                       }
                       final agent = agents[index];
-                      return AppMenuRow(
-                        key: ValueKey('audience-row-${agent.pubkey}'),
-                        label: agent.label,
-                        selected: chosen.contains(agent.pubkey),
-                        useSelectionCheckmark: true,
-                        leadingGap: Grid.xxs,
-                        leading: _AudienceFace(agent: agent, size: Grid.sm),
-                        onTap: () =>
-                            _runComposerAction(() => onToggle(agent.pubkey)),
+                      return highlight(
+                        AppMenuRow(
+                          key: ValueKey('audience-row-${agent.pubkey}'),
+                          label: agent.label,
+                          selected: chosen.contains(agent.pubkey),
+                          useSelectionCheckmark: true,
+                          leadingGap: Grid.xxs,
+                          leading: _AudienceFace(agent: agent, size: Grid.sm),
+                          onTap: () =>
+                              _runComposerAction(() => onToggle(agent.pubkey)),
+                        ),
                       );
                     },
                   ),

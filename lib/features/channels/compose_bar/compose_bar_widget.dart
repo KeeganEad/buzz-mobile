@@ -941,33 +941,6 @@ class ComposeBar extends HookConsumerWidget {
     String? activeQuery() =>
         emojiQuery.value == null ? channelQuery.value : ':${emojiQuery.value}';
     final pickerQuery = (mentionChooser.query, activeQuery());
-    KeyEventResult handleHardwareKey(FocusNode _, KeyEvent event) =>
-        _handleComposerHardwareKey(
-          event,
-          controller,
-          dismissAudience: audienceOpen.value
-              ? () => audienceOpen.value = false
-              : null,
-          inputOwned: iosAttachmentPopover.isActive || isEmojiPickerOpen.value,
-          query: (mentionChooser.liveQuery.value, activeQuery()),
-          renderedQuery: pickerQuery,
-          pickerVisible: pickerVisible,
-          acceptSuggestion: emojiSuggestions.isNotEmpty
-              ? () => _runComposerAction(
-                  () => selectEmoji(emojiSuggestions.first),
-                )
-              : topChannel != null
-              ? () => _runComposerAction(() => insertChannel(topChannel))
-              : topMention != null
-              ? () => _runComposerAction(() => insertMention(topMention))
-              : null,
-          send: () async {
-            if (attachmentSurface.value != _AttachmentSurface.closed) return;
-            if (canSend()) _runComposerAction(() => unawaited(send()));
-          },
-          format: readOnly ? null : format,
-        );
-
     final queryPanel = chooserOpen && emojiSuggestions.isNotEmpty
         ? TextFieldTapRegion(
             child: _ComposerSearchSuggestions<_EmojiChoice>(
@@ -1008,6 +981,36 @@ class ComposeBar extends HookConsumerWidget {
       latest: audienceRef,
       controller: controller,
     );
+    KeyEventResult handleHardwareKey(FocusNode _, KeyEvent event) =>
+        _handleComposerHardwareKey(
+          event,
+          controller,
+          navigateAudience: audiencePicker is _AudiencePicker
+              ? audiencePicker.navigate
+              : null,
+          dismissAudience: audienceOpen.value
+              ? () => audienceOpen.value = false
+              : null,
+          inputOwned: iosAttachmentPopover.isActive || isEmojiPickerOpen.value,
+          query: (mentionChooser.liveQuery.value, activeQuery()),
+          renderedQuery: pickerQuery,
+          pickerVisible: pickerVisible,
+          acceptSuggestion: emojiSuggestions.isNotEmpty
+              ? () => _runComposerAction(
+                  () => selectEmoji(emojiSuggestions.first),
+                )
+              : topChannel != null
+              ? () => _runComposerAction(() => insertChannel(topChannel))
+              : topMention != null
+              ? () => _runComposerAction(() => insertMention(topMention))
+              : null,
+          send: () async {
+            if (attachmentSurface.value != _AttachmentSurface.closed) return;
+            if (canSend()) _runComposerAction(() => unawaited(send()));
+          },
+          format: readOnly ? null : format,
+        );
+
     final suggestionPanel = audiencePicker ?? queryPanel;
     bool reserveCamera(bool Function() open) =>
         attachments.reserveCamera(voiceNoteRef.value, open);

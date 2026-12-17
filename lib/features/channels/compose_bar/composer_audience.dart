@@ -116,12 +116,28 @@ Set<int> _unresolvedOpeners(
     }
     candidates.add((start: start, end: end));
   }
-  // Replacing different lengths in a reference and its definition
-  // breaks Markdown's label equality. Mark every opener uniformly.
+  // Mark whole names consistently in references and their definitions.
+  // The case of the original label matters to Send's Markdown parser.
   if (candidates.isEmpty) return {};
-  final marks = [
-    for (final m in '@'.allMatches(text)) (start: m.start, end: m.end),
-  ];
+  if (!text.contains(RegExp(r'`|~~~|\]|://'))) {
+    return {for (final m in candidates) m.start};
+  }
+  final labels = {
+    for (final candidate in candidates)
+      if (candidate.end > candidate.start + 1)
+        text.substring(candidate.start + 1, candidate.end),
+  };
+  final ends = {
+    for (final m in mentionOccurrences(text, labels)) m.start: m.end,
+    ...saved,
+  };
+  final marks = <MentionRange>[];
+  var next = 0;
+  for (final m in '@'.allMatches(text)) {
+    if (m.start < next) continue;
+    next = (ends[m.start] ?? m.end).clamp(m.end, text.length);
+    marks.add((start: m.start, end: next));
+  }
   final excluded = mentionsInsideMarkdownLinks(text, marks);
   final literal = {for (final i in excluded) marks[i].start};
   return {
@@ -463,6 +479,12 @@ Future<_Preview>? _useDeferredPreview(
   final active = TickerMode.valuesOf(context).enabled;
   final queryActive = query.$1 != null || query.$2 != null;
   // The query the picker was opened over, which it keeps covering.
+  final cursor = useState<int?>(null);
+  final scroll = useScrollController();
+  useEffect(() {
+    if (!open.value) cursor.value = null;
+    return null;
+  }, [open.value]);
   final coveredQuery = useRef<(String?, String?)?>(null);
   useEffect(() {
     if (!active || (queryActive && open.value && query != coveredQuery.value)) {
@@ -576,6 +598,8 @@ Future<_Preview>? _useDeferredPreview(
       ? null
       : _AudiencePicker(
           key: const ValueKey('audience-picker'),
+          scroll: scroll,
+          cursor: cursor,
           agents: audience.agents,
           selected: selected,
           onToggle: toggle,

@@ -162,9 +162,15 @@ class _QueueView {
     // can identify them, reserve only those still present in the text.
     final toolbar = row['implicit'] as List? ?? const [];
     final excluded = names.excluded(row);
+    final picked = {
+      for (final b in row['bindings'] as List? ?? const []) b['pubkey'],
+    };
     final retained = <String>{};
     for (final m in queueMentions(row)) {
-      if (!excluded.contains(m.start)) retained.add(m.pubkey);
+      if (!excluded.contains(m.start) &&
+          (!names.known.contains(m.pubkey) || picked.contains(m.pubkey))) {
+        retained.add(m.pubkey);
+      }
     }
     for (final m in queueMentions(row)) {
       if (!retained.contains(m.pubkey) && !toolbar.contains(m.pubkey)) {
@@ -175,25 +181,13 @@ class _QueueView {
     for (final key in unknown) {
       if (names.known.contains(key) && !toolbar.contains(key)) keys.remove(key);
     }
-    return keys..addAll(extra);
+    return keys
+      ..addAll(extra)
+      ..addAll(names.unlocated(row));
   }
 
-  bool partialHold(_Row row) =>
-      (identical(row, editing) || row['held'] == true) &&
-      (widget.queueNames?.hasPartial(row) ?? false);
-
-  bool missingProfile(String key) {
-    final names = widget.queueNames;
-    return names != null &&
-        names.missing.contains(key) &&
-        !names.known.contains(key);
-  }
-
-  bool overlaps(Set<String> keys) => scheduled.any(
-    (row) =>
-        (reservations(row)?.any(keys.contains) ?? true) ||
-        (partialHold(row) && keys.any(missingProfile)),
-  );
+  bool overlaps(Set<String> keys) =>
+      scheduled.any((r) => reservations(r)?.any(keys.contains) ?? true);
 
   void holdForActivity(Duration duration, [Iterable<String>? agents]) {
     if (!ref.read(followUpBehavior) && rows.isEmpty) return;
@@ -235,7 +229,6 @@ class _QueueView {
   _Row? get nextForAgent {
     final earlier = <String>{};
     var pending = false;
-    var partial = false;
     for (final row in scheduled) {
       final keys = reservations(row);
       if (keys == null) {
@@ -249,17 +242,12 @@ class _QueueView {
           row['held'] == true ||
           row['unconfirmed'] == true ||
           (row['sending'] == true && row['signed'] == null);
-      // Apply the same recipient check as overlaps, including rows
-      // added after the hold. Text alone cannot identify the recipient.
-      final uncertain = partial && keys.any(missingProfile);
       if (!held &&
-          !uncertain &&
           canRoute(row) &&
           !blocked(keys) &&
           !keys.any(earlier.contains)) {
         return row;
       }
-      partial = partial || partialHold(row);
       earlier.addAll(keys);
     }
     return null;
@@ -749,9 +737,11 @@ class QueueNames {
   final aliasLabels = <String>{};
   late final lookup = _QueueLookup(memberLabels, aliasLabels);
   final _pending = Expando<_QueueParse>();
-  bool hasPartial(QueueRow row) {
+  Set<String> unlocated(QueueRow row) {
     final parsed = _pending[row];
-    return parsed != null && parsed.text == row['text'] && parsed.partial;
+    return parsed != null && parsed.text == row['text']
+        ? parsed.unlocated
+        : const {};
   }
 
   Set<int> excluded(QueueRow row) => _pending[row]?.excluded ?? const {};
@@ -767,9 +757,11 @@ class QueueNames {
       return null;
     }
     final ranges = row['reservedRanges'];
+    final bindings = row['bindings'];
     final cached = _pending[row];
     if (cached != null &&
         cached.text == text &&
+        identical(cached.bindings, bindings) &&
         identical(cached.ranges, ranges)) {
       return cached.keys;
     }
@@ -777,7 +769,7 @@ class QueueNames {
     for (final m in queueMentions(row)) {
       if ((ends[m.start] ?? 0) < m.end) ends[m.start] = m.end;
     }
-    final parse = _QueueParse(text, ranges);
+    final parse = _QueueParse(text, ranges, bindings);
     _pending[row] = parse;
     final remembered = <String, Set<String>>{};
     for (final entry in (row['queueLabels'] as Map? ?? const {}).entries) {
@@ -786,38 +778,45 @@ class QueueNames {
         entry.key as String,
       );
     }
-    final input = (text, ends, remembered.keys.toList());
+    final picked = <int, int>{
+      for (final b in bindings as List? ?? const [])
+        if (ends[b['start']] == b['end']) b['start'] as int: b['end'] as int,
+    };
+    final input = (text, ends, remembered.keys.toList(), picked);
     Set<String> keys(_QueueResult result) {
-      bool possiblePrefix(String key) {
-        final previous = (row['queueLabels'] as Map?)?[key] as String?;
-        if (previous == null) return true;
-        final label = foldMentionLabel(previous);
-        return result.partial.any(
-          (prefix) => label.length > prefix.length && label.startsWith(prefix),
-        );
-      }
-
-      final legacy = row['legacyPrefixes'] as Map?;
-      final whitespace = RegExp(r'[ \t]');
-      parse.partial = result.partial.isNotEmpty;
+      final prefixes = {
+        for (final prefix in result.partial)
+          prefix.split(RegExp(r'[ \t]')).first,
+      };
+      final legacy = row['legacyPrefixes'] as Map? ?? const {};
+      final sources = row['legacySources'] as List? ?? const [];
+      final located = {
+        for (final keys in remembered.values) ...keys,
+        for (final keys in legacy.values) ...keys as List,
+        for (final group in sources) ...group[1] as List,
+      };
+      final uncertain = missing.difference(known)
+        ..removeAll(located.whereType<String>());
+      if (prefixes.isNotEmpty) parse.unlocated = uncertain;
       parse.excluded = result.excluded;
       return {
         for (final label in result.labels) ...{
           ...?byName[label],
           ...?remembered[label],
         },
-        if (result.unresolved)
-          ...missing.difference(known)
-        else if (result.partial.isNotEmpty)
+        if (result.unresolved) ...uncertain,
+        if (result.unresolved || prefixes.isNotEmpty)
           for (final key in {
-            ...row['mentions'] as List? ?? const [],
-            for (final prefix in result.partial)
-              ...?legacy?[prefix.split(whitespace).first] as List?,
+            for (final prefix in prefixes) ...?legacy[prefix] as List?,
+            for (final group in sources)
+              if ((group[0] as List).any(prefixes.contains))
+                ...group[1] as List,
+            if (result.unresolved) ...located,
           })
             if (missing.contains(key) &&
                 !known.contains(key) &&
-                possiblePrefix(key as String))
-              key,
+                !(row['queueLabels'] as Map? ?? const {}).containsKey(key))
+              key as String,
       };
     }
 
@@ -872,15 +871,16 @@ class QueueNames {
 }
 
 class _QueueParse {
-  _QueueParse(this.text, this.ranges);
+  _QueueParse(this.text, this.ranges, this.bindings);
+  final Object? bindings;
   final String text;
   final Object? ranges;
   Set<String>? keys;
-  bool partial = false;
+  Set<String> unlocated = const {};
   Set<int> excluded = const {};
 }
 
-typedef _QueueInput = (String, Map<int, int>, List<String>);
+typedef _QueueInput = (String, Map<int, int>, List<String>, Map<int, int>);
 typedef _QueueResult = ({
   Set<String> labels,
   bool unresolved,
@@ -899,9 +899,8 @@ class _QueueLookup {
   final MentionLabelIndex? aliases;
 
   _QueueResult parse(_QueueInput input) {
-    final (text, ends, labels) = input;
-    final remembered = labels.isEmpty ? null : MentionLabelIndex(labels);
-    return queueProseNames(text, members, ends, aliases, remembered);
+    final (text, ends, labels, picked) = input;
+    return queueProseNames(text, members, ends, aliases, labels, picked);
   }
 }
 

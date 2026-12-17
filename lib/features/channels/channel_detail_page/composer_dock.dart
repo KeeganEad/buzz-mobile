@@ -228,15 +228,21 @@ extension on _ResolvedChannelDetailPage {
                 m.end < code[cursor].end;
           }
 
-          final ranges = <QueueMention>{
-            for (final m in old)
-              if (!literal(m) &&
-                  (unresolved.contains(m.start) ||
-                      (ends[m.start] ?? m.end) < m.end))
-                m,
-            for (final m in typed)
-              (start: m.start, end: m.end, pubkey: m.pubkey),
-          }.toList()..sort((a, b) => a.start.compareTo(b.start));
+          final ranges =
+              <QueueMention>{
+                for (final m in old)
+                  if (!literal(m) &&
+                      (unresolved.contains(m.start) ||
+                          (ends[m.start] ?? m.end) < m.end))
+                    m,
+                for (final m in typed)
+                  (start: m.start, end: m.end, pubkey: m.pubkey),
+              }.toList()..sort((a, b) {
+                final start = a.start.compareTo(b.start);
+                if (start != 0) return start;
+                final end = a.end.compareTo(b.end);
+                return end != 0 ? end : a.pubkey.compareTo(b.pubkey);
+              });
           // Old queues lack ranges. Retain their unlocated keys until
           // the roster resolves the text, but never revive deleted ranges.
           final unknown =

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'message_content/markdown_link_mentions.dart';
 import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -35,7 +36,7 @@ void rememberQueueNames(QueueRow row, Iterable<QueueRow> sources) {
   final labels = <String, dynamic>{
     ...?row['queueLabels'] as Map<String, dynamic>?,
   };
-  final prefixes = <String, Set<String>>{};
+  final groups = <List<Object>>[];
   for (final source in sources) {
     final text = (source['editText'] ?? source['text']) as String;
     // Main saved delivery keys but no offsets. Use the first token of
@@ -43,11 +44,17 @@ void rememberQueueNames(QueueRow row, Iterable<QueueRow> sources) {
     if (source['reservedRanges'] == null && !identical(row, source)) {
       final keys = (source['mentions'] as List? ?? const []).cast<String>();
       if (keys.isNotEmpty) {
-        for (final match in RegExp(r'@(\S+)').allMatches(text)) {
-          if (!opensMentionAt(text, match.start)) continue;
-          final prefix = foldMentionLabel(match[1]!);
-          (prefixes[prefix] ??= {}).addAll(keys);
-        }
+        final tokens = RegExp(
+          r'@(\S+)',
+        ).allMatches(text).where((m) => opensMentionAt(text, m.start)).toList();
+        final excluded = mentionsInsideMarkdownLinks(text, [
+          for (final m in tokens) (start: m.start, end: m.start + 1),
+        ]);
+        final prefixes = {
+          for (final (i, m) in tokens.indexed)
+            if (!excluded.contains(i)) foldMentionLabel(m[1]!),
+        };
+        if (prefixes.isNotEmpty) groups.add([prefixes.toList(), keys.toList()]);
       }
     }
     for (final m in queueMentions(source)) {
@@ -59,11 +66,7 @@ void rememberQueueNames(QueueRow row, Iterable<QueueRow> sources) {
       }
     }
   }
-  if (prefixes.isNotEmpty) {
-    row['legacyPrefixes'] = {
-      for (final e in prefixes.entries) e.key: e.value.toList(),
-    };
-  }
+  if (groups.isNotEmpty) row['legacySources'] = groups;
   if (labels.isNotEmpty) row['queueLabels'] = labels;
 }
 
@@ -381,6 +384,7 @@ _QueueData _load(
     ]);
     int? missingPosition;
     final positionsByKey = <String, int>{};
+    final positionsByRecord = <Object?, int>{};
     if (holds.isNotEmpty) {
       final slots = jsonDecode(holds.single['slots'] as String) as List;
       final original = slots.isNotEmpty && slots.first.length > 2
@@ -438,6 +442,9 @@ _QueueData _load(
             position++;
           }
           if (key is String) positionsByKey[key] = position;
+          if (original != null && i < original.length) {
+            positionsByRecord[original[i]] = position;
+          }
           if (surviving.contains(i)) position++;
         }
       }
@@ -476,7 +483,8 @@ _QueueData _load(
           // Unpositioned legacy editors were appended on submission.
           editing['position'] =
               positionsByKey[editing['queueId']] ??
-              missingPosition ??
+              positionsByRecord[id] ??
+              (positionsByKey.isEmpty ? missingPosition : null) ??
               rows.length;
         } else if (replacing) {
           editing['position'] = rows.length;

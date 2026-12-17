@@ -343,7 +343,8 @@ queueProseNames(
   MentionLabelIndex index,
   Map<int, int> ends, [
   MentionLabelIndex? aliases,
-  MentionLabelIndex? remembered,
+  List<String> remembered = const [],
+  Map<int, int> picked = const {},
 ]) {
   final editor = _MarkdownEditingController();
   try {
@@ -356,20 +357,27 @@ queueProseNames(
     final memberEnds = <int, int>{};
     final aliasStarts = <int>{};
     final labels = <String>{};
-    for (final source in [index, ?aliases, ?remembered]) {
+    // Each saved spelling may become the longest match when its profile
+    // loads first. Keep different lengths independent until then.
+    final groups = <int, List<String>>{};
+    for (final label in remembered) {
+      (groups[label.length] ??= []).add(label);
+    }
+    for (final source in [
+      index,
+      ?aliases,
+      for (final group in groups.values) MentionLabelIndex(group),
+    ]) {
       final notifies = typedMentionFilter(text);
       final occurrences = mentionOccurrences(text, const [], known: source);
       final typed = <MentionRange>[];
       var cursor = 0;
       for (final m in occurrences) {
         // An invalid boundary can be part of a longer name such as Bo++.
-        if (!notifies(m.start, m.end)) continue;
+        if (picked.containsKey(m.start) || !notifies(m.start, m.end)) continue;
         if (identical(source, index)) memberEnds[m.start] = m.end;
         if (identical(source, aliases)) aliasStarts.add(m.start);
         if ((spans[m.start] ?? 0) < m.end) spans[m.start] = m.end;
-        if ((ends[m.start] ?? 0) >= m.end) {
-          continue;
-        }
         while (cursor < code.length && code[cursor].end <= m.start) {
           cursor++;
         }
@@ -387,7 +395,10 @@ queueProseNames(
         }
       }
     }
-    spans.addAll(memberEnds);
+    for (final entry in memberEnds.entries) {
+      spans[entry.key] = math.max(entry.value, ends[entry.key] ?? 0);
+    }
+    spans.addAll(picked);
     // A following word can extend a name seen in another queued message.
     // Internal punctuation may instead be part of an unknown single token.
     final internal = RegExp(r'[^\s\p{L}\p{N}]+[\p{L}\p{N}]', unicode: true);
@@ -401,18 +412,20 @@ queueProseNames(
       labels: labels,
       excluded: excluded,
       unresolved: pending.any((start) {
+        if (picked.containsKey(start)) return false;
         final end = spans[start];
         return end == null || internal.matchAsPrefix(text, end) != null;
       }),
       partial: {
         for (final start in pending)
-          if (spans[start] case final end?
-              // An inventory name cannot establish a channel member's
-              // spelling, even when the alias reaches the end of the draft.
-              when more.matchAsPrefix(text, end) != null ||
-                  (aliasStarts.contains(start) &&
-                      !memberEnds.containsKey(start)))
-            foldMentionLabel(text.substring(start + 1, end)),
+          if (!picked.containsKey(start))
+            if (spans[start] case final end?
+                // An inventory name cannot establish a channel member's
+                // spelling, even when the alias reaches the end of the draft.
+                when more.matchAsPrefix(text, end) != null ||
+                    (aliasStarts.contains(start) &&
+                        !memberEnds.containsKey(start)))
+              foldMentionLabel(text.substring(start + 1, end)),
       },
     );
   } finally {
