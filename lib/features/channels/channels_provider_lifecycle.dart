@@ -281,23 +281,6 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     _unreadCatchUpRetry.cancel();
   }
 
-  /// Whether the last list read covered every change, with no revalidation
-  /// pending.
-  bool get _listCurrent =>
-      !_needsSnapshotRevalidation &&
-      _channelListChangesRead >= _channelListChanges;
-
-  /// Tells background work waiting on a list read that it ended.
-  void _endListRead() {
-    final ended = _listReadEnded;
-    _listReadEnded = Completer<void>();
-    ended.complete();
-  }
-
-  /// Whether a fetchFresh read is in flight on the current connection.
-  bool get _freshReadRunning =>
-      _freshRead != null && _freshReadConnection == _connections;
-
   /// Reads the list again, keeping existing state on transient failure.
   Future<void> _readListInBackground() async {
     try {
@@ -318,57 +301,41 @@ extension _ChannelsNotifierLiveSubscriptions on ChannelsNotifier {
     }
   }
 
-  /// With [forRun], or on the connection a background run's own connect
-  /// opened, the read is that run's. See [_BackgroundRunReads].
-  Future<void> _refreshInBackground({
-    bool queueIfBusy = false,
-    bool forRun = false,
-  }) async {
+  Future<void> _refreshInBackground({bool queueIfBusy = false}) async {
     if (_lifecycleRef.read(relaySessionProvider).status !=
         SessionStatus.connected) {
       return;
     }
-    // A read an older connection started never makes this connection's read
-    // wait: this one retires it.
-    final connection = _connections;
-    if (_backgroundRefreshConnection == connection) {
+    if (_backgroundRefreshInFlight) {
       if (queueIfBusy) _backgroundRefreshQueued = true;
       return;
     }
-    final run = _refreshCoordinator.backgroundRun;
-    if (run.connection == connection) {
-      run.connection = null;
-      forRun = true;
-    }
-    final runRead = forRun ? run.pending : null;
     final generation = _buildGeneration;
-    _backgroundRefreshConnection = connection;
-    Future<void> read() =>
-        _needsSnapshotRevalidation ? refresh() : _readListInBackground();
+    _backgroundRefreshInFlight = true;
     try {
-      await (runRead == null ? read() : run.start(runRead, read));
+      if (_needsSnapshotRevalidation) {
+        await refresh();
+      } else {
+        await _readListInBackground();
+      }
     } finally {
-      // A retired read leaves the in-flight state to the newer connection's.
-      if (generation == _buildGeneration &&
-          _backgroundRefreshConnection == connection) {
-        _backgroundRefreshConnection = null;
+      if (generation == _buildGeneration) {
+        _backgroundRefreshInFlight = false;
         final queued = _backgroundRefreshQueued;
         _backgroundRefreshQueued = false;
-        if (_listCurrent) {
+        if (!_needsSnapshotRevalidation &&
+            _channelListChangesRead >= _channelListChanges) {
           // This read covered everything, including any read queued behind
           // it, so the backoff starts over.
           _listReadRetry.cancel();
         } else if (queued) {
           // The queued read still waits out the gap after the read before it.
           _readListIfChanged();
-        } else if (runRead?.fence == null) {
+        } else {
           // The read failed or was incomplete. Nothing else would retry it
-          // before the next change, resume or reconnect. A background run's
-          // own read leaves the backoff to the app's reads: the next open
-          // reads the list anyway.
+          // before the next change, resume or reconnect.
           _listReadRetry.schedule(_readListIfChanged);
         }
-        _endListRead();
       }
     }
   }
@@ -637,130 +604,34 @@ class _Backoff {
   }
 }
 
-/// What background work, such as an iOS background refresh, reads of the
-/// channel list.
-extension ChannelsNotifierBackgroundWork on ChannelsNotifier {
-  /// Whether a list is loaded, read or restored from the saved copy.
-  bool get hasList => _hasLoaded || _hasCachedSnapshot;
-
-  /// How many times the session has connected. Background work notes it
-  /// before connecting, for [settleListForBackgroundWork].
-  int get connections => _connections;
-
-  /// Starts telling the list read a background run starts, and the unread
-  /// catch-up that read starts, apart from reads the app starts itself.
-  void beginBackgroundRun() => _refreshCoordinator.backgroundRun.begin();
-
-  /// Notes that the run's connect is opening a connection, so the list read
-  /// that connection starts is the run's.
-  void noteBackgroundRunConnecting() =>
-      _refreshCoordinator.backgroundRun.connection = _connections + 1;
-
-  /// Ends the run. With [retire], as when the run is cut off, its own list
-  /// read and the unread catch-up it started stop if still current. A read
-  /// the run only joined keeps running.
-  void endBackgroundRun({required bool retire}) {
-    final run = _refreshCoordinator.backgroundRun;
-    if (retire && run.fence?.isCurrent == true) {
-      _refreshCoordinator.retireInFlight();
-    }
-    run.end();
-  }
-
-  /// Reads the list once over a socket that stayed open since background work
-  /// noted [connectionsBefore]: what that connection settled may be out of
-  /// date. A new connection read it on connect. A fetchFresh read already
-  /// running on the socket, as Quick Send's DM open starts, is joined instead:
-  /// a new read would retire it.
-  ///
-  /// Then waits for the running list reads to end, and returns whether the
-  /// list is current: every change read and no revalidation pending. A read
-  /// that ends with changes unread is not retried until the app opens, so the
-  /// result is then false. Also returns false once [stopped] is true.
-  ///
-  /// Once this returns true, [waitForUnreadCatchUp] waits for the catch-up
-  /// that read started.
-  Future<bool> settleListForBackgroundWork(
-    int connectionsBefore, {
-    required bool Function() stopped,
-  }) async {
-    final ref = _lifecycleRef;
-    if (stopped() ||
-        ref.read(relaySessionProvider).status != SessionStatus.connected) {
+extension BackgroundChannelRead on ChannelsNotifier {
+  /// The foreground owns the generation. A grant only borrows its current
+  /// value, so a later foreground read always wins, even during expiry.
+  Future<bool> refreshForBackgroundRun(bool Function() stopped) async {
+    if (stopped()) return false;
+    final coordinator = _refreshCoordinator;
+    final fence = _ChannelRefreshFence(
+      coordinator,
+      coordinator.currentScope(),
+      coordinator.generation,
+      stopped,
+    );
+    try {
+      final channels = await _fetchChannels(background: fence);
+      fence.ensureCurrent();
+      _hasLoaded = true;
+      _listState = AsyncData(channels);
+      await _catchUpUnreadEvents(channels, fence, _subscriptionVersion);
+      return fence.isCurrent &&
+          _channelListChangesRead >= _channelListChanges &&
+          !_needsSnapshotRevalidation &&
+          fence.historyComplete;
+    } on StaleChannelRefresh {
       return false;
     }
-    if (_connections <= connectionsBefore && !_freshReadRunning) {
-      _channelListChanges++;
-      unawaited(_refreshInBackground(queueIfBusy: true, forRun: true));
-    }
-    while (_backgroundRefreshConnection != null || _freshReadRunning) {
-      await _listReadEnded.future;
-      if (stopped() || !ref.mounted) return false;
-    }
-    return _listCurrent;
   }
 }
 
-/// The list read a background run started: the one
-/// [ChannelsNotifierBackgroundWork.settleListForBackgroundWork] starts, or the
-/// read of a connection the run's own connect opened, including the full read
-/// it makes to revalidate the list. A fetchFresh read the run joined is not
-/// the run's, nor is the read of a connection something else was opening.
-///
-/// The read is marked by its fence, which its unread catch-up shares, so a
-/// cut-off run can stop both without stopping a read the app started.
-class _BackgroundRunReads {
-  static const _zoneKey = #backgroundRunRead;
-
-  // Set while a run is live and hasn't begun its read. Its read runs in a
-  // zone holding it, so the fence that read begins can be told apart from one
-  // another read begins meanwhile.
-  _RunRead? _read;
-
-  /// The connection the run's own connect is opening.
-  int? connection;
-
-  /// The fence of the run's read.
-  _ChannelRefreshFence? fence;
-
-  void begin() {
-    _read = _RunRead();
-    connection = null;
-    fence = null;
-  }
-
-  void end() {
-    _read = null;
-    connection = null;
-    fence = null;
-  }
-
-  /// The run's read, until it begins its fence.
-  _RunRead? get pending => _read;
-
-  /// Runs [body] as [read].
-  Future<void> start(_RunRead read, Future<void> Function() body) =>
-      runZoned(body, zoneValues: {_zoneKey: read});
-
-  /// Marks [fence] when the run's read begins it.
-  void claim(_ChannelRefreshFence fence) {
-    final read = _read;
-    if (read == null || !identical(Zone.current[_zoneKey], read)) return;
-    _read = null;
-    fence.forBackgroundRun = true;
-    read.fence = fence;
-    this.fence = fence;
-  }
-}
-
-/// A background run's read. Its [fence] stays null when the read joined one
-/// already running.
-class _RunRead {
-  _ChannelRefreshFence? fence;
-}
-
-/// Reads [filters] one by one after their batch failed, at most the request
-/// concurrency at a time. Returns null when one hit a relay deadline.
 Future<List<NostrEvent>?> _fetchChannelHistoryFallback(
   RelaySessionNotifier session,
   List<NostrFilter> filters,

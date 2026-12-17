@@ -203,7 +203,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
     if (!_lifecycleRef.mounted) return;
     // A catch-up that misses channels is retried, as a list read.
     var incomplete = false;
-    _settledUnreadGeneration = null;
+    if (!fence.forBackgroundRun) _settledUnreadGeneration = null;
     var catchUpChannelIds = const <String>{};
     try {
       // Before any read that can throw, so a failed setup marks them unknown.
@@ -303,7 +303,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         session,
         filters,
         operation: 'unread catch-up',
-        ensureCurrent: fence.ensureCurrent,
+        fence: fence,
         failedChannelIds: failedChannelIds,
       );
       // The relay round-trip above is the window Jed's probes park in: a newer
@@ -448,7 +448,13 @@ extension _UnreadCatchUp on ChannelsNotifier {
           }
           continue;
         }
-        if (!_recordUnreadEvent(channel, event, myPk, quiet: quiet).recorded) {
+        if (!_recordUnreadEvent(
+          channel,
+          event,
+          myPk,
+          quiet: quiet,
+          loadSender: !fence.forBackgroundRun,
+        ).recorded) {
           continue;
         }
         recordedAtByChannel[channelId] = max(
@@ -581,18 +587,21 @@ extension _UnreadCatchUp on ChannelsNotifier {
     } finally {
       // Optional history can terminate without data. Release this destination
       // with its retained unread state, but never settle a retired request.
-      if (_lifecycleRef.mounted &&
+      if (fence.forBackgroundRun) {
+        // A grant reports its own result. Only a live read settles the
+        // foreground destination and controls its retry backoff.
+        fence.historyComplete = fence.isCurrent && !incomplete;
+      } else if (_lifecycleRef.mounted &&
           !_isCatchUpRetired(fence, subscriptionGeneration)) {
         _lifecycleRef
             .read(_historyStatusProvider.notifier)
             .setIncomplete(incomplete);
         _settledUnreadGeneration = subscriptionGeneration;
         _notifyUnreadReadinessChanged();
-        // A background run's catch-up leaves the backoff to the app's.
-        if (!incomplete) {
-          _unreadCatchUpRetry.cancel();
-        } else if (!fence.forBackgroundRun) {
+        if (incomplete) {
           _unreadCatchUpRetry.schedule(_retryUnreadCatchUp);
+        } else {
+          _unreadCatchUpRetry.cancel();
         }
       }
     }
@@ -611,7 +620,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
         _isCatchUpRetired(fence, subscriptionGeneration)) {
       return;
     }
-    _homeRoots.retry.cancelPending();
+    if (!fence.forBackgroundRun) _homeRoots.retry.cancelPending();
     void retryRoots() {
       if (!_lifecycleRef.mounted ||
           _isCatchUpRetired(fence, subscriptionGeneration)) {
@@ -697,7 +706,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
               ),
           ],
           operation: 'thread root lookup',
-          ensureCurrent: fence.ensureCurrent,
+          fence: fence,
           failedChannelIds: failed,
         );
         if (!_lifecycleRef.mounted ||
@@ -727,7 +736,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       }
 
       if (_homeRoots.pending.isEmpty) {
-        _homeRoots.retry.cancel();
+        if (!fence.forBackgroundRun) _homeRoots.retry.cancel();
       } else if (!fence.forBackgroundRun) {
         _homeRoots.retry.schedule(retryRoots);
       }
@@ -784,6 +793,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
           event,
           myPk,
           quiet: recordQuiet,
+          loadSender: !fence.forBackgroundRun,
         ).recorded) {
           changed[channel.id] = max(changed[channel.id] ?? 0, event.createdAt);
         }
@@ -928,7 +938,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
           if (shared) ..._headDeletionFilters(heads, since),
         ],
         operation: 'activity gap read',
-        ensureCurrent: fence.ensureCurrent,
+        fence: fence,
         failedChannelIds: failedChannelIds,
         optional: true,
       );
@@ -1017,6 +1027,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
           for (final channelId in unprobed) channelId: heads[channelId]!,
         }, since),
         operation: 'activity head deletion read',
+        fence: fence,
         optional: true,
       );
     } catch (error) {

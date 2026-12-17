@@ -333,68 +333,6 @@ void main() {
         expect(h.session.state.status, SessionStatus.disconnected);
       });
     });
-
-    test('a hold that keeps the socket only for its work disconnects at once '
-        'at its limit, unless another hold still keeps it open', () {
-      fakeAsync((async) {
-        late _Harness h;
-        unawaited(_Harness.start().then((started) => h = started));
-        async.elapse(Duration.zero);
-        h.sockets.last.connectSuccessfully();
-        h.session.onAppPaused();
-        h.session.holdForBackgroundWork(
-          const Duration(seconds: 20),
-          keepSocket: false,
-        );
-        final reply = h.session.holdForBackgroundWork(
-          const Duration(seconds: 30),
-        );
-        async.elapse(const Duration(seconds: 20));
-        expect(h.session.state.status, isNot(SessionStatus.disconnected));
-        reply();
-        async.elapse(const Duration(seconds: 4));
-        expect(h.session.state.status, isNot(SessionStatus.disconnected));
-        async.elapse(const Duration(seconds: 1));
-        expect(h.session.state.status, SessionStatus.disconnected);
-
-        h.session.connectForBackgroundWork(timeout: const Duration(seconds: 5));
-        async.elapse(Duration.zero);
-        h.sockets.last.connectSuccessfully();
-        h.session.holdForBackgroundWork(
-          const Duration(seconds: 20),
-          keepSocket: false,
-        );
-        async.elapse(const Duration(seconds: 20));
-        expect(h.session.state.status, SessionStatus.disconnected);
-      });
-    });
-
-    test('a hold released with disconnect keeps the time the app left, so an '
-        'open while the disconnect waits on cleanup reconnects', () {
-      fakeAsync((async) {
-        late _Harness h;
-        unawaited(_Harness.start().then((started) => h = started));
-        async.elapse(Duration.zero);
-        h.sockets.last.connectSuccessfully();
-        final cleanup = Completer<void>();
-        h.session.registerBeforePause(() => cleanup.future);
-        h.session.onAppPaused();
-        final release = h.session.holdForBackgroundWork(
-          const Duration(seconds: 20),
-          keepSocket: false,
-        );
-        // iOS suspended the app for minutes before the hold ended.
-        h.now = h.now.add(const Duration(minutes: 3));
-        release(disconnect: true);
-        async.elapse(Duration.zero);
-        final socketsBefore = h.sockets.length;
-        h.session.onAppResumed();
-        async.elapse(Duration.zero);
-        expect(h.sockets, hasLength(socketsBefore + 1));
-        cleanup.complete();
-        async.elapse(Duration.zero);
-      });
-    });
   });
 
   group('resume cursor through RelaySessionNotifier', () {

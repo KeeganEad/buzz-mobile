@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -35,39 +34,17 @@ enum BackgroundRefreshOutcome {
   /// device), or no channel list is loaded, as after a launch in the
   /// background, so there is nothing to refresh.
   signedOut,
-
-  /// The relay session did not connect in time.
-  unreachable,
 }
 
-/// Runs the app's ordinary refresh while iOS grants background time: connects
-/// the relay session and keeps it connected until the channel list and unread
-/// history, which the app loads itself on every connect, are current.
-///
-/// It adds no fetching of its own. Its parts are passed in so the deadline
-/// and expiry rules can be tested apart from the app's providers.
+/// One read-only refresh bounded by the time iOS grants.
 class BackgroundRefresh {
   BackgroundRefresh({
-    required this.holdSession,
     required this.prepare,
-    required this.connect,
     required this.refresh,
     this.softDeadline = backgroundRefreshSoftDeadline,
   });
 
-  /// Keeps the relay session from disconnecting for up to the given time, and
-  /// returns the callback that ends the hold, disconnecting at once when
-  /// asked rather than after the usual grace period. Reaching the time
-  /// disconnects at once too.
-  final void Function({bool disconnect}) Function(Duration maxHold) holdSession;
-
-  /// Returns whether there is a session to refresh: someone is signed in and
-  /// may connect, and a channel list is loaded. It builds nothing, so a run
-  /// that skips opens no socket.
   final Future<bool> Function() prepare;
-
-  /// Connects the relay session, and returns whether it did within the time.
-  final Future<bool> Function(Duration timeout) connect;
 
   /// Completes when the channel list and unread history have settled, and
   /// returns whether reading the history succeeded throughout. Once
@@ -80,9 +57,7 @@ class BackgroundRefresh {
   Completer<BackgroundRefreshOutcome>? _stop;
 
   /// Runs one refresh. [elapsed] is how long the task already ran before this
-  /// call, which counts against the soft deadline. The session is held only
-  /// once [prepare] finds something to refresh, and the hold ends before this
-  /// returns, whatever the outcome.
+  /// call, which counts against the soft deadline.
   Future<BackgroundRefreshOutcome> run({
     Duration elapsed = Duration.zero,
   }) async {
@@ -101,21 +76,10 @@ class BackgroundRefresh {
       budget,
       () => stopWith(BackgroundRefreshOutcome.deadline),
     );
-    void Function({bool disconnect})? release;
-    var cutOff = false;
     try {
-      final outcome = await Future.any([
-        _work(budget, stop, (hold) => release = hold),
-        stop.future,
-      ]);
-      cutOff = outcome != BackgroundRefreshOutcome.completed;
-      return outcome;
+      return await Future.any([_work(stop), stop.future]);
     } finally {
       deadline.cancel();
-      // A run that ended short of a current list may have left a read out on
-      // the socket. Disconnecting now means an open after it reconnects and
-      // reads the list rather than keep that socket.
-      release?.call(disconnect: cutOff);
       _stop = null;
     }
   }
@@ -133,26 +97,16 @@ class BackgroundRefresh {
     if (stop != null && !stop.isCompleted) stop.complete(outcome);
   }
 
-  /// Runs the stages in turn. Each await may outlast the run, which by then
-  /// has released the session, so a stopped run starts no later stage: a
-  /// connect after that would leave a socket open with no hold to end it.
   Future<BackgroundRefreshOutcome> _work(
-    Duration budget,
     Completer<BackgroundRefreshOutcome> stop,
-    void Function(void Function({bool disconnect}) release) held,
   ) async {
-    final startedAt = clock.stopwatch()..start();
     final signedIn = await prepare();
     if (stop.isCompleted) return stop.future;
     if (!signedIn) return BackgroundRefreshOutcome.signedOut;
-    // Only now, so a run with nothing to refresh builds no session.
-    held(holdSession(budget - startedAt.elapsed));
-    // A run that returned has ended too, though nothing completed its stop.
     bool stopped() => stop.isCompleted || !identical(_stop, stop);
-    final connected = await connect(budget - startedAt.elapsed);
+    final complete = await refresh(stopped);
     if (stop.isCompleted) return stop.future;
-    if (!connected) return BackgroundRefreshOutcome.unreachable;
-    return await refresh(stopped)
+    return complete
         ? BackgroundRefreshOutcome.completed
         : BackgroundRefreshOutcome.incomplete;
   }

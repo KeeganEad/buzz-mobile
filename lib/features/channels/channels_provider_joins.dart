@@ -70,12 +70,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
       await _fenced(
         fence,
         // Checked per page, so a retired read stops paging.
-        _fetchChannelMemberships(
-          session,
-          pubkey,
-          strong: strong,
-          ensureCurrent: fence.ensureCurrent,
-        ),
+        _fetchChannelMemberships(session, pubkey, strong: strong, fence: fence),
       ),
       kind: 39002,
     ).values.toList();

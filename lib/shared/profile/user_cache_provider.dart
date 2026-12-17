@@ -359,9 +359,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     List<String> pubkeys, {
     bool refreshCached = false,
     void Function()? ensureCurrent,
+    Future<List<NostrEvent>> Function(RelaySessionNotifier, NostrFilter)? read,
   }) async {
     final requested = pubkeys.map((pubkey) => pubkey.toLowerCase()).toSet();
-    _trackVerified(requested);
+    // Tracking starts live verification. Only foreground lookups need it.
+    if (read == null) _trackVerified(requested);
     final toFetch = requested
         .where((pubkey) => refreshCached || !_isCached(pubkey))
         .toList();
@@ -372,9 +374,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       if (!_isCurrent(generation)) {
         throw StateError('Profile request belongs to a retired cache');
       }
-      final events = await session.fetchHistory(
-        NostrFilters.profilesBatch(batch),
-      );
+      final filter = NostrFilters.profilesBatch(batch);
+      final events = await (read == null
+          ? session.fetchHistory(filter)
+          : read(session, filter));
+      ensureCurrent?.call();
       if (!await _verifyAndMerge(events, generation)) {
         throw StateError('Profile request belongs to a retired cache');
       }

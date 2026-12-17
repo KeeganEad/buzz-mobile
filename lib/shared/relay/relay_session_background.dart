@@ -15,7 +15,7 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
         _now().difference(backgroundedAt) >=
             RelaySessionNotifier._backgroundGraceDuration;
     // Keep a socket held open for background work: an OK may still come.
-    final heldOpen = _socketKeepingHolds > 0 && _socketConnected;
+    final heldOpen = _backgroundWorkHolds > 0 && _socketConnected;
     if ((heldOpen || !backgroundedLongEnoughToRequireReconnect) &&
         status == SessionStatus.connected) {
       return;
@@ -41,64 +41,36 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
   /// the app does work in the background, such as sending a notification
   /// reply. Returns a callback that ends the hold; it also ends by itself
   /// after [maxHold]. When the last hold ends in the background, the usual
-  /// grace period starts again, or with `disconnect`, the session disconnects
-  /// at once.
-  ///
-  /// A hold that doesn't [keepSocket] keeps the socket only for its work,
-  /// as a background refresh does: an open replaces the socket as after any
-  /// long absence, and reaching [maxHold] disconnects at once.
+  /// grace period starts again.
   ///
   /// A grace disconnect already waiting on its before-pause callbacks checks
   /// for holds before it disconnects, so it can't cut off work that started
   /// after it began.
-  void Function({bool disconnect}) _holdForBackgroundWork(
-    Duration maxHold,
-    bool keepSocket,
-  ) {
+  void Function() _holdForBackgroundWork(Duration maxHold) {
     _backgroundWorkHolds++;
-    if (keepSocket) _socketKeepingHolds++;
     var released = false;
     late final Timer limit;
-    void release({bool disconnect = false}) {
+    void release() {
       if (released) return;
       released = true;
       limit.cancel();
       _backgroundWorkHolds--;
-      if (keepSocket) _socketKeepingHolds--;
-      if (_backgroundWorkHolds > 0 || _backgroundedAt == null || _paused) {
-        return;
-      }
-      if (disconnect) {
-        _backgroundGraceTimer?.cancel();
-        unawaited(_pauseAfterCallbacks());
-      } else {
+      if (_backgroundWorkHolds == 0 && _backgroundedAt != null && !_paused) {
         onAppPaused();
       }
     }
 
-    limit = Timer(maxHold, () => release(disconnect: !keepSocket));
+    limit = Timer(maxHold, release);
     return release;
   }
 
-  Future<void> _pauseAfterCallbacks() async {
-    final callbacks = _beforePauseCallbacks.values.toList();
-    try {
-      await Future.wait(callbacks.map((callback) => callback()));
-    } catch (error) {
-      debugPrint('Background cleanup failed: $error');
-    }
-    if (_backgroundedAt != null && _backgroundWorkHolds == 0) _pauseNow();
-  }
-
   /// Connects for background work and waits up to [timeout] until the session
-  /// can publish. Returns whether it can, and calls [onConnect] when it opens
-  /// the connection itself. Hold the session with
+  /// can publish. Returns whether it can. Hold the session with
   /// [_holdForBackgroundWork] first, or the grace period may disconnect it.
   Future<bool> _connectForBackgroundWork(
     Duration timeout,
     SessionStatus status,
     Ref ref,
-    void Function()? onConnect,
   ) async {
     if (_socketConnected) return true;
     if (_paused ||
@@ -108,7 +80,6 @@ extension _RelaySessionBackgroundWork on RelaySessionNotifier {
       _endNetworkReconnect();
       _reconnectTimer?.cancel();
       _reconnectDelayMs = RelaySessionNotifier._baseReconnectDelayMs;
-      onConnect?.call();
       unawaited(_connect(ref.read(relayConfigProvider)));
     }
     var timedOut = false;

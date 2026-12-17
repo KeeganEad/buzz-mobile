@@ -254,18 +254,10 @@ final profileProvider = AsyncNotifierProvider<ProfileNotifier, UserProfile?>(
 class PresenceNotifier extends AsyncNotifier<String> {
   static const _heartbeatInterval = Duration(seconds: 60);
   static const _preferenceKeyPrefix = 'buzz_presence_preference_';
-  // As long as the relay session keeps its socket after the app leaves the
-  // foreground.
-  static const _backgroundGrace = Duration(seconds: 5);
 
   Timer? _heartbeatTimer;
   String? _preferencePubkey;
   String? _manualPresence;
-  // Set in the foreground, so leaving it publishes the status for the
-  // background once, when connected within the grace period, and no later
-  // connect does.
-  bool _backgroundStatusOwed = false;
-  Duration? _leftForegroundAt;
 
   @override
   Future<String> build() {
@@ -290,36 +282,19 @@ class PresenceNotifier extends AsyncNotifier<String> {
     });
 
     final manualPresence = _manualPresence;
-    if (foreground) {
-      _backgroundStatusOwed = true;
-      _leftForegroundAt = null;
-    } else {
-      _heartbeatTimer?.cancel();
-      _heartbeatTimer = null;
-      final status = manualPresence ?? 'away';
-      if (!_backgroundStatusOwed) return Future.value(status);
-      // A reconnect that lands within the grace period still publishes it.
-      // A connect after that, such as for a background refresh, publishes
-      // nothing. Measured on the session's clock for durations, which a
-      // change to the device clock doesn't move.
-      final elapsed = ref.read(relaySessionProvider.notifier).elapsed;
-      final leftAt = _leftForegroundAt ??= elapsed;
-      if (elapsed - leftAt >= _backgroundGrace) {
-        _backgroundStatusOwed = false;
-      } else if (ref.read(relaySessionProvider).status ==
-          SessionStatus.connected) {
-        _backgroundStatusOwed = false;
-        return _setPresence(status);
-      }
-      return Future.value(status);
-    }
     if (manualPresence != null) {
       _heartbeatTimer?.cancel();
       _heartbeatTimer = null;
       return _setPresence(manualPresence);
     }
-    _startHeartbeat();
-    return _setPresence('online');
+
+    if (foreground) {
+      _startHeartbeat();
+      return _setPresence('online');
+    }
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    return _setPresence('away');
   }
 
   void _startHeartbeat() {

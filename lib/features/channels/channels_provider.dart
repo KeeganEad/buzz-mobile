@@ -153,17 +153,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   bool _hasLoaded = false;
   bool _hasCachedSnapshot = false;
   bool _needsSnapshotRevalidation = false;
-  // The connection the background list read in flight started on, if any.
-  int? _backgroundRefreshConnection;
+  bool _backgroundRefreshInFlight = false;
   bool _backgroundRefreshQueued = false;
-  // Counts the session's connections, which background reads key on.
-  int _connections = 0;
-  // The newest fetchFresh read in flight, and the connection it started on.
-  Object? _freshRead;
-  int? _freshReadConnection;
-  // Completes when a background or fetchFresh list read ends, then is
-  // replaced.
-  var _listReadEnded = Completer<void>();
   int _buildGeneration = 0;
   void Function(List<Channel>, Set<String>)? _saveSnapshot;
   String? _memberSnapshotRelayBaseUrl;
@@ -260,10 +251,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final buildGeneration = ++_buildGeneration;
     _huddleReceiptsReading = false;
     _pendingHuddleReceiptMetadata = null;
-    _backgroundRefreshConnection = null;
+    _backgroundRefreshInFlight = false;
     _backgroundRefreshQueued = false;
-    _freshRead = null;
-    _endListRead();
     _refreshCoordinator.retireInFlight();
     final relayBaseUrl = ref.watch(relayConfigProvider).baseUrl;
     final pubkey = ref.watch(myPubkeyProvider)?.toLowerCase();
@@ -303,13 +292,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
         ? null
         : _captureSnapshotWriter(pubkey, relayBaseUrl);
     final connected = Completer<void>();
+    var connectionVersion = 0;
     final sessionState = ref.read(relaySessionProvider);
     final waitingForInitialConnection =
         sessionState.status != SessionStatus.connected;
     ref.listen(relaySessionProvider, (previous, next) {
       if (next.status != SessionStatus.connected) return;
       if (previous?.status != SessionStatus.connected) {
-        _connections++;
+        connectionVersion++;
         _checkSavedDirectoryOnConnect();
       }
       if (waitingForInitialConnection && !connected.isCompleted) {
@@ -340,11 +330,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       // Resume is published before the session hears it. Let the session
       // decide first: one that reconnects reconciles when it connects, so
       // refreshing here too would fetch the same list twice.
-      final versionBeforeResume = _connections;
+      final versionBeforeResume = connectionVersion;
       scheduleMicrotask(() {
         if (!ref.mounted) return;
         // A fast reconnect may already have reconciled before this callback.
-        if (_connections == versionBeforeResume &&
+        if (connectionVersion == versionBeforeResume &&
             ref.read(relaySessionProvider).status == SessionStatus.connected) {
           // As for a reconnect, a failed read is retried.
           final changes = ++_channelListChanges;
@@ -412,6 +402,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   }
 
   Future<List<Channel>> _fetchChannels({
+    _ChannelRefreshFence? background,
     bool subscribeLive = false,
     bool fetchLastMessage = true,
     bool fetchDirectory = false,
@@ -426,12 +417,14 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // Acquire request ownership before the first relay await. Every channel-list
     // path uses this fence so completion order cannot let an older ordinary,
     // directory, or reconnect refresh replace a newer membership list.
-    final fence = await _refreshCoordinator.beginRefresh(
-      fetchesDirectory: fetchDirectory,
-    );
+    final fence =
+        background ??
+        await _refreshCoordinator.beginRefresh(
+          fetchesDirectory: fetchDirectory,
+        );
 
     // Notices from here on arrive live, so this read covers everything before.
-    unawaited(_subscribeChannelListNotices(myPk));
+    if (background == null) unawaited(_subscribeChannelListNotices(myPk));
     // Live changes from here on may not be in this read.
     final listChanges = _channelListChanges;
 
@@ -448,12 +441,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     final memberChannelIdList = memberChannelIds.toList();
     final memberMetasRequest = memberChannelIds.isEmpty
         ? Future.value(const <NostrEvent>[])
-        : session.fetchHistory(
-            NostrFilters.channelMetadata(memberChannelIdList),
-          );
-    final hiddenDmIdsRequest = _fetchHiddenDmIds(session, myPk);
+        : _memberMetadata(session, fence, memberChannelIdList);
+    final hiddenDmIdsRequest = _fetchHiddenDmIds(session, fence, myPk);
     final huddleStartsRequest = _fetchHuddleStarts(
       session,
+      fence,
       memberChannelIdList,
     );
     // The rosters are parsed in slices while these reads are in flight.
@@ -558,7 +550,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       latestRequested,
       failedChannelIds: latestFailedIds,
-      ensureCurrent: fence.ensureCurrent,
+      fence: fence,
     );
     final (displayNames, latestEvents) = await _fenced(fence, () async {
       await Future.wait(eagerError: true, [
@@ -724,6 +716,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     );
     saveSnapshot?.call(channels, _hiddenDmIds);
     // Publish the list before optional immutable receipt reconciliation.
+    if (background != null) return channels;
     final generation = _buildGeneration;
     unawaited(
       Future(
@@ -744,7 +737,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// The relay rejects a request whose filters name more than
   /// [kMaxExplicitChannelValues] channels in aggregate, so larger batches are
   /// split into requests within that cap. An [optional] batch has no
-  /// fallback: any failed request makes it unavailable. [ensureCurrent] is
+  /// fallback: any failed request makes it unavailable. [fence] is
   /// checked before each wave, the fallback's included, so a retired read
   /// sends nothing further.
   Future<List<NostrEvent>?> _fetchChannelHistoryBatch(
@@ -753,7 +746,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     required String operation,
     Set<String>? failedChannelIds,
     bool optional = false,
-    void Function()? ensureCurrent,
+    required _ChannelRefreshFence fence,
   }) async {
     final requests = <List<NostrFilter>>[];
     var channelValues = 0;
@@ -775,7 +768,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       start < requests.length;
       start += _historyRequestConcurrency
     ) {
-      ensureCurrent?.call();
+      fence.ensureCurrent();
       final wave = requests.sublist(
         start,
         min(start + _historyRequestConcurrency, requests.length),
@@ -783,9 +776,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       final results = await Future.wait(
         wave.map((request) async {
           try {
-            return await session.queryRelay(request);
+            return await fence.query(session, request);
           } catch (error) {
             // Per-filter fallback would re-run the timed-out work another way.
+            if (fence.forBackgroundRun) return null;
             if (isRelayDeadlineError(error)) {
               deadline = true;
             } else {
@@ -808,7 +802,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       }
     }
     if (fallback.isEmpty) return events;
-    if (optional) return null;
+    if (optional || fence.forBackgroundRun) return null;
 
     // Fallback starts once every request has settled, so the batch never has
     // more than the request concurrency in flight.
@@ -816,7 +810,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       session,
       fallback,
       failedChannelIds,
-      ensureCurrent,
+      fence.ensureCurrent,
     );
     return fallbackEvents == null ? null : [...events, ...fallbackEvents];
   }
@@ -989,31 +983,13 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (ref.read(relaySessionProvider).status != SessionStatus.connected) {
       throw StateError('Connect to the community before refreshing channels.');
     }
-    // Background work on this connection waits for this read rather than
-    // start one that would retire it.
-    final read = _freshRead = Object();
-    _freshReadConnection = _connections;
-    try {
-      final channels = await _fetch(
-        subscribeLive: true,
-        fetchLastMessage: fetchLastMessage,
-        fetchDirectory: fetchDirectory,
-      );
-      state = AsyncData(channels);
-      return channels;
-    } on StaleChannelRefresh {
-      rethrow;
-    } catch (_) {
-      // As for a background read: the list may have changed since the last
-      // good read, so background work joining this one doesn't call it current.
-      _channelListChanges++;
-      rethrow;
-    } finally {
-      if (identical(_freshRead, read)) {
-        _freshRead = null;
-        _endListRead();
-      }
-    }
+    final channels = await _fetch(
+      subscribeLive: true,
+      fetchLastMessage: fetchLastMessage,
+      fetchDirectory: fetchDirectory,
+    );
+    state = AsyncData(channels);
+    return channels;
   }
 
   /// Best-effort refresh of memberships and, optionally, the open directory.

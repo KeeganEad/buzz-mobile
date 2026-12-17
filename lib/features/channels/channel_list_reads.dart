@@ -35,6 +35,7 @@ Future<Map<String, String>> _resolveDmDisplayNames(
           dmParticipants.toList(),
           refreshCached: refreshCached,
           ensureCurrent: fence.ensureCurrent,
+          read: fence.forBackgroundRun ? fence.history : null,
         ),
   );
   final displayNames = <String, String>{};
@@ -69,14 +70,36 @@ Map<String, NostrEvent> _latestChannelEvents(
   return latestById;
 }
 
+Future<List<NostrEvent>> _memberMetadata(
+  RelaySessionNotifier session,
+  _ChannelRefreshFence fence,
+  List<String> ids,
+) async {
+  if (!fence.forBackgroundRun) {
+    return session.fetchHistory(NostrFilters.channelMetadata(ids));
+  }
+  final events = <NostrEvent>[];
+  for (var i = 0; i < ids.length; i += kMaxExplicitChannelValues) {
+    final chunk = ids.sublist(
+      i,
+      min(i + kMaxExplicitChannelValues, ids.length),
+    );
+    events.addAll(
+      await fence.history(session, NostrFilters.channelMetadata(chunk)),
+    );
+  }
+  return events;
+}
+
 /// The hidden DM ids, or null when the relay doesn't answer.
 Future<Set<String>?> _fetchHiddenDmIds(
   RelaySessionNotifier session,
+  _ChannelRefreshFence fence,
   String myPk,
 ) async {
   try {
     return hiddenDmIdsFromEvents(
-      await session.fetchHistory(NostrFilters.hiddenDms(myPk)),
+      await fence.history(session, NostrFilters.hiddenDms(myPk)),
     );
   } catch (_) {
     return null;
@@ -98,6 +121,7 @@ Set<String> hiddenDmIdsFromEvents(List<NostrEvent> events) {
 
 Future<List<NostrEvent>> _fetchHuddleStarts(
   RelaySessionNotifier session,
+  _ChannelRefreshFence fence,
   List<String> parentChannelIds,
 ) async {
   if (parentChannelIds.isEmpty) return const [];
@@ -136,7 +160,7 @@ Future<List<NostrEvent>> _fetchHuddleStarts(
                 start,
                 min(start + _historyRequestConcurrency, filters.length),
               )
-              .map(session.fetchHistory),
+              .map((filter) => fence.history(session, filter)),
         ),
       );
     }

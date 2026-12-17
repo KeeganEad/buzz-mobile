@@ -87,7 +87,7 @@ final channelDirectoryLoadStatusProvider =
 Future<List<NostrEvent>> _fetchChannelMemberships(
   RelaySessionNotifier session,
   String pubkey, {
-  void Function()? ensureCurrent,
+  _ChannelRefreshFence? fence,
   bool strong = false,
 }) => _fetchPaginatedChannelEvents(
   session,
@@ -96,7 +96,7 @@ Future<List<NostrEvent>> _fetchChannelMemberships(
     '#p': [pubkey],
   },
   operation: 'Channel memberships',
-  ensureCurrent: ensureCurrent,
+  fence: fence,
   strong: strong,
 );
 
@@ -167,13 +167,36 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   final _ChannelRefreshCoordinator _coordinator;
   final int _generation;
 
-  _ChannelRefreshFence(this._coordinator, this.scope, this._generation);
+  _ChannelRefreshFence(
+    this._coordinator,
+    this.scope,
+    this._generation, [
+    this.stopped,
+  ]);
+  final bool Function()? stopped;
+  bool historyComplete = false;
+  bool get forBackgroundRun => stopped != null;
 
-  /// Whether a background run started this read. See [_BackgroundRunReads].
-  bool forBackgroundRun = false;
+  Future<List<NostrEvent>> query(
+    RelaySessionNotifier session,
+    List<NostrFilter> filters,
+  ) {
+    ensureCurrent();
+    return forBackgroundRun
+        ? session.queryInBackground(filters, () => isCurrent)
+        : session.queryRelay(filters);
+  }
+
+  Future<List<NostrEvent>> history(
+    RelaySessionNotifier session,
+    NostrFilter filter,
+  ) => forBackgroundRun
+      ? query(session, [filter])
+      : session.fetchHistory(filter);
 
   /// Whether the refresh still owns the active scope and generation.
   bool get isCurrent =>
+      !(stopped?.call() ?? false) &&
       _coordinator.isMounted() &&
       _generation == _coordinator.generation &&
       scope == _coordinator.currentScope();
@@ -181,7 +204,9 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   /// [isCurrent] without the scope, which is read from providers: whether no
   /// newer refresh has started. Enough to stop work early, not to write.
   bool get isNewest =>
-      _coordinator.isMounted() && _generation == _coordinator.generation;
+      !(stopped?.call() ?? false) &&
+      _coordinator.isMounted() &&
+      _generation == _coordinator.generation;
 
   /// Throws [StaleChannelRefresh] once this refresh has been retired.
   ///
@@ -209,7 +234,10 @@ extension _CatchUpFencing on ChannelsNotifier {
   bool _isCatchUpRetired(
     _ChannelRefreshFence fence,
     int subscriptionGeneration,
-  ) => !fence.isCurrent || subscriptionGeneration != _subscriptionVersion;
+  ) =>
+      !fence.isCurrent ||
+      (!fence.forBackgroundRun &&
+          subscriptionGeneration != _subscriptionVersion);
 }
 
 /// Awaits [future], then rejects the result if the refresh was retired.
@@ -258,9 +286,6 @@ class _ChannelRefreshCoordinator {
   final MembershipAuthorityStore Function() authorities;
 
   int _generation = 0;
-
-  /// The list read a background run started, if any.
-  final backgroundRun = _BackgroundRunReads();
 
   /// Generation of the most recently issued or retired request.
   int get generation => _generation;
@@ -341,7 +366,6 @@ class _ChannelRefreshCoordinator {
     final scope = currentScope();
     final generation = ++_generation;
     final fence = _ChannelRefreshFence(this, scope, generation);
-    backgroundRun.claim(fence);
     // Acquire ownership synchronously, but let the provider finish building
     // before changing another provider's directory status.
     await Future<void>.value();
@@ -446,7 +470,7 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
   required int kind,
   required String operation,
   Map<String, List<String>> tags = const {},
-  void Function()? ensureCurrent,
+  _ChannelRefreshFence? fence,
   bool strong = false,
   int? since,
 }) async {
@@ -455,8 +479,8 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
   int? until;
   String? beforeId;
   for (var pageIndex = 0; pageIndex < _maxChannelDirectoryPages; pageIndex++) {
-    ensureCurrent?.call();
-    final page = await session.queryRelay([
+    fence?.ensureCurrent();
+    final filters = [
       NostrFilter(
         kinds: [kind],
         tags: tags,
@@ -470,8 +494,11 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
           if (strong) 'consistency': 'strong',
         },
       ),
-    ]);
-    ensureCurrent?.call();
+    ];
+    final page = await (fence == null
+        ? session.queryRelay(filters)
+        : fence.query(session, filters));
+    fence?.ensureCurrent();
     if (page.isEmpty) break;
     var madeProgress = false;
     for (final event in page) {
@@ -528,6 +555,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     NostrEvent event,
     String myPk, {
     bool countQuiet = false,
+    bool loadSender = true,
     QuietAgentMessages? quiet,
   }) {
     if (_unscopedUnreadDeletedIds.contains(event.id) ||
@@ -540,7 +568,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       if (_isQuiet(event, channel, classifier)) {
         return (recorded: false, inserted: false);
       }
-      _loadUnknownSender(event, channel, classifier);
+      if (loadSender) _loadUnknownSender(event, channel, classifier);
     }
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.

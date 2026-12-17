@@ -128,7 +128,7 @@ void main() {
   });
 
   test(
-    'reconnect during background refresh retires it and reads once at once',
+    'reconnect during background refresh queues one non-overlapping retry',
     () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -150,12 +150,10 @@ void main() {
         clock.flushMicrotasks();
         final parkedRequests = session.membershipRequests;
         session.disconnect();
-        session.gate = null;
         session.connect();
         clock.flushMicrotasks();
-        // The parked read belongs to the old connection, so the new one reads
-        // without waiting for it, and the parked read sends nothing more.
-        expect(session.membershipRequests, parkedRequests + 1);
+        expect(session.membershipRequests, parkedRequests);
+        session.gate = null;
         gate.complete();
         clock.flushMicrotasks();
         expect(session.membershipRequests, parkedRequests + 1);

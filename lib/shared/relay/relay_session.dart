@@ -132,7 +132,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   final Map<Object, String> _visibleChannelsByOwner = {};
   final Map<Object, Future<void> Function()> _beforePauseCallbacks = {};
   int _backgroundWorkHolds = 0;
-  int _socketKeepingHolds = 0;
   bool _socketConnected = false;
   bool _closedRetryReplayScheduled = false;
   String? _relayUrl;
@@ -207,6 +206,17 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     timeout: timeout,
   );
 
+  /// Check the grant again after hosted authentication, just before sending.
+  Future<List<NostrEvent>> queryInBackground(
+    List<NostrFilter> filters,
+    bool Function() canSend,
+  ) => _postForEvents(
+    '/query',
+    filters.map((f) => f.toJson()).toList(),
+    timeout: const Duration(seconds: 8),
+    canSend: canSend,
+  );
+
   RelayConfig get _snapshotConfig => ref.read(relayConfigProvider);
   HostedRelayAuth get _snapshotAuth => ref.read(hostedRelayAuthProvider);
 
@@ -278,6 +288,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   Future<List<NostrEvent>> _postForEvents(
     String path,
     Object payload, {
+    bool Function()? canSend,
     required Duration timeout,
   }) async {
     if (_disposed || _ageRestricted) {
@@ -308,7 +319,10 @@ class RelaySessionNotifier extends Notifier<SessionState> {
         config,
         inner: client,
         canSend: () =>
-            active() && !_disposed && generation == _contextGeneration,
+            active() &&
+            !_disposed &&
+            generation == _contextGeneration &&
+            (canSend?.call() ?? true),
       ),
     );
     bool retired() =>
@@ -568,6 +582,16 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     });
   }
 
+  Future<void> _pauseAfterCallbacks() async {
+    final callbacks = _beforePauseCallbacks.values.toList();
+    try {
+      await Future.wait(callbacks.map((callback) => callback()));
+    } catch (error) {
+      debugPrint('Background cleanup failed: $error');
+    }
+    if (_backgroundedAt != null && _backgroundWorkHolds == 0) _pauseNow();
+  }
+
   void _pauseNow() {
     _paused = true;
     _socketConnected = false;
@@ -581,16 +605,12 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }
 
   /// See [_RelaySessionBackgroundWork._holdForBackgroundWork].
-  void Function({bool disconnect}) holdForBackgroundWork(
-    Duration maxHold, {
-    bool keepSocket = true,
-  }) => _holdForBackgroundWork(maxHold, keepSocket);
+  void Function() holdForBackgroundWork(Duration maxHold) =>
+      _holdForBackgroundWork(maxHold);
 
   /// See [_RelaySessionBackgroundWork._connectForBackgroundWork].
-  Future<bool> connectForBackgroundWork({
-    required Duration timeout,
-    void Function()? onConnect,
-  }) => _connectForBackgroundWork(timeout, state.status, ref, onConnect);
+  Future<bool> connectForBackgroundWork({required Duration timeout}) =>
+      _connectForBackgroundWork(timeout, state.status, ref);
 
   /// Called by the app lifecycle provider when the app returns to foreground.
   void onAppResumed() => _resumeFromBackground(state.status, ref);
@@ -624,10 +644,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
     );
 
     _socket?.dispose();
-    // Replies to requests sent on the old socket are dropped below, so fail
-    // them now rather than leave their callers waiting out the timeout.
-    // Requests held for AUTH were never sent and go out on this socket.
-    _failSentHistory(Exception('Connection replaced'));
     late final RelaySocket socket;
     socket = _socketFactory(
       wsUrl: config.wsUrl,
@@ -1170,15 +1186,6 @@ class RelaySessionNotifier extends Notifier<SessionState> {
       }
     }
     _historySubscriptions.clear();
-  }
-
-  void _failSentHistory(Object error) {
-    _historySubscriptions.removeWhere((_, entry) {
-      if (entry.heldFilter != null) return false;
-      entry.timeout.cancel();
-      if (!entry.completer.isCompleted) entry.fail(error);
-      return true;
-    });
   }
 
   void _rejectAllPending(Object? error) {
