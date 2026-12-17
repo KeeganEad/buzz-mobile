@@ -53,7 +53,7 @@ class DuoWorkspaceSplit extends HookConsumerWidget {
     // bounds can temporarily override the saved width.
     void resize(double value) {
       final next = value.clamp(min, max);
-      if (next == preferred.value) return;
+      if (next == preferred.value.clamp(min, max)) return;
       preferred.value = next;
       unawaited(prefs.setDouble(widthKey, next));
     }

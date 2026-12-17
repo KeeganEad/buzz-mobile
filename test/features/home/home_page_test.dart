@@ -2358,8 +2358,34 @@ void main() {
     expect(tester.getTopLeft(divider).dx, 425);
     await selectNativeTab('search');
     await tester.pumpAndSettle();
-    await tester.drag(divider, const Offset(-160, 0));
+    tester.view.viewPadding = const FakeViewPadding(left: 76);
+    tester.view.padding = tester.view.viewPadding;
     await tester.pumpAndSettle();
+    await tester.drag(divider, const Offset(40, 0));
+    await tester.pumpAndSettle();
+    expect(prefs.getDouble('duo.listWidth.v1'), 425);
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = tester.view.viewPadding;
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(divider).dx, 425);
+    final hidden = find.byType(CatchUpPage, skipOffstage: false);
+    final heldSize = tester.getSize(hidden);
+    await fold(true);
+    expect(tester.getSize(find.byType(SearchPage)).width, 476);
+    expect(tester.getSize(hidden), heldSize);
+    await fold(false);
+    final previous = debugOnRebuildDirtyWidget;
+    var hiddenBuilds = 0;
+    try {
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is CatchUpPage) hiddenBuilds++;
+      };
+      await tester.drag(divider, const Offset(-160, 0));
+      await tester.pumpAndSettle();
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    expect(hiddenBuilds, 0);
     expect(tester.getSize(find.byType(SearchPage)).width, 375);
     final control = tester.getSemantics(find.bySemanticsLabel('List width'));
     control.owner!.performAction(control.id, ui.SemanticsAction.increase);
@@ -2383,8 +2409,59 @@ void main() {
       matching: find.byType(AnimatedOpacity),
     );
     expect(tester.widget<AnimatedOpacity>(grip).duration, Duration.zero);
+    await selectNativeTab('activity');
+    await tester.pumpAndSettle();
+    expect(tester.getSize(hidden).width, 399);
     await restart();
     expect(tester.getTopLeft(divider).dx, 399);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('Duo rotates Search into portrait at the largest text size', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.viewPadding = const FakeViewPadding(right: 76);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    await pumpMessages(
+      tester,
+      IosNavigationMetricsHost(
+        child: await buildHome(textScaler: const TextScaler.linear(53 / 17)),
+      ),
+    );
+    await selectNativeTab('search');
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
+    tester.view.padding = tester.view.viewPadding;
+    await tester.pumpAndSettle();
+    await binding.defaultBinaryMessenger.handlePlatformMessage(
+      homeTabs!.name,
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('portraitHeaderGeometry', [669, 951, 0, 20, 535, 56]),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    final field = find.byKey(const Key('search-field-container'));
+    expect(tester.getCenter(field).dy, 48);
+    await selectNativeTab('messages');
+    await tester.pumpAndSettle();
+    expect(nativeNavigationControlCenter(tester, 'Messages options').dy, 48);
+    final unreads = find
+        .ancestor(
+          of: find.text('Unreads'),
+          matching: find.byType(GestureDetector),
+        )
+        .first;
+    final bounds = tester.getRect(unreads);
+    await tester.tapAt(bounds.topCenter + const Offset(0, 1));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(find.byKey(const ValueKey('filter-selection'))).dx,
+      closeTo(bounds.center.dx, .01),
+    );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Duo portrait shares the native header row across Home tabs', (

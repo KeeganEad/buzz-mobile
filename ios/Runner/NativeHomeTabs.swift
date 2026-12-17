@@ -42,6 +42,11 @@ private final class NativeHomeTabs: NSObject, FlutterPlatformView, UITabBarContr
     update(arguments)
     channel.setMethodCallHandler { [weak self] call, result in
       guard call.method == "update" else { result(FlutterMethodNotImplemented); return }
+      // Dart installs its geometry handler before sending the first update.
+      if let self, self.host.geometryChannel == nil {
+        self.host.geometryChannel = self.channel
+        self.host.setNeedsLayout()
+      }
       self?.update(call.arguments)
       result(nil)
     }
@@ -89,6 +94,8 @@ private func applyTabColors(
 // selection indicator. Flutter supplies the content for the selected tab.
 private final class HomeTabHost: UIView {
   let tabs = UITabBarController()
+  var geometryChannel: FlutterMethodChannel?
+  private var reportedHeader: [CGFloat]?
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil {
@@ -105,15 +112,26 @@ private final class HomeTabHost: UIView {
         tabs.view.backgroundColor = .clear
         tabs.didMove(toParent: parent)
         setNeedsLayout()
+        // Reserved regions can settle after attachment.
+        DispatchQueue.main.async { [weak self] in self?.setNeedsLayout() }
         break
       }
       responder = current.next
     }
   }
 
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    setNeedsLayout()
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     guard tabs.view.superview === self else { return }
+    // Embedded Search has no navigation bar to publish the portrait row.
+    if let geometryChannel {
+      reportPortraitHeader(to: geometryChannel, previous: &reportedHeader)
+    }
     // Give the controller room for its normal bottom layout, then align the
     // system bar with this platform view's safe-area-adjusted slot.
     let height: CGFloat = 240

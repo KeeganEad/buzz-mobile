@@ -181,28 +181,32 @@ class _ActivitySegments extends HookConsumerWidget {
 
 /// Keep the detail behind the two sliding lists. It remains stationary even
 /// when a drag is reversed or the selected tab changes during the animation.
-class _InboxPager extends StatelessWidget {
+class _InboxPager extends HookWidget {
   const _InboxPager({
     required this.progress,
     required this.split,
     required this.activitySelected,
+    required this.visible,
     required this.children,
   });
 
   final Animation<double> progress;
   final bool split;
   final bool activitySelected;
+  final bool visible;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final pane = DuoToolbarScope.maybeOf(context);
     final strip = pane?.strip;
-    final workspace = split ? DuoWorkspaceSplit.of(context) : null;
-    final book = workspace?.book;
+    // Hold both the divider and fold inset while another tab resizes.
+    final current = split ? DuoWorkspaceSplit.of(context) : null;
+    final held = useRef(current);
+    if (visible || !split || held.value == null) held.value = current;
+    final listWidth = held.value?.divider;
     final left = strip?.side == FoldStripSide.left ? strip!.width : 0.0;
-    final right = (book?.width ?? 0) / 2;
-    final width = workspace?.divider;
+    final right = (held.value?.book?.width ?? 0) / 2;
     Widget page(int index, Widget child) => AnimatedBuilder(
       animation: progress,
       child: child,
@@ -220,16 +224,16 @@ class _InboxPager extends StatelessWidget {
           page(1, children[1]),
           Positioned(
             left: 0,
-            width: width,
-            right: width == null ? 0 : null,
+            width: listWidth,
+            right: listWidth == null ? 0 : null,
             top: 0,
             bottom: 0,
             child: page(
               0,
               MediaQueryOverride(
-                transform: (media) => width == null
+                transform: (media) => listWidth == null
                     ? media
-                    : media.copyWith(size: Size(width, media.size.height)),
+                    : media.copyWith(size: Size(listWidth, media.size.height)),
                 child: pane == null
                     ? children[0]
                     : DuoToolbarScope(

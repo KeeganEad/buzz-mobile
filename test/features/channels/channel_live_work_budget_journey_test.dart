@@ -119,36 +119,51 @@ Future<void> verifyActivityLiveBudget(
 }
 
 void main() {
-  testWidgets('selected Summary DM skips live indexing and honors deletion', (
-    tester,
-  ) async {
-    final (:scope, :deliver) = await selectSummaryDm(tester);
-    final snapshot = scope.read(channelTimelineSnapshotProvider('DM'));
-    for (var i = 0; i < 4; i++) {
-      final batch = _CountedTimeline();
-      snapshot.value = batch;
-      await tester.pumpAndSettle();
-      expect(batch.reads, 0);
-    }
-    expect(find.text('Update in DM'), findsOneWidget);
-    deliver(
-      const NostrEvent(
-        id: 'delete-dm',
-        kind: EventKind.deletion,
-        pubkey: 'alice',
-        createdAt: 101,
-        tags: [
-          ['h', 'DM'],
-          ['e', 'DM'],
-        ],
-        content: '',
-        sig: '',
-      ),
+  for (final history in [false, true]) {
+    testWidgets(
+      'selected Summary DM skips live indexing and honors deletion, history $history',
+      (tester) async {
+        final (:scope, :deliver) = await selectSummaryDm(
+          tester,
+          history: history,
+        );
+        final snapshot = scope.read(channelTimelineSnapshotProvider('DM'));
+        for (var i = 0; i < 4; i++) {
+          final batch = _CountedTimeline();
+          snapshot.value = batch;
+          await tester.pumpAndSettle();
+          expect(batch.reads, 0);
+        }
+        expect(find.text('Update in DM'), findsOneWidget);
+        deliver(
+          const NostrEvent(
+            id: 'delete-dm',
+            kind: EventKind.deletion,
+            pubkey: 'alice',
+            createdAt: 101,
+            tags: [
+              ['h', 'DM'],
+              ['e', 'DM'],
+            ],
+            content: '',
+            sig: '',
+          ),
+        );
+        await tester.pumpAndSettle();
+        if (history) {
+          expect(
+            scope
+                .read(channelMessagesProvider('DM'))
+                .requireValue
+                .map((e) => e.id),
+            contains('delete-dm'),
+          );
+        }
+        expect(find.text('Update in DM'), findsNothing);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
-    await tester.pumpAndSettle();
-    expect(find.text('Update in DM'), findsNothing);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
-
+  }
   testWidgets('selected Summary thread bounds live preview work per burst', (
     tester,
   ) async {
@@ -160,7 +175,7 @@ void main() {
     final watched = [
       for (var i = 0; i < 100; i++)
         if (container.exists(
-          catchUpParentDeletedProvider((
+          displayedMessageDeletedProvider((
             channelId: 'mobile',
             messageId: 'event-$i',
           )),

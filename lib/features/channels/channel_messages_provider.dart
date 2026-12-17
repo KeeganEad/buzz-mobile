@@ -268,7 +268,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     ..._overflowFloors,
   };
 
-  ValueNotifier<List<NostrEvent>?>? _previewSnapshot;
+  ChannelTimelineSnapshot? _previewSnapshot;
 
   @override
   void runBuild() {
@@ -457,6 +457,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
             ? null
             : _nextCursor(history, null, 'Channel history');
       }
+      if (!_usingChannelWindow) _previewSnapshot?._recordHistory(history);
       _confirmLocalMessages(history.map((event) => event.id));
 
       final existing = state.value ?? const <NostrEvent>[];

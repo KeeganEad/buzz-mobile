@@ -341,6 +341,12 @@ class _IosHomeTabs extends HookWidget {
       final channel = bridge.value;
       if (channel == null) return null;
       channel.setMethodCallHandler((call) async {
+        if (call.method == 'portraitHeaderGeometry' && context.mounted) {
+          if (call.arguments case final List<Object?> args) {
+            IosNavigationMetrics.updatePortraitHeader(context, args);
+          }
+          return;
+        }
         if (call.method == 'railGeometry' && context.mounted) {
           IosNavigationMetrics.updateRail(
             context,

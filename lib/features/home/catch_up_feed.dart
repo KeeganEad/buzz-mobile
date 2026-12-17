@@ -315,17 +315,28 @@ final catchUpMessageAuxProvider = Provider.autoDispose
       return mergeThreadEvents(history, live);
     });
 
-/// Activity only needs access transitions, never the preview indexes.
-final activityAccessDeniedProvider = Provider.autoDispose.family((
+/// Both timelines can deny access or learn of a deletion on reconnect.
+/// Observe only changes to the requested status, without a preview index.
+final activityAccessDeniedProvider = Provider.autoDispose.family(
+  (ref, String id) =>
+      ref.watch(_previewUnavailableProvider((channelId: id, messageId: null))),
+);
+
+final _previewUnavailableProvider = Provider.autoDispose.family((
   ref,
-  String id,
+  ({String channelId, String? messageId}) target,
 ) {
+  final id = target.channelId;
+  final message = target.messageId;
   final snapshot = ref.watch(channelTimelineSnapshotProvider(id));
   final solo = ref.watch(soloAccessSnapshotProvider(id));
-  bool isDenied() => snapshot.value == null || solo.value == null;
-  final denied = isDenied();
+  bool unavailable() =>
+      snapshot.value == null ||
+      solo.value == null ||
+      (message != null && (snapshot.deleted(message) || solo.deleted(message)));
+  final missing = unavailable();
   void changed() {
-    if (isDenied() == denied) return;
+    if (unavailable() == missing) return;
     // Publication can occur during a provider lifecycle callback.
     scheduleMicrotask(() {
       if (ref.mounted) ref.invalidateSelf();
@@ -336,7 +347,7 @@ final activityAccessDeniedProvider = Provider.autoDispose.family((
   ref.onDispose(() => snapshot.removeListener(changed));
   solo.addListener(changed);
   ref.onDispose(() => solo.removeListener(changed));
-  return denied;
+  return missing;
 });
 
 // The Messages drill-down previews the activity already on this device. Only
@@ -431,7 +442,9 @@ final displayedMessageDeletedProvider = Provider.autoDispose
           ),
         ),
       );
-      if (inUnread) return true;
+      if (inUnread || ref.watch(_previewUnavailableProvider(target))) {
+        return true;
+      }
       bool deletesParent(NostrEvent event) =>
           (event.kind == EventKind.deletion ||
               event.kind == EventKind.nip29DeleteEvent) &&

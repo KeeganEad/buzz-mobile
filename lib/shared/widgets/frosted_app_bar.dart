@@ -807,11 +807,13 @@ class FrostedAppBar extends StatelessWidget {
     final paintsFrost = frosted && isScrolledUnder;
     final canPop = Navigator.canPop(context);
     final effectiveTitleStyle = _effectiveTitleStyle(context, titleStyle);
-    final barContentHeight = _barContentHeight(
-      context,
-      titleStyle,
-      titleContentHeight,
-    );
+    final barContentHeight =
+        portraitHeader != null &&
+            title == null &&
+            collapsingTitle == null &&
+            !useNativeNavigation
+        ? portraitHeader.height
+        : _barContentHeight(context, titleStyle, titleContentHeight);
     final topPadding =
         portraitHeader?.top ??
         _rowTop(

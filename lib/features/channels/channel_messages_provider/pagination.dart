@@ -62,6 +62,7 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
               _retainedDeepLinkEventIds.contains(event.threadReference.rootId),
         ),
       );
+      _previewSnapshot?._recordHistory(page.aux);
       _pruneOffWindowReplies();
       _usingChannelWindow = true;
       _reconcilePageSummaries(page, pageVersion, liveReplyIds: liveReplyIds);
@@ -223,6 +224,7 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         final pageVersion = ++_threadQuerySerial;
         final page = await _fetchWindowPage(session, cursor);
         if (!_isCurrentInit(initVersion)) return false;
+        _previewSnapshot?._recordHistory(page.aux);
         _updateWindowStore((store) => appendOlderChannelWindow(store, page));
         _reconcilePageSummaries(page, pageVersion);
         _reachedOldest = !channelWindowHasMore(_windowStore);
@@ -261,6 +263,7 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         older.where((event) => isOlderThanChannelCursor(event, oldest)).toList()
           ..sort(compareChannelTimelineEventsChronologically);
     if (preceding.isEmpty) return false;
+    _previewSnapshot?._recordHistory(preceding);
     _legacyHistoryCursor = _nextCursor(preceding, oldest, 'Channel history');
     final seenIds = _historyState.value?.map((e) => e.id).toSet() ?? {};
     // A relay can repeat an event within one page, not just across pages.

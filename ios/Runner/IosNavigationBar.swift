@@ -122,6 +122,21 @@ final class NavigationRefreshBar: UIView {
 
 
 extension UIView {
+  @discardableResult
+  func reportPortraitHeader(to channel: FlutterMethodChannel, previous: inout [CGFloat]?) -> CGRect? {
+    guard let window else { return nil }
+    let row = duoPortraitHeader(in: window)
+    let values: [CGFloat] = [window.bounds.width, window.bounds.height,
+                             row?.minX ?? 0, row?.minY ?? 0, row?.width ?? 0, row?.height ?? 0]
+    if previous != values {
+      previous = values
+      DispatchQueue.main.async { [weak channel] in
+        channel?.invokeMethod("portraitHeaderGeometry", arguments: values)
+      }
+    }
+    return row
+  }
+
   func reportRailGeometry(to channel: FlutterMethodChannel) {
     #if canImport(UIKit, _version: 9127.0.85)
     guard #available(iOS 27.1, *), let window else { return }
@@ -332,18 +347,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
 
   private func layout() {
     // Publish window geometry even when the first route uses a large title.
-    let windowHeader = duoPortraitHeader(in: container.window)
-    if let window = container.window {
-      let values: [CGFloat] = [window.bounds.width, window.bounds.height,
-                    windowHeader?.minX ?? 0, windowHeader?.minY ?? 0,
-                    windowHeader?.width ?? 0, windowHeader?.height ?? 0]
-      if reportedPortraitHeader != values {
-        reportedPortraitHeader = values
-        DispatchQueue.main.async { [weak self] in
-          self?.channel.invokeMethod("portraitHeaderGeometry", arguments: values)
-        }
-      }
-    }
+    let windowHeader = container.reportPortraitHeader(to: channel, previous: &reportedPortraitHeader)
     let portraitHeader = floatingTitle == nil && !backdropOnly ? nil : windowHeader
 
     if standaloneLargeTitle, let scroll = standaloneSurface as? UIScrollView,

@@ -105,14 +105,19 @@ class _FeedCard extends HookConsumerWidget {
         },
       )();
     };
+    // The swipe captures its entry at drag start. The animation may be
+    // replaced before confirmation when Reduce Motion changes.
+    final retire = useRef(onRetire)..value = onRetire;
     void markRead(CatchUpEntry item) {
       if (!context.mounted ||
           ref.read(myPubkeyProvider) != viewer ||
           ref.read(relayConfigProvider).baseUrl != community.baseUrl) {
         return;
       }
-      onRetire?.call(item, swipedHeight: context.size?.height);
-      if (preview?.value?.entry.id == item.id) preview!.value = null;
+      retire.value?.call(item, swipedHeight: context.size?.height);
+      if (preview?.value case final selected?) {
+        if (_sameSummaryGroup(selected.entry, item)) preview!.value = null;
+      }
       _markSummaryRead(ref, item);
     }
 
@@ -589,6 +594,13 @@ bool _splitDuo(BuildContext context) =>
 typedef _SummaryPreview = ({CatchUpEntry entry, int index, LocalKey key});
 const _previewLimit = 3;
 
+// A thread's newest mention can replace the representative event ID.
+bool _sameSummaryGroup(CatchUpEntry a, CatchUpEntry b) =>
+    a.id == b.id ||
+    (a.channel.id == b.channel.id &&
+        a.replyRootId == b.replyRootId &&
+        (a.section == 'Mentions' || b.section == 'Mentions'));
+
 // Only the selected card can outlive its unread row. Observe deletion
 // evidence for its target and at most the three displayed replies.
 bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
@@ -602,16 +614,17 @@ bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
     ),
   );
   if (!accessible) return true;
-  if (ref.watch(activityAccessDeniedProvider(entry.channel.id))) return true;
-  final deleted = entry.threadId == null && entry.section != 'Thread replies'
-      ? displayedMessageDeletedProvider
-      : catchUpParentDeletedProvider;
   final ids = {
     entry.messageId,
     ...entry.channelMessages.reversed.take(_previewLimit).map((e) => e.id),
   };
   return ids.any(
-    (id) => ref.watch(deleted((channelId: entry.channel.id, messageId: id))),
+    (id) => ref.watch(
+      displayedMessageDeletedProvider((
+        channelId: entry.channel.id,
+        messageId: id,
+      )),
+    ),
   );
 }
 

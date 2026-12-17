@@ -211,7 +211,7 @@ class CatchUpPage extends HookConsumerWidget {
         visible &&
             selection != null &&
             selection.key == pane?.selectionKey &&
-            DuoToolbarScope.showsAdjacentConversationOf(context) &&
+            pane?.selectedId != null &&
             !_previewDeleted(ref, selection.entry)
         ? selection
         : null;
@@ -220,7 +220,18 @@ class CatchUpPage extends HookConsumerWidget {
       return null;
     }, [held, preview]);
     final order = useRef<List<_FeedRow>>(const []);
-    final insert = held != null && !rows.any((row) => row.id == held.entry.id);
+    String? liveId(CatchUpEntry entry) {
+      final index = ref.read(_feedIndexProvider);
+      if (index.containsKey(entry.id)) return entry.id;
+      return index.values
+          .where((e) => _sameSummaryGroup(entry, e))
+          .firstOrNull
+          ?.id;
+    }
+
+    final representative = held == null ? null : liveId(held.entry);
+    final selectedId = representative ?? held?.entry.id;
+    final insert = held != null && representative == null;
     final digest = insert
         ? (List.of(rows)..insert(
             _previewIndex(rows, held.entry, held.index, order.value),
@@ -268,7 +279,8 @@ class CatchUpPage extends HookConsumerWidget {
     final pending = useValueListenable(departure);
     final leaving =
         pending != null &&
-            !digest.any((row) => row.id == pending.entry.id) &&
+            liveId(pending.entry) == null &&
+            pending.entry.id != selectedId &&
             !_previewDeleted(ref, pending.entry)
         ? pending
         : null;
@@ -349,7 +361,9 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       );
     }
-    order.value = ordered;
+    order.value = leaving == null
+        ? ordered
+        : ordered.where((row) => row.id != leaving.entry.id).toList();
     final ids = digest.map((item) => item.id).toSet();
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
@@ -426,11 +440,11 @@ class CatchUpPage extends HookConsumerWidget {
       }
     }
     shownOrder.value = rowIds;
-    final lastHeld = useRef<_SummaryPreview?>(null);
-    if (lastHeld.value != held) {
-      cards.remove(lastHeld.value?.entry.id);
-      if (held != null) cards.remove(held.entry.id);
-      lastHeld.value = held;
+    final lastHeld = useRef<(_SummaryPreview?, String?)>((null, null));
+    if (lastHeld.value != (held, selectedId)) {
+      cards.remove(lastHeld.value.$2);
+      cards.remove(selectedId);
+      lastHeld.value = (held, selectedId);
     }
     Widget buildCard(_FeedRow row) {
       if (leaving?.entry.id == row.id) {
@@ -481,7 +495,7 @@ class CatchUpPage extends HookConsumerWidget {
                       })
                       ..ensureVisualUpdate();
                   },
-            isSelected: fallback != null,
+            isSelected: selectedId == row.id,
             item: item,
             strokeColor: theme.brightness == Brightness.dark
                 ? colors.card
@@ -886,7 +900,7 @@ class CatchUpPage extends HookConsumerWidget {
           sliver: _HeldFeedPosition(
             // During a switch the outgoing card still occupies space.
             // Track its height until removal, then follow the new preview.
-            previewId: leaving?.entry.id ?? held?.entry.id,
+            previewId: leaving?.entry.id ?? selectedId,
             containsId: (id) => ordered.any((row) => row.id == id),
             rowAt: (index) => ordered.elementAtOrNull(index + start),
             sliver: SliverList.builder(
@@ -904,12 +918,12 @@ class CatchUpPage extends HookConsumerWidget {
         ),
       if (ready &&
           total != null &&
-          total > ordered.length &&
+          total > digest.length &&
           showAllActivity != null)
         SliverToBoxAdapter(
           child: TextButton(
             onPressed: showAllActivity,
-            child: Text('View ${total - ordered.length} more in All Activity'),
+            child: Text('View ${total - digest.length} more in All Activity'),
           ),
         ),
       if (!feedPending && !caughtUp)

@@ -611,6 +611,8 @@ void main() {
     ('legacy newer', 50, 0),
     ('dm broadcasts', 17, 0),
     ('hidden broadcasts people', 18, 0),
+    ('hidden broadcasts all', 18, 0),
+    ('legacy newer people', 50, 0),
     ('legacy dm', 2, 0),
     ('legacy mixed', 2, 0),
     ('people', 900, 984),
@@ -636,7 +638,7 @@ void main() {
           mixed &&
           (selection.endsWith('people') || selection.endsWith('mentions'));
       final unreadReply =
-          selection == 'legacy newer' ||
+          selection.startsWith('legacy newer') ||
           selection == 'legacy mixed unread' ||
           filteredMixed;
       final alreadyRead =
@@ -664,12 +666,12 @@ void main() {
             const ['e', nestedParentId, '', 'reply'],
           if (selection == 'broadcasts' ||
               selection == 'dm broadcasts' ||
-              (selection == 'hidden broadcasts people' && at != 1000) ||
+              (selection.startsWith('hidden broadcasts') && at != 1000) ||
               (legacy && !dmGap && (!mixed || at != 1000)))
             const ['broadcast', '1'],
         ],
         category:
-            (selection == 'hidden broadcasts people' && at != 1000) ||
+            (selection.startsWith('hidden broadcasts') && at != 1000) ||
                 selection == 'legacy mixed mentions' ||
                 (legacy &&
                     !dmGap &&
@@ -839,7 +841,7 @@ void main() {
         find.ancestor(of: row, matching: find.byType(InboxReadSwipe)),
       );
       if (selection == 'hidden override' ||
-          selection == 'hidden broadcasts people') {
+          selection.startsWith('hidden broadcasts')) {
         reads.apply(
           const ReadStateState(
             isReady: true,
@@ -916,12 +918,12 @@ void main() {
       swipe.onAction();
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
-      if (selection == 'legacy newer') {
+      if (selection.startsWith('legacy newer')) {
         expect(reads.writes, {'mobile': 1000});
         expect(reads.explicitMessages, isEmpty);
         return;
       }
-      if (selection == 'hidden broadcasts people') {
+      if (selection.startsWith('hidden broadcasts')) {
         expect(reads.explicitMessages, {
           for (final e in shown) e.id: e.createdAt,
         });
@@ -4091,6 +4093,44 @@ void main() {
     expect(find.byKey(const ValueKey('mention')), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets(
+    'Duo keeps one selected card when a newer mention leads the thread',
+    (tester) async {
+      FeedItem mention(int i) => FeedItem(
+        id: 'mention-$i',
+        kind: 9,
+        pubkey: author,
+        content: 'Mention $i',
+        createdAt: 100 + i,
+        channelId: 'mobile',
+        channelName: 'mobile',
+        tags: const [
+          ['e', root, '', 'reply'],
+        ],
+        category: 'mention',
+      );
+      final inbox = ValueNotifier(buildInboxItems([mention(1)]));
+      addTearDown(inbox.dispose);
+      final reads = _Reads();
+      final pane = await _openDuoSummary(tester, inbox: inbox, reads: reads);
+      await tester.tap(find.text('Mention 1').first);
+      await tester.pumpAndSettle();
+      expect(pane.selectedId, 'mention-1');
+      inbox.value = buildInboxItems([mention(2), mention(1)]);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('mention-1')), findsNothing);
+      final card = find.byKey(const ValueKey(('card-body', 'mention-2')));
+      expect(
+        tester.getSemantics(card).flagsCollection.isSelected,
+        ui.Tristate.isTrue,
+      );
+      expect(pane.selectedId, 'mention-1');
+      expect(reads.explicitMessages, isEmpty);
+      expect(reads.writes, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
   for (final readFirst in [false, true]) {
     testWidgets(
       'Duo removes deleted selected mention (read first: $readFirst)',
@@ -4247,6 +4287,7 @@ void main() {
     ('Solo denial', false, true, false),
     ('Solo denial during exit', false, true, false),
     ('swiping it away', true, true, false),
+    ('changing motion during the swipe', true, true, false),
     ('selecting another card after a read update', false, true, false),
     ('selecting another card before a read update', false, false, false),
     ('selecting another card with Reduce Motion', false, true, true),
@@ -4351,6 +4392,14 @@ void main() {
           before.topLeft + const Offset(310, 80),
           const Offset(-290, 0),
         );
+        if (action.startsWith('changing motion')) {
+          tester.platformDispatcher.accessibilityFeaturesTestValue =
+              const FakeAccessibilityFeatures(disableAnimations: true);
+          addTearDown(
+            tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+          );
+          await tester.pump();
+        }
       } else {
         final other = find.descendant(
           of: threadCard,
@@ -5435,7 +5484,7 @@ void main() {
 }
 
 Future<({ProviderContainer scope, void Function(NostrEvent) deliver})>
-selectSummaryDm(WidgetTester tester) async {
+selectSummaryDm(WidgetTester tester, {required bool history}) async {
   final relay = _ReactionRelay();
   final reads = _Reads();
   final inbox = ValueNotifier(
@@ -5475,7 +5524,18 @@ selectSummaryDm(WidgetTester tester) async {
   inbox.value = [];
   await tester.pumpAndSettle();
   expect(card, findsOneWidget);
-  return (scope: scope, deliver: (event) => relay.deliver('DM', event));
+  expect(
+    scope.read(homeVisibleFeedProvider).any((e) => e.channel.id == 'DM'),
+    isFalse,
+  );
+  void deliver(NostrEvent event) {
+    if (!history) return relay.deliver('DM', event);
+    // Simulate a deletion missed live and fetched only by the open chat.
+    relay.parentEvents.add(event);
+    scope.invalidate(channelMessagesProvider('DM'));
+  }
+
+  return (scope: scope, deliver: deliver);
 }
 
 Future<ConversationPaneController> _openDuoSummary(
