@@ -229,36 +229,110 @@ void main() {
     );
   }
 
+  for (final inactive in [false, true]) {
+    test(
+      'a foreground read wins while the cold membership page is pending (inactive $inactive)',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final launch = await _Launch.of(prefs);
+        fakeAsync((async) {
+          launch.start(async, binding, inactive: inactive);
+          var held = false;
+          final pending = launch.relay.holdQuery(
+            match: (filter) {
+              if (held || !launch.isMembershipRead(filter)) return false;
+              return held = true;
+            },
+          );
+          launch.run(async);
+          expect(held, isTrue);
+          launch.addChannel();
+          final auth = launch.relay.holdAuth();
+          launch.open(binding);
+          async.elapse(const Duration(milliseconds: 300));
+          expect(launch.outcome, BackgroundRefreshOutcome.opened);
+          pending.complete();
+          async.elapse(const Duration(milliseconds: 100));
+          expect(launch.membershipReads, 1);
+          auth.complete();
+          async.elapse(const Duration(milliseconds: 300));
+          expect(launch.membershipReads, 2);
+          expect(
+            launch.container
+                .read(channelsProvider)
+                .requireValue
+                .map((c) => c.name),
+            unorderedEquals(['general', 'added']),
+          );
+        });
+      },
+    );
+  }
   test(
-    'a foreground read wins while the cold membership page is pending',
+    'a grant leaves a notification connection’s pending list read in charge',
     () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final launch = await _Launch.of(prefs);
       fakeAsync((async) {
         launch.start(async, binding);
-        var held = false;
-        final pending = launch.relay.holdQuery(
-          match: (filter) {
-            if (held || !launch.isMembershipRead(filter)) return false;
-            return held = true;
-          },
+        async.flushMicrotasks();
+        // The reply reads memberships over HTTP and metadata over the live connection.
+        final pending = launch.relay.holdReq();
+        final session = launch.relay.session;
+        final release = session.holdForBackgroundWork(
+          const Duration(seconds: 20),
         );
-        launch.run(async);
-        expect(held, isTrue);
+        unawaited(
+          session.connectForBackgroundWork(timeout: const Duration(seconds: 5)),
+        );
+        async.elapse(const Duration(milliseconds: 300));
+        expect(launch.membershipReads, 1);
         launch.addChannel();
+        launch.run(async);
+        final during = launch.membershipReads;
+        pending.complete();
+        async.elapse(const Duration(seconds: 3));
+        release();
+        final channels = launch.container.read(channelsProvider).requireValue;
+        final saved = ChannelListSnapshotStorage(
+          prefs,
+        ).read(launch.relay.pubkey, 'https://relay.test')!;
+        expect(
+          saved.channels.map((c) => c['name']),
+          unorderedEquals(channels.map((c) => c.name)),
+        );
+        expect(channels.map((c) => c.name), contains('general'));
+        expect(during, 1);
+        expect(launch.outcome, BackgroundRefreshOutcome.incomplete);
+      });
+    },
+  );
+
+  test(
+    'an invalid saved list is ineligible and the foreground can still load',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final launch = await _Launch.of(prefs, saved: false);
+      await prefs.setString(
+        ChannelListSnapshotStorage.key(
+          launch.relay.pubkey,
+          'https://relay.test',
+        ),
+        '{',
+      );
+      fakeAsync((async) {
+        launch.start(async, binding, badge: false);
+        launch.run(async);
+        expect(launch.membershipReads, 0);
+        expect(launch.outcome, BackgroundRefreshOutcome.incomplete);
         launch.open(binding);
         async.elapse(const Duration(milliseconds: 300));
-        expect(launch.outcome, BackgroundRefreshOutcome.opened);
-        expect(launch.membershipReads, 2);
-        pending.complete();
-        async.elapse(const Duration(milliseconds: 300));
         expect(
-          launch.container
-              .read(channelsProvider)
-              .requireValue
-              .map((c) => c.name),
-          unorderedEquals(['general', 'added']),
+          launch.container.read(channelsProvider).requireValue.single.name,
+          'general',
         );
       });
     },

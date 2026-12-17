@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../features/age_gate/age_signal_provider.dart';
@@ -52,8 +53,8 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       if (pubkey == null) return false;
       return ref
               .read(channelListSnapshotStorageProvider)
-              ?.read(pubkey, ref.read(relayConfigProvider).baseUrl) !=
-          null;
+              ?.contains(pubkey, ref.read(relayConfigProvider).baseUrl) ??
+          false;
     },
     refresh: (stopped) async {
       final channels = ref.read(channelsProvider.notifier);
@@ -64,8 +65,8 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
   );
   // Opening the app ends a run: the refresh the app does on open takes over.
   ref.onDispose(run.expire);
-  ref.listen(appForegroundProvider, (_, foreground) {
-    if (foreground) run.appOpened();
+  ref.listen(appLifecycleProvider, (_, next) {
+    if (next == AppLifecycleState.resumed) run.appOpened();
   });
   return run;
 });

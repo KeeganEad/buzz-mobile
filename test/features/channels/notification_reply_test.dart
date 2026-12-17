@@ -338,6 +338,20 @@ void main() {
       await signalReply(_reply('7', channelId: 'solo'));
       expect(outcomes['7'], 'sent');
 
+      // After the background pause a stale reply can be saved locally.
+      var connects = 0;
+      session.onConnect = () async {
+        connects++;
+      };
+      await signalReply(_reply('23', channelId: 'outside'));
+      expect(outcomes['23'], 'draft in $_message');
+      expect(
+        drafts.textFor(composeDraftKey('outside', threadHeadId: _message)),
+        endsWith('reply 23'),
+      );
+      expect(connects, 0);
+      session.onConnect = null;
+
       // When the relay can't be reached in time, nothing is sent and the
       // text is kept.
       session.reachable = false;

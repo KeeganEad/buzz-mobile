@@ -78,9 +78,28 @@ Future<Map<String, String?>> _bestie(WidgetRef ref) async {
   // Captured first: a switch during the awaits must not pair this
   // community's scope with another's Bestie.
   final scope = await _confirmedScope(ref);
-  final bestie = await ref
-      .read(defaultAgentProvider.future)
-      .timeout(const Duration(seconds: 10));
+  final session = ref.read(relaySessionProvider.notifier);
+  final needsRelay =
+      session.backgrounded && ref.read(defaultAgentProvider).value == null;
+  final release = needsRelay
+      ? session.holdForBackgroundWork(const Duration(seconds: 20))
+      : null;
+  final String? bestie;
+  try {
+    if (needsRelay) {
+      if (!await session.connectForBackgroundWork(
+        timeout: const Duration(seconds: 10),
+      )) {
+        throw const _QuickSendRefused("Buzz couldn't reach your community.");
+      }
+      await _confirmedScope(ref, scope);
+    }
+    bestie = await ref
+        .read(defaultAgentProvider.future)
+        .timeout(const Duration(seconds: 10));
+  } finally {
+    release?.call();
+  }
   if (bestie == null) {
     throw const _QuickSendRefused('Choose a Bestie in Buzz first.');
   }
@@ -138,18 +157,17 @@ Future<void> _quickSend(
     throw const _QuickSendRefused('That message is too long.');
   }
   var dm = cachedBestieConversation(ref, bestie);
-  // After its background grace period the session has closed the socket.
-  // Reopen it for this send, then let the background pause start over.
   final session = ref.read(relaySessionProvider.notifier);
-  final paused = switch (ref.read(appLifecycleProvider)) {
-    AppLifecycleState.paused || AppLifecycleState.detached => true,
-    _ => false,
-  };
-  // A launch straight into the background never told the session, and
-  // resuming it would restart the startup connect it is still opening.
-  if (paused && session.backgrounded) session.onAppResumed();
+  final release = session.backgrounded
+      ? session.holdForBackgroundWork(const Duration(seconds: 20))
+      : null;
   try {
-    if (!await _connected(ref)) {
+    final connected = release == null
+        ? await _connected(ref)
+        : await session.connectForBackgroundWork(
+            timeout: const Duration(seconds: 10),
+          );
+    if (!connected) {
       if (dm == null) {
         throw const _QuickSendRefused(
           "Buzz couldn't reach your community, so your message wasn't saved.",
@@ -206,9 +224,7 @@ Future<void> _quickSend(
       }
     }
   } finally {
-    if (paused && ref.read(appLifecycleProvider) != AppLifecycleState.resumed) {
-      session.onAppPaused();
-    }
+    release?.call();
   }
 }
 

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:buzz/shared/community/community.dart';
 import 'package:buzz/shared/community/community_provider.dart';
 import 'package:buzz/shared/community/community_storage.dart';
+import 'package:buzz/shared/crypto/nip44.dart';
 import 'package:buzz/shared/drafts/compose_drafts_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
@@ -17,6 +18,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:nostr/nostr.dart' as nostr;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../helpers/fake_relay.dart';
 
 class _Channels extends ChannelsNotifier {
   @override
@@ -38,13 +41,6 @@ class _Channels extends ChannelsNotifier {
       ),
     ]);
   }
-}
-
-class _Lifecycle extends AppLifecycleNotifier {
-  @override
-  AppLifecycleState build() => AppLifecycleState.resumed;
-
-  void background() => state = AppLifecycleState.paused;
 }
 
 class _Storage extends CommunityStorage {
@@ -78,7 +74,7 @@ class _Relay extends RelaySessionNotifier {
 
   /// Rejects the next message the way an over-quota relay does.
   VoidCallback? rateLimitNextMessage;
-  VoidCallback? onResume;
+  VoidCallback? onConnect;
 
   /// Loses the next message's answer, so it may or may not have landed.
   VoidCallback? timeOutNextMessage;
@@ -104,15 +100,14 @@ class _Relay extends RelaySessionNotifier {
     backgroundedNow = true;
   }
 
-  /// Times the session was brought back from the background.
-  var resumes = 0;
+  @override
+  void Function() holdForBackgroundWork(Duration maxHold) => onAppPaused;
 
   @override
-  void onAppResumed() {
-    resumes++;
-    backgroundedNow = false;
+  Future<bool> connectForBackgroundWork({required Duration timeout}) async {
     connect();
-    onResume?.call();
+    onConnect?.call();
+    return true;
   }
 
   /// Whether the session was told the app is in the background.
@@ -219,7 +214,113 @@ class _Relay extends RelaySessionNotifier {
   }
 }
 
+// Siri calls the host the way QuickSend.swift does and gets its reply.
+Future<(Object?, PlatformException?)> _siri(
+  WidgetTester tester,
+  String method, [
+  Object? arguments,
+]) async {
+  const channel = MethodChannel('buzz/quick_send');
+  Object? result;
+  PlatformException? failure;
+  var replied = false;
+  tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    channel.name,
+    channel.codec.encodeMethodCall(MethodCall(method, arguments)),
+    (reply) {
+      try {
+        result = channel.codec.decodeEnvelope(reply!);
+      } on PlatformException catch (e) {
+        failure = e;
+      }
+      replied = true;
+    },
+  );
+  for (var i = 0; i < 100 && !replied; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(replied, isTrue, reason: '$method never answered');
+  return (result, failure);
+}
+
 void main() {
+  for (final (launch, cached) in [
+    (AppLifecycleState.inactive, true),
+    (AppLifecycleState.inactive, false),
+    (AppLifecycleState.paused, false),
+  ]) {
+    testWidgets(
+      'Siri sends from an iOS launch ($launch) (cached choice $cached)',
+      (tester) async {
+        final relay = FakeRelay(lifecycleState: () => launch);
+        final peer = nostr.Keys.generate().public;
+        final choice = relay.sign(
+          kind: 30078,
+          author: relay.keys,
+          tags: const [
+            ['d', defaultAgentTag],
+            ['t', defaultAgentTag],
+          ],
+          content: nip44Encrypt(
+            getConversationKey(relay.keys.secret, relay.pubkey),
+            jsonEncode({'version': 1, 'agent': peer}),
+          ),
+        );
+        relay.seed([choice]);
+        SharedPreferences.setMockInitialValues({
+          if (cached)
+            'main-agent:https://relay.test:${relay.pubkey}': jsonEncode(
+              choice.toJson(),
+            ),
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final community = Community.create(
+          name: 'relay',
+          relayUrl: 'https://relay.test',
+          nsec: relay.keys.nsec,
+          pubkey: relay.pubkey,
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              ...relay.overrides,
+              savedPrefsProvider.overrideWithValue(prefs),
+              activeCommunityProvider.overrideWith((ref) async => community),
+              channelsProvider.overrideWith(_Channels.new),
+            ],
+            child: const QuickSendHost(),
+          ),
+        );
+        await tester.pump();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(QuickSendHost)),
+        );
+        container.read(channelsProvider);
+        await tester.pump();
+        (container.read(channelsProvider.notifier) as _Channels).cacheDm(
+          relay.pubkey,
+          peer,
+        );
+        final (choiceResult, error) = await _siri(tester, 'bestie');
+        expect(error, isNull);
+        expect((choiceResult as Map)['pubkey'], peer);
+        final (_, failure) = await _siri(tester, 'send', {
+          'scope': choiceResult['scope'],
+          'bestie': peer,
+          'text': 'From Siri',
+        });
+        expect(failure, isNull);
+        expect(
+          relay.published.where((e) => e.kind == 9).single.content,
+          'From Siri',
+        );
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 10));
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets('Siri quick send posts in the Bestie DM', (tester) async {
     const channel = MethodChannel('buzz/quick_send');
     final platformCalls = <String>[];
@@ -260,7 +361,6 @@ void main() {
             (ref) => Stream.value(chosenBestie),
           ),
           channelsProvider.overrideWith(_Channels.new),
-          appLifecycleProvider.overrideWith(_Lifecycle.new),
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
@@ -271,33 +371,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(platformCalls, ['ready'], reason: 'Siri can send once Home is up');
 
-    // Siri calls the host the way QuickSend.swift does and gets its reply.
-    Future<(Object?, PlatformException?)> siri(
-      String method, [
-      Object? arguments,
-    ]) async {
-      Object? result;
-      PlatformException? failure;
-      var replied = false;
-      tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-        channel.name,
-        channel.codec.encodeMethodCall(MethodCall(method, arguments)),
-        (reply) {
-          try {
-            result = channel.codec.decodeEnvelope(reply!);
-          } on PlatformException catch (e) {
-            failure = e;
-          }
-          replied = true;
-        },
-      );
-      for (var i = 0; i < 100 && !replied; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(replied, isTrue, reason: '$method never answered');
-      return (result, failure);
-    }
-
     final container = ProviderScope.containerOf(
       tester.element(find.byType(QuickSendHost)),
     );
@@ -306,26 +379,26 @@ void main() {
     relay.connect();
     await tester.pump();
 
-    final (_, noBestie) = await siri('bestie');
+    final (_, noBestie) = await _siri(tester, 'bestie');
     expect(noBestie?.code, 'failed');
     expect(noBestie?.message, 'Choose a Bestie in Buzz first.');
 
     chosenBestie = bestie.public;
     container.invalidate(defaultAgentProvider);
     await tester.pump();
-    final (named, _) = await siri('bestie');
+    final (named, _) = await _siri(tester, 'bestie');
     final scope = (named! as Map)['scope'];
     expect(named, {'pubkey': bestie.public, 'scope': scope});
 
     // A Bestie looked up before a community switch can't send here.
-    final (_, switched) = await siri('send', {
+    final (_, switched) = await _siri(tester, 'send', {
       'text': 'Remind me to call Sam',
       'bestie': bestie.public,
       'scope': 'https://other.test $scope',
     });
     expect(switched?.message, contains('switched communities'));
 
-    final (_, blank) = await siri('send', {
+    final (_, blank) = await _siri(tester, 'send', {
       'text': '  \n ',
       'bestie': bestie.public,
       'scope': scope,
@@ -335,7 +408,6 @@ void main() {
     expect(relay.published, isEmpty);
 
     // Buzz sat in the background long enough for its socket to close.
-    (container.read(appLifecycleProvider.notifier) as _Lifecycle).background();
     relay
       ..state = const SessionState(status: SessionStatus.disconnected)
       ..backgroundedNow = true;
@@ -343,7 +415,7 @@ void main() {
     // Its catch-up used the write quota, so the first try is turned away.
     relay.rateLimitNextMessage = () {};
     await tester.pumpAndSettle();
-    final (_, failure) = await siri('send', {
+    final (_, failure) = await _siri(tester, 'send', {
       'text': '  Remind me to call Sam  ',
       'bestie': bestie.public,
       'scope': scope,
@@ -379,7 +451,7 @@ void main() {
     storage.reading = Completer<void>();
     container.invalidate(activeCommunityProvider);
     Timer(const Duration(milliseconds: 150), () => storage.reading!.complete());
-    final (_, again) = await siri('send', {
+    final (_, again) = await _siri(tester, 'send', {
       'text': 'And buy milk',
       'bestie': bestie.public,
       'scope': scope,
@@ -403,7 +475,7 @@ void main() {
     }
 
     relay.timeOutNextMessage = stallReload;
-    final (_, unsure) = await siri('send', {
+    final (_, unsure) = await _siri(tester, 'send', {
       'text': 'Call back',
       'bestie': bestie.public,
       'scope': scope,
@@ -423,7 +495,7 @@ void main() {
 
     // A socket that drops just before the message goes out keeps it too.
     relay.dropBeforeNextMessage = true;
-    final (_, dropped) = await siri('send', {
+    final (_, dropped) = await _siri(tester, 'send', {
       'text': 'Then Sam',
       'bestie': bestie.public,
       'scope': scope,
@@ -437,15 +509,13 @@ void main() {
     relay
       ..state = const SessionState(status: SessionStatus.connecting)
       ..backgroundedNow = false;
-    final resumesBefore = relay.resumes;
     Timer(const Duration(milliseconds: 100), relay.connect);
-    final (_, coldLaunch) = await siri('send', {
+    final (_, coldLaunch) = await _siri(tester, 'send', {
       'text': 'And Sam',
       'bestie': bestie.public,
       'scope': scope,
     });
     expect(coldLaunch, isNull);
-    expect(relay.resumes, resumesBefore);
 
     // An admitted send can lose confirmation during reconnect or after
     // a quota rejection. Neither can publish while the reload stalls.
@@ -457,12 +527,15 @@ void main() {
       if (retry) {
         relay.rateLimitNextMessage = stallReload;
       } else {
-        relay.onResume = stallReload;
+        relay
+          ..backgroundedNow = true
+          ..state = const SessionState(status: SessionStatus.disconnected)
+          ..onConnect = stallReload;
       }
       final text = retry ? 'After quota' : 'After reconnect';
       final previous = drafts.textFor(_Relay.dmId);
       final sent = relay.published.length;
-      final (_, held) = await siri('send', {
+      final (_, held) = await _siri(tester, 'send', {
         'text': text,
         'bestie': bestie.public,
         'scope': scope,
@@ -470,7 +543,7 @@ void main() {
       expect(relay.published, hasLength(sent));
       expect(drafts.textFor(_Relay.dmId), '$previous\n\n$text');
       expect(held?.message, contains('draft'));
-      relay.onResume = null;
+      relay.onConnect = null;
       storage.reading!.complete();
       storage.reading = null;
       await tester.pumpAndSettle();
@@ -492,8 +565,8 @@ void main() {
       expect(selection.isLoading, !failed);
       expect(selection.hasError, failed);
       expect(selection.value?.id, storage.communities.first.id);
-      final (_, lookup) = await siri('bestie');
-      final (_, refused) = await siri('send', {
+      final (_, lookup) = await _siri(tester, 'bestie');
+      final (_, refused) = await _siri(tester, 'send', {
         'text': 'For the new community',
         'bestie': bestie.public,
         'scope': scope,

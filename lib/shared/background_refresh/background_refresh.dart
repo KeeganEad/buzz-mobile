@@ -18,7 +18,7 @@ enum BackgroundRefreshOutcome {
   /// The channel list and unread history are current.
   completed,
 
-  /// Both settled, but reading unread history failed for some channels.
+  /// The list or its unread history could not be refreshed in this grant.
   incomplete,
 
   /// The soft deadline passed first.
@@ -30,9 +30,8 @@ enum BackgroundRefreshOutcome {
   /// The app opened first, and its own refresh on open took over.
   opened,
 
-  /// No one is signed in, the session may not connect (an age-restricted
-  /// device), or no channel list is loaded, as after a launch in the
-  /// background, so there is nothing to refresh.
+  /// Sign-in was unavailable or took too long, age restrictions apply,
+  /// or this account has neither a loaded list nor a saved one.
   signedOut,
 }
 

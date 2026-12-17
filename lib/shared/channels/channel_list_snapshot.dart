@@ -66,6 +66,10 @@ class ChannelListSnapshotStorage {
     return '$_keyPrefix:${pubkey.toLowerCase()}:${Uri.encodeComponent(relay)}';
   }
 
+  /// Checks for a candidate without decoding it. Only [read] validates it.
+  bool contains(String pubkey, String relayUrl) =>
+      _prefs.containsKey(key(pubkey, relayUrl));
+
   /// Returns the scope's snapshot, or null when absent or unusable.
   ChannelListSnapshot? read(String pubkey, String relayUrl) {
     final key = ChannelListSnapshotStorage.key(pubkey, relayUrl);

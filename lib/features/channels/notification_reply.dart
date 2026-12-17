@@ -228,7 +228,13 @@ Future<void> _send(
   // Taken before any wait: its delivery check then refuses to publish if the
   // selected community changes.
   final send = ref.read(sendMessageProvider);
-  // A cold launch without a snapshot needs a connection for its first list.
+  // Reject stale notifications locally before waking a paused session.
+  // Without a loaded list the first read can itself need a connection.
+  final loaded = ref.read(channelsProvider).asData?.value;
+  if (loaded != null &&
+      !loaded.any((c) => c.id == link.channelId && c.isMember)) {
+    throw StateError('Not a member of the reply channel');
+  }
   final connected = await ref
       .read(relaySessionProvider.notifier)
       .connectForBackgroundWork(timeout: connectTimeout);
