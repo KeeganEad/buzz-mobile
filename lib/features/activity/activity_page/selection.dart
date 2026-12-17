@@ -55,6 +55,43 @@ bool _usesThreadScope(
       );
 }
 
+(Map<int, ValueKey<String>>, Map<ValueKey<String>, int>) _swipeKeys(
+  List<({String? heading, InboxItem item, bool read})> sections,
+  String? selectedId,
+  Set<InboxItem> attentionRows,
+  bool Function(InboxItem) selected,
+) {
+  final swipeKeys = <int, ValueKey<String>>{};
+  final indices = <ValueKey<String>, int>{};
+  if (selectedId != null) {
+    for (final (index, section) in sections.indexed) {
+      if (section.read) break;
+      final row = section.item;
+      final opened = selected(row);
+      if (!opened && !attentionRows.contains(row)) continue;
+      final key = ValueKey(_swipeId(row, selectedId));
+      // A selected history row takes priority over a separate preview
+      // until catch-up merges their messages.
+      final previous = indices[key];
+      if (previous != null && !opened) continue;
+      if (previous != null) swipeKeys.remove(previous);
+      swipeKeys[index] = key;
+      indices[key] = index;
+    }
+  }
+  return (swipeKeys, indices);
+}
+
+String _swipeId(InboxItem row, String selectedId) {
+  if (row.item.category == 'solo') return 'solo:${row.item.channelId}';
+  if (!row.conversationId.startsWith('dm:')) return row.conversationId;
+  final e = row.groupItems.firstWhere(
+    (e) => e.id == selectedId,
+    orElse: () => row.item,
+  );
+  return '${row.conversationId}:${threadReferenceOf(e.tags).rootId}';
+}
+
 Map<String, int> _displayedMarks(InboxItem item, List<NostrEvent>? solo) => {
   if (solo != null)
     for (final e in solo) e.id: e.createdAt
@@ -155,12 +192,28 @@ typedef _PartialRead = ({
   Map<String, int> exceptions,
 });
 
+// Only passive reads already local at drag start can be left on this device.
+// A manual unread or a message read mid-gesture still needs the explicit read.
+Set<String> _previousReads(WidgetRef ref, InboxItem item) {
+  final reads = ref.read(readStateProvider);
+  final manual = ref.read(inboxLocalStateProvider).unreadBaselines;
+  return {
+    for (final e in item.groupItems)
+      if ((reads.contexts[msgContextKey(e.id)] ?? 0) >= e.createdAt &&
+          !reads.isForcedUnread(msgContextKey(e.id)) &&
+          !manual.containsKey(e.id) &&
+          !readsByOwnMark(e))
+        e.id,
+  };
+}
+
 // Plan both scopes before clearing anything. Only receipts in excess of an
 // ordinary swipe count. A manual unread blocks its scope even on fallback.
 _SwipeWrites? _swipeWrites(
   InboxItem item,
   Map<String, int> marks,
   Map<String, int> individual, {
+  required Set<String> priorReads,
   required Map<String, int> channel,
   required _ReadWindow? channelWindow,
   required _ReadWindow? primary,
@@ -169,71 +222,77 @@ _SwipeWrites? _swipeWrites(
   required _PartialRead Function(Map<String, int>?, Map<String, int>, int)?
   filtered,
 }) {
-  final timestamps = <String, int>{};
-  final exact = Map.of(individual);
-  final ordinary = <String>{
-    ...individual.keys,
+  late final ordinary = <String>{
+    ...individual.keys.where((id) => !priorReads.contains(id)),
     if (!history || primary == null) ...marks.keys,
     if (filtered != null && primary != null)
       ...filtered(null, const {}, primary.ordinary).exceptions.keys,
   };
   bool overLimit(Map<String, int> receipts) =>
+      receipts.length > inboxSwipeExceptionLimit &&
       receipts.keys.where((id) => !ordinary.contains(id)).length >
-      inboxSwipeExceptionLimit;
+          inboxSwipeExceptionLimit;
 
-  // A channel timestamp can cover older replies too. A legacy seed by
-  // itself is never evidence for advancing either timestamp.
-  if (channelWindow != null) {
-    final cap = channelWindow.through;
-    final through =
-        cap != null &&
-            channel.values.where((v) => v > cap).length >
-                inboxSwipeExceptionLimit
-        ? channelWindow.ordinary
-        : cap;
-    if (through != null &&
-        channel.values.any(
-          (v) => v <= through && (legacyThrough == null || v > legacyThrough),
-        )) {
-      timestamps[channelWindow.frontier] = through;
-      if (legacyThrough != null) {
-        marks.removeWhere((_, v) => v <= legacyThrough);
-      }
-    }
-    final sent = timestamps[channelWindow.frontier];
-    for (final e in channel.entries) {
-      if (sent == null || e.value > sent) exact[e.key] = e.value;
-    }
-  }
+  bool supported(Map<String, int> candidates, int at) =>
+      legacyThrough == null ||
+      candidates.values.any((v) => v > legacyThrough && v <= at);
 
-  _SwipeWrites propose(int? through) {
-    if (primary != null && through != null && marks.isNotEmpty) {
+  _SwipeWrites? propose(int? through, int? channelThrough) {
+    final timestamps = <String, int>{};
+    var exact = {...individual, ...channel};
+    if (channelWindow != null &&
+        channelThrough != null &&
+        channel.values.any((v) => v <= channelThrough) &&
+        supported(channel, channelThrough)) {
+      timestamps[channelWindow.frontier] = channelThrough;
+    }
+    if (primary != null && through != null) {
       final frontier = primary.frontier;
       final partial = filtered?.call(marks, exact, through);
       final plan = partial == null
           ? inboxReadPlan(item, frontier, through, marks, exact)
           : (timestamp: partial.watermark, exceptions: partial.exceptions);
       final at = plan.timestamp;
-      if (at != null &&
-          (legacyThrough == null ||
-              marks.values.any((v) => v > legacyThrough && v <= at))) {
-        return (
-          timestamps: {...timestamps, frontier: at},
-          exact: plan.exceptions,
-        );
+      if (at != null && supported(marks, at)) {
+        timestamps[frontier] = at;
+        exact = plan.exceptions;
+      } else {
+        exact.addAll(marks);
+      }
+    } else {
+      exact.addAll(marks);
+    }
+    // A channel mark also covers earlier thread replies and passive reads.
+    final channelAt = timestamps[item.item.channelId];
+    if (channelAt != null) {
+      for (final e in item.groupItems) {
+        if (e.createdAt <= channelAt && !readsByOwnMark(e)) exact.remove(e.id);
       }
     }
-    return (timestamps: timestamps, exact: {...exact, ...marks});
+    if (overLimit(exact)) {
+      exact.removeWhere(
+        (id, _) =>
+            priorReads.contains(id) &&
+            individual.containsKey(id) &&
+            !ordinary.contains(id),
+      );
+      if (overLimit(exact)) return null;
+    }
+    return (timestamps: timestamps, exact: exact);
   }
 
-  final bounded = propose(primary?.through);
-  if (!overLimit(bounded.exact)) return bounded;
-  // Cross matching late arrivals only as far as the ordinary writer would.
-  if (primary == null ||
-      primary.through == null ||
-      primary.through == primary.ordinary) {
-    return null;
+  final thread = primary?.through;
+  final cap = channelWindow?.through;
+  final bounded = propose(thread, cap);
+  if (bounded != null) return bounded;
+  // Cross the narrower scope first. A vetoed scope stays closed on retry.
+  final wider = thread == null ? null : primary!.ordinary;
+  if (wider != thread) {
+    final retry = propose(wider, cap);
+    if (retry != null) return retry;
   }
-  final fallback = propose(primary.ordinary);
-  return overLimit(fallback.exact) ? null : fallback;
+  if (cap == null || cap == channelWindow!.ordinary) return null;
+  final retry = propose(thread, channelWindow.ordinary);
+  return retry ??
+      (wider == thread ? null : propose(wider, channelWindow.ordinary));
 }

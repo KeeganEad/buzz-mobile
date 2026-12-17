@@ -636,11 +636,12 @@ void main() {
   for (final (broadcast, filtered, arrival) in [
     (false, false, false),
     (false, false, true),
+    (false, true, true),
     (true, false, false),
     (true, true, false),
   ]) {
     final scenario = arrival
-        ? 'new preview'
+        ? 'new preview, filtered $filtered'
         : 'broadcast $broadcast, filtered $filtered';
     testWidgets('Solo swipe ($scenario)', (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -737,16 +738,22 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        final preview = find.byKey(const ValueKey('inbox-row-new-solo'));
         expect(
-          find.byKey(const ValueKey('inbox-row-new-solo')),
+          tester.getSemantics(preview).flagsCollection.isSelected,
+          ui.Tristate.isTrue,
+        );
+        expect(
+          find.byKey(const ValueKey('activity-selection-new-solo')),
           findsOneWidget,
         );
         await drag.moveBy(const Offset(-130, 0));
         await drag.up();
         await tester.pumpAndSettle();
         expect(scope.read(readStateProvider).contexts, {
-          activityContextKey(id): 100,
+          filtered ? msgContextKey(id) : activityContextKey(id): 100,
         });
+        expect(preview, findsOneWidget);
         return;
       }
       final swipe = tester.widget<InboxReadSwipe>(
@@ -781,6 +788,18 @@ void main() {
   for (final (selection, count, late) in [
     ('attention swap', 2, 0),
     ('attention swap after return', 2, 0),
+    ('attention swap opened after return', 2, 0),
+    ('attention swap cancel after return', 2, 0),
+    ('catchup people', 20, 980),
+    ('catchup solo people', 20, 980),
+    ('catchup hidden people', 20, 980),
+    ('catchup cached people', 20, 980),
+    ('catchup registry people', 20, 980),
+    ('broadcast dwell', 31, 20),
+    ('broadcast dwell', 31, 30),
+    ('broadcast dwell newest', 31, 16),
+    ('broadcast dwell newest', 31, 17),
+    ('legacy combined', 17, 983),
     ('channel veto', 17, 0),
     ('channel veto', 18, 0),
     ('channel veto dwell', 18, 0),
@@ -864,9 +883,16 @@ void main() {
       final swap = selection.startsWith('attention swap');
       final visible = ValueNotifier(true);
       addTearDown(visible.dispose);
+      final catchup = selection.startsWith('catchup');
+      final soloArrival = selection == 'catchup solo people';
+      final combined = selection == 'legacy combined';
+      final priorDwell = selection.startsWith('broadcast dwell');
+      final newest = selection.endsWith('newest');
       final lateAgent = selection == 'late agent people';
       final mixedAll =
           veto ||
+          priorDwell ||
+          combined ||
           selection == 'mixed all' ||
           selection.startsWith('hidden broadcasts');
       final reverse = selection.startsWith('legacy reverse');
@@ -884,6 +910,7 @@ void main() {
           selection.startsWith('legacy newer') ||
           newerMixed ||
           gap ||
+          combined ||
           prefix ||
           reverse ||
           selection == 'legacy mixed hidden' ||
@@ -901,13 +928,20 @@ void main() {
       final reads = _Reads();
       final dmGap = selection.contains('dm');
       bool broadcast(int at) =>
-          !gap && !prefix && (reverse ? at != 999 : !mixed || at != 1000);
+          !combined &&
+          !gap &&
+          !prefix &&
+          (reverse ? at != 999 : !mixed || at != 1000);
+      bool addressed(int at) => combined ? at != 982 : mixedAll && at != 1000;
       FeedItem reply(int at) => FeedItem(
         id: isRoot(at) ? nestedParentId : 'r$at',
         kind: 9,
         pubkey: lateAgent && at == late
             ? 'late-agent'
-            : (gap && at == 983) || (at == 999 && selection == 'refresh')
+            : (gap && at == 983) ||
+                  (at == 999 &&
+                      (selection == 'refresh' ||
+                          selection == 'catchup hidden people'))
             ? 'hidden-agent'
             : author,
         content: 'Reply $at',
@@ -922,28 +956,41 @@ void main() {
           if (selection == 'broadcasts' ||
               selection == 'dm broadcasts' ||
               onlyBroadcasts ||
-              (mixedAll && at != 1000) ||
+              soloArrival ||
+              addressed(at) ||
               (legacy && !isRoot(at) && !dmGap && broadcast(at)))
             const ['broadcast', '1'],
         ],
-        category:
-            (mixedAll && at != 1000) ||
-                onlyBroadcasts ||
-                swap ||
-                selection == 'legacy mixed mentions' ||
-                (legacy &&
-                    !ownOnly &&
-                    !dmGap &&
-                    broadcast(at) &&
-                    !(ownMark && at == 998)) ||
-                at == 999 && selection == 'refresh'
+        category: soloArrival && at == late
+            ? 'solo'
+            : soloArrival ||
+                  addressed(at) ||
+                  onlyBroadcasts ||
+                  swap ||
+                  selection == 'legacy mixed mentions' ||
+                  (legacy &&
+                      !ownOnly &&
+                      !dmGap &&
+                      broadcast(at) &&
+                      !(ownMark && at == 998)) ||
+                  at == 999 && selection == 'refresh'
             ? 'mention'
             : 'activity',
       );
       final shown = [
         for (var i = 0; i < count; i++)
-          reply(1000 - i - (prefix && i > 0 ? 1 : 0)),
+          if (!(i == 1 && selection == 'catchup hidden people'))
+            reply(
+              combined && i == 16 ? 982 : 1000 - i - (prefix && i > 0 ? 1 : 0),
+            ),
       ];
+      final separate = selection == 'catchup cached people';
+      List<AttentionGroup>? currentGroups = separate
+          ? [
+              (events: [reply(late)], soloMessages: const []),
+            ]
+          : null;
+      final arrivals = Provider<List<AttentionGroup>?>((ref) => currentGroups);
       final startup = selection.startsWith('startup');
       final cached = reply(1000 - count);
       final loading = Completer<HomeFeedResponse>();
@@ -1039,7 +1086,9 @@ void main() {
             child: ActivityPage(
               typeFilter: filter,
               senderFilter: sender,
-              attentionGroups: swap
+              attentionGroups: catchup
+                  ? arrivals
+                  : swap
                   ? Provider<List<AttentionGroup>?>((ref) {
                       final state = ref.watch(readStateProvider);
                       return [
@@ -1095,20 +1144,23 @@ void main() {
         await drag.moveBy(const Offset(-40, 0));
         await drag.moveBy(const Offset(-160, 0));
         await tester.pump();
-        reads.markContextRead('msg:r1000', 1000);
+        final opened = selection.contains('opened');
+        final at = opened ? 999 : 1000;
+        reads.markContextRead('msg:r$at', at);
         inbox.value = buildInboxItems([
           ...shown,
-          FeedItem(
-            id: 'incoming',
-            kind: 9,
-            pubkey: author,
-            content: 'New row',
-            createdAt: 1001,
-            channelId: 'mobile',
-            channelName: 'mobile',
-            tags: const [],
-            category: 'mention',
-          ),
+          if (!opened)
+            FeedItem(
+              id: 'incoming',
+              kind: 9,
+              pubkey: author,
+              content: 'New row',
+              createdAt: 1001,
+              channelId: 'mobile',
+              channelName: 'mobile',
+              tags: const [],
+              category: 'mention',
+            ),
         ]);
         await tester.pump();
         expect(
@@ -1116,6 +1168,19 @@ void main() {
           findsOneWidget,
         );
         expect(row, findsOneWidget);
+        if (selection.contains('cancel')) {
+          await drag.moveBy(const Offset(160, 0));
+          await drag.up();
+          await tester.pumpAndSettle();
+          expect(reads.explicitMessages, isEmpty);
+          await tester.drag(
+            find.byKey(const ValueKey('inbox-row-r999')),
+            const Offset(-400, 0),
+          );
+          await tester.pumpAndSettle();
+          expect(reads.explicitMessages, {'r999': 999});
+          return;
+        }
         await drag.moveBy(const Offset(-130, 0));
         await drag.up();
         await tester.pumpAndSettle();
@@ -1219,7 +1284,23 @@ void main() {
           ),
         );
       }
-      final confirm = swipe.captureAction?.call() ?? swipe.onAction;
+      if (priorDwell) {
+        final messages = newest ? shown.skip(1) : shown.reversed;
+        for (final e in messages.take(late)) {
+          reads.markContextRead(msgContextKey(e.id), e.createdAt);
+        }
+        reads.writes.clear();
+      }
+      TestGesture? drag;
+      if (catchup) {
+        drag = await tester.startGesture(tester.getCenter(row));
+        await drag.moveBy(const Offset(-40, 0));
+        await drag.moveBy(const Offset(-160, 0));
+        await tester.pump();
+      }
+      final confirm = catchup
+          ? null
+          : swipe.captureAction?.call() ?? swipe.onAction;
       if (selection == 'channel veto dwell') {
         reads.markContextRead('msg:r1000', 1000);
         reads.writes.clear();
@@ -1237,7 +1318,53 @@ void main() {
         );
         reads.hiddenOverride = true;
       }
-      if (selection == 'late people' || lateAgent) {
+      if (catchup) {
+        final events = [for (var i = 1000; i >= late; i--) reply(i)];
+        final arrival = NostrEvent(
+          id: 'r$late',
+          createdAt: late,
+          kind: 9,
+          pubkey: author,
+          tags: [
+            ...reply(late).tags,
+            ['h', 'mobile'],
+          ],
+          content: 'Late',
+          sig: '',
+        );
+        if (soloArrival) {
+          // The fixture's unrelated earlier mentions are already read.
+          reads.apply(
+            const ReadStateState(
+              isReady: true,
+              pubkey: 'reader',
+              contexts: {},
+              retentionFloor: 100,
+              version: 1,
+            ),
+          );
+        }
+        currentGroups = [
+          if (soloArrival)
+            (events: [reply(late)], soloMessages: [arrival])
+          else
+            (events: events, soloMessages: const []),
+        ];
+        scope.invalidate(arrivals);
+        if (!soloArrival && selection != 'catchup registry people') {
+          inbox.value = buildInboxItems(events);
+        }
+        (scope.read(channelsProvider.notifier) as _Channels).deliver(
+          ObservedUnreadEvent(
+            id: arrival.id,
+            createdAt: late,
+            rootId: soloArrival ? null : nestedParentId,
+            highPriority: !soloArrival,
+            countsTowardBadge: !soloArrival,
+            recapEvent: arrival,
+          ),
+        );
+      } else if (selection == 'late people' || lateAgent) {
         if (lateAgent) {
           (scope.read(userCacheProvider.notifier) as _Profiles).addAgent(
             'late-agent',
@@ -1245,7 +1372,7 @@ void main() {
         }
         (scope.read(channelsProvider.notifier) as _Channels).observed = false;
         inbox.value = buildInboxItems([...shown, reply(late)]);
-      } else if (late > 0 && mixedAll && count == 18) {
+      } else if (late > 0 && mixedAll && (count == 18 || combined)) {
         inbox.value = buildInboxItems([
           ...shown,
           FeedItem(
@@ -1260,7 +1387,7 @@ void main() {
             category: 'mention',
           ),
         ]);
-      } else if (late > 0) {
+      } else if (late > 0 && !priorDwell) {
         (scope.read(channelsProvider.notifier) as _Channels).deliver(
           ObservedUnreadEvent(
             id: 'late',
@@ -1304,7 +1431,11 @@ void main() {
         reads.legacyReplayPending = true;
         reads.markContextRead(
           dmGap ? manualDm.id : 'mobile',
-          ownOnly || prefix || newerMixed || gap ? 950 : 999,
+          combined
+              ? 982
+              : ownOnly || prefix || newerMixed || gap
+              ? 950
+              : 999,
         );
         if (!unreadReply) reads.markContextRead(msgContextKey('r1000'), 1000);
         reads.writes.clear();
@@ -1330,9 +1461,48 @@ void main() {
         );
       }
       if (selection == 'legacy mixed hidden') reads.hiddenOverride = true;
-      confirm();
+      if (drag != null) {
+        await tester.pumpAndSettle();
+        await drag.moveBy(const Offset(-130, 0));
+        await drag.up();
+      } else {
+        confirm!();
+      }
       await tester.pumpAndSettle();
       final marks = scope.read(readStateProvider).contexts;
+      if (combined || priorDwell) {
+        expect(reads.writes, {
+          if (combined || late < 30)
+            'mobile': combined
+                ? 1000
+                : newest
+                ? 999 - late
+                : 999,
+          if (priorDwell) threadContextKey(nestedParentId): 1000,
+        });
+        expect(reads.explicitMessages, {
+          if (newest && late == 16)
+            for (final e in shown.skip(1).take(late)) e.id: e.createdAt,
+        });
+        return;
+      }
+      if (separate || soloArrival) {
+        expect(reads.writes, {
+          soloArrival ? 'mobile' : threadContextKey(nestedParentId): late - 1,
+        });
+        expect(reads.explicitMessages, {
+          for (final e in shown) e.id: e.createdAt,
+        });
+        return;
+      }
+      if (catchup) {
+        final hidden = selection == 'catchup hidden people';
+        expect(reads.writes, {
+          threadContextKey(nestedParentId): hidden ? 998 : 1000,
+        });
+        expect(reads.explicitMessages, {if (hidden) 'r1000': 1000});
+        return;
+      }
       if (veto) {
         expect(
           scope.read(readStateProvider).isForcedUnread('msg:hidden'),

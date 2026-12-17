@@ -209,8 +209,10 @@ class ActivityPage extends HookConsumerWidget {
       return null;
     }, [holding, target]);
     // A group can open its oldest unread event, not just the latest.
+    InboxItem? selectedSolo;
     bool selected(InboxItem row) =>
-        selectedId != null && row.groupItems.any((e) => e.id == selectedId);
+        selectedId != null &&
+        (row == selectedSolo || row.groupItems.any((e) => e.id == selectedId));
     bool keepInUnread(InboxItem row) => holding && selected(row);
 
     int? markerOf(String contextId) => readState.effectiveTimestamp(contextId);
@@ -292,6 +294,12 @@ class ActivityPage extends HookConsumerWidget {
         if (events.isEmpty) continue;
         final row = buildInboxItems(events, isDmChannel: isDm).first;
         attentionRows.add(row);
+        // Membership determines selection even when the filter restricts
+        // the read action to the displayed preview.
+        if (selectedId != null &&
+            group.soloMessages.any((m) => m.id == selectedId)) {
+          selectedSolo = row;
+        }
         if (group.soloMessages.isNotEmpty &&
             sender.value == 'Anyone' &&
             !byMention &&
@@ -362,13 +370,6 @@ class ActivityPage extends HookConsumerWidget {
       limit: limit,
     );
 
-    bool usesThreadScope(InboxItem item, String id) => _usesThreadScope(
-      item,
-      dm: isDm(id),
-      partial:
-          rowsArePartial && !attentionRows.contains(item) && keepInUnread(item),
-    );
-
     // Recheck the window on release for manual unreads and late replies.
     _ReadWindow? readFrontier(
       InboxItem item,
@@ -422,7 +423,8 @@ class ActivityPage extends HookConsumerWidget {
       // A broadcast group may include its root. A lone mention stays exact.
       final root = item.threadRootId;
       final dm = isDm(id);
-      final threadOnly = !channel && usesThreadScope(item, id);
+      final threadOnly =
+          !channel && _usesThreadScope(item, dm: dm, partial: partial);
       if (!channel &&
           !threadOnly &&
           !dm &&
@@ -446,30 +448,46 @@ class ActivityPage extends HookConsumerWidget {
         if (partial && !sameRow) ordinary = min(ordinary, at - 1);
       }
 
-      for (final group in [
-        ...?groups,
-        if (!identical(groups, current)) ...?current,
-      ]) {
+      final reads = ref.read(readStateProvider);
+      final frontier = threadOnly ? threadContextKey(root!) : id;
+      final blocked = notifier.coversUndisplayedMark(id, frontier, displayed);
+      // A separate row at drag start stays protected. Catch-up can then
+      // surface the same new reply in attention, history and the registry.
+      for (final group in groups ?? const <AttentionGroup>[]) {
         for (final e in group.events) {
           if (hidden(e)) gap(e.createdAt);
         }
       }
-      final reads = ref.read(readStateProvider);
-      final frontier = threadOnly ? threadContextKey(root!) : id;
-      final blocked = notifier.coversUndisplayedMark(id, frontier, displayed);
-      // Refresh can remove a mention between drag and confirmation.
+      void classify(FeedItem e, bool sameConversation) {
+        final sameRow = partial && sameConversation && matches(e, live: true);
+        if (sameRow) matching.add(e.id);
+        gap(e.createdAt, sameRow: sameRow);
+      }
+
+      if (current != null && !identical(groups, current)) {
+        for (final group in current) {
+          final sharesDm =
+              dm && group.events.any((m) => displayed.containsKey(m.id));
+          for (final e in group.events) {
+            if (!hidden(e)) continue;
+            classify(
+              e,
+              group.soloMessages.isEmpty &&
+                  (dm
+                      ? sharesDm
+                      : inboxConversationId(e.tags, e.id) ==
+                            item.conversationId),
+            );
+          }
+        }
+      }
       final live = ref.read(inboxItemsProvider);
       for (final row
           in identical(allItems, live) ? live : allItems.followedBy(live)) {
         for (final e in row.groupItems) {
           if (hidden(e) &&
               !isInboxEventRead(e, markerOf: reads.effectiveTimestamp)) {
-            final sameRow =
-                partial &&
-                row.conversationId == item.conversationId &&
-                matches(e, live: true);
-            if (sameRow) matching.add(e.id);
-            gap(e.createdAt, sameRow: sameRow);
+            classify(e, row.conversationId == item.conversationId);
           }
         }
       }
@@ -495,7 +513,7 @@ class ActivityPage extends HookConsumerWidget {
       );
     }
 
-    void markItemRead(InboxItem item) {
+    void markItemRead(InboxItem item, Set<String> priorReads) {
       final held = keepInUnread(item);
       final notifier = ref.read(readStateProvider.notifier);
       final inbox = ref.read(inboxLocalStateProvider.notifier);
@@ -532,6 +550,7 @@ class ActivityPage extends HookConsumerWidget {
           item,
           marks,
           individual,
+          priorReads: priorReads,
           channel: channel,
           channelWindow: channelWindow,
           primary: primary,
@@ -636,7 +655,10 @@ class ActivityPage extends HookConsumerWidget {
       if (keepInUnread(item) && _heldRead(ref, item, soloMessages[item])) {
         return () => openedUnread.value = null;
       }
-      return () => markItemRead(item);
+      final prior = keepInUnread(item) && !attentionRows.contains(item)
+          ? _previousReads(ref, item)
+          : const <String>{};
+      return () => markItemRead(item, prior);
     }
 
     void markItemUnread(InboxItem item) {
@@ -839,13 +861,14 @@ class ActivityPage extends HookConsumerWidget {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
       final sections = _activitySections(visibleItems, isDone, today);
-      // Follow the open message across tab changes, attention splits
-      // and newer Solo previews, even after the unread hold ends.
-      final swipeKey = selectedId == null ? null : ValueKey(selectedId);
-      bool ownsSwipe(InboxItem row) =>
-          selected(row) ||
-          (selectedId != null &&
-              (soloMessages[row]?.any((e) => e.id == selectedId) ?? false));
+      // Attention and history can split into two rows for the same
+      // conversation. Keep the drag with the unread group in either split.
+      final (swipeKeys, indices) = _swipeKeys(
+        sections,
+        selectedId,
+        attentionRows,
+        selected,
+      );
       bodySliver = DecoratedSliver(
         decoration: BoxDecoration(
           color: context.colors.surface,
@@ -857,19 +880,13 @@ class ActivityPage extends HookConsumerWidget {
           padding: _activityScrollPadding(context),
           sliver: SliverList.builder(
             itemCount: sections.length,
-            findChildIndexCallback: (key) {
-              if (key != swipeKey) return null;
-              final index = sections.indexWhere(
-                (s) => !s.read && ownsSwipe(s.item),
-              );
-              return index < 0 ? null : index;
-            },
+            findChildIndexCallback: (key) => indices[key],
             itemBuilder: (context, index) {
               final (:heading, :item, :read) = sections[index];
               final channel = item.item.channelId != null
                   ? channelById[item.item.channelId]
                   : null;
-              final key = !read && ownsSwipe(item) ? swipeKey : null;
+              final key = swipeKeys[index];
               final id = key?.value ?? item.id;
               return Column(
                 key: key,
