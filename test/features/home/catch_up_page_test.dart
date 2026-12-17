@@ -4244,6 +4244,8 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   for (final (action, swipe, readEarly, reduced) in [
+    ('Solo denial', false, true, false),
+    ('Solo denial during exit', false, true, false),
     ('swiping it away', true, true, false),
     ('selecting another card after a read update', false, true, false),
     ('selecting another card before a read update', false, false, false),
@@ -4314,6 +4316,16 @@ void main() {
       // Simulate the open conversation advancing its read cursor.
       if (readEarly) feed.value = [thread];
       await tester.pumpAndSettle();
+      if (action == 'Solo denial') {
+        container.read(soloAccessSnapshotProvider(solo.channel.id)).value =
+            null;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(card, findsNothing);
+        await tester.pumpAndSettle();
+        expect(card, findsNothing);
+        return;
+      }
       expect(tester.getRect(card), before);
       final threadCard = find.byKey(ValueKey(thread.id));
       expect(threadCard, findsOneWidget);
@@ -4369,6 +4381,14 @@ void main() {
                 .first,
           );
           expect(fade.opacity.value, closeTo(.5, .05));
+          if (action == 'Solo denial during exit') {
+            container.read(soloAccessSnapshotProvider(solo.channel.id)).value =
+                null;
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(card, findsNothing);
+            return;
+          }
           final scale = tester.widget<ScaleTransition>(
             find
                 .ancestor(of: card, matching: find.byType(ScaleTransition))
@@ -5414,8 +5434,53 @@ void main() {
   }
 }
 
+Future<({ProviderContainer scope, void Function(NostrEvent) deliver})>
+selectSummaryDm(WidgetTester tester) async {
+  final relay = _ReactionRelay();
+  final reads = _Reads();
+  final inbox = ValueNotifier(
+    buildInboxItems([
+      FeedItem(
+        id: 'DM',
+        kind: 9,
+        pubkey: author,
+        content: 'Update in DM',
+        createdAt: 100,
+        channelId: 'DM',
+        channelName: 'DM',
+        tags: const [],
+        category: 'activity',
+      ),
+    ]),
+  );
+  addTearDown(inbox.dispose);
+  await _openDuoSummary(
+    tester,
+    relay: relay,
+    reads: reads,
+    inbox: inbox,
+    dm: true,
+  );
+  final card = find.text('Update in DM');
+  await tester.scrollUntilVisible(
+    card,
+    260,
+    scrollable: find.byType(Scrollable).first,
+  );
+  await tester.pumpAndSettle();
+  final scope = ProviderScope.containerOf(tester.element(card), listen: false);
+  await tester.tap(card);
+  await tester.pumpAndSettle();
+  reads.markContextRead('DM', 100);
+  inbox.value = [];
+  await tester.pumpAndSettle();
+  expect(card, findsOneWidget);
+  return (scope: scope, deliver: (event) => relay.deliver('DM', event));
+}
+
 Future<ConversationPaneController> _openDuoSummary(
   WidgetTester tester, {
+  bool dm = false,
   _ReactionRelay? relay,
   _Reads? reads,
   ValueNotifier<List<InboxItem>>? inbox,
@@ -5429,6 +5494,8 @@ Future<ConversationPaneController> _openDuoSummary(
   addTearDown(pane.dispose);
   await _openHome(
     tester,
+    includeDm: dm,
+    viewer: dm ? root : 'reader',
     relay: relay,
     reads: reads == null ? null : () => reads,
     liveInbox: inbox,

@@ -602,24 +602,16 @@ bool _previewDeleted(WidgetRef ref, CatchUpEntry entry) {
     ),
   );
   if (!accessible) return true;
-  if (ref.watch(
-    channelThreadPreviewSnapshotProvider(
-      entry.channel.id,
-    ).select((snapshot) => snapshot.denied),
-  )) {
-    return true;
-  }
+  if (ref.watch(activityAccessDeniedProvider(entry.channel.id))) return true;
+  final deleted = entry.threadId == null && entry.section != 'Thread replies'
+      ? displayedMessageDeletedProvider
+      : catchUpParentDeletedProvider;
   final ids = {
     entry.messageId,
     ...entry.channelMessages.reversed.take(_previewLimit).map((e) => e.id),
   };
   return ids.any(
-    (id) => ref.watch(
-      catchUpParentDeletedProvider((
-        channelId: entry.channel.id,
-        messageId: id,
-      )),
-    ),
+    (id) => ref.watch(deleted((channelId: entry.channel.id, messageId: id))),
   );
 }
 

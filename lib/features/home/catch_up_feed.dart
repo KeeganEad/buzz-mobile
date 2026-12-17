@@ -408,6 +408,19 @@ final channelThreadPreviewAuxProvider = Provider.autoDispose
 
 /// Deletions known from unread tracking, the cached window, or live delivery.
 final catchUpParentDeletedProvider = Provider.autoDispose
+    .family<bool, CatchUpReactionTarget>(
+      (ref, target) =>
+          ref.watch(displayedMessageDeletedProvider(target)) ||
+          ref.watch(
+            channelThreadPreviewSnapshotProvider(
+              target.channelId,
+            ).select((snapshot) => snapshot.deleted.contains(target.messageId)),
+          ),
+    );
+
+/// Top-level previews use message-specific evidence without starting a
+/// thread preview index for the entire loaded conversation.
+final displayedMessageDeletedProvider = Provider.autoDispose
     .family<bool, CatchUpReactionTarget>((ref, target) {
       final channels = ref.watch(channelsProvider.notifier);
       final inUnread = ref.watch(
@@ -418,12 +431,7 @@ final catchUpParentDeletedProvider = Provider.autoDispose
           ),
         ),
       );
-      final inWindow = ref.watch(
-        channelThreadPreviewSnapshotProvider(
-          target.channelId,
-        ).select((snapshot) => snapshot.deleted.contains(target.messageId)),
-      );
-      if (inUnread || inWindow) return true;
+      if (inUnread) return true;
       bool deletesParent(NostrEvent event) =>
           (event.kind == EventKind.deletion ||
               event.kind == EventKind.nip29DeleteEvent) &&

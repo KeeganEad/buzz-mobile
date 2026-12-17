@@ -32,7 +32,8 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../helpers/fake_relay.dart';
-import '../home/catch_up_page_test.dart' show selectSummaryThread;
+import '../home/catch_up_page_test.dart'
+    show selectSummaryThread, selectSummaryDm;
 import 'package:buzz/features/home/catch_up_page.dart';
 import '../../journeys/app_journey.dart';
 import '../../journeys/quiet_agent_journey_support.dart';
@@ -118,6 +119,36 @@ Future<void> verifyActivityLiveBudget(
 }
 
 void main() {
+  testWidgets('selected Summary DM skips live indexing and honors deletion', (
+    tester,
+  ) async {
+    final (:scope, :deliver) = await selectSummaryDm(tester);
+    final snapshot = scope.read(channelTimelineSnapshotProvider('DM'));
+    for (var i = 0; i < 4; i++) {
+      final batch = _CountedTimeline();
+      snapshot.value = batch;
+      await tester.pumpAndSettle();
+      expect(batch.reads, 0);
+    }
+    expect(find.text('Update in DM'), findsOneWidget);
+    deliver(
+      const NostrEvent(
+        id: 'delete-dm',
+        kind: EventKind.deletion,
+        pubkey: 'alice',
+        createdAt: 101,
+        tags: [
+          ['h', 'DM'],
+          ['e', 'DM'],
+        ],
+        content: '',
+        sig: '',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Update in DM'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('selected Summary thread bounds live preview work per burst', (
     tester,
   ) async {
