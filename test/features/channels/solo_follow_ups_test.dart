@@ -23,14 +23,16 @@ const compactKey = '1234567890abcdef';
 
 class _Profiles extends UserCacheNotifier {
   int checks = 0;
+  final verified = Completer<bool>();
   @override
   Map<String, UserProfile> build() => const {
+    'smith': UserProfile(pubkey: 'smith', displayName: 'Bo Smith'),
     compactKey: UserProfile(pubkey: compactKey, displayName: '12345678…cdef'),
   };
   @override
-  Future<bool> preload(List<String> pubkeys) async {
+  Future<bool> refresh(List<String> pubkeys) async {
     checks++;
-    return true;
+    return verified.future;
   }
 }
 
@@ -103,6 +105,18 @@ void main() {
         aliases: const [('carol', 'Different label')],
       );
       expect(partial.forRow({'text': 'ask @Carol'}), contains('carol'));
+      expect(
+        partial.forRow({
+          'text': '[ping @Carol]\n\n[ping @carol]: https://example.org',
+        }),
+        contains('carol'),
+      );
+      final oldLabel = <String, dynamic>{
+        'text': 'ask @Helper Smith today',
+        'queueLabels': {'carol': 'Alpha'},
+      };
+      partial.forRow(oldLabel);
+      expect(partial.unlocated(oldLabel), contains('carol'));
       expect(partial.forRow({'text': 'dev@example.org'}), isEmpty);
       for (final literal in [
         'ping @',
@@ -252,13 +266,18 @@ void main() {
       ]) {
         hold['text'] = 'ask @Helper today';
         expect(current.forRow(hold), {'helper'});
-        expect(current.unlocated(hold), isEmpty);
+        expect(current.unlocated(hold), {'carol', 'smith'});
         hold['text'] = 'ask @Helper';
         expect(current.forRow(hold), {'helper'});
-        expect(current.unlocated(hold), isEmpty);
+        expect(
+          current.unlocated(hold),
+          current.known.contains('helper')
+              ? isEmpty
+              : equals({'carol', 'smith'}),
+        );
         hold['text'] = 'ask @Helper Jones';
         expect(current.forRow(hold), {'helper'});
-        expect(current.unlocated(hold), isEmpty);
+        expect(current.unlocated(hold), {'carol', 'smith'});
       }
       expect(
         partial.forRow({
@@ -413,6 +432,23 @@ void main() {
       final directory = await Directory.systemTemp.createTemp('solo-queue');
       addTearDown(() => directory.delete(recursive: true));
       final path = '${directory.path}/queue.sqlite';
+      final blockedPath = '${directory.path}/blocked';
+      await Directory(blockedPath).create();
+      final recovering = SoloQueueStore(
+        'recover',
+        prefs,
+        () => key,
+        null,
+        path: blockedPath,
+      );
+      await expectLater(recovering.ready, throwsA(anything));
+      expect(recovering.restoreFailed, isTrue);
+      expect(await recovering.readyForOrderedOutbox(), isFalse);
+      await Directory(blockedPath).delete();
+      await recovering.ensureReady();
+      expect(recovering.restoreFailed, isFalse);
+      expect(await recovering.readyForOrderedOutbox(), isTrue);
+      recovering.dispose();
       final container = ProviderContainer(
         overrides: [queueDatabasePath.overrideWithValue(path)],
       );
@@ -805,6 +841,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(builds, before);
       final store = container.read(soloQueueStore('ordered'));
+      expect(await store.readyForOrderedOutbox({'agent'}), isFalse);
+      expect(await store.readyForOrderedOutbox({'carol'}), isTrue);
       store.rows.add({
         'held': true,
         'text': 'ask @Bo Smith tomorrow',
@@ -816,6 +854,11 @@ void main() {
       for (var i = 0; i < 12; i++) {
         await tester.pump();
       }
+      expect(profiles.checks, 1);
+      expect(await store.readyForOrderedOutbox({compactKey}), isFalse);
+      profiles.verified.complete(true);
+      await tester.pumpAndSettle();
+      expect(await store.readyForOrderedOutbox({compactKey}), isTrue);
       expect(profiles.checks, 1);
       final settled = builds;
       for (var i = 0; i < 12; i++) {
@@ -983,8 +1026,17 @@ void main() {
       db.execute('DROP TRIGGER reject_index');
       expect(store.editing?['text'], 'first');
       expect(store.rows.single['text'], 'second');
+      expect(store.error, contains('save this edit'));
+      store.rows.add({
+        'text': 'independent retry',
+        'mentions': ['carol'],
+        'agent': 'carol',
+        'media': [],
+      });
       await tester.tap(find.text('Keep queued'));
       await tester.pumpAndSettle();
+      expect(store.error, isNull);
+      expect(sent.last, 'independent retry');
       rejectIndex();
       await tester.tap(find.byTooltip('Queued message options').first);
       await tester.pumpAndSettle();
@@ -1314,6 +1366,25 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('message 10'));
       await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), '');
+      await tester.pumpAndSettle();
+      final removingStore = container.read(soloQueueStore('identity/chat'));
+      final gate = Completer<void>();
+      removingStore.pending = gate.future;
+      await tester.tap(find.text('Remove queued message'));
+      await tester.pump();
+      await tester.enterText(find.byType(TextFormField), 'new typing');
+      gate.complete();
+      await tester.pumpAndSettle();
+      await removingStore.pending;
+      final reopened = SoloQueueStore(
+        'identity/chat',
+        prefs,
+        () => Uint8List(32),
+        container.read(queueDatabase),
+      );
+      expect(reopened.editing?['text'], 'new typing');
+      reopened.dispose();
       await tester.enterText(find.byType(TextFormField), '');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Remove queued message'));

@@ -15,6 +15,8 @@ import '../../shared/profile/user_cache_provider.dart';
 import '../../shared/relay/relay.dart';
 import '../../shared/share/share_suggestions.dart';
 import 'channel.dart';
+import 'channel_typing_provider.dart';
+import 'composer_send_origin.dart';
 import 'channel_management_provider.dart';
 import 'channels_provider.dart';
 import 'message_mention_pubkeys.dart';
@@ -111,36 +113,45 @@ final queueConversationTextProvider = Provider(
               )
             : recipients;
         try {
-          await ref.read(textOutboxStoreProvider).enqueue(scope, id, (
-            channelId: channelId,
-            parentId: parentId,
-            rootId: rootId,
-            text: text,
-            content: content,
-            recipients: resolved,
-            tags: tags,
-            implicitSoloAgents: implicitSoloAgents,
-            personal: personal,
-            dmPartners: dmPartners,
-            // Typed mentions, plus a 1:1 partner already known to be an
-            // agent, so a restart before the directory loads keeps its wake.
-            // A partner tagged only because its profile was missing or
-            // undecided isn't kept: signing decides that again from the
-            // profile it has then.
-            mentions: dmPartners == null
-                ? null
-                : [
-                    ...recipients,
-                    ?dmKnownAgentPartner(
-                      dmPartners,
-                      alreadyTagged: {
-                        for (final pubkey in recipients) pubkey.toLowerCase(),
-                      },
-                      knownAgentPubkeys: () => readSendAgentPubkeys(ref),
-                      profiles: () => ref.read(userCacheProvider),
-                    ),
-                  ],
-          ), possiblySent: possiblySent);
+          await ref
+              .read(textOutboxStoreProvider)
+              .enqueue(
+                scope,
+                id,
+                (
+                  channelId: channelId,
+                  parentId: parentId,
+                  rootId: rootId,
+                  text: text,
+                  content: content,
+                  recipients: resolved,
+                  tags: tags,
+                  implicitSoloAgents: implicitSoloAgents,
+                  personal: personal,
+                  dmPartners: dmPartners,
+                  // Typed mentions, plus a 1:1 partner already known to be an
+                  // agent, so a restart before the directory loads keeps its wake.
+                  // A partner tagged only because its profile was missing or
+                  // undecided isn't kept: signing decides that again from the
+                  // profile it has then.
+                  mentions: dmPartners == null
+                      ? null
+                      : [
+                          ...recipients,
+                          ?dmKnownAgentPartner(
+                            dmPartners,
+                            alreadyTagged: {
+                              for (final pubkey in recipients)
+                                pubkey.toLowerCase(),
+                            },
+                            knownAgentPubkeys: () => readSendAgentPubkeys(ref),
+                            profiles: () => ref.read(userCacheProvider),
+                          ),
+                        ],
+                ),
+                ordered: ComposerSendOrigin.orderedSend,
+                possiblySent: possiblySent,
+              );
         } catch (error) {
           debugPrint('Could not commit a queued send: ${error.runtimeType}');
           throw StateError(
@@ -166,6 +177,15 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       ? null
       : ref.read(textOutboxScopeProvider);
 
+  final waiting = <SoloQueueStore>{};
+  late void Function() resume;
+  void detach() {
+    for (final queue in waiting) {
+      queue.releaseListeners.remove(resume);
+    }
+    waiting.clear();
+  }
+
   Future<void> drain() async {
     if (running || disposed || !requested) return;
     requested = false;
@@ -182,6 +202,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
         activeScope() == scope &&
         !store.isRetiring(scope.communityId) &&
         ref.read(relaySessionProvider).status == SessionStatus.connected;
+    detach();
     running = true;
     var needsRetry = false;
     try {
@@ -195,7 +216,29 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
                 '$origin/${scope.pubkey}/${message.draft.channelId}',
               ),
             );
-            return await queue.readyForOrderedOutbox() && isCurrent();
+            final keys = {
+              ...message.draft.recipients,
+              ...message.draft.implicitSoloAgents,
+            };
+            final typing = ref
+                .read(
+                  visibleTypingProvider(
+                    message.draft.channelId,
+                    selfPubkey: scope.pubkey,
+                    include: (entry) => keys.contains(entry.pubkey),
+                  ),
+                )
+                .entries;
+            if (typing.isEmpty && await queue.readyForOrderedOutbox(keys)) {
+              return isCurrent();
+            }
+            if (!disposed && waiting.add(queue)) {
+              queue.releaseListeners.add(resume);
+            }
+            if (queue.restoreFailed) {
+              unawaited(queue.ensureReady().catchError((Object _) {}));
+            }
+            return false;
           } catch (_) {
             return false;
           }
@@ -259,6 +302,10 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       running = false;
     }
     if (disposed) return;
+    if (requested) {
+      unawaited(drain());
+      return;
+    }
     if (needsRetry && isCurrent()) {
       retry?.cancel();
       retry = Timer(Duration(seconds: retrySeconds), () {
@@ -268,7 +315,6 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
       retrySeconds = (retrySeconds * 2).clamp(2, 60);
     } else {
       retrySeconds = 2;
-      if (requested) unawaited(drain());
     }
   }
 
@@ -278,6 +324,12 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
     unawaited(drain());
   }
 
+  resume = () {
+    if (!disposed &&
+        waiting.any((queue) => !queue.writing && !queue.restoreFailed)) {
+      scheduleMicrotask(wake);
+    }
+  };
   final subscription = store.changes.listen((_) => wake());
   ref.listen(authProvider.select((auth) => auth.asData?.value.status), (_, _) {
     epoch++;
@@ -293,6 +345,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
   });
   ref.onDispose(() {
     disposed = true;
+    detach();
     retry?.cancel();
     unawaited(subscription.cancel());
   });

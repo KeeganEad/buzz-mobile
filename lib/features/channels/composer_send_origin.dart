@@ -28,6 +28,11 @@ class ComposerSendOrigin {
       Zone.current[_offlineKey] as Future<void> Function()?;
   static final _claimKey = Object();
   static String? get offlineDraftId => Zone.current[_claimKey] as String?;
+  static final _orderedKey = Object();
+  static bool get orderedSend => Zone.current[_orderedKey] == true;
+  static Future<void> ordered(Future<void> Function() send) =>
+      runZoned(send, zoneValues: {_orderedKey: true});
+
   static final _recoveryKey = Object();
   static bool get behindRecovery => Zone.current[_recoveryKey] == true;
   static final _retryKey = Object();

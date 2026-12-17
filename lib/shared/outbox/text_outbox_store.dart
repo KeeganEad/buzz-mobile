@@ -48,7 +48,10 @@ typedef TextOutboxDraft = ({
 /// One durable send, identified locally before it has a signed event.
 final class TextOutboxMessage {
   TextOutboxMessage._(Row row)
-    : id = row['id'] as String,
+    : ordered =
+          row['solo_order'] == '1' ||
+          (row['id'] as String).startsWith('ordered-'),
+      id = row['id'] as String,
       draft = (
         channelId: row['channel_id'] as String,
         parentId: row['parent_id'] as String?,
@@ -84,6 +87,7 @@ final class TextOutboxMessage {
         _ => null,
       };
 
+  final bool ordered;
   final String id;
   final TextOutboxDraft draft;
   final TextOutboxStatus status;
@@ -124,6 +128,7 @@ final class TextOutboxStore {
   final Future<Directory?> Function() _directory;
   final _changes = StreamController<int>.broadcast();
   int _revision = 0;
+  int _writeGeneration = 0;
   Future<void> _tail = Future.value();
   final _retiring = <String, int>{};
 
@@ -161,6 +166,7 @@ final class TextOutboxStore {
     TextOutboxScope scope,
     String id,
     TextOutboxDraft draft, {
+    bool ordered = false,
     NostrEvent? possiblySent,
   }) => _run(
     (db) {
@@ -173,8 +179,8 @@ final class TextOutboxStore {
       INSERT INTO outbox (
         id, community_id, pubkey, channel_id, parent_id, root_id, text,
         content, recipients, tags, solo_agent, personal, dm_partners,
-        mentions, signed_event
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        mentions, signed_event, solo_order
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO NOTHING
       ''',
         [
@@ -201,6 +207,7 @@ final class TextOutboxStore {
             null => null,
           },
           possiblySent == null ? null : jsonEncode(possiblySent.toJson()),
+          ordered ? '1' : null,
         ],
       );
     },
@@ -209,31 +216,52 @@ final class TextOutboxStore {
     scope: scope,
   );
 
-  // Keep subsequent text in commit order until this conversation's
-  // recovery backlog drains, including across a reconnect or restart.
-  Future<bool> hasOrderedSend(TextOutboxScope scope, String channelId) => _run(
-    (db) =>
-        db?.select(
-          'SELECT 1 FROM outbox WHERE community_id = ? AND pubkey = ? '
-          "AND channel_id = ? AND status = 'pending' AND id GLOB 'ordered-*' LIMIT 1",
-          [scope.communityId, scope.pubkey, channelId],
-        ).isNotEmpty ??
-        false,
-  );
+  // The outbox runner and conversation rows populate this index. Invalidate
+  // on writes so the first lookup after a mutation joins the serial reader.
+  final _orders = <TextOutboxScope, Map<String, Set<String>>>{};
+  Future<bool> hasOrderedSend(
+    TextOutboxScope scope,
+    String channelId, [
+    List<String> recipients = const [],
+  ]) async {
+    final pending = _orders[scope] ?? _index(await list(scope));
+    final keys = pending[channelId];
+    return keys != null &&
+        (keys.isEmpty || recipients.isEmpty || recipients.any(keys.contains));
+  }
+
+  static Map<String, Set<String>> _index(List<TextOutboxMessage> rows) {
+    final result = <String, Set<String>>{};
+    for (final row in rows) {
+      if (!row.ordered || row.status != TextOutboxStatus.pending) continue;
+      final draft = row.draft;
+      (result[draft.channelId] ??= {}).addAll([
+        ...draft.recipients,
+        ...draft.implicitSoloAgents,
+      ]);
+    }
+    return result;
+  }
 
   /// Reads the scope in original commit order.
-  Future<List<TextOutboxMessage>> list(TextOutboxScope scope) => _run(
-    (db) => [
-      for (final row
-          in db?.select(
-                'SELECT * FROM outbox WHERE community_id = ? AND pubkey = ? '
-                'ORDER BY rowid',
-                [scope.communityId, scope.pubkey],
-              ) ??
-              const <Row>[])
-        TextOutboxMessage._(row),
-    ],
-  );
+  Future<List<TextOutboxMessage>> list(TextOutboxScope scope) async {
+    final revision = _writeGeneration;
+    final rows = await _run<List<TextOutboxMessage>>(
+      (db) => [
+        for (final row
+            in db?.select(
+                  'SELECT * FROM outbox WHERE community_id = ? AND pubkey = ? '
+                  'ORDER BY rowid',
+                  [scope.communityId, scope.pubkey],
+                ) ??
+                const <Row>[])
+          TextOutboxMessage._(row),
+      ],
+    );
+
+    if (_writeGeneration == revision) _orders[scope] = _index(rows);
+    return rows;
+  }
 
   /// Saves the signed bytes before they can reach the relay, and the
   /// recipients they were signed with in the same write, so a build from
@@ -379,6 +407,15 @@ final class TextOutboxStore {
     bool write = false,
     TextOutboxScope? scope,
   }) {
+    if (write) {
+      _writeGeneration++;
+      if (scope == null) {
+        _orders.clear();
+      } else {
+        _orders.remove(scope);
+      }
+    }
+    final revision = _writeGeneration;
     final result = _tail.then((_) async {
       if (scope != null && isRetiring(scope.communityId)) {
         throw StateError('The community is being removed.');
@@ -387,16 +424,53 @@ final class TextOutboxStore {
       final path = directory == null
           ? null
           : p.join(directory.path, 'outbox.sqlite');
-      final result = path == null
-          ? operation(null)
-          : await _runOnDisk(path, create, operation);
-      if (write) _changes.add(++_revision);
+      final (result, orders) = path == null
+          ? (operation(null), null)
+          : await _runOnDisk(
+              path,
+              create,
+              _withOrders(operation, write ? scope : null),
+            );
+      if (write) {
+        if (scope != null && orders != null && revision == _writeGeneration) {
+          _orders[scope] = orders;
+        }
+        _changes.add(++_revision);
+      }
       return result;
     });
     _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return result;
   }
 }
+
+// Run on the same SQLite connection as the write. Only recovery rows
+// participate, and the index never retains message bodies.
+(T, Map<String, Set<String>>?) Function(Database?) _withOrders<T>(
+  T Function(Database?) operation,
+  TextOutboxScope? scope,
+) => (db) {
+  final result = operation(db);
+  if (scope == null || db == null) return (result, null);
+  final index = <String, Set<String>>{};
+  try {
+    for (final row in db.select(
+      'SELECT channel_id, recipients, solo_agent FROM outbox '
+      'WHERE community_id = ? AND pubkey = ? '
+      "AND status = 'pending' AND (solo_order = '1' OR id GLOB 'ordered-*')",
+      [scope.communityId, scope.pubkey],
+    )) {
+      (index[row['channel_id'] as String] ??= {}).addAll([
+        ...(jsonDecode(row['recipients'] as String) as List).cast<String>(),
+        ...?(row['solo_agent'] as String?)?.split(','),
+      ]);
+    }
+  } catch (_) {
+    // The write already committed. Leave the index cold for a full read.
+    return (result, null);
+  }
+  return (result, index);
+};
 
 void _update(
   Database? db,
@@ -449,7 +523,7 @@ void _migrate(Database db) {
   // Nullable columns added in place keep the format readable by builds
   // without them: they insert and read named columns, so the version stays 3
   // and a build from main still sends after this one opened the database.
-  const added = ['dm_partners', 'mentions'];
+  const added = ['dm_partners', 'mentions', 'solo_order'];
   List<String> missingColumns() {
     final columns = {
       for (final column in db.select('PRAGMA table_info(outbox)'))
@@ -511,6 +585,7 @@ void _migrate(Database db) {
         dm_partners TEXT,
         mentions TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
+        solo_order TEXT,
         signed_event TEXT
       )
       ''');

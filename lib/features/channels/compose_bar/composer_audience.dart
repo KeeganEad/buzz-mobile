@@ -85,7 +85,7 @@ typedef _Preview = ({
   List<TextRange> code,
 });
 // Check whole saved names even when the roster cannot supply their ends.
-// For unknown names mark only the opener, leaving Markdown delimiters intact.
+// For unknown names keep the token’s case and leave Markdown delimiters intact.
 Set<int> _unresolvedOpeners(
   String text,
   Set<int> resolved,
@@ -134,6 +134,7 @@ Set<int> _unresolvedOpeners(
   final marks = <MentionRange>[];
   var next = 0;
   var closing = -1;
+  final token = RegExp(r'[\p{L}\p{N}_+.-]+', unicode: true);
   for (final m in '@'.allMatches(text)) {
     if (m.start < next) continue;
     // Even without a cached label, preserve the case of an entire
@@ -145,7 +146,7 @@ Set<int> _unresolvedOpeners(
     }
     final fallback = reference && closing > m.end && closing < text.length
         ? closing
-        : m.end;
+        : token.matchAsPrefix(text, m.end)?.end ?? m.end;
     next = (ends[m.start] ?? fallback).clamp(m.end, text.length);
     marks.add((start: m.start, end: next));
   }

@@ -176,6 +176,31 @@ void main() {
     showAccepted: (_, event) => accepted?.add(event!),
   );
 
+  test('Solo ordering checks reuse the committed recipient index', () async {
+    var reads = 0;
+    final local = TextOutboxStore(
+      directory: () async {
+        reads++;
+        return directory;
+      },
+    );
+    addTearDown(local.close);
+    await local.enqueue(
+      _scope,
+      'solo-X',
+      _draft('X', recipients: [_reference]),
+      ordered: true,
+    );
+    final afterWrite = reads;
+    expect(await local.hasOrderedSend(_scope, 'channel', [_reference]), isTrue);
+    expect(await local.hasOrderedSend(_scope, 'other'), isFalse);
+    expect(await local.hasOrderedSend(_scope, 'channel', ['other']), isFalse);
+    expect(reads, afterWrite);
+    await local.remove(_scope, 'solo-X');
+    expect(await local.hasOrderedSend(_scope, 'channel'), isFalse);
+    expect(reads, afterWrite + 1);
+  });
+
   test(
     'Solo recovery gates only the affected conversation after reopen',
     () async {
@@ -196,6 +221,17 @@ void main() {
         'media': [],
       });
       await queue.save();
+      final gate = Completer<void>();
+      queue.pending = gate.future;
+      final saving = queue.save();
+      final released = Completer<void>();
+      queue.releaseListeners.add(released.complete);
+      expect(await queue.readyForOrderedOutbox({_reference}), isFalse);
+      expect(released.isCompleted, isFalse);
+      gate.complete();
+      await saving;
+      await released.future;
+      queue.releaseListeners.clear();
       await store.enqueue(
         _scope,
         'ordered-B',
@@ -206,16 +242,29 @@ void main() {
       expect(await store.hasOrderedSend(_scope, 'other'), isFalse);
       await store.enqueue(
         _scope,
-        'ordered-C',
+        'solo-C',
         _draft('C', recipients: [_reference]),
+        ordered: true,
+      );
+      await store.setStatus(_scope, 'solo-C', TextOutboxStatus.failed);
+      await store.retry(_scope, 'solo-C');
+      final carol = 'c' * 64;
+      expect(await store.hasOrderedSend(_scope, 'channel', [carol]), isFalse);
+      await store.enqueue(
+        _scope,
+        'carol',
+        _draft('independent', recipients: [carol]),
+        ordered: true,
       );
       await store.enqueue(_scope, 'third', _draft('third', channelId: 'other'));
       reopen();
       final relay = _Relay([]);
       final runner = delivery(
         relay,
-        soloReady: (_) => queue.readyForOrderedOutbox(),
+        soloReady: (row) =>
+            queue.readyForOrderedOutbox(row.draft.recipients.toSet()),
         members: [
+          ChannelMember(pubkey: carol, role: 'bot', joinedAt: DateTime(2026)),
           ChannelMember(
             pubkey: _reference,
             role: 'bot',
@@ -224,12 +273,20 @@ void main() {
         ],
       );
       expect(await runner.drain(_scope, () => true), isTrue);
-      expect(relay.published.map((m) => m.content), ['third']);
+      expect(relay.published.map((m) => m.content), ['independent', 'third']);
+      final remaining = await store.list(_scope);
+      expect(remaining.last.id, 'solo-C');
+      expect(remaining.last.ordered, isTrue);
       queue.rows.clear();
       await queue.save();
       expect(await runner.drain(_scope, () => true), isFalse);
       expect(await store.hasOrderedSend(_scope, 'channel'), isFalse);
-      expect(relay.published.map((m) => m.content), ['third', 'B', 'C']);
+      expect(relay.published.map((m) => m.content), [
+        'independent',
+        'third',
+        'B',
+        'C',
+      ]);
     },
   );
 

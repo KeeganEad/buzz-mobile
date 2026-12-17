@@ -670,7 +670,7 @@ class ComposeBar extends HookConsumerWidget {
       if (soloFollowUps &&
           queue != null &&
           (retry != null || attachments.value.isNotEmpty) &&
-          !await _canUploadAfterRecovery(context, outbox)) {
+          !await _canUploadAfterRecovery(context, outbox, outgoing.pubkeys)) {
         return;
       }
       if (!context.mounted || !attachments.current) return;

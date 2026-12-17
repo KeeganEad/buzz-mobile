@@ -6901,7 +6901,7 @@ void main() {
           await tester.pump();
           expect(
             find.textContaining('Couldn’t check earlier messages'),
-            findsOneWidget,
+            findsNothing,
           );
           expect(uploadedBytes, isNull);
           expect(relay.published, isEmpty);
@@ -6909,7 +6909,6 @@ void main() {
           storage.pending!.complete('one');
           await tester.pumpAndSettle();
           expect(container.read(textOutboxScopeProvider), scope);
-          await tester.tap(find.byIcon(BuzzIcons.arrowUp));
           await _pumpUntilUpload(
             tester,
             () =>
@@ -6928,8 +6927,15 @@ void main() {
             ).drain(scope, () => true),
           );
           expect(relay.published, ['B']);
-          await tester.pumpAndSettle();
+          storage.pending = Completer<String?>();
+          (container.read(communityListProvider.notifier)
+                  as _RefreshingCommunities)
+              .refresh();
+          await tester.pump();
           await tester.tap(find.byIcon(BuzzIcons.arrowUp));
+          await tester.pump();
+          expect(uploadedBytes, isNull);
+          storage.pending!.complete('one');
           await _pumpUntilUpload(tester, () => sentContent != null);
           expect(sentContent, isNotNull);
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'message_content/markdown_link_mentions.dart';
 import 'dart:isolate';
@@ -194,6 +195,11 @@ final soloQueueStore = Provider.family<SoloQueueStore, String>((ref, scope) {
   return store;
 });
 
+abstract interface class SoloQueueView {
+  bool holds(Set<String> keys);
+  void restored();
+}
+
 class SoloQueueStore extends ChangeNotifier {
   SoloQueueStore(this.scope, this.prefs, this.key, this.db, {this.path}) {
     final location = path;
@@ -206,10 +212,38 @@ class SoloQueueStore extends ChangeNotifier {
       ready.catchError((Object _) {});
     }
   }
-  Future<bool> readyForOrderedOutbox() async {
-    await ensureReady();
-    await pending;
-    return rows.isEmpty && editing == null;
+  bool _loading = false;
+  int _writes = 0;
+  bool get restoreFailed => _restoreFailed;
+  bool get loading => _loading;
+  bool get writing => _writes != 0 || _loading;
+  final releaseListeners = <VoidCallback>{};
+  void wakeOutbox() {
+    if (writing || _disposed || _restoreFailed) return;
+    for (final callback in releaseListeners.toList()) {
+      callback();
+    }
+  }
+
+  Future<bool> readyForOrderedOutbox([Set<String> keys = const {}]) async {
+    if (writing || _restoreFailed) return false;
+    if (keys.isEmpty) return rows.isEmpty && editing == null;
+    if (views.isNotEmpty) return !views.any((view) => view.holds(keys));
+    for (final row in [...rows, ?editing]) {
+      final targets = <String>{
+        for (final field in ['agents', 'mentions', 'implicit', 'reserved'])
+          ...(row[field] as List? ?? const []).whereType<String>(),
+        ?row['agent'] as String?,
+        for (final range in queueMentions(row)) range.pubkey,
+      };
+      if (targets.isEmpty || targets.any(keys.contains)) return false;
+      if ((identical(row, editing) || row['held'] == true) &&
+          (row['text'] as String).contains('@') &&
+          row['reservedRanges'] == null) {
+        return false;
+      }
+    }
+    return true;
   }
 
   Future<void> ready = Future.value();
@@ -217,6 +251,7 @@ class SoloQueueStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    releaseListeners.clear();
     super.dispose();
   }
 
@@ -230,16 +265,23 @@ class SoloQueueStore extends ChangeNotifier {
   }
 
   Future<void> _restore(String location, String? legacy) async {
+    _loading = true;
     try {
       final data = await _loadOnDisk(location, scope, key(), legacy);
       _apply(data);
       error = null;
-      if (rows.isNotEmpty || editing != null) changed();
+      for (final view in views.toList()) {
+        view.restored();
+      }
+      changed();
     } catch (_) {
       _restoreFailed = true;
       error = 'Couldn’t load queued follow-ups. Try again.';
       changed();
       rethrow;
+    } finally {
+      _loading = false;
+      if (!_restoreFailed) wakeOutbox();
     }
   }
 
@@ -270,13 +312,16 @@ class SoloQueueStore extends ChangeNotifier {
   bool preparingEdit = false;
   final replacements = Map<QueueRow, QueueRow>.identity();
   final submitting = Set<QueueRow>.identity();
-  final views = <Object>[];
+  final views = <SoloQueueView>[];
   QueueRow? editing, delivering;
   String? error;
   final records = <String, String>{};
   Future<void> pending = Future.value();
   void changed() {
-    if (!_disposed) notifyListeners();
+    if (!_disposed) {
+      notifyListeners();
+      wakeOutbox();
+    }
   }
 
   Future<void>? removing;
@@ -295,7 +340,11 @@ class SoloQueueStore extends ChangeNotifier {
     changed();
     try {
       await operation;
-      if (identical(row, editing)) editing = null;
+      // The editor can receive more input during the index write. Its
+      // deferred save must still see the new text after the barrier opens.
+      if (identical(row, editing) && (row['text'] as String).trim().isEmpty) {
+        editing = null;
+      }
       final index = rows.indexOf(row);
       if (index >= 0) {
         final slot = editing?['position'] as int?;
@@ -399,7 +448,11 @@ class SoloQueueStore extends ChangeNotifier {
       }
       return _write(snapshot, ids);
     });
-    pending = operation.catchError((Object _) {});
+    _writes++;
+    pending = operation.catchError((Object _) {}).whenComplete(() {
+      _writes--;
+      if (_writes == 0) scheduleMicrotask(wakeOutbox);
+    });
     return operation;
   }
 

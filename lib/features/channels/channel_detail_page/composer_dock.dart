@@ -86,10 +86,11 @@ extension on _ResolvedChannelDetailPage {
         ref.invalidate(meGroupsProvider);
         throw StateError('Reconnect to verify this chat before sending.');
       }
+      final scope = outboxScope ?? ref.read(textOutboxScopeProvider);
       var implicitAgents = const <String>[];
       if (personalChat) {
         if (!resolvedChannel.isPersonalChat(
-          outboxScope?.pubkey,
+          scope?.pubkey,
           mePlacement?.asData?.value.channels ?? const [],
         )) {
           throw StateError('Refresh Solo before sending to this chat.');
@@ -114,7 +115,7 @@ extension on _ResolvedChannelDetailPage {
         }
       }
       return queueText(
-        scope: outboxScope,
+        scope: scope,
         id: id,
         channelId: channel.id,
         channel: resolvedChannel,

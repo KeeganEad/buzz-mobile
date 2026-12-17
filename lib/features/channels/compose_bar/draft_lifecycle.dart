@@ -16,7 +16,7 @@ typedef _ComposerOutbox = ({
   Future<String?> Function(String text, String prefix) claim,
   bool Function(String text) shouldQueue,
   Future<bool?> Function() hasRow,
-  Future<bool> Function() behindRecovery,
+  Future<bool> Function(List<String>) behindRecovery,
   VoidCallback Function() cleanup,
 });
 
@@ -25,11 +25,12 @@ typedef _ComposerOutbox = ({
 Future<bool> _canUploadAfterRecovery(
   BuildContext context,
   _ComposerOutbox outbox,
+  List<String> keys,
 ) async {
   var message =
       'An earlier message is waiting to send. Try again after it sends.';
   try {
-    if (!await outbox.behindRecovery()) return true;
+    if (!await outbox.behindRecovery(keys)) return true;
   } catch (_) {
     message = 'Couldn’t check earlier messages. Try again.';
   }
@@ -107,8 +108,13 @@ Future<void> _sendTextOnlyDraft({
     }
     final tags = [...payload.mediaTags, ...outgoing.referenceTags];
     final behindRecovery =
-        onQueueText != null && soloFollowUps && await outbox.behindRecovery();
-    if (onQueueText != null && (!context.mounted || draftChanged())) return;
+        onQueueText != null &&
+        soloFollowUps &&
+        await outbox.behindRecovery(outgoing.pubkeys);
+    if (onQueueText != null && (!context.mounted || draftChanged())) {
+      if (context.mounted) showBuzzToast(context, 'Not sent. Message changed.');
+      return;
+    }
     if (onQueueText != null &&
         (behindRecovery || outbox.shouldQueue(submittedText))) {
       var committed = false;
@@ -439,12 +445,54 @@ _ComposerOutbox _useComposeDraftLifecycle({
   return (
     cleanup: () => attachments.drafts.cleanupAfterSend(draftKey),
     claim: (text, prefix) => claimOutboxSend.value(text, prefix),
-    behindRecovery: () async {
-      final scope = ref.read(textOutboxScopeProvider);
-      // A same-community refresh can leave the relay connected while
-      // the active ID reloads. Unknown ordering must preserve the draft.
-      if (scope == null) throw StateError('Outbox unavailable.');
-      return ref.read(textOutboxStoreProvider).hasOrderedSend(scope, channelId);
+    behindRecovery: (keys) async {
+      var scope = ref.read(textOutboxScopeProvider);
+      if (scope == null) {
+        final active = ref.read(activeCommunityProvider);
+        final previous = active.value;
+        final signer = ref.read(myPubkeyProvider);
+        if (!active.isLoading || previous == null || signer == null) {
+          throw StateError('Outbox unavailable.');
+        }
+        final next = await ref.read(activeCommunityProvider.future);
+        if (!context.mounted ||
+            next?.id != previous.id ||
+            next?.nsec != previous.nsec ||
+            next?.relayUrl != previous.relayUrl) {
+          throw ActiveCommunityChangedError('Community changed.');
+        }
+        scope = ref.read(textOutboxScopeProvider);
+        if (scope == null ||
+            scope.communityId != previous.id ||
+            scope.pubkey != signer) {
+          throw ActiveCommunityChangedError('Community changed.');
+        }
+      }
+      final store = ref.read(textOutboxStoreProvider);
+      final immediate =
+          !ref.read(followUpBehavior) &&
+          ref.read(relaySessionProvider).status == SessionStatus.connected &&
+          ref
+                  .read(composeDraftsProvider.notifier)
+                  .draftFor(draftKey)
+                  ?.outboxId ==
+              null;
+      try {
+        final result = await store.hasOrderedSend(scope, channelId, keys);
+        if (!context.mounted || ref.read(textOutboxScopeProvider) != scope) {
+          throw ActiveCommunityChangedError('Community changed.');
+        }
+        return result;
+      } on ActiveCommunityChangedError {
+        rethrow;
+      } catch (_) {
+        if (immediate &&
+            context.mounted &&
+            ref.read(textOutboxScopeProvider) == scope) {
+          return false;
+        }
+        rethrow;
+      }
     },
     hasRow: () async {
       final id = ref
