@@ -201,6 +201,13 @@ extension on _ResolvedChannelDetailPage {
         agents: audience.agents,
         loading: audience.loading,
         toolbar: keys,
+        savedQueueEnds: () {
+          final ends = <int, int>{};
+          for (final m in queueMentions(row)) {
+            if ((ends[m.start] ?? 0) < m.end) ends[m.start] = m.end;
+          }
+          return ends;
+        },
         onQueueAudience: (resolved, typed, unresolved, code) {
           if (!identical(store.editing, row)) return;
           if (resolved == null) {

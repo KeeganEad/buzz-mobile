@@ -21,6 +21,7 @@ class ComposerAudience {
     required this.toolbar,
     required this.onToolbarChanged,
     this.onQueueAudience,
+    this.savedQueueEnds,
     this.loading = false,
   });
 
@@ -30,6 +31,7 @@ class ComposerAudience {
   /// The toolbar's agents, in order.
   final List<String> toolbar;
   final bool loading;
+  final Map<int, int> Function()? savedQueueEnds;
   final ValueChanged<List<String>> onToolbarChanged;
 
   /// Reserve all resolved recipients, including tags outside the picker.
@@ -82,17 +84,47 @@ typedef _Preview = ({
   Set<int> unresolved,
   List<TextRange> code,
 });
-Set<int> _unresolvedOpeners(String text, Set<int> resolved) => {
-  for (final match in '@'.allMatches(text))
-    if (!resolved.contains(match.start) &&
-        match.end < text.length &&
-        text[match.end].trim().isNotEmpty &&
-        opensMentionAt(text, match.start))
-      match.start,
-};
+// Check whole saved names even when the roster cannot supply their ends.
+// For unknown names mark only the opener, leaving Markdown delimiters intact.
+Set<int> _unresolvedOpeners(
+  String text,
+  Set<int> resolved,
+  Map<int, int> saved,
+  List<TextRange> code,
+) {
+  final candidates = <MentionRange>[];
+  var cursor = 0, consumed = 0;
+  for (final match in '@'.allMatches(text)) {
+    final start = match.start;
+    if (start < consumed ||
+        resolved.contains(start) ||
+        match.end == text.length ||
+        text[match.end].trim().isEmpty ||
+        !opensMentionAt(text, start)) {
+      continue;
+    }
+    final end = saved[start] ?? match.end;
+    if (end > text.length || end <= start) continue;
+    consumed = end;
+    while (cursor < code.length && code[cursor].end <= start) {
+      cursor++;
+    }
+    if (cursor < code.length &&
+        code[cursor].start < start &&
+        end < code[cursor].end) {
+      continue;
+    }
+    candidates.add((start: start, end: end));
+  }
+  final literal = mentionsInsideMarkdownLinks(text, candidates);
+  return {
+    for (final (i, m) in candidates.indexed)
+      if (!literal.contains(i)) m.start,
+  };
+}
 
 typedef _PreviewInput = (String, List<_ComposerMention>, bool, _MemberMentions);
-_Preview _previewAudience(_PreviewInput input) {
+_Preview _previewAudience(_PreviewInput input, Map<int, int> saved) {
   final (text, chips, invalid, roster) = input;
   // A saved range may outlive the cached roster. Classify its Markdown
   // independently, using the same parse as Send and the preview worker.
@@ -125,7 +157,7 @@ _Preview _previewAudience(_PreviewInput input) {
     };
     return (
       code: code,
-      unresolved: _unresolvedOpeners(text, starts),
+      unresolved: _unresolvedOpeners(text, starts, saved, code),
       result: result,
       tags: [
         ...chips,
@@ -146,9 +178,12 @@ _Preview _previewAudience(_PreviewInput input) {
       tags: chips,
       result: null,
       code: code,
-      unresolved: _unresolvedOpeners(text, {
-        for (final chip in chips) chip.start,
-      }),
+      unresolved: _unresolvedOpeners(
+        text,
+        {for (final chip in chips) chip.start},
+        saved,
+        code,
+      ),
     );
   }
 }
@@ -343,10 +378,19 @@ List<String> _audienceRecipients(
 // Case-fold representatives are isolate-local. Rebuild the index from
 // raw names in the worker that also folds the text.
 _Preview _workerPreview(
-  (String, List<_ComposerMention>, bool, List<MentionCandidate>) data,
-) => _previewAudience((data.$1, data.$2, data.$3, _MemberMentions(data.$4)));
+  (String, List<_ComposerMention>, bool, List<MentionCandidate>, Map<int, int>)
+  data,
+) => _previewAudience((
+  data.$1,
+  data.$2,
+  data.$3,
+  _MemberMentions(data.$4),
+), data.$5);
 
-Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
+Future<_Preview>? _useDeferredPreview(
+  _PreviewInput? input,
+  Map<int, int> saved,
+) {
   final running = useRef<Future<void>?>(null);
   final job = useMemoized(() => input == null ? null : Completer<_Preview>(), [
     input,
@@ -360,7 +404,7 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
       if (!current) return;
       final (text, chips, invalid, roster) = input;
       if (text.length <= 1024) {
-        job.complete(Future.sync(() => _previewAudience(input)));
+        job.complete(Future.sync(() => _previewAudience(input, saved)));
         return;
       }
       final work = compute(_workerPreview, (
@@ -368,6 +412,7 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
         chips,
         invalid,
         roster.candidates,
+        saved,
       ));
       running.value = work.then<void>((_) {}, onError: (Object _) {});
       job.complete(work);
@@ -459,11 +504,15 @@ Future<_Preview>? _useDeferredPreview(_PreviewInput? input) {
           text.contains(']') ||
           text.contains('~~~') ||
           text.contains('://'));
+  final saved = useMemoized(
+    () => audience?.savedQueueEnds?.call() ?? const <int, int>{},
+    [input],
+  );
   final immediate = useMemoized(
-    () => input == null || defer ? null : _previewAudience(input),
+    () => input == null || defer ? null : _previewAudience(input, saved),
     [input, defer],
   );
-  final pending = _useDeferredPreview(defer ? input : null);
+  final pending = _useDeferredPreview(defer ? input : null, saved);
   final resolved = useFuture(pending, preserveState: false);
   final result = immediate ?? resolved.data;
   final tags = input == null ? chips : result?.tags;

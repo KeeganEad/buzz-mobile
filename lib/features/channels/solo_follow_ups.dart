@@ -717,16 +717,9 @@ class QueueNames {
     }
     final parse = _QueueParse(text, ranges);
     _pending[row] = parse;
-    Set<String> keys(Set<String> labels) => {
-      for (final label in labels) ...byName[label]!,
-      if (missing.isNotEmpty &&
-          '@'
-              .allMatches(text)
-              .any(
-                (m) =>
-                    !ends.containsKey(m.start) && opensMentionAt(text, m.start),
-              ))
-        ...missing.difference(known),
+    Set<String> keys(({Set<String> labels, bool unresolved}) result) => {
+      for (final label in result.labels) ...byName[label]!,
+      if (result.unresolved) ...missing.difference(known),
     };
     if (text.length <= 1024) {
       return parse.keys = keys(queueProseNames(text, index, ends));
@@ -754,5 +747,6 @@ class _QueueParse {
   Set<String>? keys;
 }
 
-Set<String> _parseQueueNames((String, List<String>, Map<int, int>) input) =>
-    queueProseNames(input.$1, MentionLabelIndex(input.$2), input.$3);
+({Set<String> labels, bool unresolved}) _parseQueueNames(
+  (String, List<String>, Map<int, int>) input,
+) => queueProseNames(input.$1, MentionLabelIndex(input.$2), input.$3);

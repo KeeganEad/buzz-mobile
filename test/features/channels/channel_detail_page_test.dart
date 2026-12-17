@@ -19288,8 +19288,9 @@ void main() {
       final db = storage.read(queueDatabase);
       SoloQueueStore reopen() =>
           SoloQueueStore(scope, _testPrefs, () => Uint8List(32), db);
-      for (final action in ['legacy', 'delete', 'code']) {
+      for (final action in ['legacy', 'delete', 'code', 'double']) {
         final removeName = action != 'legacy';
+        final fence = action == 'double' ? '``' : '`';
         final saved = reopen();
         saved.rows.clear();
         saved.editing = null;
@@ -19344,11 +19345,11 @@ void main() {
           await tester.tap(find.text(original));
           await tester.pumpAndSettle();
           expect(restored.editing!['reserved'], ['other', 'agent']);
-          if (action == 'code') {
-            await tester.enterText(field, '`$original');
+          if (action == 'code' || action == 'double') {
+            await tester.enterText(field, '$fence$original');
             await tester.pumpAndSettle();
             expect(restored.editing!['reserved'], ['other', 'agent']);
-            await tester.enterText(field, '`$original`');
+            await tester.enterText(field, '$fence$original$fence');
           } else {
             await tester.enterText(field, 'Please ask about @unknown');
           }
@@ -19367,7 +19368,7 @@ void main() {
         ]);
         expect(held.rows, hasLength(2));
         addTearDown(held.dispose);
-        if (action == 'code') {
+        if (action == 'code' || action == 'double') {
           await tester.pumpWidget(const SizedBox.shrink());
           await mount(held);
           await tester.pumpAndSettle();

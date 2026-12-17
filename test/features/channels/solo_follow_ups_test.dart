@@ -86,6 +86,19 @@ void main() {
       ], loading: false);
       expect(partial.forRow({'text': 'ask @Carol'}), contains('carol'));
       expect(partial.forRow({'text': 'dev@example.org'}), isEmpty);
+      for (final literal in [
+        '`ping @Carol now`',
+        '``ping @Carol now``',
+        '~~~\nping @Carol now\n~~~',
+        '[ping @Carol now](https://example.org)',
+      ]) {
+        expect(partial.forRow({'text': literal}), isEmpty, reason: literal);
+        expect(
+          partial.forRow({'text': '$literal\nask @Carol'}),
+          contains('carol'),
+        );
+      }
+      expect(partial.forRow({'text': 'ask @Helper'}), {'helper'});
       final ready = Completer<void>();
       row['text'] = '`ping @Sam now` ' * 100 + 'ask @Bo Smith';
       expect(names.forRow(row, onReady: ready.complete), isNull);

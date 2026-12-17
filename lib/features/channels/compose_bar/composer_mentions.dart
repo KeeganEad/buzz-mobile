@@ -337,7 +337,7 @@ String _qualifiedMentionContent(
 
 // Recheck held drafts against a refreshed directory with the same literal
 // exclusions as Send. A longer name can supersede a partial roster match.
-Set<String> queueProseNames(
+({Set<String> labels, bool unresolved}) queueProseNames(
   String text,
   MentionLabelIndex index,
   Map<int, int> ends,
@@ -348,8 +348,9 @@ Set<String> queueProseNames(
         ? editor._styledCodeRanges(text)
         : const <TextRange>[];
     final notifies = typedMentionFilter(text);
+    final occurrences = mentionOccurrences(text, const [], known: index);
     final typed = [
-      for (final m in mentionOccurrences(text, const [], known: index))
+      for (final m in occurrences)
         if ((ends[m.start] ?? 0) < m.end &&
             notifies(m.start, m.end) &&
             !code.any((r) => r.start < m.start && m.end < r.end))
@@ -358,10 +359,18 @@ Set<String> queueProseNames(
     final literal = mentionsInsideMarkdownLinks(text, [
       for (final m in typed) (start: m.start, end: m.end),
     ]);
-    return {
-      for (final (i, m) in typed.indexed)
-        if (!literal.contains(i)) foldMentionLabel(m.label),
-    };
+    return (
+      labels: {
+        for (final (i, m) in typed.indexed)
+          if (!literal.contains(i)) foldMentionLabel(m.label),
+      },
+      unresolved: _unresolvedOpeners(
+        text,
+        {...ends.keys, for (final m in occurrences) m.start},
+        const {},
+        code,
+      ).isNotEmpty,
+    );
   } finally {
     editor.dispose();
   }
