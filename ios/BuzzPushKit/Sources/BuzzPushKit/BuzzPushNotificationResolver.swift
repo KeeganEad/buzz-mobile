@@ -88,6 +88,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
   private let notificationCache: BuzzNotificationCache?
   private let avatarLoader: BuzzNotificationAvatarLoader?
   private let assertionIssuer: BuzzRelayAssertionIssuer?
+  /// Runs an action at a group deadline (the reads' end, or presentation's).
+  /// Nil runs it on a dispatch queue at that time; tests fire them themselves.
+  private let scheduleGroupDeadline: ((DispatchTime, @escaping () -> Void) -> Void)?
+  /// How long presentation waits for its lookups, when sooner than the wake's
+  /// deadline.
+  private let presentationLookupSeconds: TimeInterval
 
   /// Creates a resolver around the notification extension's App Group and Keychain I/O.
   public init(
@@ -98,8 +104,13 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     avatarLoader: BuzzNotificationAvatarLoader? = nil,
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
     now: @escaping () -> Date = Date.init,
-    makeRetrySession: (() -> URLSession)? = nil
+    makeRetrySession: (() -> URLSession)? = nil,
+    scheduleGroupDeadline: ((DispatchTime, @escaping () -> Void) -> Void)? = nil,
+    presentationLookupSeconds: TimeInterval? = nil
   ) {
+    self.scheduleGroupDeadline = scheduleGroupDeadline
+    self.presentationLookupSeconds =
+      presentationLookupSeconds ?? BuzzNotificationEnrichmentOperation.lookupSeconds
     self.makeRetrySession = makeRetrySession ?? { URLSession(configuration: session.configuration) }
     self.notificationCache = notificationCache
     self.avatarLoader = avatarLoader
@@ -381,7 +392,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     }
     // Armed before any community's setup, which reads the cache, so nothing it
     // waits on can hold the push past the deadline.
-    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline) { finish() }
+    if let scheduleGroupDeadline {
+      scheduleGroupDeadline(deadline) { finish() }
+    } else {
+      DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: deadline) { finish() }
+    }
     for (community, assertion) in read {
       group.enter()
       DispatchQueue.global(qos: .userInitiated).async {
@@ -713,10 +728,14 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
           matchingPrivateKey(for: community) != nil && isStillAuthorized()
         },
         // By the wake's deadline, if sooner than the lookups' own.
-        scheduleDeadline: { queue, action in
-          let own = DispatchTime.now() + BuzzNotificationEnrichmentOperation.lookupSeconds
-          queue.asyncAfter(
-            deadline: deadline.map { min($0, own) } ?? own, execute: DispatchWorkItem(block: action))
+        scheduleDeadline: { [self] queue, action in
+          let own = DispatchTime.now() + presentationLookupSeconds
+          let at = deadline.map { min($0, own) } ?? own
+          if deadline != nil, let scheduleGroupDeadline {
+            scheduleGroupDeadline(at) { queue.async(execute: action) }
+          } else {
+            queue.asyncAfter(deadline: at, execute: DispatchWorkItem(block: action))
+          }
         },
         refresh: { [self] profile, channel, done in
           refreshPresentation(event: event, community: community,

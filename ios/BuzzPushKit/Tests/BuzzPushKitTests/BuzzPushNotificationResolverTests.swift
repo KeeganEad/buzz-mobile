@@ -761,16 +761,15 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
   /// A group mention found while another wake's write holds the shown-message cache
   /// (a presentation save that stalls) claims nothing once the group deadline passes:
   /// the push answers by the deadline with nothing (its generic text), and a later
-  /// push, with the cache free, still claims and shows the mention. With the cache
-  /// free, presentation ends by the deadline too, with what its lookups had by then.
+  /// push, with the cache free, still claims and shows the mention.
   func testAFoundGroupMentionNeverWaitsPastTheGroupDeadline() throws {
-    for stage in [HeldGroupStage.claim, .presentation] {
+    for stage in [HeldGroupStage.claim] {
       URLProtocolStub.reset()
       try assertFoundGroupMentionEndsByTheDeadline(stage)
     }
   }
 
-  private enum HeldGroupStage { case claim, presentation }
+  private enum HeldGroupStage { case claim }
 
   private func assertFoundGroupMentionEndsByTheDeadline(_ stage: HeldGroupStage) throws {
     let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
@@ -839,17 +838,12 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
             }
             _ = holding.wait(timeout: .now() + 2)
           }
-          // Late enough that presentation would run past the deadline.
-          if firstPush, stage == .presentation { Thread.sleep(forTimeInterval: 1.2) }
           events = [metadata, roster]
         } else if body.contains("#g") {
           events = [metadata, mention]
         } else {
           events = [joined]
         }
-      } else if firstPush, stage == .presentation, body.contains("\"kinds\":[0]") {
-        // The sender's profile never comes.
-        _ = release.wait(timeout: .now() + 10)
       }
       return Self.response(request, status: 200, data: try JSONEncoder().encode(events))
     }
@@ -880,11 +874,93 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
         resolve(
           makeResolver(communitiesData: snapshot, privateKeys: keys, cacheOverride: cache, now: now)
         )?.body, "@eng ship it")
-    case .presentation:
-      // Shown, without the sender's name its lookup never brought.
-      XCTAssertEqual(result?.body, "@eng ship it")
-      release.signal()
     }
+  }
+
+  /// Presentation of a group mention found ends by the group deadline, with what its
+  /// lookups had, even when its own lookup time would run past it. The deadlines are
+  /// the test's to fire: the reads' end never comes, and the presentation deadline is
+  /// fired once the claim is made.
+  func testAGroupMentionsPresentationEndsByTheGroupDeadline() throws {
+    let relayPubkey = try Self.pubkey(for: Self.relayPrivateKey)
+    let groupID = "223e4567-e89b-42d3-a456-426614174001"
+    func relayEvent(_ kind: Int, _ tags: [[String]]) throws -> VerifiedNostrEvent {
+      try Self.signedEvent(
+        privateKey: Self.relayPrivateKey, createdAt: Self.now - 600, kind: kind, tags: tags)
+    }
+    let joined = try relayEvent(44100, [["p", Self.ownPubkey], ["h", groupID], ["t", "group"]])
+    let metadata = try relayEvent(
+      39000,
+      [["d", groupID], ["t", "group"], ["t", "mentionable"], ["handle", "eng"], ["mentionable"]])
+    let roster = try relayEvent(39002, [["d", groupID], ["t", "group"], ["p", Self.ownPubkey]])
+    let mention = try Self.signedEvent(
+      privateKey: Self.profilePrivateKey, createdAt: Self.now, kind: 9,
+      tags: [["h", Self.channelID], ["g", groupID]], content: "@eng ship it")
+    let release = DispatchSemaphore(value: 0)
+    addTeardownBlock { release.signal() }
+    URLProtocolStub.handler = { request in
+      let body = String(decoding: Self.body(of: request), as: UTF8.self)
+      var events: [VerifiedNostrEvent] = []
+      if Self.asksAboutGroups(body) {
+        if body.contains("39002") {
+          events = [metadata, roster]
+        } else if body.contains("#g") {
+          events = [metadata, mention]
+        } else {
+          events = [joined]
+        }
+      } else if body.contains("\"kinds\":[0]") {
+        // The sender's profile never comes.
+        _ = release.wait(timeout: .now() + 10)
+      }
+      return Self.response(request, status: 200, data: try JSONEncoder().encode(events))
+    }
+    let community = PushLeaseCommunity(
+      id: "community-id", name: "Community", relayUrl: "https://relay.example",
+      relayMetadataPubkey: relayPubkey, relayMentionableGroups: true,
+      pushEnabledAt: Self.now - 3600, pubkey: Self.ownPubkey,
+      policies: [
+        PushResolutionPolicy(
+          filter: PushLeaseFilter(kinds: [9], pTags: [Self.ownPubkey]),
+          suppress: PushLeaseSuppression(pTagsMax: 20))
+      ],
+      notificationSessionID: "test-session")
+    let lock = NSLock()
+    var scheduled: [(at: DispatchTime, fire: () -> Void)] = []
+    let presenting = expectation(description: "presentation deadline scheduled")
+    let resolver = makeResolver(
+      communitiesData: try snapshotData([community]),
+      now: Date(timeIntervalSince1970: TimeInterval(Self.now)),
+      scheduleGroupDeadline: { at, fire in
+        lock.lock()
+        scheduled.append((at, fire))
+        let count = scheduled.count
+        lock.unlock()
+        if count == 2 { presenting.fulfill() }
+      },
+      // Longer than the whole group phase.
+      presentationLookupSeconds: 60)
+    let completed = expectation(description: "resolver completed")
+    var result: BuzzPushResolution?
+    resolver.resolve {
+      result = $0
+      completed.fulfill()
+    }
+    wait(for: [presenting], timeout: 5)
+    lock.lock()
+    let (readsEnd, presentation) = (scheduled[0], scheduled[1])
+    lock.unlock()
+    // Presentation ends by the group deadline: the reads' end plus what is kept
+    // for the claim and presentation, not its own sixty seconds.
+    let groupDeadline = readsEnd.at + BuzzPushNotificationResolver.groupPresentationSeconds
+    XCTAssertLessThanOrEqual(presentation.at.uptimeNanoseconds, groupDeadline.uptimeNanoseconds)
+    XCTAssertNil(result, "nothing delivered before its deadline")
+
+    presentation.fire()
+    wait(for: [completed], timeout: 5)
+    // Shown, without the sender's name its lookup never brought.
+    XCTAssertEqual(result?.body, "@eng ship it")
+    release.signal()
   }
 
   /// Group state has its own file and lock, and group setup reads the shown messages
@@ -2512,7 +2588,9 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
     cacheOverride: BuzzNotificationCache? = nil,
     now: Date = Date(),
     assertionIssuer: BuzzRelayAssertionIssuer? = nil,
-    makeRetrySession: (() -> URLSession)? = nil
+    makeRetrySession: (() -> URLSession)? = nil,
+    scheduleGroupDeadline: ((DispatchTime, @escaping () -> Void) -> Void)? = nil,
+    presentationLookupSeconds: TimeInterval? = nil
   ) -> BuzzPushNotificationResolver {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [URLProtocolStub.self]
@@ -2523,7 +2601,9 @@ final class BuzzPushNotificationResolverTests: XCTestCase {
       notificationCache: cacheOverride ?? makeNotificationCache(communitiesData: communitiesData, fixture: presentationCacheData, now: now),
       assertionIssuer: assertionIssuer,
       now: { now },
-      makeRetrySession: makeRetrySession
+      makeRetrySession: makeRetrySession,
+      scheduleGroupDeadline: scheduleGroupDeadline,
+      presentationLookupSeconds: presentationLookupSeconds
     )
   }
 
