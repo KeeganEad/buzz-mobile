@@ -194,7 +194,7 @@ void main() {
       });
     }
   }
-  testWidgets('denied access retains both actions at large text sizes', (
+  testWidgets('denied access retains every action at large text sizes', (
     tester,
   ) async {
     await tester.runAsync(() async {
@@ -216,9 +216,16 @@ void main() {
     await mount(tester, scale: 2);
     expect(tester.takeException(), isNull);
     expect(find.text('Denied access to this community.'), findsOneWidget);
+    expectVisibleCard(tester);
     expect(
       tester.getTopLeft(find.text('Use a different account')).dy,
       greaterThan(tester.getBottomLeft(find.text('Retry')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('Sign out')).dy,
+      greaterThan(
+        tester.getBottomLeft(find.text('Use a different account')).dy,
+      ),
     );
     await tester.tap(find.text('Retry'));
     expect(session.retries, 1);

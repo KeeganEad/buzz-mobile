@@ -10,7 +10,7 @@ class ReconnectCapsule extends HookWidget {
     this.message = 'Reconnect to Builderlab',
     this.actionLabel = 'Sign in',
     this.destructiveAction = false,
-    this.secondaryAction,
+    this.secondaryActions = const [],
     this.islandOrigin,
     this.islandSpeed = 0.75,
     this.inline = false,
@@ -29,8 +29,8 @@ class ReconnectCapsule extends HookWidget {
   /// Uses the theme error colors for the primary action.
   final bool destructiveAction;
 
-  /// Adds a second recovery action and stacks both buttons below the message.
-  final ({String label, VoidCallback onPressed})? secondaryAction;
+  /// Adds more recovery actions and stacks every button below the message.
+  final List<({String label, VoidCallback onPressed})> secondaryActions;
   final Rect? islandOrigin;
   final double islandSpeed;
 
@@ -47,7 +47,7 @@ class ReconnectCapsule extends HookWidget {
       message: message,
       actionLabel: actionLabel,
       destructiveAction: destructiveAction,
-      secondaryAction: secondaryAction,
+      secondaryActions: secondaryActions,
       onRetry: onSignIn,
       onDismiss: onHidden ?? () {},
       persistent: true,

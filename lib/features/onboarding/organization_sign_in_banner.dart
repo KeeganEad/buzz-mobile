@@ -8,6 +8,7 @@ import '../../shared/hosted/builderlab_account.dart';
 import '../../shared/hosted/clock_hint.dart';
 import '../../shared/hosted/hosted_relay_auth.dart';
 import '../../shared/hosted/organization_sign_in.dart';
+import '../../shared/hosted/sign_out.dart';
 import '../../shared/relay/relay_provider.dart';
 import '../../shared/relay/relay_session.dart';
 import '../../shared/widgets/buzz_toast.dart';
@@ -32,7 +33,7 @@ class OrganizationSignInBanner extends HookConsumerWidget {
     final String message;
     final String actionLabel;
     final VoidCallback onAction;
-    ({String label, VoidCallback onPressed})? secondaryAction;
+    var secondaryActions = <({String label, VoidCallback onPressed})>[];
     switch (signIn.status) {
       case OrganizationSessionStatus.checking:
         return const SizedBox.shrink();
@@ -58,10 +59,18 @@ class OrganizationSignInBanner extends HookConsumerWidget {
         onAction = () =>
             unawaited(ref.read(relaySessionProvider.notifier).reconnect());
         if (denied) {
-          secondaryAction = (
-            label: 'Use a different account',
-            onPressed: () => unawaited(signIn.changeAccount()),
-          );
+          secondaryActions = [
+            (
+              label: 'Use a different account',
+              onPressed: () => unawaited(signIn.changeAccount()),
+            ),
+            // This notice covers Home's header, the only way to Settings on
+            // a phone, so a refused key saved on this device can be dropped.
+            (
+              label: 'Sign out',
+              onPressed: () => unawaited(confirmSignOut(context, ref)),
+            ),
+          ];
         }
     }
     return ReconnectCapsule(
@@ -69,7 +78,7 @@ class OrganizationSignInBanner extends HookConsumerWidget {
       actionLabel: actionLabel,
       onSignIn: onAction,
       destructiveAction: signIn.status == OrganizationSessionStatus.signingIn,
-      secondaryAction: secondaryAction,
+      secondaryActions: secondaryActions,
     );
   }
 }

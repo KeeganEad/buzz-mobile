@@ -13,7 +13,7 @@ class ToastCapsuleContent extends StatelessWidget {
     required this.foreground,
     this.actionLabel = 'Retry',
     this.destructiveAction = false,
-    this.secondaryAction,
+    this.secondaryActions = const [],
     this.onAction,
     this.stackActions = false,
   });
@@ -28,8 +28,8 @@ class ToastCapsuleContent extends StatelessWidget {
   /// Uses the theme error colors for the primary action.
   final bool destructiveAction;
 
-  /// Adds a second recovery action and stacks both buttons below the message.
-  final ({String label, VoidCallback onPressed})? secondaryAction;
+  /// Adds more recovery actions and stacks every button below the message.
+  final List<({String label, VoidCallback onPressed})> secondaryActions;
   final VoidCallback? onAction;
 
   @override
@@ -79,8 +79,7 @@ class ToastCapsuleContent extends StatelessWidget {
       ),
       child: Text(label),
     );
-    final secondary = secondaryAction;
-    if (secondary != null || stackActions) {
+    if (secondaryActions.isNotEmpty || stackActions) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(
           Grid.twelve,
@@ -94,7 +93,7 @@ class ToastCapsuleContent extends StatelessWidget {
           children: [
             text,
             action(actionLabel, onAction!, destructive: destructiveAction),
-            if (secondary != null) ...[
+            for (final secondary in secondaryActions) ...[
               const SizedBox(height: 6),
               action(secondary.label, secondary.onPressed, secondary: true),
             ],

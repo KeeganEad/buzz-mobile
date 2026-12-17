@@ -126,7 +126,7 @@ class _ToastBubble extends HookWidget {
     this.persistent = false,
     this.actionLabel = 'Retry',
     this.destructiveAction = false,
-    this.secondaryAction,
+    this.secondaryActions = const [],
     this.inline = false,
   });
 
@@ -139,7 +139,7 @@ class _ToastBubble extends HookWidget {
   final bool persistent;
   final String actionLabel;
   final bool destructiveAction;
-  final ({String label, VoidCallback onPressed})? secondaryAction;
+  final List<({String label, VoidCallback onPressed})> secondaryActions;
   final bool inline;
 
   @override
@@ -147,7 +147,7 @@ class _ToastBubble extends HookWidget {
     // Tall cards need fixed corners and the standard entrance so enlarged
     // text is not clipped by a capsule or Dynamic Island surface.
     final stacked =
-        secondaryAction != null ||
+        secondaryActions.isNotEmpty ||
         (onRetry != null &&
             MediaQuery.textScalerOf(context).scale(14) > 14 * 1.3);
     final origin = !stacked && !inline
@@ -308,7 +308,7 @@ class _ToastBubble extends HookWidget {
                       foreground: foreground,
                       actionLabel: actionLabel,
                       destructiveAction: destructiveAction,
-                      secondaryAction: secondaryAction,
+                      secondaryActions: secondaryActions,
                       onAction: onRetry,
                       stackActions: stacked,
                     ),
