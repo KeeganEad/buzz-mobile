@@ -7,6 +7,7 @@ import '../../shared/mentions/mention_tags.dart';
 import '../../shared/relay/relay.dart';
 import '../channels/channel.dart';
 import '../channels/channel_management_provider.dart';
+import '../channels/channel_mutes/channel_mutes_provider.dart';
 import '../channels/channels_provider.dart';
 import '../../shared/agents/is_quiet_agent_message.dart';
 import 'dm_resurface.dart';
@@ -71,6 +72,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   @override
   Future<HomeFeedResponse> build() async {
     ref.watch(relayConfigProvider);
+    final currentPubkey = ref.watch(myPubkeyProvider)?.toLowerCase();
+    // A changed DM list refreshes this account's feed. Never turn a
+    // pending account reload into a refresh of the previous account.
+    void refreshFeed() => ref.invalidateSelf(asReload: state.asData == null);
+
     // Read again once per new connection, for what it missed and for live
     // subscriptions. The socket states on the way there (disconnected,
     // reconnecting) would each download the whole feed again.
@@ -79,17 +85,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         (session) => session.status == SessionStatus.connected,
       ),
       (_, connected) {
-        if (connected) ref.invalidateSelf();
+        if (connected) refreshFeed();
       },
     );
     final sessionState = ref.read(relaySessionProvider);
     // React to the DM channel set (loading → data, membership changes) so a
     // cold start where channels resolve after the first fetch still surfaces
     // DMs without a manual refresh.
-    ref.watch(channelsProvider.select(_dmChannelKey));
+    ref.listen(channelsProvider.select(_dmChannelKey), (_, _) => refreshFeed());
 
     final generation = ++_subscriptionGeneration;
-    final currentPubkey = ref.read(myPubkeyProvider)?.toLowerCase();
     final currentScope =
         '${ref.read(relayConfigProvider).baseUrl}\u0000$currentPubkey';
     if (_dmResurfaceScope != currentScope) {
@@ -165,6 +170,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       // Hiding never drops membership, so `#h` authorization holds. The hidden
       // set is batched under the same cap and owned by this generation, so an
       // over-limit hidden set no longer silently disables resurfacing.
+      // Muted hidden DMs stay subscribed: a relay that sends no visibility
+      // snapshot for a new message resurfaces them only from here, and the
+      // handler acts on a muted one only for an event the unread rule admits.
       final hiddenDmIds = ref
           .read(channelsProvider.notifier)
           .hiddenDmIds
@@ -282,6 +290,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (generation != _subscriptionGeneration) return;
     final myPk = ref.read(myPubkeyProvider);
     if (myPk == null || !isIncomingChannelMessageFromOther(event, myPk)) return;
+    final channelId = event.channelId;
+    // Only a mute quiets a hidden DM: any message in an unmuted one
+    // resurfaces it, as on main. Hidden DMs are off the channel list, so the
+    // rule is told this one is a DM.
+    if (channelId != null &&
+        mutedChannelIdsOf(ref.read(channelMutesProvider)).contains(channelId) &&
+        !ref
+            .read(channelsProvider.notifier)
+            .admitsUnread(event, channelId, isDm: true)) {
+      return;
+    }
     _scheduleLiveRefresh(generation);
     if (!ref.read(channelsProvider.notifier).hasLoaded) {
       unawaited(
@@ -440,6 +459,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     _unsubscribeHiddenDms.clear();
   }
 
+  /// Stable identity for the muted set.
+  static String _mutedKey(ChannelMutesState mutes) =>
+      (mutedChannelIdsOf(mutes).toList()..sort()).join(',');
+
   /// Stable identity for the joined DM channel set: null while channels are
   /// loading, otherwise the sorted member-DM ids. Keeps unrelated channel
   /// updates from refetching the feed.
@@ -468,7 +491,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
     // DM channels come from the channel list; while it is still loading the
     // DM source is skipped, and build() rebuilds when it resolves (see the
-    // channelsProvider watch above).
+    // channelsProvider listener above).
+    // Muted DMs are read too, so a mute or unmute costs no request; their
+    // ordinary traffic is quieted where it is read (see [inboxItemsProvider]).
     final dmChannelIds = [
       for (final channel
           in ref.read(channelsProvider).asData?.value ?? const <Channel>[])
@@ -511,8 +536,18 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // otherwise compete with channel and preference startup sync.
     // Quiet agent messages (`audience: agents`) are coordination between
     // agents and never become Activity items, even when they tag the reader.
-    final fetched = await _queryWithWebSocketFallback(session, filters);
-    final refill = await _refillPastQuiet(session, filters, fetched.events);
+    final generation = _subscriptionGeneration;
+    final fetched = await _queryWithWebSocketFallback(
+      session,
+      filters,
+      generation,
+    );
+    final refill = await _refillPastQuiet(
+      session,
+      filters,
+      fetched.events,
+      generation,
+    );
     final events = [
       for (final event in fetched.events)
         if (!isQuietAgentMessage(event.tags)) event,
@@ -610,6 +645,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     RelaySessionNotifier session,
     List<NostrFilter> filters,
     List<NostrEvent> fetched,
+    int generation,
   ) async {
     const maxPages = 3;
     final found = <NostrEvent>[];
@@ -646,7 +682,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
             until: last.createdAt,
             extensions: {'before_id': last.id},
           ),
-        ]);
+        ], generation);
         complete = complete && next.complete;
         page = window(next.events);
         final kept = page
@@ -686,10 +722,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   _queryWithWebSocketFallback(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
+    int generation,
   ) async {
+    // The session notifier survives community changes. A refill or fallback
+    // must never submit the old member and DM filters to its new relay.
+    const retired = (events: <NostrEvent>[], complete: false);
+    if (generation != _subscriptionGeneration) return retired;
     try {
       return (events: await session.queryRelay(filters), complete: true);
     } catch (error) {
+      if (generation != _subscriptionGeneration) return retired;
       debugPrint(
         '[ActivityNotifier] batched history query failed; '
         'using bounded websocket fallback: $error',
@@ -700,6 +742,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final events = <NostrEvent>[];
     var complete = true;
     for (var start = 0; start < filters.length; start += fallbackConcurrency) {
+      if (generation != _subscriptionGeneration) return retired;
       final end = start + fallbackConcurrency < filters.length
           ? start + fallbackConcurrency
           : filters.length;
@@ -789,12 +832,40 @@ final observedActivityItemsProvider = Provider<List<FeedItem>>((ref) {
 final inboxItemsProvider = Provider<List<InboxItem>>((ref) {
   final feed = ref.watch(activityProvider).value;
   final channelsNotifier = ref.read(channelsProvider.notifier);
+  // A mute applies to DM traffic the feed already read, as the channel list
+  // applies it to what it received; follows count only while it's muted, and
+  // a follow change rebuilds this through the channel list. Mentions still
+  // count.
+  ref.watch(channelMutesProvider.select(ActivityNotifier._mutedKey));
+  final muted = mutedChannelIdsOf(ref.read(channelMutesProvider));
+  bool quieted(FeedItem item) {
+    final channelId = item.channelId;
+    if (item.category != 'activity' || channelId == null) return false;
+    // Plain activity is DM traffic, and an unmuted DM is never filtered.
+    if (!muted.contains(channelId)) return false;
+    return !channelsNotifier.admitsUnread(
+      NostrEvent(
+        id: item.id,
+        pubkey: item.pubkey,
+        createdAt: item.createdAt,
+        kind: item.kind,
+        tags: item.tags,
+        content: item.content,
+        sig: '',
+      ),
+      channelId,
+      isDm: true,
+      muted: muted,
+    );
+  }
+
   final byId = <String, FeedItem>{
     for (final item in ref.watch(observedActivityItemsProvider)) item.id: item,
     // The addressed feed owns category precedence for overlapping events.
     // The channel list applies live deletions; the feed does not see them.
     for (final item in feed?.all ?? const <FeedItem>[])
-      if (!channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
+      if (!quieted(item) &&
+          !channelsNotifier.isUnreadDeleted(item.id, channelId: item.channelId))
         item.id: item,
   };
   return _inboxRows(ref, byId.values);
@@ -814,5 +885,14 @@ List<InboxItem> _inboxRows(Ref ref, Iterable<FeedItem> items) {
     for (final channel in channels)
       if (channel.isDm) channel.id,
   };
-  return buildInboxItems(items, isDmChannel: dmChannelIds.contains);
+  // During refresh the feed can still contain messages admitted only
+  // because a now-hidden DM was visible. Addressed posts remain eligible
+  // and still belong to one DM, even after it leaves the channel list.
+  final hidden = ref.read(channelsProvider.notifier).hiddenDmIds;
+  return buildInboxItems(
+    items.where(
+      (item) => item.category != 'activity' || !hidden.contains(item.channelId),
+    ),
+    isDmChannel: (id) => dmChannelIds.contains(id) || hidden.contains(id),
+  );
 }

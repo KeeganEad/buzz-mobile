@@ -184,6 +184,9 @@ class FrostedScaffold extends HookWidget {
       });
     }
 
+    // A scrollable reports from the same context on every frame it moves, and
+    // the walk up to the root costs more than the rest of this handler.
+    final insideEditableText = useMemoized(Expando<bool>.new);
     final observedBody = NotificationListener<Notification>(
       onNotification: (notification) {
         final ScrollMetrics metrics;
@@ -204,8 +207,10 @@ class FrostedScaffold extends HookWidget {
         if (depth != 0 || metrics.axis != Axis.vertical) return false;
         // EditableText has its own depth-zero scrollable. Composer edits and
         // caret scrolling must not replace the page's scroll-under state.
-        if (sourceContext?.findAncestorWidgetOfExactType<EditableText>() !=
-            null) {
+        if (sourceContext != null &&
+            (insideEditableText[sourceContext] ??=
+                sourceContext.findAncestorWidgetOfExactType<EditableText>() !=
+                null)) {
           return false;
         }
         // Reversed chats start at zero at the newest message. Older content

@@ -107,7 +107,12 @@ class _SystemMessageRow extends HookConsumerWidget {
       if (reactedMessages.isEmpty) {
         reportReactionFailure(
           pageContext,
-          actions.addReaction(message.id, emoji, targetAuthor: message.pubkey),
+          actions.addReaction(
+            message.id,
+            emoji,
+            channelId: channelId,
+            targetAuthor: message.pubkey,
+          ),
           adding: true,
         );
         return;
@@ -300,12 +305,14 @@ class _SystemMessageRow extends HookConsumerWidget {
                               onToggle: (emoji) => toggleReaction(
                                 context,
                                 container,
+                                channelId,
                                 message,
                                 emoji,
                               ),
                               showAddButton: isMember && !isArchived,
                               onAddReaction: addReactionPickerFor(
                                 context: context,
+                                channelId: channelId,
                                 message: message,
                               ),
                             ),
@@ -332,8 +339,13 @@ class _SystemMessageRow extends HookConsumerWidget {
                     channelId: channelId,
                     reactions: reactions,
                     onToggle: groupedMessages == null
-                        ? (emoji) =>
-                              toggleReaction(context, container, message, emoji)
+                        ? (emoji) => toggleReaction(
+                            context,
+                            container,
+                            channelId,
+                            message,
+                            emoji,
+                          )
                         : toggleGroupedReaction,
                   ),
                 ),

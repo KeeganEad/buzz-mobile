@@ -1,5 +1,6 @@
 import 'package:buzz/features/channels/message_content/preview_text.dart';
 import 'package:buzz/features/channels/message_media.dart';
+import 'package:buzz/shared/deeplink/deep_link.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -102,7 +103,7 @@ void main() {
         messagePreviewSource(content, maxLines: 2),
         '# a\n\n```\ncode\n```\nb',
       );
-      expect(_text(messagePreviewSource(content, maxLines: 2)), 'a\ncode\nb');
+      expect(_text(messagePreviewSource(content, maxLines: 2)), 'a\ncode\n…');
     });
 
     test('the source prefix of a short message is the message', () {
@@ -112,11 +113,11 @@ void main() {
 
     test('reads only maxLines + 1 kept lines', () {
       final content = List.generate(1000, (i) => 'line $i').join('\n');
-      expect(_text(content), 'line 0\nline 1\nline 2');
+      expect(_text(content), 'line 0\nline 1\n…');
     });
 
     test('dropped lines do not count', () {
-      expect(_text('# a\n\n---\n- b\nc\nd'), 'a\nb\nc');
+      expect(_text('# a\n\n---\n- b\nc\nd'), 'a\nb\n…');
     });
 
     test('stops reading after a long run of lines that do not render', () {
@@ -222,6 +223,17 @@ void main() {
           },
         ),
         [const PreviewText('@alice')],
+      );
+    });
+
+    test('the hidden overflow line builds no emoji', () {
+      expect(
+        _pieces(
+          'one\n:wave:',
+          maxLines: 1,
+          customEmoji: {'wave': 'https://e/wave.png'},
+        ).whereType<PreviewEmoji>(),
+        isEmpty,
       );
     });
 
@@ -336,6 +348,146 @@ void main() {
       },
     );
 
+    test('links stay links when asked, with their emphasis', () {
+      final message = 'buzz://message?channel=$_channelId&id=${'ab' * 32}';
+      expect(
+        messagePreviewPieces(
+          '[**docs**](https://x.y/docs) [https://x.y/a_b_c](https://x.y/a_b_c) '
+          '[$message]($message) [Team](buzz://channel/$_channelId) '
+          '[Diagram](https://x.y/d.png) ![](https://x.y/a.png) '
+          '**escalate** in _quiet ~~hours~~_',
+          maxLines: 2,
+          links: true,
+        ),
+        [
+          const PreviewLink('docs', 'https://x.y/docs'),
+          const PreviewText(' '),
+          const PreviewLink('https://x.y/a_b_c', 'https://x.y/a_b_c'),
+          const PreviewText(' '),
+          PreviewLink(
+            message,
+            message,
+            MessageDeepLink(channelId: _channelId, messageId: 'ab' * 32),
+          ),
+          const PreviewText(' '),
+          const PreviewLink('Team', 'buzz://channel/$_channelId'),
+          const PreviewText(' '),
+          const PreviewLink('Diagram', 'https://x.y/d.png'),
+          const PreviewText(' '),
+          const PreviewMedia(MessageMediaKind.image),
+          const PreviewText(' '),
+          const PreviewText('escalate', PreviewEmphasis.bold),
+          const PreviewText(' in '),
+          const PreviewText('quiet hours', PreviewEmphasis.italic),
+        ],
+      );
+    });
+
+    test('emphasis around a link keeps its style', () {
+      expect(
+        messagePreviewPieces(
+          '**See [docs](https://x.y/docs) for help**',
+          maxLines: 2,
+          links: true,
+        ),
+        [
+          const PreviewText('See ', PreviewEmphasis.bold),
+          const PreviewLink(
+            'docs',
+            'https://x.y/docs',
+            null,
+            PreviewEmphasis.bold,
+          ),
+          const PreviewText(' for help', PreviewEmphasis.bold),
+        ],
+      );
+    });
+
+    test('a struck-out link keeps its strike', () {
+      expect(
+        messagePreviewPieces(
+          '~~[Old runbook](https://x.y/old)~~',
+          maxLines: 2,
+          links: true,
+        ),
+        [
+          const PreviewLink(
+            'Old runbook',
+            'https://x.y/old',
+            null,
+            PreviewEmphasis.strikethrough,
+          ),
+        ],
+      );
+    });
+
+    test('delimiters inside a link do not start emphasis', () {
+      expect(
+        messagePreviewPieces(
+          '[Search](https://x.y/?q=*) *today*',
+          maxLines: 2,
+          links: true,
+        ),
+        [
+          const PreviewLink('Search', 'https://x.y/?q=*'),
+          const PreviewText(' '),
+          const PreviewText('today', PreviewEmphasis.italic),
+        ],
+      );
+    });
+
+    test('only links the thread view can open become links', () {
+      final pieces = messagePreviewPieces(
+        '[add](buzz://add-community?relay=wss%3A%2F%2Fcommunity.example.org&name=Community) '
+        '[repo](buzz://repo?owner=${'ab' * 32}&d=app) '
+        '[bad](buzz://channel/%FF)',
+        maxLines: 2,
+        links: true,
+      );
+      expect(pieces.whereType<PreviewLink>(), isEmpty);
+    });
+
+    test('a link with no tap keeps its destination', () {
+      const add =
+          'buzz://add-community?relay=wss%3A%2F%2Fcommunity.example.org&name=Community';
+      for (final (link, shown) in [
+        ('[email us](mailto:team@x.com)', 'email us (mailto:team@x.com)'),
+        ('[call](tel:+15551234567)', 'call (tel:+15551234567)'),
+        ('[site](example.com)', 'site (example.com)'),
+        ('[add]($add)', 'add ($add)'),
+        ('[bad](buzz://channel/%FF)', 'bad (buzz://channel/%FF)'),
+      ]) {
+        expect(messagePreviewPieces(link, maxLines: 2, links: true), [
+          PreviewText(shown),
+        ], reason: link);
+        expect(messagePreviewPieces(link, maxLines: 2), [
+          PreviewText(shown.substring(0, shown.indexOf(' ('))),
+        ], reason: link);
+      }
+
+      for (final repo in [
+        'buzz://repo?owner=${'ab' * 32}&d=app',
+        'buzz://repo?owner=${'ab' * 32}&d=app-__docs__',
+      ]) {
+        expect(
+          messagePreviewPieces('[$repo]($repo)', maxLines: 2, links: true),
+          [PreviewText(repo)],
+          reason: repo,
+        );
+      }
+    });
+
+    test('escaped label text stays literal', () {
+      expect(
+        messagePreviewPieces(
+          r'[a\_b \*c\*](https://x.y)',
+          maxLines: 2,
+          links: true,
+        ),
+        [const PreviewLink('a_b *c*', 'https://x.y')],
+      );
+    });
+
     test('media links become their kind', () {
       expect(_pieces('look ![](https://x.y/a.png) [clip](https://x.y/b.mp4)'), [
         const PreviewText('look '),
@@ -343,6 +495,47 @@ void main() {
         const PreviewText(' '),
         const PreviewMedia(MessageMediaKind.video),
       ]);
+    });
+  });
+
+  group('previewCutNear', () {
+    test('cuts at the last whitespace, or hard without one', () {
+      expect(previewCutNear('ab ' * 300, 600), 599);
+      expect(previewCutNear('a' * 700, 600), 600);
+    });
+
+    test('keeps a Markdown link the cut would split whole', () {
+      final link = '[docs](https://example.org/${'a' * 700})';
+      expect(previewCutNear('see $link after', 600), 4 + link.length);
+      final spaced = '[read the docs](https://example.org/d)';
+      final source = '${'x' * 580}$spaced${'z' * 100}';
+      expect(previewCutNear(source, 600), 580 + spaced.length);
+    });
+
+    test('moves before a split link that ends past 1200', () {
+      final source = 'see [docs](https://example.org/${'a' * 1200}) after';
+      expect(previewCutNear(source, 600), 4);
+    });
+
+    test('keeps a bare link the cut would split whole, up to 1200', () {
+      final url = 'https://example.org/${'a' * 700}';
+      expect(previewCutNear('see $url after', 600), 4 + url.length);
+      final long = '${'x' * 590}https://example.org/${'a' * 700}';
+      expect(previewCutNear(long, 600), 590);
+    });
+
+    test('reads a bracket inside a bare link as part of it', () {
+      final url = 'https://example.org/?filter=[${'a' * 700}]';
+      expect(previewCutNear('$url after', 600), url.length);
+      // A bare-looking destination or label inside a link is no bare link.
+      final long = '[b](https://example.org/${'a' * 1300})';
+      expect(previewCutNear('[docs](https://example.org)$long', 600), 27);
+      const label = '[https://example.org](https://example.org)';
+      expect(previewCutNear('$label$long', 600), label.length);
+    });
+
+    test('never splits a surrogate pair', () {
+      expect(previewCutNear('${'a' * 599}😀${'b' * 10}', 600), 599);
     });
   });
 

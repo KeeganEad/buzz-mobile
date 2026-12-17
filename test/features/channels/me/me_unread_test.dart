@@ -337,7 +337,7 @@ void main() {
     testWidgets(
       'Solo retains row unread without section or tab dots after loading=$loading',
       (tester) async {
-        SharedPreferences.setMockInitialValues({});
+        SharedPreferences.setMockInitialValues({'inbox.optionsTip.v2': true});
         final prefs = await SharedPreferences.getInstance();
         final channels = _Channels();
         final reads = _Reads(empty: loading, ready: !loading);
@@ -412,8 +412,9 @@ void main() {
           FontWeight.w600,
         );
         expect(find.bySemanticsLabel('solo, unread'), findsOneWidget);
-        // The section heading and its quick filter chip share the name.
-        expect(find.text('Project'), findsNWidgets(2));
+        // The section heading, beside the Workspace filter chip.
+        expect(find.text('Project'), findsOneWidget);
+        expect(find.text('Workspace'), findsOneWidget);
         // The unread chat stays in its own section; there is no Unread one.
         expect(find.bySemanticsLabel('See all Project'), findsNothing);
         expect(find.text('Unread'), findsNothing);
@@ -424,7 +425,7 @@ void main() {
         );
         reads.read('msg:reply', channels.timestamp);
         await tester.pumpAndSettle();
-        expect(find.text('Project'), findsNWidgets(2));
+        expect(find.text('Project'), findsOneWidget);
         expect(find.text('Unread'), findsNothing);
         expect(
           find.byKey(const ValueKey('solo-section-unread-Project')),

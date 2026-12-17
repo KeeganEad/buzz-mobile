@@ -243,7 +243,6 @@ void _messagesActivityJourney(
 
     final unreadRows = {general.id, threadOnly.id, dm.id, solo.id};
     await chip('Unreads');
-    expect(find.text('Search...'), findsOneWidget);
     expect(find.text('Unread'), findsNothing);
     expect(find.text('Team'), findsOneWidget);
     expect(find.text('Direct messages'), findsOneWidget);
@@ -251,10 +250,7 @@ void _messagesActivityJourney(
     for (final id in unreadRows) {
       expect(find.byKey(ValueKey(id)), findsOneWidget);
     }
-    await chip('Favorites');
-    expect(find.text('Search...'), findsOneWidget);
-    expect(find.text('Unread'), findsNothing);
-    expect(find.text('No favorites yet'), findsOneWidget);
+    expect(find.text('Favorites'), findsNothing);
     await chip('All');
     expect(find.text('Unread'), findsNothing);
 
@@ -265,10 +261,10 @@ void _messagesActivityJourney(
     // shows no unread, so the unread Solo chat keeps its row too.
     expect(find.text(solo.name), findsNWidgets(2));
     expect(find.byType(SoloChatTile), findsOneWidget);
-    // The chips are in the header, so the pins sit right below search.
-    // Measure from the painted search pill, not its padding.
-    final search = find
-        .ancestor(of: find.text('Search...'), matching: find.byType(Material))
+    // The chips are in the header, so the pins sit right below them.
+    // Measure from a painted chip, not the bar's padding.
+    final chips = find
+        .descendant(of: chipBar, matching: find.byType(FilterChip))
         .first;
     final pin = find.byTooltip('general');
     final artwork = find
@@ -279,10 +275,15 @@ void _messagesActivityJourney(
           ),
         )
         .first;
-    // The pins sit below search as far as a first heading would.
+    // The pins sit below the chips as far as a first heading's capitals
+    // would, which is as far as the chips sit below the title.
     expect(
-      tester.getTopLeft(artwork).dy - tester.getBottomLeft(search).dy,
-      closeTo(Grid.xs, 1),
+      tester.getTopLeft(artwork).dy - tester.getBottomLeft(chips).dy,
+      closeTo(
+        tester.getTopLeft(chips).dy -
+            tester.getBottomLeft(find.text('Messages').first).dy,
+        1,
+      ),
     );
     // The gap from the pins' captions to the next heading holds.
     expect(
@@ -473,7 +474,11 @@ void _messagesActivityJourney(
     await tester.tap(find.text('Mark read'));
     await tester.pumpAndSettle();
     expect(read.markedContexts[general.id], generalReply.createdAt);
-    expect(find.text('general'), findsNothing);
+    // Read, the muted channel stays listed like any other, quietly.
+    expect(
+      tester.widget<Text>(find.text('general')).style?.fontWeight,
+      FontWeight.w400,
+    );
     Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => groupedPage));
@@ -492,14 +497,10 @@ void _messagesActivityJourney(
     expect(find.byType(ChannelUnreadsPage), findsNothing);
     expect(find.byType(ChannelsPage), findsOneWidget);
 
-    final seeAllTeam = find.bySemanticsLabel('See all Team');
-    await tester.ensureVisible(seeAllTeam);
-    await tester.tap(seeAllTeam);
-    await tester.pumpAndSettle();
+    // Nothing is hidden, so Team needs no See all to reach the muted chat.
+    expect(find.bySemanticsLabel('See all Team'), findsNothing);
     expect(find.text('general'), findsOneWidget);
     expect(find.text('team-updates'), findsOneWidget);
-    Navigator.of(tester.element(find.text('general'))).pop();
-    await tester.pumpAndSettle();
     mutes.setMute(muted: false, relayMuted: false);
     await tester.pumpAndSettle();
     expect(find.text('Team'), findsOneWidget);

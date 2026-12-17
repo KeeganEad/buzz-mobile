@@ -41,7 +41,7 @@ import 'channel.dart';
 import 'channel_management_provider.dart' show currentPubkeyProvider;
 import 'channel_identity_names_provider.dart';
 import 'channel_link_navigation.dart';
-import 'open_channel_routes.dart';
+import 'package:buzz/shared/channels/open_channel_routes.dart';
 import 'open_conversation.dart';
 import 'channel_messages_provider.dart';
 import 'channel_typing_provider.dart';
@@ -253,6 +253,11 @@ class _ThreadDetailView extends HookConsumerWidget {
     final screenSize = MediaQuery.sizeOf(context);
     final statusBarHeight = MediaQuery.viewPaddingOf(context).top;
     final headerHeight = _threadHeaderHeight(context);
+    // Position callbacks run on every scrolled frame; they read this instead
+    // of resolving the header height again.
+    final scrollHeaderHeight = useRef(headerHeight)..value = headerHeight;
+    final stickyHeaderHeight = useRef(0.0)
+      ..value = StickyDateHeader.heightOf(context);
     double linkedReplyTop() =>
         FrostedScaffold.yieldsHeaderToKeyboard(screenSize, geometry.keyboard)
         ? statusBarHeight
@@ -283,8 +288,8 @@ class _ThreadDetailView extends HookConsumerWidget {
       final update = stickyDateIndex.resolve(
         positions: positions,
         viewportHeight: viewportHeight(),
-        stickyTop: _threadHeaderHeight(context) + Grid.twelve,
-        stickyHeaderHeight: StickyDateHeader.heightOf(context),
+        stickyTop: scrollHeaderHeight.value + Grid.twelve,
+        stickyHeaderHeight: stickyHeaderHeight.value,
       );
       stickyDateHeaderState.value = update.state;
       stickyDayTimestamp.value = update.activeDayTimestamp;
@@ -1134,6 +1139,7 @@ class _ThreadDetailView extends HookConsumerWidget {
                             liveHead,
                           ...replies,
                         ],
+                        prefillWholeLevel: relayRepliesAvailable,
                       ),
                     ],
                   ),

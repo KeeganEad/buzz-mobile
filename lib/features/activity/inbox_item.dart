@@ -3,6 +3,9 @@ import 'package:flutter/foundation.dart';
 import '../../shared/relay/thread_reference.dart';
 import '../../shared/activity/feed_item.dart';
 
+/// A Summary preview can represent more unread Solo messages than it shows.
+typedef AttentionGroup = ({List<FeedItem> events, Map<String, int> soloMarks});
+
 /// Inbox filters, mirroring desktop's `InboxFilter` in
 /// `desktop/src/features/home/lib/inbox.ts`.
 enum InboxFilter {
@@ -135,6 +138,12 @@ class InboxItem {
   // a newer plain reply; the row shows the reply, so it must not say
   // "Mentioned in". [InboxItem.categories] still drives filtering.
   final category = item.item.category;
+  if (category == 'solo') {
+    return (
+      text: channelName == null ? 'Solo update' : 'Solo update in',
+      channelLabel: channelName,
+    );
+  }
   if (category == 'mention') {
     return (
       text: channelName != null ? 'Mentioned in' : 'Mentioned',

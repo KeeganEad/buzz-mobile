@@ -1,6 +1,6 @@
 # Buzz domain language
 
-Shared terminology for Buzz product behavior. This glossary currently covers mobile [push suppression](#push-suppression), the [notification body](#notification-body), the [notification reply](#notification-reply), [mobile builds](#mobile-builds), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send) and the [open-channel directory](#open-channel-directory); it is not a complete model of Buzz.
+Shared terminology for Buzz product behavior. This glossary currently covers the [notification body](#notification-body), the [notification reply](#notification-reply), [mobile builds](#mobile-builds), [build-time extensions](#build-time-extension), [diagnostic reporting](#diagnostic-reporting), [sharing](#sharing), [quick send](#quick-send) and the [open-channel directory](#open-channel-directory); it is not a complete model of Buzz. [Push suppression](#push-suppression) terms are defined in block/buzz.
 
 ## Notifications
 
@@ -30,47 +30,7 @@ A reply the user types into a [mobile push notification](#mobile-push-notificati
 
 ### Push suppression
 
-Withholding an otherwise eligible [mobile push notification](#mobile-push-notification) based on [desktop activity](#desktop-activity) and a working connection to the relevant community. It does not depend on whether desktop alerts can be shown.
-
-_Avoid_: Read receipt, mark as read, mute
-
-### Desktop activity
-
-User interaction with the computer running Buzz, including interaction with another application. It is the interaction itself, not a state that lasts afterward, and does not imply that a particular Buzz message was displayed or read.
-
-_Avoid_: Message visibility, read activity
-
-### In-app activity
-
-User interaction inside Buzz. Recent in-app activity remains evidence of [desktop activity](#desktop-activity) after Buzz loses focus; current window focus is a separate condition.
-
-### Desktop inactivity
-
-The state reached when the duration specified in the spec has elapsed since the last observed [desktop activity](#desktop-activity).
-
-### Additional notification delay
-
-A waiting period after [desktop inactivity](#desktop-inactivity) begins before [mobile push notifications](#mobile-push-notification) resume. This is distinct from the inactivity threshold itself.
-
-### Suppressed message
-
-A message whose otherwise eligible [mobile push notification](#mobile-push-notification) was withheld. The term refers to its notification, not withholding the message itself, and says nothing about whether the message has been read.
-
-### Suppression activity signal
-
-Information communicated for deciding whether [desktop activity](#desktop-activity) warrants [push suppression](#push-suppression). It is distinct from [visible presence](#visible-presence) and is not a read receipt.
-
-### Visible presence
-
-The availability status shown to other members, such as online, away, or offline. A chosen visible presence status does not necessarily reflect actual [desktop activity](#desktop-activity).
-
-### Suppression renewal
-
-A [suppression activity signal](#suppression-activity-signal) that extends how long [push suppression](#push-suppression) applies based on activity on one desktop.
-
-### Inactivity cutoff
-
-The time of the last observed [desktop activity](#desktop-activity) plus the duration specified in the spec, when [desktop inactivity](#desktop-inactivity) begins. New desktop activity moves this cutoff forward.
+Defined in [block/buzz's glossary](https://github.com/block/buzz/blob/main/CONTEXT.md#push-suppression), along with the other terms that only the [mobile push suppression spec](https://github.com/block/buzz/blob/main/docs/mobile-push-suppression.md) uses. The spec and its terms live there, so they are not repeated here.
 
 ## Mobile builds
 
@@ -97,6 +57,12 @@ _Avoid_: Telemetry, analytics, tracking, observability
 Where a mobile build's [diagnostic reporting](#diagnostic-reporting) is sent, chosen at build time by whoever distributes the build. A build with no reporting destination reports nothing.
 
 _Avoid_: DSN, Sentry project
+
+### Build-time extension
+
+A Dart package compiled into a mobile build that adds top-level destinations to the app through the extension API. Which extensions a build includes is chosen at build time by whoever distributes it; this repository's builds include none. See [ADR 0009](docs/adr/0009-build-time-extensions.md).
+
+_Avoid_: Plugin, add-on, mini-app
 
 ## Sharing
 

@@ -9,6 +9,13 @@ import 'dart:math' show max, min;
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart' show CupertinoTheme;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart'
+    show
+        BoxHitTestResult,
+        BoxParentData,
+        RenderProxyBox,
+        RenderShiftedBox,
+        TransformLayer;
 import 'package:buzz/shared/theme/buzz_icons.dart';
 
 import '../theme/theme.dart';
@@ -19,8 +26,11 @@ import 'ios_glass_navigation_button.dart';
 import 'ios_glass_navigation_action.dart';
 import 'ios_navigation_bar.dart';
 import 'navigation_backdrop.dart';
+import 'navigation_button_group.dart';
 export 'buzz_navigation_metrics.dart' show androidNavigationButtonStyle;
 export 'ios_navigation_bar.dart' show IosNavigationAction;
+
+part 'frosted_title_room.dart';
 
 /// Space below the Android conversation toolbar controls.
 double conversationNavigationBottomPadding(BuildContext context) =>
@@ -172,8 +182,10 @@ class FrostedAppBar extends StatelessWidget {
   /// Pass the same value to [frostedAppBarHeight] when spacing body content.
   final double titleContentHeight;
 
-  /// Scroll-driven title drawn over the toolbar and its bottom extension.
-  final Widget Function(double toolbarHeight)? titleOverlay;
+  /// A scroll-driven large title that collapses into the centered title
+  /// row, drawn over the toolbar and its bottom extension. Only used with
+  /// [centerTitle].
+  final FrostedCollapsingTitle? collapsingTitle;
 
   /// Optional content displayed below the title row in the same surface.
   final Widget? bottom;
@@ -181,9 +193,14 @@ class FrostedAppBar extends StatelessWidget {
   /// Height reserved for [bottom].
   final double bottomHeight;
 
+  /// Use the native scroll edge without a permanent material tint.
+  final bool prefersSoftTopEdge;
+
   /// Whether content scrolls under the whole header, [bottom] included,
   /// with no surface. Once content is under it, it fades out toward the top
-  /// of the screen on both platforms, so the glass controls sit over it.
+  /// of the screen, so the glass controls sit over it. From iOS 26 UIKit
+  /// draws that edge for native bars with a soft top edge; elsewhere Flutter
+  /// draws it.
   final bool seeThrough;
 
   /// Widgets displayed on the trailing (right) side.
@@ -299,9 +316,10 @@ class FrostedAppBar extends StatelessWidget {
     this.centerTitle = false,
     this.titleStyle,
     this.titleContentHeight = 0,
-    this.titleOverlay,
+    this.collapsingTitle,
     this.bottom,
     this.bottomHeight = 0,
+    this.prefersSoftTopEdge = false,
     this.seeThrough = false,
     this.actions = const [],
     this.horizontalInset,
@@ -503,6 +521,10 @@ class FrostedAppBar extends StatelessWidget {
             Grid.twelve;
       }
       if (portraitHeader != null) actionsTop = portraitHeader.center.dy - 22;
+      final softTopEdge =
+          prefersSoftTopEdge ||
+          nativeLargeTitleWithActions ||
+          (nativePaneSoftEdge && strip != null);
       final nativeBar = IosNavigationBar(
         externalExpandedTitle: centerExpandedTitle,
         key: ConversationPaneScope.nativeHeaderKeyOf(context),
@@ -528,17 +550,22 @@ class FrostedAppBar extends StatelessWidget {
                 (nativeLargeTitle &&
                     (!nativeLargeTitleWithActions ||
                         alignLargeTitleWithActions))),
-        prefersSoftTopEdge:
-            nativeLargeTitleWithActions ||
-            (nativePaneSoftEdge && strip != null),
+        prefersSoftTopEdge: softTopEdge,
         leadingTitleRowTop: nativeLargeTitleWithActions ? actionsTop : null,
         // The compact title cancels the bar's shift so it fades in place.
         leadingTitleRowLift: _expandedNativeBarTop(centerExpandedTitle),
         // Flutter draws the leading button and the actions in the title row,
-        // so keep a scaled compact title clear of both groups.
+        // so keep a scaled compact title clear of both groups. Each clearance
+        // ends at its group's outer edge, measured from the actions as they
+        // are drawn (joined pills included); the native bar adds the same gap
+        // past either side.
         compactTitleClearance:
             nativeLargeTitleWithActions && portraitTitleRow == null
-            ? horizontalInset + 2 * buzzNavigationActionSize + Grid.xs
+            ? horizontalInset + iosNavigationActionsExtent(actions)
+            : null,
+        compactTitleLeadingClearance:
+            nativeLargeTitleWithActions && portraitTitleRow == null
+            ? horizontalInset + (leading == null ? 0 : buzzNavigationActionSize)
             : null,
         leadingTitleTopPadding: strip == null ? 0 : 24,
         horizontalControls:
@@ -606,8 +633,10 @@ class FrostedAppBar extends StatelessWidget {
               clipBehavior: Clip.none,
               children: [
                 // Once content scrolls under, it fades out toward the top of
-                // the screen across the whole header, as on Android. The slot
-                // stays fixed so the native bar above is never rebuilt.
+                // the screen across the whole header, as on Android. From
+                // iOS 26 UIKit draws a soft scroll edge for these bars, so
+                // Flutter leaves it to UIKit. The slot stays fixed so the
+                // native bar above is never rebuilt.
                 Positioned(
                   top: 0,
                   left: 0,
@@ -615,7 +644,11 @@ class FrostedAppBar extends StatelessWidget {
                   height: barHeight + bottomLift + bottomHeight,
                   // Fade the edge in over the first stretch of scroll so it
                   // never pops on or off at the top.
-                  child: seeThrough && scrollOffset > 0
+                  child:
+                      seeThrough &&
+                          scrollOffset > 0 &&
+                          !(softTopEdge &&
+                              IosNavigationMetrics.of(context).systemScrollEdge)
                       ? IgnorePointer(
                           child: Opacity(
                             opacity: (scrollOffset / Grid.xs).clamp(0.0, 1.0),
@@ -695,7 +728,7 @@ class FrostedAppBar extends StatelessWidget {
                     height: 44,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
-                      children: actions,
+                      children: joinNavigationButtons(actions),
                     ),
                   ),
                 if (bottom != null)
@@ -843,20 +876,18 @@ class FrostedAppBar extends StatelessWidget {
             : null);
 
     final isPortraitHeading = portraitHeader != null && !useNativeNavigation;
+    final rowEndInset =
+        horizontalInset +
+        (portraitHeader == null
+            ? 0
+            : max(
+                0.0,
+                MediaQuery.sizeOf(context).width - portraitHeader.right,
+              ));
     final titleRow = SizedBox(
       height: barContentHeight,
       child: Padding(
-        padding: EdgeInsets.only(
-          left: horizontalInset,
-          right:
-              horizontalInset +
-              (portraitHeader == null
-                  ? 0
-                  : max(
-                      0.0,
-                      MediaQuery.sizeOf(context).width - portraitHeader.right,
-                    )),
-        ),
+        padding: EdgeInsets.only(left: horizontalInset, right: rowEndInset),
         child: IconTheme.merge(
           data: IconThemeData(color: effectiveIconColor),
           child: _CenteredNavigationLayout(
@@ -907,8 +938,18 @@ class FrostedAppBar extends StatelessWidget {
                   ),
             actions: actions.isEmpty
                 ? null
-                : Row(mainAxisSize: MainAxisSize.min, children: actions),
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: joinNavigationButtons(actions),
+                  ),
             centered: centerTitle,
+            // Text is sized to its content, so filling its room means it's
+            // too long, and it keeps the extra room rather than being cut
+            // shorter.
+            titleIsText: title is Text || title is RichText,
+            rowStart: horizontalInset,
+            rowEndInset: rowEndInset,
+            collapsingTitle: collapsingTitle,
           ),
         ),
       ),
@@ -927,7 +968,6 @@ class FrostedAppBar extends StatelessWidget {
                     height: bottomHeight,
                     child: bottom!,
                   ),
-                if (titleOverlay != null) titleOverlay!(barContentHeight),
               ],
             ),
           )
@@ -984,6 +1024,7 @@ class FrostedAppBar extends StatelessWidget {
     final child = NavigationBackdrop(
       active: paintsFrost,
       fade: seeThrough,
+      prefersSoftTopEdge: prefersSoftTopEdge,
       fadeFrom: topPadding + bottomTop,
       suppressNativeView: nativeSuppressed,
       child: background,
@@ -993,7 +1034,7 @@ class FrostedAppBar extends StatelessWidget {
   }
 }
 
-enum _NavigationSlot { leading, title, actions }
+enum _NavigationSlot { leading, title, actions, collapsingTitle }
 
 class _CenteredNavigationLayout extends StatelessWidget {
   const _CenteredNavigationLayout({
@@ -1003,6 +1044,10 @@ class _CenteredNavigationLayout extends StatelessWidget {
     required this.centered,
     this.centerOffset = 0,
     this.topAlignedActions = false,
+    this.titleIsText = false,
+    this.rowStart = 0,
+    this.rowEndInset = 0,
+    this.collapsingTitle,
   });
 
   final Widget? leading;
@@ -1011,6 +1056,12 @@ class _CenteredNavigationLayout extends StatelessWidget {
   final bool centered;
   final double centerOffset;
   final bool topAlignedActions;
+  final bool titleIsText;
+
+  /// The row's insets in the bar, for [collapsingTitle], which spans it.
+  final double rowStart;
+  final double rowEndInset;
+  final FrostedCollapsingTitle? collapsingTitle;
 
   @override
   Widget build(BuildContext context) {
@@ -1027,37 +1078,54 @@ class _CenteredNavigationLayout extends StatelessWidget {
       delegate: _CenteredNavigationLayoutDelegate(
         topAlignedActions,
         centerOffset,
+        rowStart,
+        rowEndInset,
       ),
       children: [
         if (leading != null)
           LayoutId(id: _NavigationSlot.leading, child: leading!),
-        if (title != null) LayoutId(id: _NavigationSlot.title, child: title!),
+        if (title != null)
+          LayoutId(
+            id: _NavigationSlot.title,
+            child: titleIsText ? title! : _TitleFit(child: title!),
+          ),
         if (actions != null)
           LayoutId(id: _NavigationSlot.actions, child: actions!),
+        if (collapsingTitle != null)
+          LayoutId(
+            id: _NavigationSlot.collapsingTitle,
+            child: collapsingTitle!,
+          ),
       ],
     );
   }
 }
 
 class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
-  _CenteredNavigationLayoutDelegate(this.topAlignedActions, this.centerOffset);
+  _CenteredNavigationLayoutDelegate(
+    this.topAlignedActions,
+    this.centerOffset,
+    this.rowStart,
+    this.rowEndInset,
+  );
   final double centerOffset;
   final bool topAlignedActions;
+  final double rowStart;
+  final double rowEndInset;
   @override
   void performLayout(Size size) {
     Size leadingSize = Size.zero;
+    var controlsBottom = 0.0;
     if (hasChild(_NavigationSlot.leading)) {
       leadingSize = layoutChild(
         _NavigationSlot.leading,
         BoxConstraints.loose(size),
       );
-      positionChild(
-        _NavigationSlot.leading,
-        Offset(
-          0,
-          topAlignedActions ? Grid.xxs : (size.height - leadingSize.height) / 2,
-        ),
-      );
+      final top = topAlignedActions
+          ? Grid.xxs
+          : (size.height - leadingSize.height) / 2;
+      positionChild(_NavigationSlot.leading, Offset(0, top));
+      controlsBottom = top + leadingSize.height;
     }
 
     Size actionsSize = Size.zero;
@@ -1066,43 +1134,54 @@ class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
         _NavigationSlot.actions,
         BoxConstraints.loose(size),
       );
+      final top = topAlignedActions
+          ? Grid.xxs
+          : (size.height - actionsSize.height) / 2;
       positionChild(
         _NavigationSlot.actions,
-        Offset(
-          size.width - actionsSize.width,
-          topAlignedActions ? Grid.xxs : (size.height - actionsSize.height) / 2,
-        ),
+        Offset(size.width - actionsSize.width, top),
       );
+      controlsBottom = max(controlsBottom, top + actionsSize.height);
     }
 
+    // The titles get the room with their constraints, so they lay out again
+    // whenever it changes.
+    final room = _TitleRoom(
+      rowStart: rowStart,
+      width: size.width,
+      height: size.height,
+      left: leadingSize.width == 0 ? 0.0 : leadingSize.width + Grid.xs,
+      right: actionsSize.width == 0 ? 0.0 : actionsSize.width + Grid.xs,
+      actionsWidth: actionsSize.width,
+      centerOffset: centerOffset,
+      controlsBottom: controlsBottom,
+    );
     if (hasChild(_NavigationSlot.title)) {
-      final occupiedSideWidth = leadingSize.width > actionsSize.width
-          ? leadingSize.width
-          : actionsSize.width;
-      final sideWidth = occupiedSideWidth == 0
-          ? 0.0
-          : occupiedSideWidth + Grid.xs;
-      final titleWidth = (size.width - sideWidth * 2).clamp(0.0, size.width);
       final titleSize = layoutChild(
         _NavigationSlot.title,
-        BoxConstraints(maxWidth: titleWidth, maxHeight: size.height),
+        _TitleRoomConstraints(
+          room,
+          maxWidth: room.freeWidth,
+          maxHeight: size.height,
+        ),
       );
       positionChild(
         _NavigationSlot.title,
         Offset(
-          (size.width - titleSize.width) / 2 +
-              min(
-                centerOffset,
-                max(
-                  0.0,
-                  (size.width - titleSize.width) / 2 -
-                      actionsSize.width -
-                      Grid.xs,
-                ),
-              ),
+          room.titleX(titleSize.width),
           (size.height - titleSize.height) / 2,
         ),
       );
+    }
+    if (hasChild(_NavigationSlot.collapsingTitle)) {
+      // Spans the whole bar from the row's top, and draws past the row into
+      // the bar's bottom extension.
+      final barWidth = rowStart + size.width + rowEndInset;
+      layoutChild(
+        _NavigationSlot.collapsingTitle,
+        _TitleRoomConstraints(room, minWidth: barWidth, maxWidth: barWidth),
+      );
+      positionChild(_NavigationSlot.collapsingTitle, Offset(-rowStart, 0));
     }
   }
 
@@ -1111,73 +1190,7 @@ class _CenteredNavigationLayoutDelegate extends MultiChildLayoutDelegate {
     covariant _CenteredNavigationLayoutDelegate oldDelegate,
   ) =>
       topAlignedActions != oldDelegate.topAlignedActions ||
-      centerOffset != oldDelegate.centerOffset;
-}
-
-IosNavigationAction? _nativeAction(Widget? widget) {
-  if (widget is Padding) return _nativeAction(widget.child);
-  if (widget is SizedBox) return _nativeAction(widget.child);
-  if (widget is IosGlassNavigationAction) {
-    return IosNavigationAction(
-      label: widget.label,
-      onPressed: widget.isBusy ? null : widget.onPressed,
-    );
-  }
-  if (widget is IosGlassNavigationButton) {
-    final symbol = switch (widget.icon) {
-      IosGlassNavigationIcon.plus => 'plus',
-      IosGlassNavigationIcon.send => 'arrow.up',
-      IosGlassNavigationIcon.microphone => 'mic',
-      IosGlassNavigationIcon.more => 'ellipsis',
-      IosGlassNavigationIcon.bell => 'bell',
-      IosGlassNavigationIcon.search => 'magnifyingglass',
-      IosGlassNavigationIcon.trash => 'trash',
-      IosGlassNavigationIcon.reply => 'arrowshape.turn.up.left',
-      IosGlassNavigationIcon.back => 'chevron.backward',
-      IosGlassNavigationIcon.close => 'xmark',
-      IosGlassNavigationIcon.check => 'checkmark',
-      IosGlassNavigationIcon.camera => 'camera',
-      IosGlassNavigationIcon.photoLibrary => 'photo.on.rectangle',
-      IosGlassNavigationIcon.palette => 'paintpalette',
-      IosGlassNavigationIcon.droplet => 'drop',
-      IosGlassNavigationIcon.emoji => 'face.smiling',
-      IosGlassNavigationIcon.person => 'person',
-      IosGlassNavigationIcon.frame => 'crop',
-      IosGlassNavigationIcon.rotateCamera =>
-        'arrow.triangle.2.circlepath.camera',
-      IosGlassNavigationIcon.shutter => 'circle',
-      IosGlassNavigationIcon.colorSwatch => 'circle.fill',
-      IosGlassNavigationIcon.sun => 'sun.max',
-      IosGlassNavigationIcon.moon => 'moon',
-      IosGlassNavigationIcon.systemAppearance => 'circle.lefthalf.filled',
-    };
-    return IosNavigationAction(
-      label: widget.label ?? widget.semanticLabel,
-      symbol: widget.label == null ? symbol : null,
-      selected: widget.isSelected,
-      onPressed: widget.isBusy ? null : widget.onPressed,
-    );
-  }
-  if (widget is IconButton) {
-    final icon = widget.icon is Icon ? (widget.icon as Icon).icon : null;
-    final symbol = icon == BuzzIcons.x
-        ? 'xmark'
-        : icon == BuzzIcons.chevronLeft || icon == BuzzIcons.arrowLeft
-        ? 'chevron.backward'
-        : icon == BuzzIcons.users
-        ? 'person.2'
-        : 'ellipsis';
-    return IosNavigationAction(
-      label: widget.tooltip ?? 'Action',
-      symbol: symbol,
-      onPressed: widget.onPressed,
-    );
-  }
-  if (widget is ButtonStyleButton && widget.child is Text) {
-    return IosNavigationAction(
-      label: (widget.child as Text).data ?? '',
-      onPressed: widget.onPressed,
-    );
-  }
-  return null;
+      centerOffset != oldDelegate.centerOffset ||
+      rowStart != oldDelegate.rowStart ||
+      rowEndInset != oldDelegate.rowEndInset;
 }

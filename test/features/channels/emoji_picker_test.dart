@@ -132,11 +132,12 @@ final _tallDataset = () {
 const _customEmoji = [
   CustomEmoji(shortcode: 'partyparrot', url: 'https://example.test/parrot.gif'),
 ];
+
+const _relayEmojiUrl =
+    'https://relay.example/media/bee0000000000000000000000000000000000000000000000000000000000000.png';
+
 const _relayCustomEmoji = [
-  CustomEmoji(
-    shortcode: 'buzzbee',
-    url: 'https://relay.example/media/buzzbee.png',
-  ),
+  CustomEmoji(shortcode: 'buzzbee', url: _relayEmojiUrl),
 ];
 
 /// A 1x1 PNG, so loads pass the decode check.
@@ -811,10 +812,7 @@ void main() {
             'shortcode': 'partyparrot',
             'url': 'https://example.test/parrot.gif',
           },
-          {
-            'shortcode': 'buzzbee',
-            'url': 'https://relay.example/media/buzzbee.png',
-          },
+          {'shortcode': 'buzzbee', 'url': _relayEmojiUrl},
         ]);
         expect(find.byType(EmojiPickerSheet), findsNothing);
 
@@ -826,16 +824,21 @@ void main() {
           final relayBytes = await _sendNativeEmojiPickerCall(
             tester,
             'mediaBytes',
-            {'id': 1, 'url': 'https://relay.example/media/buzzbee.png'},
+            {'id': 1, 'url': _relayEmojiUrl},
           );
           expect(relayBytes, _pngBytes);
+          // The sheet draws emoji small, so it gets the relay's emoji copy.
+          expect(
+            mediaClient.requests.single.url.toString(),
+            _relayEmojiUrl.replaceFirst('.png', '.emoji.webp'),
+          );
           expect(
             mediaClient.requests.single.headers['Authorization'],
             startsWith('Nostr '),
           );
           await _sendNativeEmojiPickerCall(tester, 'mediaBytes', {
             'id': 2,
-            'url': 'https://relay.example/media/buzzbee.png',
+            'url': _relayEmojiUrl,
           });
           expect(mediaClient.requests, hasLength(1));
 
@@ -844,7 +847,9 @@ void main() {
             'id': 3,
             'url': 'https://example.test/slow.png',
           });
-          await tester.pump();
+          while (mediaClient.requests.length < 2) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
           await _sendNativeEmojiPickerCall(tester, 'cancelMediaBytes', 3);
           await expectLater(slow, throwsA(isA<PlatformException>()));
           expect(mediaClient.requests, hasLength(2));
@@ -888,6 +893,18 @@ void main() {
             await _sendNativeEmojiPickerCall(tester, 'mediaBytes', {
               'id': 15,
               'url': 'https://example.test/saved.png',
+            }),
+            _pngBytes,
+          );
+          expect(mediaClient.requests, hasLength(4));
+          // Nor does a relay emoji an older build saved under its original
+          // URL, before it had an emoji copy.
+          final savedOriginal = _relayEmojiUrl.replaceFirst('bee0', '5a0e');
+          await diskCache.write(savedOriginal, _pngBytes, immutable: true);
+          expect(
+            await _sendNativeEmojiPickerCall(tester, 'mediaBytes', {
+              'id': 16,
+              'url': savedOriginal,
             }),
             _pngBytes,
           );

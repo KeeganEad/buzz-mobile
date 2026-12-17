@@ -147,6 +147,8 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
                 role: role,
               );
         }
+      } on MembershipRequestPending catch (request) {
+        if (context.mounted) error.value = request.message;
       } catch (_) {
         if (context.mounted) {
           error.value = role == null
@@ -164,6 +166,7 @@ class ChannelMemberProfileActions extends HookConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AppListCard.sheet(
+          profileGlass: true,
           horizontalPadding: 0,
           children: [
             if (!isDm && member.role != 'admin')

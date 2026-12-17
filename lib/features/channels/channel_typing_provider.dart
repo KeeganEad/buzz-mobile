@@ -6,12 +6,20 @@ import 'package:hooks_riverpod/misc.dart' show ProviderListenable;
 
 import '../../shared/relay/relay.dart';
 
+/// How long one typing event keeps its author's [TypingEntry] alive
+/// (matching the desktop TTL).
+const typingLifetimeMs = 8000;
+
 /// A single typing indicator entry.
 @immutable
 class TypingEntry {
   final String pubkey;
   final String? threadHeadId;
   final int expiresAtMs;
+
+  /// When the author last typed: every typing event extends the entry by
+  /// [typingLifetimeMs].
+  int get typedAtMs => expiresAtMs - typingLifetimeMs;
 
   const TypingEntry({
     required this.pubkey,
@@ -71,9 +79,9 @@ ProviderListenable<VisibleTyping> visibleTypingProvider(
 /// Tracks who is currently typing in a specific channel.
 ///
 /// Subscribes to typing and message events so a reply ends its typing signal.
-/// Entries expire after 8 seconds (matching the desktop TTL).
+/// Entries expire after [typingLifetimeMs].
 class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
-  static const _ttlMs = 8000;
+  static const _ttlMs = typingLifetimeMs;
   static const _pruneIntervalMs = 1000;
 
   /// How long a channel nobody shows keeps its typing subscription.
@@ -86,6 +94,8 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
   Timer? _healthyTimer;
   Timer? _detachTimer;
   bool _detached = false;
+  // Stopped retrying after a run of refusals; see [resubscribeIfGaveUp].
+  bool _gaveUp = false;
   int _generation = 0;
   final _activity = <(String, String?), _TypingActivity>{};
 
@@ -96,6 +106,7 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
     final sessionState = ref.watch(relaySessionProvider);
     final generation = ++_generation;
     _activity.clear();
+    _gaveUp = false;
     // Riverpod defers rebuilding a provider nobody is listening to until it
     // is listened to or read again, and then skips onResume. So a build
     // always means the channel is wanted.
@@ -131,6 +142,12 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
     }
 
     return [];
+  }
+
+  /// Subscribes again if retries ran out, as when a refused reader is added
+  /// back. A subscription that is live, retrying or opening is left alone.
+  void resubscribeIfGaveUp() {
+    if (_gaveUp) ref.invalidateSelf();
   }
 
   void _stop() {
@@ -172,6 +189,8 @@ class ChannelTypingNotifier extends Notifier<List<TypingEntry>> {
               unawaited(_subscribeLive(generation, failures + 1));
             }
           });
+        } else {
+          _gaveUp = true;
         }
       });
     }
@@ -278,7 +297,8 @@ class _TypingActivity {
   int quietUntil = 0;
   int get retainUntil {
     final expiry =
-        (lastActivity > lastMessage ? lastActivity : lastMessage) + 8000;
+        (lastActivity > lastMessage ? lastActivity : lastMessage) +
+        typingLifetimeMs;
     return expiry > quietUntil ? expiry : quietUntil;
   }
 }

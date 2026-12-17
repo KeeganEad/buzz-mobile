@@ -272,6 +272,10 @@ class AddChannelMembersSheet extends HookConsumerWidget {
           pubkeys: submittedUsers.map((user) => user.pubkey).toList(),
         );
         if (context.mounted) Navigator.of(context).pop(true);
+      } on MembershipRequestPending catch (request) {
+        if (!context.mounted) return;
+        selectedUsers.value = const [];
+        submitNotice.value = request.message;
       } on DmAddUnconfirmed catch (error) {
         if (!context.mounted) return;
         acceptedDm.value = error.channelId;
@@ -284,14 +288,19 @@ class AddChannelMembersSheet extends HookConsumerWidget {
         successfulPubkeys.value = {
           ...successfulPubkeys.value,
           for (final user in submittedUsers)
-            if (!failedPubkeys.contains(user.pubkey.toLowerCase()))
+            if (!failedPubkeys.contains(user.pubkey.toLowerCase()) &&
+                !error.requested.contains(user.pubkey.toLowerCase()))
               user.pubkey.toLowerCase(),
         };
         selectedUsers.value = [
           for (final user in submittedUsers)
             if (failedPubkeys.contains(user.pubkey.toLowerCase())) user,
         ];
-        submitError.value = error.message;
+        submitError.value = error.requested.isEmpty
+            ? error.message
+            : '${error.message.replaceFirst(RegExp(r'\.$'), '')}. '
+                  'Some adds were requested instead. '
+                  'The membership authority will decide.';
       } catch (error) {
         if (!context.mounted) return;
         submitError.value = error.toString().replaceFirst('Exception: ', '');
@@ -509,20 +518,36 @@ class AddChannelMembersSheet extends HookConsumerWidget {
                         },
                       ),
               ),
+              // Live regions: the result replaces the selection and disables
+              // Add, so a screen reader would otherwise hear nothing.
               if (submitError.value case final error?) ...[
                 const SizedBox(height: Grid.xxs),
-                Text(
-                  error,
-                  style: context.textTheme.bodySmall?.copyWith(
-                    color: context.colors.error,
+                Semantics(
+                  container: true,
+                  liveRegion: true,
+                  label: error,
+                  child: ExcludeSemantics(
+                    child: Text(
+                      error,
+                      style: context.textTheme.bodySmall?.copyWith(
+                        color: context.colors.error,
+                      ),
+                    ),
                   ),
                 ),
               ] else if (submitNotice.value case final notice?) ...[
                 const SizedBox(height: Grid.xxs),
-                Text(
-                  notice,
-                  style: context.textTheme.bodySmall?.copyWith(
-                    color: context.colors.onSurfaceVariant,
+                Semantics(
+                  container: true,
+                  liveRegion: true,
+                  label: notice,
+                  child: ExcludeSemantics(
+                    child: Text(
+                      notice,
+                      style: context.textTheme.bodySmall?.copyWith(
+                        color: context.colors.onSurfaceVariant,
+                      ),
+                    ),
                   ),
                 ),
               ],

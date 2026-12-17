@@ -112,6 +112,7 @@ class _HeldUpload extends MediaUploadService {
     XFile image, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) {
     calls++;
     return result.future;
@@ -728,6 +729,7 @@ void main() {
             meAssistantsProvider.overrideWith(
               (ref) async => const [
                 AgentDirectoryEntry(pubkey: 'agent', displayName: 'Pip'),
+                AgentDirectoryEntry(pubkey: 'other', displayName: 'Dot'),
               ],
             ),
             agentDirectoryProvider.overrideWith((ref) async => []),
@@ -788,10 +790,34 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(find.byType(ComposeBar), findsOneWidget);
       expect(pendingHomeScreenShortcut.value, isNull);
-      // A failed upload restores the message into the draft that kept it.
+      // Retry stays with the original Solo conversation, outside the editor.
       upload.result.completeError(Exception('offline'));
       await tester.pumpAndSettle();
-      expect(find.text('Keep this first message'), findsOneWidget);
+      expect(find.textContaining('Keep this first message'), findsOneWidget);
+      expect(find.text('Not sent'), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      await tester.tap(find.byTooltip('Change agent: Pip'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dot'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(upload.calls, 1);
+      expect(find.textContaining('original Solo agent'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Change agent: Dot'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pip'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(upload.calls, 2);
+      expect(find.textContaining('Keep this first message'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
@@ -1169,7 +1195,7 @@ void main() {
       expect(find.text('Normal team conversation'), findsOneWidget);
       expect(find.text('Shared Solo conversation'), findsOneWidget);
       expect(
-        find.text('Couldn’t load your chats and projects.'),
+        find.text('Couldn’t load your chats and workspaces.'),
         failed ? findsOneWidget : findsNothing,
       );
       expect(

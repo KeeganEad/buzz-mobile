@@ -235,12 +235,14 @@ class _ThreadMessage extends HookConsumerWidget {
                                 onToggle: (emoji) => toggleReaction(
                                   context,
                                   container,
+                                  channelId,
                                   message,
                                   emoji,
                                 ),
                                 showAddButton: isMember && !isArchived,
                                 onAddReaction: addReactionPickerFor(
                                   context: context,
+                                  channelId: channelId,
                                   message: message,
                                 ),
                               ),

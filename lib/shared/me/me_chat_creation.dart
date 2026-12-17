@@ -24,6 +24,9 @@ class MeChatCreation {
   /// Signed first message, reused verbatim after interrupted delivery.
   final NostrEvent? initialMessage;
 
+  /// Identifies only the local attachment draft that produced this message.
+  final String? mediaFingerprint;
+
   /// Create a new intent; persistence happens before [complete] performs writes.
   const MeChatCreation(
     this.id,
@@ -31,6 +34,7 @@ class MeChatCreation {
     this.agent, {
     this.project,
     this.initialMessage,
+    this.mediaFingerprint,
   });
 
   /// Account and community boundary for durable creation storage.
@@ -48,6 +52,7 @@ class MeChatCreation {
       value['name'] as String,
       value['agent'] as String,
       project: value['project'] as String?,
+      mediaFingerprint: value['mediaFingerprint'] as String?,
       initialMessage: value['initialMessage'] == null
           ? null
           : NostrEvent.fromJson(
@@ -67,6 +72,7 @@ class MeChatCreation {
             previous.name != name ||
             previous.agent != agent ||
             previous.project != project ||
+            previous.mediaFingerprint != mediaFingerprint ||
             (previous.initialMessage?.id != initialMessage?.id &&
                 (replacingMessageId == null ||
                     previous.initialMessage?.id != replacingMessageId)))) {
@@ -83,6 +89,8 @@ class MeChatCreation {
               'name': name,
               'agent': agent,
               'project': project,
+              if (mediaFingerprint != null)
+                'mediaFingerprint': mediaFingerprint,
               if (initialMessage != null)
                 'initialMessage': initialMessage!.toJson(),
             }),
@@ -102,6 +110,7 @@ class MeChatCreation {
         current?.name != name ||
         current?.agent != agent ||
         current?.project != project ||
+        current?.mediaFingerprint != mediaFingerprint ||
         current?.initialMessage?.id != initialMessage?.id) {
       throw StateError('The unfinished chat changed. Review it again.');
     }
@@ -215,6 +224,7 @@ class MeChatCreation {
         agent,
         project: project,
         initialMessage: message,
+        mediaFingerprint: mediaFingerprint,
       )._save(sync, replacingMessageId: initialMessage!.id);
       sync.check();
       record = sync.prefs!.getString(storageKey(sync))!;

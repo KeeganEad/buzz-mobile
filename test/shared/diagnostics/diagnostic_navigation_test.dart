@@ -225,6 +225,43 @@ void main() {
       ]);
     });
 
+    testWidgets('a layout change keeps naming the open channel', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final controller = ConversationPaneController();
+      addTearDown(controller.dispose);
+      await pumpApp(
+        tester,
+        home: _Page(
+          DiagnosticScreen.channelList,
+          child: AdaptiveConversationPane(
+            controller: controller,
+            list: const Text('list'),
+          ),
+        ),
+      );
+      controller.open('one', (_) => const _Page(DiagnosticScreen.channel));
+      await tester.pumpAndSettle();
+
+      for (final size in const [Size(1000, 800), Size(390, 844)]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+      }
+      controller.detailNavigator!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const _Page(DiagnosticScreen.thread),
+        ),
+      );
+      await tester.pumpAndSettle();
+      controller.detailNavigator!.pop();
+      await tester.pumpAndSettle();
+
+      expect(trail(), ['channelList', 'channel', 'thread', 'channel']);
+    });
+
     testWidgets('a wide section change stays on its screen', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1000, 800);

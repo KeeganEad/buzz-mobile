@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Status bar icon: a speech bubble, drawn only by its alpha. -->
+<!-- Status bar icon: the Buzz bee from assets/images/welcome-bee.svg, drawn
+     only by its alpha, so the eyes and stripes are cut out. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:viewportWidth="466"
+    android:viewportHeight="466">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M20,2L4,2C2.9,2 2,2.9 2,4l0,18l4,-4l14,0c1.1,0 2,-0.9 2,-2L22,4c0,-1.1 -0.9,-2 -2,-2z" />
+        android:fillType="evenOdd"
+        android:pathData="M128,148.8 A91.7,91.7 0,1 0,128 317.2 Z M338,148.8 A91.7,91.7 0,1 1,338 317.2 Z M162,78.5 H304 A34,34 0,0 1,338 112.5 V353.5 A34,34 0,0 1,304 387.5 H162 A34,34 0,0 1,128 353.5 V112.5 A34,34 0,0 1,162 78.5 Z M220.3,162.9 A27,27 0,1 1,166.3 162.9 A27,27 0,1 1,220.3 162.9 Z M303,162.9 A27,27 0,1 1,249 162.9 A27,27 0,1 1,303 162.9 Z M171.3,235.7 H298.2 A5,5 0,0 1,303.2 240.7 V269 A5,5 0,0 1,298.2 274 H171.3 A5,5 0,0 1,166.3 269 V240.7 A5,5 0,0 1,171.3 235.7 Z M171.9,313.6 H298.1 A5,5 0,0 1,303.1 318.6 V346.2 A5,5 0,0 1,298.1 351.2 H171.9 A5,5 0,0 1,166.9 346.2 V318.6 A5,5 0,0 1,171.9 313.6 Z" />
 </vector>

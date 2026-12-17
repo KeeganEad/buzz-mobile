@@ -176,6 +176,7 @@ final class NativeProfileSetupCoordinator: NSObject, UIAdaptivePresentationContr
     configureEditorEngine(engine)
     let messenger = engine.binaryMessenger
     engine.registrar(forPlugin: "BuzzNavigationGlassButton")?.register(NavigationGlassButtonFactory(messenger: messenger), withId: "buzz/navigation_glass")
+    engine.registrar(forPlugin: "BuzzNavigationGlassGroup")?.register(NavigationGlassGroupFactory(messenger: messenger), withId: "buzz/navigation_glass_group")
     let editor = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
     avatarController = editor
     engine.registrar(forPlugin: "BuzzToastLayer")?.register(ToastLayerFactory(), withId: "buzz/toast_layer")
@@ -576,7 +577,7 @@ private final class NativeProfileSetupController: UIViewController, UITextFieldD
   private func avatarPreview(image: UIImage) -> UIImage {
     UIGraphicsImageRenderer(size: CGSize(width: avatarSize, height: avatarSize)).image { renderer in
       renderer.cgContext.saveGState()
-      avatarBadgePath().addClip()
+      avatarBadgePath(avatarSize: avatarSize).addClip()
       let scale = max(avatarSize / image.size.width, avatarSize / image.size.height)
       let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
       image.draw(in: CGRect(x: (avatarSize - size.width) / 2, y: (avatarSize - size.height) / 2, width: size.width, height: size.height))
@@ -590,38 +591,6 @@ private final class NativeProfileSetupController: UIViewController, UITextFieldD
         .withTintColor(color("onPrimaryArgb", fallback: .systemBackground), renderingMode: .alwaysOriginal)
         .draw(in: badge.insetBy(dx: diameter * 0.26, dy: diameter * 0.26))
     }.withRenderingMode(.alwaysOriginal)
-  }
-
-  /// Port of shared/widgets/masked_avatar_badge.dart, including its rounded joiners.
-  private func avatarBadgePath() -> UIBezierPath {
-    let radius = avatarSize / 2, cutoutRadius = avatarSize * 30 / 192
-    let center = CGPoint(x: radius, y: radius)
-    let cutout = CGPoint(x: avatarSize * 165 / 192, y: avatarSize * 165 / 192)
-    let distance = hypot(cutout.x - center.x, cutout.y - center.y)
-    let midpointDistance = (radius * radius - cutoutRadius * cutoutRadius + distance * distance) / (2 * distance)
-    let halfChord = sqrt(max(0, radius * radius - midpointDistance * midpointDistance))
-    let unit = (cutout.x - center.x) / distance
-    let upper = CGPoint(x: center.x + unit * (midpointDistance + halfChord), y: center.y + unit * (midpointDistance - halfChord))
-    let lower = CGPoint(x: upper.y, y: upper.x)
-    let rounding = min(0.38, max(0.22, 5.5 / cutoutRadius))
-    let au = atan2(upper.y - center.y, upper.x - center.x) - 0.075
-    let al = atan2(lower.y - center.y, lower.x - center.x) + 0.075
-    let cu = atan2(upper.y - cutout.y, upper.x - cutout.x) - rounding
-    let cl = atan2(lower.y - cutout.y, lower.x - cutout.x) + rounding
-    func point(_ c: CGPoint, _ r: CGFloat, _ a: CGFloat) -> CGPoint { CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a)) }
-    func tangent(_ p: CGPoint, _ a: CGFloat, _ length: CGFloat) -> CGPoint { CGPoint(x: p.x - sin(a) * length, y: p.y + cos(a) * length) }
-    let aUpper = point(center, radius, au), aLower = point(center, radius, al)
-    let cUpper = point(cutout, cutoutRadius, cu), cLower = point(cutout, cutoutRadius, cl)
-    let uh = min(cutoutRadius * 0.14, hypot(cUpper.x - aUpper.x, cUpper.y - aUpper.y) * 0.42)
-    let lh = min(cutoutRadius * 0.14, hypot(cLower.x - aLower.x, cLower.y - aLower.y) * 0.42)
-    let path = UIBezierPath()
-    path.move(to: cUpper)
-    path.addCurve(to: aUpper, controlPoint1: tangent(cUpper, cu, uh), controlPoint2: tangent(aUpper, au, uh))
-    path.addArc(withCenter: center, radius: radius, startAngle: au, endAngle: al, clockwise: false)
-    path.addCurve(to: cLower, controlPoint1: tangent(aLower, al, -lh), controlPoint2: tangent(cLower, cl, -lh))
-    path.addArc(withCenter: cutout, radius: cutoutRadius, startAngle: cl, endAngle: cu, clockwise: true)
-    path.close()
-    return path
   }
 
   // Tabler pencil's 24-point outline. Native-only font glyphs can be removed
@@ -676,4 +645,37 @@ private final class NativeProfileSetupController: UIViewController, UITextFieldD
       self.name.isEnabled = true; self.controls.forEach { $0.isEnabled = true }; self.updateName(); self.navigationController?.isModalInPresentation = false; self.navigationItem.rightBarButtonItem?.isEnabled = true; self.navigationItem.leftBarButtonItem?.isEnabled = true; self.submit.configuration?.showsActivityIndicator = false
     }
   }
+}
+
+/// Shared by profile setup and the account menu, including the rounded joins.
+func avatarBadgePath(avatarSize: CGFloat, badgeCenter: CGFloat? = nil, gapRadius: CGFloat? = nil) -> UIBezierPath {
+  let radius = avatarSize / 2, cutoutRadius = gapRadius ?? (avatarSize * 30 / 192)
+  let center = CGPoint(x: radius, y: radius)
+  let offset = badgeCenter ?? (avatarSize * 165 / 192)
+  let cutout = CGPoint(x: offset, y: offset)
+  let distance = hypot(cutout.x - center.x, cutout.y - center.y)
+  let midpointDistance = (radius * radius - cutoutRadius * cutoutRadius + distance * distance) / (2 * distance)
+  let halfChord = sqrt(max(0, radius * radius - midpointDistance * midpointDistance))
+  let unit = (cutout.x - center.x) / distance
+  let upper = CGPoint(x: center.x + unit * (midpointDistance + halfChord), y: center.y + unit * (midpointDistance - halfChord))
+  let lower = CGPoint(x: upper.y, y: upper.x)
+  let rounding = min(0.38, max(0.22, 5.5 / cutoutRadius))
+  let au = atan2(upper.y - center.y, upper.x - center.x) - 0.075
+  let al = atan2(lower.y - center.y, lower.x - center.x) + 0.075
+  let cu = atan2(upper.y - cutout.y, upper.x - cutout.x) - rounding
+  let cl = atan2(lower.y - cutout.y, lower.x - cutout.x) + rounding
+  func point(_ c: CGPoint, _ r: CGFloat, _ a: CGFloat) -> CGPoint { CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a)) }
+  func tangent(_ p: CGPoint, _ a: CGFloat, _ length: CGFloat) -> CGPoint { CGPoint(x: p.x - sin(a) * length, y: p.y + cos(a) * length) }
+  let aUpper = point(center, radius, au), aLower = point(center, radius, al)
+  let cUpper = point(cutout, cutoutRadius, cu), cLower = point(cutout, cutoutRadius, cl)
+  let uh = min(cutoutRadius * 0.14, hypot(cUpper.x - aUpper.x, cUpper.y - aUpper.y) * 0.42)
+  let lh = min(cutoutRadius * 0.14, hypot(cLower.x - aLower.x, cLower.y - aLower.y) * 0.42)
+  let path = UIBezierPath()
+  path.move(to: cUpper)
+  path.addCurve(to: aUpper, controlPoint1: tangent(cUpper, cu, uh), controlPoint2: tangent(aUpper, au, uh))
+  path.addArc(withCenter: center, radius: radius, startAngle: au, endAngle: al, clockwise: false)
+  path.addCurve(to: cLower, controlPoint1: tangent(aLower, al, -lh), controlPoint2: tangent(cLower, cl, -lh))
+  path.addArc(withCenter: cutout, radius: cutoutRadius, startAngle: cl, endAngle: cu, clockwise: true)
+  path.close()
+  return path
 }

@@ -25,6 +25,28 @@ part of '../compose_bar.dart';
   return (messageId: latest.id, pubkeys: pubkeys);
 }
 
+/// The viewer's own agent that alone wrote the thread level [messages] show,
+/// keyed by its head [headId] so the agent's later replies keep the key.
+///
+/// [messages] must be the whole level, head first: the head and its direct
+/// replies. Replies nested under those are another level and don't count.
+/// Any other author, including another agent, means no agent: the viewer's
+/// latest message, if any, decides instead.
+({String messageId, List<String> pubkeys})? agentOnlyThreadMentions(
+  List<TimelineMessage> messages, {
+  required String headId,
+  required Set<String> ownAgents,
+}) {
+  final head = messages.firstOrNull;
+  if (head == null || head.id != headId) return null;
+  final agent = head.pubkey.toLowerCase();
+  if (!ownAgents.contains(agent)) return null;
+  if (messages.any((message) => message.pubkey.toLowerCase() != agent)) {
+    return null;
+  }
+  return (messageId: head.id, pubkeys: [agent]);
+}
+
 /// Messages [latestOwnTimelineMessage] has checked, counted in debug builds
 /// only, so tests can confirm when the scan runs.
 @visibleForTesting
@@ -47,6 +69,9 @@ TimelineMessage? latestOwnTimelineMessage(
 
 /// Prefills an empty composer with the agents the viewer's latest message in
 /// this conversation notified, matching desktop's "remember mentioned agents".
+/// With [threadHeadId], [scopeMessages] are that head's whole level, and a
+/// level the viewer hasn't written in prefills their agent if it alone wrote
+/// there (see [agentOnlyThreadMentions]).
 ///
 /// The prefill is not a draft: [prefillText] holds it so the draft saver skips
 /// it until the viewer edits. Any edit ends the prefill for that message, so a
@@ -56,6 +81,7 @@ void _useAgentMentionPrefill({
   required WidgetRef ref,
   required String channelId,
   required List<TimelineMessage>? scopeMessages,
+  required String? threadHeadId,
   required String draftKey,
   required _MarkdownEditingController controller,
   required ObjectRef<String?> prefillText,
@@ -63,34 +89,57 @@ void _useAgentMentionPrefill({
   required bool hasAttachments,
 }) {
   final viewer = ref.watch(currentPubkeyProvider);
+  // `value` keeps the last list while a reconnect reloads it, so an untouched
+  // prefill isn't taken back meanwhile.
+  final ownAgents = threadHeadId == null
+      ? null
+      : ref.watch(ownedAgentDirectoryProvider).value;
   // The composer rebuilds on every keystroke; rescan only when the loaded
-  // messages or the viewer change.
-  final source = useMemoized(
-    () => scopeMessages == null
-        ? null
-        : latestOwnMessageMentions(scopeMessages, viewer: viewer),
-    [scopeMessages, viewer],
-  );
+  // messages, the viewer or their agents change.
+  final source = useMemoized(() {
+    if (scopeMessages == null) return null;
+    final own = latestOwnMessageMentions(scopeMessages, viewer: viewer);
+    if (own != null || threadHeadId == null || ownAgents == null) return own;
+    return agentOnlyThreadMentions(
+      scopeMessages,
+      headId: threadHeadId,
+      ownAgents: {for (final agent in ownAgents) agent.pubkey.toLowerCase()},
+    );
+  }, [scopeMessages, viewer, threadHeadId, ownAgents]);
   // Current members only: an agent that has left is not carried forward.
   final members = source == null || source.pubkeys.isEmpty
       ? null
       : ref.watch(channelMembersProvider(channelId)).asData?.value;
-  final memberCandidates = members == null
-      ? const <MentionCandidate>[]
-      : buildMentionCandidates(
-          members: members,
-          relayAgents: const [],
-          sharedChannelIds: const {},
-          userCache: ref.watch(userCacheProvider),
-          ownerByAgentPubkey:
-              ref.watch(agentOwnersProvider).asData?.value ?? const {},
-        );
-  final agents = <MentionCandidate>[
-    for (final pubkey in source?.pubkeys ?? const <String>[])
-      ?memberCandidates
-          .where((c) => c.pubkey == pubkey && c.isAgent && c.isMember)
-          .firstOrNull,
-  ];
+  // The composer rebuilds on every keystroke; look the agents up in the
+  // roster only when it or the source changes. The first entry for a key
+  // wins, as in the mention chooser.
+  final sourceMembers = useMemoized(() {
+    final found = <String, ChannelMember>{};
+    if (members == null) return found;
+    final wanted = source!.pubkeys.toSet();
+    for (final member in members) {
+      final pubkey = member.pubkey.toLowerCase();
+      if (wanted.contains(pubkey)) found.putIfAbsent(pubkey, () => member);
+      if (found.length == wanted.length) break;
+    }
+    return found;
+  }, [members, source]);
+  final agents = <MentionCandidate>[];
+  if (members != null) {
+    final userCache = ref.watch(userCacheProvider);
+    final ownerByAgentPubkey =
+        ref.watch(agentOwnersProvider).asData?.value ?? const {};
+    for (final pubkey in source!.pubkeys) {
+      final member = sourceMembers[pubkey];
+      if (member == null) continue;
+      final candidate = memberMentionCandidate(
+        member,
+        userCache: userCache,
+        ownerByAgentPubkey: ownerByAgentPubkey,
+      );
+      if (candidate.isAgent) agents.add(candidate);
+    }
+  }
   final agentsKey = agents.map((a) => '${a.pubkey}:${a.label}').join(',');
   // The message whose prefill the viewer has settled, by editing or removing.
   final settledFor = useRef<String?>(null);

@@ -18,6 +18,7 @@ class NavigationBackdrop extends StatelessWidget {
     super.key,
     required this.child,
     this.active = true,
+    this.prefersSoftTopEdge = false,
     this.suppressNativeView = false,
     this.fade = false,
     this.fadeFrom,
@@ -38,6 +39,9 @@ class NavigationBackdrop extends StatelessWidget {
   /// Activates the Flutter blur; UIKit owns native scroll-edge visibility.
   final bool active;
 
+  /// Use the top-level navigation edge without an always-on material tint.
+  final bool prefersSoftTopEdge;
+
   /// Flutter backdrop transitions cannot composite over a native platform view.
   final bool suppressNativeView;
 
@@ -54,7 +58,8 @@ class NavigationBackdrop extends StatelessWidget {
                   centerTitleInPane:
                       DuoToolbarScope.maybeOf(context)?.strip != null,
                   backdropOnly: true,
-                  alwaysFrosted: true,
+                  prefersSoftTopEdge: prefersSoftTopEdge,
+                  alwaysFrosted: !prefersSoftTopEdge,
                 ),
               ),
             ),

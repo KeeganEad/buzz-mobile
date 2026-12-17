@@ -38,6 +38,8 @@ void _threadFollowCases() {
 
     Future<(ProviderContainer, _FakeRelaySession, _TestFollows)> start({
       String channelType = 'stream',
+      Set<String> muted = const {},
+      _TestMutes? mutes,
     }) async {
       final session = _FakeRelaySession(
         memberships: [_membership(_channelA, 'me')],
@@ -46,7 +48,11 @@ void _threadFollowCases() {
         ],
       );
       final follows = _TestFollows();
-      final container = _buildContainer(session: session, follows: follows);
+      final container = _buildContainer(
+        session: session,
+        follows: follows,
+        mutes: mutes ?? _TestMutes(initiallyMuted: muted),
+      );
       addTearDown(container.dispose);
       await container.read(channelsProvider.future);
       await _settle();
@@ -170,25 +176,292 @@ void _threadFollowCases() {
       expect(since[_channelB], allOf(isNotEmpty, everyElement(greaterThan(0))));
     });
 
-    test('an unfollow never mutes an ordinary DM reply', () async {
-      final (container, session, follows) = await start(channelType: 'dm');
-      // The reader took part in the thread, then unfollowed it.
-      session.emit(
-        NostrEvent(
-          id: 'own-reply',
-          pubkey: 'me',
-          createdAt: base + 40,
-          kind: 9,
-          tags: reply.tags,
-          content: 'mine',
-          sig: 'sig',
-        ),
-      );
+    // The reader's own reply makes the thread theirs.
+    final ownReply = NostrEvent(
+      id: 'own-reply',
+      pubkey: 'me',
+      createdAt: base + 40,
+      kind: 9,
+      tags: reply.tags,
+      content: 'mine',
+      sig: 'sig',
+    );
+    final post = NostrEvent(
+      id: 'channel-post',
+      pubkey: 'alice',
+      createdAt: base + 60,
+      kind: 9,
+      tags: [
+        ['h', _channelA],
+      ],
+      content: 'ordinary post',
+      sig: 'sig',
+    );
+
+    Iterable<String> activity(ProviderContainer container) => container
+        .read(channelsProvider.notifier)
+        .observedActivityEvents(container.read(channelsProvider).requireValue)
+        .map((event) => event.id);
+
+    for (final channelType in ['stream', 'dm']) {
+      test('a reply in your thread gets through a muted $channelType, '
+          'while its own posts stay quiet', () async {
+        final (container, session, _) = await start(
+          channelType: channelType,
+          muted: {_channelA},
+        );
+        session.emit(ownReply);
+        await _settle();
+        session
+          ..emit(reply)
+          ..emit(post);
+        await _settle();
+        expect(observed(container), contains(reply.id));
+        expect(activity(container), [reply.id]);
+        expect(observed(container), isNot(contains(post.id)));
+      });
+    }
+
+    test(
+      'a reply in someone else\'s thread stays quiet in a muted channel',
+      () async {
+        final (container, session, _) = await start(muted: {_channelA});
+        session.emit(reply);
+        await _settle();
+        expect(observed(container), isEmpty);
+      },
+    );
+
+    test('a muted thread stays quiet in an unmuted channel', () async {
+      final (container, session, follows) = await start();
+      session.emit(ownReply);
       follows.choose(unfollowed: {root});
       await _settle();
       session.emit(reply);
       await _settle();
+      expect(observed(container), isNot(contains(reply.id)));
+      expect(activity(container), isEmpty);
+    });
+
+    test(
+      'muting a DM quiets what already arrived, but not your threads',
+      () async {
+        final mutes = _TestMutes();
+        final (container, session, _) = await start(
+          channelType: 'dm',
+          mutes: mutes,
+        );
+        session.emit(ownReply);
+        await _settle();
+        session
+          ..emit(reply)
+          ..emit(post);
+        await _settle();
+        expect(activity(container), unorderedEquals([reply.id, post.id]));
+
+        mutes.mute(_channelA);
+        await _settle();
+        expect(activity(container), [reply.id]);
+        expect(observed(container), isNot(contains(post.id)));
+      },
+    );
+
+    test(
+      'a follows rebuild with the same choices judges nothing again',
+      () async {
+        final mutes = _TestMutes();
+        final (container, session, follows) = await start(mutes: mutes);
+        session.recentMessages = [post];
+        await container.read(channelsProvider.notifier).refresh();
+        await container.read(channelsProvider.notifier).waitForUnreadCatchUp();
+        await _settle();
+        expect(observed(container), contains(post.id));
+        // Held, then quieted where it is read.
+        mutes.mute(_channelA);
+        await _settle();
+        expect(observed(container), isNot(contains(post.id)));
+        final notifier = container.read(channelsProvider.notifier);
+        final first = notifier.admittedCacheEntry(_channelA);
+        expect(first, isNotNull);
+
+        // A read mark here or on another device rebuilds thread follows with
+        // the same choices; the judged result is reused.
+        follows.choose();
+        await _settle();
+        observed(container);
+        expect(
+          identical(notifier.admittedCacheEntry(_channelA), first),
+          isTrue,
+        );
+        // A real change judges again.
+        follows.choose(unfollowed: {root});
+        await _settle();
+        observed(container);
+        expect(
+          identical(notifier.admittedCacheEntry(_channelA), first),
+          isFalse,
+        );
+      },
+    );
+
+    test('a mute arriving after catch-up quiets what it read', () async {
+      final mutes = _TestMutes();
+      final (container, session, _) = await start(
+        channelType: 'dm',
+        mutes: mutes,
+      );
+      session.recentMessages = [post];
+      await container.read(channelsProvider.notifier).refresh();
+      await container.read(channelsProvider.notifier).waitForUnreadCatchUp();
+      await _settle();
+      expect(activity(container), [post.id]);
+
+      // As a mute synced from another device arrives.
+      mutes.mute(_channelA);
+      await _settle();
+      expect(activity(container), isEmpty);
+      expect(observed(container), isEmpty);
+    });
+
+    test('in a muted DM, dropping a follow back to automatic quiets its '
+        'reply', () async {
+      final (container, session, follows) = await start(
+        channelType: 'dm',
+        muted: {_channelA},
+      );
+      follows.choose(followed: {root});
+      session.emit(reply);
+      await _settle();
       expect(observed(container), contains(reply.id));
+
+      // No unfollow is added: the follow just goes back to automatic. The
+      // list republishes, so surfaces built from it (the Activity inbox)
+      // judge the reply again.
+      var published = 0;
+      final subscription = container.listen(
+        channelsProvider,
+        (_, _) => published++,
+      );
+      addTearDown(subscription.close);
+      follows.choose();
+      await _settle();
+      expect(observed(container), isNot(contains(reply.id)));
+      expect(published, greaterThan(0));
+    });
+
+    for (final muted in [false, true]) {
+      // Desktop parity: an unmuted DM counts every thread, as on main; a
+      // muted one honors your unfollow.
+      final label = muted ? 'quiets' : 'still counts';
+      test('an unfollowed thread you took part in $label in '
+          '${muted ? 'a muted' : 'an unmuted'} DM', () async {
+        final (container, session, follows) = await start(
+          channelType: 'dm',
+          muted: {if (muted) _channelA},
+        );
+        session.emit(ownReply);
+        follows.choose(followed: {root});
+        await _settle();
+        follows.choose(unfollowed: {root});
+        await _settle();
+        session.emit(reply);
+        await _settle();
+        if (muted) {
+          expect(observed(container), isNot(contains(reply.id)));
+          expect(activity(container), isEmpty);
+        } else {
+          expect(observed(container), contains(reply.id));
+          expect(activity(container), [reply.id]);
+        }
+      });
+    }
+
+    test('an unfollow in a muted DM quiets a counted thread reply, not a '
+        'mention, and following again brings it back', () async {
+      final (container, session, follows) = await start(
+        channelType: 'dm',
+        muted: {_channelA},
+      );
+      final mention = NostrEvent(
+        id: 'tagged-reply',
+        pubkey: 'alice',
+        createdAt: base + 55,
+        kind: 9,
+        tags: [
+          ...reply.tags,
+          ['p', 'me'],
+        ],
+        content: '@me',
+        sig: 'sig',
+      );
+      session.emit(ownReply);
+      await _settle();
+      session
+        ..emit(reply)
+        ..emit(mention)
+        ..emit(post);
+      await _settle();
+      expect(activity(container), unorderedEquals([reply.id, mention.id]));
+
+      follows.choose(unfollowed: {root});
+      await _settle();
+      expect(activity(container), [mention.id]);
+
+      follows.choose(followed: {root});
+      await _settle();
+      expect(activity(container), unorderedEquals([reply.id, mention.id]));
+    });
+
+    for (final synced in [false, true]) {
+      test('mute then unmute brings back the unread state '
+          '(${synced ? 'synced from the relay' : 'on this device'})', () async {
+        final mutes = _TestMutes();
+        final (container, session, _) = await start(
+          channelType: 'dm',
+          mutes: mutes,
+        );
+        if (synced) {
+          // Held evidence came from catch-up, as after a restart.
+          session.recentMessages = [post];
+          await container.read(channelsProvider.notifier).refresh();
+          await container
+              .read(channelsProvider.notifier)
+              .waitForUnreadCatchUp();
+        } else {
+          session.emit(post);
+        }
+        await _settle();
+        expect(activity(container), [post.id]);
+        expect(observed(container), contains(post.id));
+
+        mutes.mute(_channelA);
+        await _settle();
+        expect(activity(container), isEmpty);
+        expect(observed(container), isEmpty);
+
+        mutes.unmute();
+        await _settle();
+        expect(activity(container), [post.id]);
+        expect(observed(container), contains(post.id));
+      });
+    }
+
+    test('a mute during an in-flight catch-up stays quiet', () async {
+      final mutes = _TestMutes();
+      final (container, session, _) = await start(
+        channelType: 'dm',
+        mutes: mutes,
+      );
+      final notifier = container.read(channelsProvider.notifier);
+      session.recentMessages = [post];
+      final refresh = notifier.refresh();
+      // The mute lands before the catch-up's evidence is merged.
+      mutes.mute(_channelA);
+      await refresh;
+      await notifier.waitForUnreadCatchUp();
+      await _settle();
+      expect(activity(container), isEmpty);
+      expect(observed(container), isEmpty);
     });
   });
 }

@@ -214,6 +214,83 @@ void largeRosterTests() {
     expect(clock.elapsed, lessThan(const Duration(seconds: 15)));
   });
 
+  testWidgets('a prefilled agent reads the 7,000-member roster once, not '
+      'on every keystroke', (tester) async {
+    final viewer = 'f' * 64;
+    final agent = key(6999);
+    final members = _CountedMembers([
+      for (var i = 0; i < 7000; i++)
+        ChannelMember(
+          pubkey: key(i),
+          displayName: i == 6999 ? 'Scout' : name(i),
+          role: i == 6999 ? 'bot' : 'member',
+          joinedAt: DateTime(2025),
+        ),
+    ]);
+    TimelineMessage message(String id, String author, List<String> tagged) =>
+        TimelineMessage(
+          id: id,
+          pubkey: author,
+          createdAt: 10,
+          content: '',
+          tags: [
+            const ['h', 'channel-1'],
+            for (final key in tagged) ['p', key],
+          ],
+        );
+    // A level only the viewer's agent wrote, and the viewer's own latest
+    // message tagging the agent.
+    for (final (headId, scope) in [
+      ('head', [message('head', agent, []), message('r1', agent, [])]),
+      (
+        null,
+        [
+          message('1', viewer, [agent]),
+        ],
+      ),
+    ]) {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        _buildComposeBar(
+          uploadService: _testUploadService(nostr.Keys.generate().nsec),
+          members: members,
+          channels: [_makeCurrentChannel()],
+          currentPubkey: viewer,
+          threadHeadId: headId,
+          ownedAgents: [OwnedAgentDirectoryEntry(pubkey: agent)],
+          prefillScopeMessages: scope,
+          prefillWholeLevel: headId != null,
+          onSend: (_, _, {mediaTags = const []}) async {},
+        ),
+      );
+      await tester.tap(_collapsedInput);
+      await tester.pumpAndSettle();
+      expect(find.text('Scout'), findsOneWidget);
+
+      // Typed before the chip, with the caret left in the prose so the
+      // chooser stays closed.
+      final read = members.reads;
+      for (final text in ['s @Scout ', 'so @Scout ']) {
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: text,
+            selection: TextSelection.collapsed(offset: text.indexOf(' ')),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Scout'), findsOneWidget);
+      expect(members.reads, read);
+
+      // With the chip removed, typing reads no member either.
+      await tester.enterText(find.byType(TextField), 'release notes');
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'release notes are up');
+      await tester.pumpAndSettle();
+      expect(members.reads, read);
+    }
+  });
+
   testWidgets(
     'unrelated channelsProvider publications do not rebuild ComposeBar',
     (tester) async {

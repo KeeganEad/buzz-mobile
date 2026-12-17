@@ -102,6 +102,7 @@ class CustomEmojiImage extends ConsumerWidget {
       width: size,
       height: size,
       decodeWidth: size,
+      variant: MediaVariant.emoji,
       fit: BoxFit.contain,
       filterQuality: FilterQuality.medium,
       semanticLabel: ':$shortcode:',

@@ -21,6 +21,7 @@ final class BuzzCommunicationNotificationTests: XCTestCase {
 
     XCTAssertEqual(intent.sender?.displayName, "Alice")
     XCTAssertEqual(intent.sender?.customIdentifier, descriptor.senderIdentifier)
+    XCTAssertNil(intent.sender?.personHandle?.value)
     XCTAssertNotNil(intent.sender?.image)
     XCTAssertNotNil(intent.image(forParameterNamed: \.speakableGroupName))
     XCTAssertEqual(intent.content, "Hello Buzz")
@@ -47,10 +48,25 @@ final class BuzzCommunicationNotificationTests: XCTestCase {
     let intent = BuzzCommunicationNotificationPresenter.makeIntent(descriptor)
 
     XCTAssertEqual(intent.sender?.displayName, "Alice")
+    XCTAssertNil(intent.sender?.personHandle?.value)
     XCTAssertNotNil(intent.sender?.image)
     XCTAssertNil(intent.image(forParameterNamed: \.speakableGroupName))
     XCTAssertNil(intent.speakableGroupName)
     XCTAssertNil(intent.donationMetadata)
+  }
+
+  func testDirectMessageWithoutProfileNameDoesNotDisplaySenderIdentifier() throws {
+    let resolution = communicationResolution(displayName: "", groupName: nil)
+    let descriptor = try XCTUnwrap(
+      BuzzCommunicationNotificationDescriptor(resolution: resolution)
+    )
+
+    let intent = BuzzCommunicationNotificationPresenter.makeIntent(descriptor)
+    let sender = try XCTUnwrap(intent.sender)
+
+    XCTAssertEqual(sender.displayName, "")
+    XCTAssertNil(sender.personHandle?.value)
+    XCTAssertEqual(sender.customIdentifier, descriptor.senderIdentifier)
   }
 
   func testMissingVerifiedRecipientCountUsesOrdinaryPresentation() {

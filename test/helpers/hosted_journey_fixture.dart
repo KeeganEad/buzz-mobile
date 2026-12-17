@@ -789,6 +789,7 @@ final class _Uploads extends MediaUploadService {
     required String mimeType,
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) async {
     fixture.avatarUploads++;
     return BlobDescriptor(

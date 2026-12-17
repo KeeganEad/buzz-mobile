@@ -233,8 +233,11 @@ void _reviewRegressionTests() {
           )
           .first;
       final controller = tester.widget<CustomScrollView>(feed).controller!;
-      controller.jumpTo(controller.position.maxScrollExtent);
-      await tester.pumpAndSettle();
+      // The lazy list refines its extent as variable-height cards appear.
+      do {
+        controller.jumpTo(controller.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+      } while (controller.position.extentAfter > 0);
       final lastCard = find
           .descendant(of: feed, matching: find.byType(Card))
           .last;
@@ -431,7 +434,7 @@ void _reviewRegressionTests() {
       await tester.binding.setSurfaceSize(const Size(500, 1200));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await _openHome(tester);
-      await tester.tap(find.text('1 Solo update'));
+      await _scrollToCard(tester, 'Solo');
       await tester.pumpAndSettle();
       final card = find.byKey(const ValueKey('source:Walkthrough prep'));
       final container = ProviderScope.containerOf(

@@ -31,6 +31,8 @@ class _ReactionRelay extends RelaySessionNotifier {
   });
   final bool serveThreadWindow;
   final SessionStatus initialStatus;
+  Future<List<NostrEvent>>? activityResponse;
+  bool failAgentHistory = false;
   Future<int>? nextDescendantCount;
   Future<List<NostrEvent>>? parentResponse;
 
@@ -62,6 +64,10 @@ class _ReactionRelay extends RelaySessionNotifier {
     Duration timeout = const Duration(seconds: 8),
   }) async {
     queries.add(filters);
+    if (activityResponse != null &&
+        filters.any((f) => f.kinds.contains(46010))) {
+      return activityResponse!;
+    }
     final filter = filters.first;
     if (serveThreadWindow &&
         filter.extensions['include_summaries'] == true &&
@@ -119,6 +125,9 @@ class _ReactionRelay extends RelaySessionNotifier {
     NostrFilter filter, {
     Duration timeout = const Duration(seconds: 8),
   }) async {
+    if (failAgentHistory && filter.kinds.contains(43001)) {
+      throw StateError('Agent history unavailable');
+    }
     parents.add(filter);
     return await parentResponse ?? parentEvents;
   }
@@ -184,17 +193,26 @@ class _SnapshotDeletionRelay extends _ReactionRelay {
 
 class _Reactions extends Fake implements ChannelActions {
   String? target;
+  String? channel;
   @override
   Future<void> addReaction(
     String eventId,
     String emoji, {
+    required String channelId,
     required String targetAuthor,
   }) async {
     target = eventId;
+    channel = channelId;
   }
 }
 
 class _Channels extends ChannelsNotifier {
+  @override
+  Future<void> waitForUnreadCatchUp() async {}
+
+  @override
+  Set<String> hiddenDmIds = const {};
+
   @override
   bool hasCompleteUnreadWindow(String id) => completeWindow;
   _Channels({
@@ -209,6 +227,7 @@ class _Channels extends ChannelsNotifier {
   final bool forum;
   ObservedUnreadEvent? incoming;
   void deliver(ObservedUnreadEvent event) {
+    _revision++;
     incoming = event;
     state = AsyncData([...state.requireValue]);
   }
@@ -268,9 +287,24 @@ class _Channels extends ChannelsNotifier {
     );
   }
 
+  int _revision = 0;
+  int dmWindowReads = 0;
+  int soloWindowReads = 0;
+  void reload() => state = const AsyncLoading<List<Channel>>();
+  void loaded(List<Channel> channels) => state = AsyncData(channels);
   @override
   Map<String, Map<String, ObservedUnreadEvent>>
-  get observedUnreadEventsByChannel => {
+  get observedUnreadEventsByChannel => ObservedUnreadSnapshot(
+    _records,
+    (_) => _revision,
+    admit: (id, events) {
+      if (id == 'DM') dmWindowReads++;
+      if (id == 'Walkthrough prep') soloWindowReads++;
+      return events;
+    },
+  );
+
+  Map<String, Map<String, ObservedUnreadEvent>> get _records => {
     for (final name in names)
       name: {
         if (name == 'mobile')
@@ -337,6 +371,13 @@ class _Reads extends ReadStateNotifier {
       );
 
   void apply(ReadStateState next) => state = next;
+
+  @override
+  void markMessagesRead(Map<String, int> messages) {
+    for (final mark in messages.entries) {
+      markContextRead('msg:${mark.key}', mark.value, explicit: true);
+    }
+  }
 
   @override
   void markContextRead(

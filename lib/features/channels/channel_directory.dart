@@ -175,6 +175,11 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
       _generation == _coordinator.generation &&
       scope == _coordinator.currentScope();
 
+  /// [isCurrent] without the scope, which is read from providers: whether no
+  /// newer refresh has started. Enough to stop work early, not to write.
+  bool get isNewest =>
+      _coordinator.isMounted() && _generation == _coordinator.generation;
+
   /// Throws [StaleChannelRefresh] once this refresh has been retired.
   ///
   /// Call after every await and immediately before every write to metadata,
@@ -368,26 +373,6 @@ Future<List<NostrEvent>> _fetchHuddleStarts(
     );
     return const [];
   }
-}
-
-/// Counts distinct `p`-tagged members per channel from kind:39002 events.
-///
-/// Lives in this part file to keep `channels_provider.dart` under the
-/// repository-wide 1200-line ceiling enforced by `just file-size-check`.
-Map<String, int> _memberCountsByChannelId(Iterable<NostrEvent> memberEvents) {
-  final memberCounts = <String, int>{};
-  for (final event in memberEvents) {
-    final channelId = event.getTagValue('d');
-    if (channelId == null) continue;
-    final pTags = <String>{};
-    for (final tag in event.tags) {
-      if (tag.isNotEmpty && tag[0] == 'p' && tag.length > 1) {
-        pTags.add(tag[1].toLowerCase());
-      }
-    }
-    memberCounts[channelId] = pTags.length;
-  }
-  return memberCounts;
 }
 
 /// Loads the open-channel directory fenced to the scope that requested it.
@@ -639,9 +624,6 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
 ///
 /// Lives in this part file because `channels_provider.dart` sits against the
 /// repository-wide 1200-line file ceiling enforced by `just file-size-check`.
-String? _observedUnreadRootId(NostrEvent event) =>
-    _isBroadcastReply(event) ? null : event.threadReference.rootId;
-
 bool _isBroadcastReply(NostrEvent event) => event.tags.any(
   (tag) => tag.length >= 2 && tag[0] == 'broadcast' && tag[1] == '1',
 );
@@ -685,8 +667,9 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
     // A counted quiet event is only a backlog marker: it never earns attention
     // through its mentions or thread.
     final isBroadcast = !countQuiet && _isBroadcastReply(event);
+    final thread = event.threadReference;
     final isThreadedReply =
-        !countQuiet && event.threadReference.parentId != null && !isBroadcast;
+        !countQuiet && thread.parentId != null && !isBroadcast;
     // A reply also sent to the channel earns attention only in one of the
     // viewer's threads; elsewhere it is ordinary unread, like a top-level post.
     final isHighPriority =
@@ -695,7 +678,7 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
             (isHighPriorityEvent(event.tags, myPk) ||
                 (isBroadcast &&
                     isInViewerThread(
-                      event.threadReference.rootId,
+                      thread.rootId,
                       participatedRootIds: _participatedRootIds,
                       followedRootIds: _followedRootIds(),
                       authoredRootIds: _authoredRootIds,
@@ -706,7 +689,8 @@ extension _ObservedUnreadRecording on ChannelsNotifier {
       makeObservedUnreadEvent(
         id: event.id,
         createdAt: event.createdAt,
-        rootId: countQuiet ? null : _observedUnreadRootId(event),
+        // A reply also sent to the channel is kept without its thread root.
+        rootId: countQuiet || isBroadcast ? null : thread.rootId,
         highPriority: isHighPriority,
         channelType: channel.channelType,
         isThreadedReply: isThreadedReply,
@@ -759,11 +743,17 @@ extension ObservedActivity on ChannelsNotifier {
   Iterable<NostrEvent> observedActivityEvents(
     Iterable<Channel> channels,
   ) sync* {
+    final rules = _admissionRules();
     for (final channel in channels) {
       if (!channel.isMember || channel.isArchived) continue;
-      for (final observed
-          in _observedUnreadEventsByChannel[channel.id]?.values ??
-              const <ObservedUnreadEvent>[]) {
+      final events = _observedUnreadEventsByChannel[channel.id];
+      if (events == null) continue;
+      for (final observed in _admittedObserved(
+        channel.id,
+        events,
+        rules,
+        isDm: channel.isDm,
+      ).values) {
         if (observed.activityEvent case final event?) yield event;
       }
     }

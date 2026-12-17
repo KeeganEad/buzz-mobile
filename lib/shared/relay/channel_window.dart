@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 import 'relay.dart';
 import 'channel_event_order.dart';
 
@@ -30,6 +32,27 @@ class ChannelWindowThreadSummary {
     this.isLowerBound = false,
     this.isCountPending = false,
   });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChannelWindowThreadSummary &&
+          replyCount == other.replyCount &&
+          descendantCount == other.descendantCount &&
+          lastReplyAt == other.lastReplyAt &&
+          isLowerBound == other.isLowerBound &&
+          isCountPending == other.isCountPending &&
+          listEquals(participantPubkeys, other.participantPubkeys);
+
+  @override
+  int get hashCode => Object.hash(
+    replyCount,
+    descendantCount,
+    lastReplyAt,
+    isLowerBound,
+    isCountPending,
+    Object.hashAll(participantPubkeys),
+  );
 }
 
 /// A thread-summary snapshot received from the live channel subscription.

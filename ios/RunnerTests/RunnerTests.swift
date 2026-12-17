@@ -8,6 +8,42 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
+  func testAccessibilityScrollViewsLeaveTheStatusBarTapToFlutter() throws {
+    // A renamed or re-parented engine class would silently bring the dropped tap back.
+    let engineClass = try XCTUnwrap(
+      NSClassFromString(SemanticsScrollToTop.engineClassName) as? UIScrollView.Type)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+
+    // UIKit drops the tap when two scroll views in a window ask for it. These
+    // tests run hosted in the app, whose launch has already installed the override.
+    let semantic = engineClass.init(frame: .zero)
+    let other = UIScrollView()
+    XCTAssertTrue(semantic.scrollsToTop)
+    window.addSubview(semantic)
+    window.addSubview(other)
+    XCTAssertFalse(semantic.scrollsToTop)
+    XCTAssertTrue(other.scrollsToTop, "only the accessibility views give it up")
+  }
+
+  func testCompactTitleStaysCenteredWhenItFitsAndSlidesClearOfTheAvatarWhenNot() {
+    // A 402-point phone: one 44-point avatar on the left, two buttons right.
+    let bounds: ClosedRange<CGFloat> = (16 + 52 + 8)...(402 - 16 - 96 - 8)
+    let center: CGFloat = 201
+
+    // Fits centered: exactly the frame it always had.
+    XCTAssertEqual(CompactTitlePlacement.x(width: 80, center: center, within: bounds), 161)
+
+    // Too wide to center past the buttons: slides left, ends at the buttons' gap.
+    let wide: CGFloat = 180
+    let x = CompactTitlePlacement.x(width: wide, center: center, within: bounds)
+    XCTAssertLessThan(x, center - wide / 2)
+    XCTAssertEqual(x + wide, bounds.upperBound)
+    XCTAssertGreaterThanOrEqual(x, bounds.lowerBound)
+
+    // Wider than all the free space: pinned at the avatar's gap.
+    XCTAssertEqual(CompactTitlePlacement.x(width: 400, center: center, within: bounds), bounds.lowerBound)
+  }
+
   func testAvatarVideoPlaysOnlyCdnClipsAndRegularFilesInTheCaches() throws {
     let manager = FileManager.default
     let base = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -508,11 +544,8 @@ class RunnerTests: XCTestCase {
   func testNativeRemovalConfirmationUsesDestructiveAlertAndCancelsOnce() async throws {
     let messenger = NavigationTestMessenger()
     let parent = UIViewController()
-    let window = UIWindow(frame: UIScreen.main.bounds)
-    window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-    window.rootViewController = parent
     parent.view.backgroundColor = .systemBackground
-    window.makeKeyAndVisible()
+    let window = try await keyWindow(showing: parent)
     defer { window.isHidden = true }
     let coordinator = NativeConfirmationDialogCoordinator(messenger: messenger, parentViewController: parent)
     let arguments: [String: Any] = ["title": "Remove community?",
@@ -524,10 +557,8 @@ class RunnerTests: XCTestCase {
       if let value = $0 as? Bool { replies.append(value); completed.fulfill() }
     }
     let alert = try XCTUnwrap(parent.presentedViewController as? UIAlertController)
-    if let transition = alert.transitionCoordinator {
-      await withCheckedContinuation { continuation in
-        transition.animate(alongsideTransition: nil) { _ in continuation.resume() }
-      }
+    await waitUntil("the alert finished presenting") {
+      alert.viewIfLoaded?.window != nil && !alert.isBeingPresented && alert.transitionCoordinator == nil
     }
     XCTAssertEqual(alert.preferredStyle, .alert)
     XCTAssertEqual(alert.title, "Remove community?")
@@ -549,7 +580,11 @@ class RunnerTests: XCTestCase {
     add(attachment)
     coordinator.cancel()
     coordinator.cancel()
-    await fulfillment(of: [completed], timeout: 10)
+    let waited = await XCTWaiter().fulfillment(of: [completed], timeout: 10)
+    XCTAssertEqual(waited, .completed, """
+      No reply: alert dismissing \(alert.isBeingDismissed), still presented \(parent.presentedViewController != nil), \
+      window key \(window.isKeyWindow), scene state \(window.windowScene?.activationState.rawValue ?? -1)
+      """)
     XCTAssertNil(parent.presentedViewController)
     XCTAssertEqual(replies, [false])
   }
@@ -2077,14 +2112,37 @@ class RunnerTests: XCTestCase {
     XCTAssertNotNil(UIImage(data: sanitized))
   }
 
-  func testEncodeJpegScrubsUIKitOutput() throws {
-    let fixture = try fixtureData(named: "UIKitEncoded", extension: "jpg")
-    let image = try XCTUnwrap(UIImage(data: fixture))
-
+  func testEncodeJpegScrubsMetadataAndFitsTheRelayPixelLimit() throws {
+    let source = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: 6000, height: 5000))
+    let image = UIImage(ciImage: source, scale: 2, orientation: .right)
     let encoded = try XCTUnwrap(MediaSanitizer.encodeJpeg(image))
-
     try assertMatchesRelayImageMetadataPolicy(encoded, mimeType: "image/jpeg")
-    XCTAssertNotNil(UIImage(data: encoded))
+    let size = try XCTUnwrap(UIImage(data: encoded)).size
+    XCTAssertTrue((24_980_000...25_000_000).contains(size.width * size.height))
+    XCTAssertEqual(size.height / size.width, 1.2, accuracy: 0.001)
+  }
+
+  func testImageConversionQueueRunsWorkInOrderOffMainAndCompletesOnMain() {
+    XCTAssertTrue(Thread.isMainThread)
+    let conversions = ImageConversionQueue()
+    var completions: [(name: String, ranOffMain: Bool, queue: String)] = []
+    let completed = expectation(description: "Both conversions completed")
+    completed.expectedFulfillmentCount = 2
+
+    for name in ["first", "second"] {
+      conversions.run({
+        (name, !Thread.isMainThread, String(cString: __dispatch_queue_get_label(nil)))
+      }) { value in
+        XCTAssertTrue(Thread.isMainThread)
+        completions.append(value)
+        completed.fulfill()
+      }
+    }
+
+    wait(for: [completed], timeout: 10)
+    XCTAssertEqual(completions.map(\.name), ["first", "second"])
+    XCTAssertEqual(completions.map(\.ranOffMain), [true, true])
+    XCTAssertEqual(Set(completions.map(\.queue)), [ImageConversionQueue.label])
   }
 
   func testSanitizeDisplayP3ImagePreservesRenderedColorInSRGB() throws {

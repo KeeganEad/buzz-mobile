@@ -1195,6 +1195,7 @@ class _GroupedReactionActions implements ChannelActions {
   Future<void> addReaction(
     String id,
     String emoji, {
+    required String channelId,
     required String targetAuthor,
   }) async => added.add(id);
   @override
@@ -1207,6 +1208,7 @@ class _OfflineGroupedReactionActions implements ChannelActions {
   Future<void> addReaction(
     String id,
     String emoji, {
+    required String channelId,
     required String targetAuthor,
   }) {
     attempts += 1;

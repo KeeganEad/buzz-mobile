@@ -36,8 +36,17 @@ import 'community_storage.dart';
 
 final class CommunityTransitionCoordinator {
   final Map<Object, Future<void> Function()> _callbacks = {};
+  final _beforeActivation = <Future<void> Function()>{};
+  String? _activeId;
   Future<void>? _inFlight;
   Future<void> _operationTail = Future.value();
+
+  /// Runs after storage has selected the destination, before consumers such
+  /// as the relay session can see it. A failed save leaves the old UI intact.
+  void Function() beforeActivation(Future<void> Function() callback) {
+    _beforeActivation.add(callback);
+    return () => _beforeActivation.remove(callback);
+  }
 
   void Function() register(Future<void> Function() callback) {
     final owner = Object();
@@ -387,7 +396,8 @@ Future<void> syncStoredCommunitySnapshot(Ref ref) async {
 }
 
 /// How long an opt-out may stay pending, counted from the tap, before it
-/// fails (docs/mobile-push-suppression.md, rule 29).
+/// fails (rule 29 of the mobile push suppression spec in block/buzz:
+/// https://github.com/block/buzz/blob/main/docs/mobile-push-suppression.md).
 const pushOptOutTimeout = Duration(seconds: 10);
 
 /// Lets the deactivator's own deadline, which knows whether the tombstone was
@@ -1089,13 +1099,23 @@ final activeCommunityProvider = FutureProvider<Community?>((ref) async {
   final storage = ref.read(communityStorageProvider);
   final activeId = await storage.loadActiveId();
 
-  if (communities.isEmpty) return null;
-
   // This projection can outlive the list it captured above. Never persist a
   // fallback here: a newer authentication may already have selected a community
   // absent from that list. Authentication owns durable active-ID repair.
-  return communities.firstWhere(
-    (community) => community.id == activeId,
-    orElse: () => communities.first,
-  );
+  final next = communities.isEmpty
+      ? null
+      : communities.firstWhere(
+          (community) => community.id == activeId,
+          orElse: () => communities.first,
+        );
+  if (ref.mounted) {
+    final transition = ref.read(communityTransitionProvider);
+    // A cold-start share can already have its destination open when the
+    // first community loads. Only retire routes when leaving a community.
+    if (transition._activeId != null && transition._activeId != next?.id) {
+      await Future.wait(transition._beforeActivation.map((close) => close()));
+    }
+    if (ref.mounted) transition._activeId = next?.id;
+  }
+  return next;
 });

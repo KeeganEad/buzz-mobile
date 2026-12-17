@@ -487,6 +487,8 @@ class _CreateMenuRoute extends PopupRoute<int> {
                                                             'gearshape' =>
                                                               BuzzIcons
                                                                   .settings,
+                                                            'puzzlepiece' =>
+                                                              BuzzIcons.puzzle,
                                                             _ => BuzzIcons.plus,
                                                           }, size: 22),
                                                     const SizedBox(

@@ -7,12 +7,15 @@ import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:buzz/shared/theme/buzz_icons.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../shared/relay/relay.dart';
@@ -24,6 +27,7 @@ import '../../shared/widgets/duo_toolbar.dart';
 import '../../shared/widgets/ios_glass_navigation_button.dart';
 import '../../shared/widgets/ios_navigation_bar.dart';
 import '../../shared/widgets/navigation_backdrop.dart';
+import '../../shared/widgets/buzz_navigation_metrics.dart';
 import 'media_viewer_hero.dart';
 
 export 'media_viewer_hero.dart';
@@ -160,9 +164,14 @@ void openVideoViewer(
   BuildContext context, {
   required String videoUrl,
   String? posterUrl,
+  List<({String url, String? poster})> videos = const [],
+  int initialIndex = 0,
+  ValueChanged<int>? onSelectionChanged,
   VoidCallback? onReply,
 }) {
-  Navigator.of(context).push(
+  // The root navigator covers the whole window, so on a tablet or an unfolded
+  // foldable the video is full screen rather than inside the detail pane.
+  Navigator.of(context, rootNavigator: true).push(
     PageRouteBuilder<void>(
       transitionDuration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
@@ -170,12 +179,37 @@ void openVideoViewer(
       reverseTransitionDuration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : _imageViewerPopDuration,
-      pageBuilder: (context, animation, secondaryAnimation) =>
-          MediaVideoViewerPage(
-            videoUrl: videoUrl,
-            posterUrl: posterUrl,
+      pageBuilder: (context, animation, secondaryAnimation) => HookBuilder(
+        builder: (context) {
+          if (defaultTargetPlatform == TargetPlatform.android &&
+              videos.length > 1) {
+            return _AndroidVideoCarousel(
+              videos: videos,
+              initialIndex: initialIndex,
+              onSelectionChanged: onSelectionChanged,
+              onReply: onReply,
+            );
+          }
+          final index = useState(initialIndex);
+          final clip = videos.isEmpty
+              ? (url: videoUrl, poster: posterUrl)
+              : videos[index.value];
+          return MediaVideoViewerPage(
+            key: ValueKey(index.value),
+            videoUrl: clip.url,
+            posterUrl: clip.poster,
             onReply: onReply,
-          ),
+            onSwipe: videos.length < 2
+                ? null
+                : (step) {
+                    final next = index.value + step;
+                    if (next < 0 || next >= videos.length) return;
+                    index.value = next;
+                    onSelectionChanged?.call(next);
+                  },
+          );
+        },
+      ),
       transitionsBuilder: (context, animation, secondaryAnimation, child) =>
           _MediaViewerRouteTransition(animation: animation, child: child),
     ),
@@ -242,6 +276,8 @@ class MediaImageViewerPage extends HookConsumerWidget {
     );
     final zoomResetListener = useRef<VoidCallback?>(null);
     final fullResolutionIndices = useState<Set<int>>(<int>{});
+    // Photos whose original failed during the current gesture.
+    final failedUpgrades = useRef(<int>{});
     final isTransformed = useState(false);
     final disableHeroOnDismiss = useState(false);
     final dragOffset = useState(0.0);
@@ -314,15 +350,30 @@ class MediaImageViewerPage extends HookConsumerWidget {
       isDragging.value = false;
     }
 
+    bool needsFullResolution(int index) =>
+        images[index].previewDecodeWidth != null &&
+        !fullResolutionIndices.value.contains(index) &&
+        !failedUpgrades.value.contains(index);
+
     void upgradeToFullResolution(int index) {
-      if (images[index].previewDecodeWidth == null ||
-          fullResolutionIndices.value.contains(index)) {
-        return;
-      }
+      if (!needsFullResolution(index)) return;
       fullResolutionIndices.value = {...fullResolutionIndices.value, index};
     }
 
+    // The original failed and the timeline's copy is back on screen. Drop
+    // the upgrade so a later pinch tries again, but not the one in progress,
+    // which would only hit the cooldown on every frame.
+    void dropFailedUpgrade(int index) {
+      if (!failedUpgrades.value.add(index)) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        fullResolutionIndices.value = {...fullResolutionIndices.value}
+          ..remove(index);
+      });
+    }
+
     void onImageInteractionStart(int index, ScaleStartDetails details) {
+      failedUpgrades.value.remove(index);
       if (details.pointerCount > 1) {
         upgradeToFullResolution(index);
       }
@@ -333,16 +384,8 @@ class MediaImageViewerPage extends HookConsumerWidget {
 
     void onImageInteractionUpdate(int index, ScaleUpdateDetails details) {
       if (details.pointerCount > 1 || details.scale != 1) {
-        final needsFullResolution =
-            images[index].previewDecodeWidth != null &&
-            !fullResolutionIndices.value.contains(index);
-        if (isDragging.value || needsFullResolution) {
-          if (needsFullResolution) {
-            fullResolutionIndices.value = {
-              ...fullResolutionIndices.value,
-              index,
-            };
-          }
+        if (isDragging.value || needsFullResolution(index)) {
+          upgradeToFullResolution(index);
           isDragging.value = false;
           dragOffset.value = 0;
         }
@@ -552,6 +595,38 @@ class MediaImageViewerPage extends HookConsumerWidget {
                               Size(constraints.maxWidth, constraints.maxHeight),
                               image.aspectRatio,
                             );
+                            final dpr = MediaQuery.devicePixelRatioOf(context);
+                            Widget viewerImage(
+                              double? decodeWidth, {
+                              Key? key,
+                              required ImageErrorWidgetBuilder errorBuilder,
+                            }) => MediaImage(
+                              key: key,
+                              url: image.url,
+                              decodeWidth: decodeWidth,
+                              variant: decodeWidth == null
+                                  ? null
+                                  : MediaVariant.covering(
+                                      decodeWidth * dpr,
+                                      image.aspectRatio,
+                                    ),
+                              boundDecodeToLayout: false,
+                              fit: BoxFit.contain,
+                              semanticLabel: image.semanticLabel,
+                              errorBuilder: errorBuilder,
+                            );
+                            Widget failure(_, _, _) => const _MediaLoadFailure(
+                              message: 'Failed to load image',
+                              icon: BuzzIcons.imageOff,
+                            );
+                            final preview = image.previewDecodeWidth;
+                            // Until a pinch asks for full resolution, show
+                            // the timeline's copy so the hero reuses it. The
+                            // original may not be saved, so if it fails to
+                            // load, that copy stays until the next pinch.
+                            final upgraded =
+                                preview != null &&
+                                fullResolutionIndices.value.contains(index);
                             return GestureDetector(
                               key: ValueKey(
                                 'message-media-image-viewer-gesture:$index',
@@ -590,24 +665,20 @@ class MediaImageViewerPage extends HookConsumerWidget {
                                           index == safeInitialIndex,
                                       child: MediaViewerHero(
                                         tag: image.heroTag,
-                                        child: MediaImage(
+                                        child: viewerImage(
+                                          upgraded ? null : preview,
                                           key: ValueKey(
                                             'message-media-image-viewer-image:$index',
                                           ),
-                                          url: image.url,
-                                          decodeWidth:
-                                              fullResolutionIndices.value
-                                                  .contains(index)
-                                              ? null
-                                              : image.previewDecodeWidth,
-                                          boundDecodeToLayout: false,
-                                          fit: BoxFit.contain,
-                                          semanticLabel: image.semanticLabel,
-                                          errorBuilder: (_, _, _) =>
-                                              const _MediaLoadFailure(
-                                                message: 'Failed to load image',
-                                                icon: BuzzIcons.imageOff,
-                                              ),
+                                          errorBuilder: upgraded
+                                              ? (_, _, _) {
+                                                  dropFailedUpgrade(index);
+                                                  return viewerImage(
+                                                    preview,
+                                                    errorBuilder: failure,
+                                                  );
+                                                }
+                                              : failure,
                                         ),
                                       ),
                                     ),

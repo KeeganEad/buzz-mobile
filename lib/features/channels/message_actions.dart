@@ -146,6 +146,7 @@ Future<void> showMessageActions({
                 children: [
                   _QuickReactionRow(
                     message: message,
+                    channelId: channelId,
                     reactions: reactions ?? message.reactions,
                     onToggleReaction: onToggleReaction,
                     sheetContext: sheetContext,
@@ -155,7 +156,6 @@ Future<void> showMessageActions({
                   ),
                   SizedBox(height: message.isSystem ? Grid.xxs : Grid.xs),
                   if (!message.isSystem) ...[
-                    // Fast actions: respond now, hand off context, defer.
                     _MessageQuickActionsRow(
                       message: message,
                       channelId: channelId,
@@ -169,13 +169,39 @@ Future<void> showMessageActions({
                     // Section cards supply the other half of the 16pt gap.
                     const SizedBox(height: Grid.xxs),
                     // Triage: come back to this message later.
-                    SheetActionSection(
-                      children: [
-                        _FollowThreadTile(
-                          message: message,
-                          channelId: channelId,
-                        ),
-                      ],
+                    Consumer(
+                      builder: (context, ref, _) => SheetActionSection(
+                        children: [
+                          _FollowThreadTile(
+                            message: message,
+                            channelId: channelId,
+                          ),
+                          if (ref.watch(reminderServiceProvider) != null)
+                            ListTile(
+                              leading: const AppListRowIcon(BuzzIcons.clock),
+                              title: const Text('Remind me'),
+                              onTap: () {
+                                final rootContext = Navigator.of(
+                                  context,
+                                  rootNavigator: true,
+                                ).context;
+                                if (!_selectMessageAction(context)) return;
+                                showRemindMeLaterSheet(
+                                  context: rootContext,
+                                  ref: ref,
+                                  target: ReminderTarget(
+                                    eventId: message.id,
+                                    channelId: channelId,
+                                    preview: message.content.characters
+                                        .take(_reminderPreviewLength)
+                                        .toString(),
+                                    authorPubkey: message.pubkey,
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
                     ),
                     SheetActionSection(
                       children: [
@@ -751,7 +777,6 @@ class _MessageQuickActionsRow extends ConsumerWidget {
     final messages = allMessages;
     final ownMessage =
         message.pubkey == (currentPubkey ?? ref.watch(myPubkeyProvider));
-    final canRemind = ref.watch(reminderServiceProvider) != null;
     final startsThreads = ref.watch(channelStartsThreadsProvider(channelId));
 
     final tiles = <Widget>[
@@ -793,30 +818,6 @@ class _MessageQuickActionsRow extends ConsumerWidget {
           );
         },
       ),
-      if (canRemind)
-        _MessageQuickActionTile(
-          icon: BuzzIcons.clock,
-          label: 'Remind me',
-          onTap: () {
-            final rootContext = Navigator.of(
-              context,
-              rootNavigator: true,
-            ).context;
-            if (!_selectMessageAction(context)) return;
-            showRemindMeLaterSheet(
-              context: rootContext,
-              ref: ref,
-              target: ReminderTarget(
-                eventId: message.id,
-                channelId: channelId,
-                preview: message.content.characters
-                    .take(_reminderPreviewLength)
-                    .toString(),
-                authorPubkey: message.pubkey,
-              ),
-            );
-          },
-        ),
     ];
 
     return IntrinsicHeight(

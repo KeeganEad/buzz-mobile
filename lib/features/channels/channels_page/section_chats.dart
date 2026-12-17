@@ -13,7 +13,7 @@ SectionChatContent _watchSectionChats(
   final layout = ref.watch(sidebarLayoutProvider);
   final stars = ref.watch(channelStarsProvider).store.channels;
   final mutesState = ref.watch(channelMutesProvider);
-  final mutes = mutesState.store.channels;
+  final muted = mutedChannelIdsOf(mutesState);
   final confirmedMutes = mutesState.confirmedMutedChannelIds;
   bool solo(Channel c) => c.isSoloChat(legacy);
   final members = all.where((c) => c.isMember && !c.isArchived);
@@ -45,6 +45,7 @@ SectionChatContent _watchSectionChats(
         )
       : sortChannelsForList(rows, sort);
   final read = ref.watch(readStateProvider);
+  final forced = ref.watch(forcedUnreadChannelIdsProvider);
   final highlights = computeChannelListHighlights(
     channels: rows.where((c) => !solo(c)).toList(),
     readState: read,
@@ -69,11 +70,13 @@ SectionChatContent _watchSectionChats(
               unread: highlights.unread.contains(c.id),
               rowUnread: highlights.rowUnread.contains(c.id),
               attention: highlights.attention.contains(c.id),
+              muted: muted.contains(c.id),
+              markedUnread: forced.contains(c.id),
               confirmedMuted:
-                  mutes[c.id]?.muted == true && confirmedMutes.contains(c.id),
+                  muted.contains(c.id) && confirmedMutes.contains(c.id),
               target: targets[c.id],
             ),
-            isMuted: mutes[c.id]?.muted == true,
+            isMuted: muted.contains(c.id),
             currentPubkey: viewer,
             sectionId: section?.teamId,
             onTap: onTap!,

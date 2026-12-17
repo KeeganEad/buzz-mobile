@@ -90,9 +90,7 @@ void _messagesChipTests(
     expect(chipBuilds, greaterThan(0));
   });
 
-  testWidgets('Favorites with only old rows lists them under See all', (
-    tester,
-  ) async {
+  testWidgets('Favorites lists its old rows with no See all', (tester) async {
     final semantics = tester.ensureSemantics();
     final old = stream('old-favorite', 'old-favorite');
     final communities = _FakeCommunityListNotifier([
@@ -115,13 +113,8 @@ void _messagesChipTests(
     await chip(tester, 'Favorites');
     expect(find.text('No favorites yet'), findsNothing);
     expect(find.text('Favorites'), findsWidgets);
-    final seeAll = find.bySemanticsLabel('See all Favorites');
-    expect(seeAll, findsOneWidget);
-    await tester.tap(seeAll);
-    await tester.pumpAndSettle();
     expect(find.text(old.name), findsOneWidget);
-    await tester.pageBack();
-    await tester.pumpAndSettle();
+    expect(find.text('See all'), findsNothing);
     // Another community's favorites aren't these, so it opens on All.
     await communities.switchCommunity('bravo');
     await tester.pumpAndSettle();
@@ -136,31 +129,33 @@ void _messagesChipTests(
     semantics.dispose();
   });
 
-  testWidgets('a Project with only old rows lists them under See all', (
+  testWidgets('a Project lists its old rows, muted ones included', (
     tester,
   ) async {
     final semantics = tester.ensureSemantics();
     final old = stream('old-project-row', 'old-project-row');
+    final muted = stream('muted-project-row', 'muted-project-row');
     await pumpMessages(tester, [
-      ...oldOnly([old]),
+      ...oldOnly([old, muted]),
+      channelMutesProvider.overrideWith(() => _RowMutes({muted.id})),
       channelSectionsProvider.overrideWith(
         () => _FakeChannelSectionsNotifier(
           ChannelSectionStore(
             sections: const [ChannelSection(id: 'a', name: 'Alpha', order: 0)],
-            assignments: {old.id: 'a'},
+            assignments: {old.id: 'a', muted.id: 'a'},
           ),
         ),
       ),
     ]);
-    await chip(tester, 'Project');
+    // All hides both: they are past the recent window.
+    expect(find.text(old.name), findsNothing);
+    expect(find.text(muted.name), findsNothing);
+    await chip(tester, 'Workspace');
     await tester.tap(find.text('Alpha').last);
     await tester.pumpAndSettle();
-    expect(find.text('Nothing here yet'), findsNothing);
-    final seeAll = find.bySemanticsLabel('See all Alpha');
-    expect(seeAll, findsOneWidget);
-    await tester.tap(seeAll);
-    await tester.pumpAndSettle();
     expect(find.text(old.name), findsOneWidget);
+    // A muted chat is listed like any other; it only stays quiet.
+    expect(find.text(muted.name), findsOneWidget);
     semantics.dispose();
   });
 
@@ -182,14 +177,13 @@ void _messagesChipTests(
         ),
       ),
     ]);
-    // Under Favorites no section heading shares a project's name.
-    await chip(tester, 'Favorites');
-    await chip(tester, 'Project');
-    expect(find.text('Alpha'), findsOneWidget);
-    expect(find.text('Beta'), findsOneWidget);
+    expect(find.text('Favorites'), findsNothing);
+    await chip(tester, 'Workspace');
+    expect(find.widgetWithText(AppMenuRow, 'Alpha'), findsOneWidget);
+    expect(find.widgetWithText(AppMenuRow, 'Beta'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('Beta')).dy,
-      lessThan(tester.getTopLeft(find.text('Alpha')).dy),
+      tester.getTopLeft(find.widgetWithText(AppMenuRow, 'Beta')).dy,
+      lessThan(tester.getTopLeft(find.widgetWithText(AppMenuRow, 'Alpha')).dy),
     );
   });
 

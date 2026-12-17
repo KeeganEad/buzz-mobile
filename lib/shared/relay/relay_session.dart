@@ -1108,7 +1108,7 @@ class RelaySessionNotifier extends Notifier<SessionState> {
   }
 
   void _sendReq(String subId, NostrFilter filter) {
-    _socket?.send(['REQ', subId, filter.toJson()]);
+    _socket?.send(['REQ', subId, ...filter.toReqFilters()]);
   }
 
   void _sendHeldHistory() {

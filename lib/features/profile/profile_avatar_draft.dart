@@ -35,7 +35,11 @@ final class ProfileImageAvatarDraft extends ProfileAvatarDraft {
     final existing = _uploadedUrl;
     if (existing != null) return existing;
     final upload = service
-        .uploadBytes(bytes, mimeType: detectImageMimeType(bytes))
+        .uploadBytes(
+          bytes,
+          mimeType: detectImageMimeType(bytes),
+          usage: MediaUploadUsage.avatar,
+        )
         .then((descriptor) => descriptor.url);
     _uploadedUrl = upload;
     try {

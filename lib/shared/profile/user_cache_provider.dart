@@ -33,6 +33,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 
   /// Restored from the snapshot and not yet checked with the relay this scope.
   final Set<String> _unrevalidated = {};
+  final Set<String> _legacyProfiles = {};
 
   /// Lookups whose batch query is on the wire.
   final Set<String> _inFlight = {};
@@ -71,6 +72,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _generation++;
     _profileEventOrders.clear();
     _unrevalidated.clear();
+    _legacyProfiles.clear();
     _inFlight.clear();
     _absentSince.clear();
     _linkedUnanswered.clear();
@@ -112,7 +114,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
             ),
       ];
       storage
-          .write(token, profiles)
+          .write(token, profiles, needsRefresh: _legacyProfiles)
           .then(
             (saved) {
               if (!saved) debugPrint('[UserCache] snapshot was not saved');
@@ -123,7 +125,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           );
     };
     final restored = <String, UserProfile>{};
-    for (final parsed in storage.read(pubkey, relay)) {
+    for (final parsed in storage.read(
+      pubkey,
+      relay,
+      needsRefresh: _legacyProfiles,
+    )) {
       final key = parsed.profile.pubkey;
       restored[key] = parsed.profile;
       _profileEventOrders[key] = (
@@ -491,6 +497,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       )) {
         continue;
       }
+      _legacyProfiles.remove(parsed.profile.pubkey);
       updated[parsed.profile.pubkey] = parsed.profile;
       _profileEventOrders[parsed.profile.pubkey] = (
         createdAt: parsed.createdAt,
@@ -510,8 +517,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   }
 
   /// Whether a profile event replaces the stored one: it is newer, or it is
-  /// the stored event itself and brings the owner evidence the stored copy
-  /// lacks (restored from a snapshot written without it).
+  /// the same event filling missing profile fields, owner evidence or an
+  /// unknown agent declaration in a restored snapshot.
   bool _admits(
     String pubkey,
     int createdAt,
@@ -519,9 +526,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     required bool evidence,
   }) =>
       _isNewer(pubkey, createdAt, eventId) ||
-      (evidence &&
-          _profileEventOrders[pubkey]?.eventId == eventId &&
-          state[pubkey]?.ownerEvidence == null);
+      (_profileEventOrders[pubkey]?.eventId == eventId &&
+          (_legacyProfiles.contains(pubkey) ||
+              (evidence && state[pubkey]?.ownerEvidence == null) ||
+              state[pubkey]?.declaresAgent == null));
 
   bool _cacheProfileEvent(NostrEvent event, Map<String, UserProfile> profiles) {
     if (event.kind != 0) return false;
@@ -535,6 +543,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       return false;
     }
     profiles[pubkey] = parseProfileEvent(event).profile;
+    _legacyProfiles.remove(pubkey);
     _profileEventOrders[pubkey] = (
       createdAt: event.createdAt,
       eventId: event.id,
