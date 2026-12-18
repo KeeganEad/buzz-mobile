@@ -653,7 +653,6 @@ extension BackgroundChannelRead on ChannelsNotifier {
       }
 
       final results = await Future.wait([
-        history(),
         if (refreshActivity != null)
           refreshActivity(
             (filters) => fence.query(
@@ -662,6 +661,7 @@ extension BackgroundChannelRead on ChannelsNotifier {
             ),
             () => fence.isCurrent,
           ),
+        history(),
       ]);
       if (results.contains(false)) return false;
       fence.ensureCurrent();

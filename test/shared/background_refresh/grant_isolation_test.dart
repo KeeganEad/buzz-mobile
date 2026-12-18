@@ -24,7 +24,7 @@ void main() {
         () async {
           final chunk = Uint8List(64 * 1024)..fillRange(0, 64 * 1024, 32);
           final body = Stream<List<int>>.fromIterable([
-            for (var i = 0; i < 64; i++) chunk,
+            for (var i = 0; i < 128; i++) chunk,
             [91, 93],
           ]);
           final client = MockClient.streaming(

@@ -211,12 +211,18 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
     }
     try {
       ensureCurrent();
+      if (_coordinator.batches.blocked(filters, _coordinator.clock())) {
+        abort();
+        throw const StaleChannelRefresh();
+      }
       return await session.queryInBackground(
         filters,
         () => isCurrent,
         cancel: _abort.future,
       );
     } on RelayResponseTooLarge {
+      ensureCurrent();
+      _coordinator.batches.overflow(filters, _coordinator.clock());
       // Even an optional lookup must not turn a truncated reply into a
       // successful grant. Stop siblings before they issue another request.
       abort();
@@ -387,6 +393,7 @@ class _ChannelRefreshCoordinator {
         authorities: () => ref.read(membershipAuthorityStoreProvider),
       );
 
+  var batches = _GrantBatches();
   _ChannelRefreshFence? _grant;
   void watchGrant(_ChannelRefreshFence grant, RefreshStop stop) {
     _grant?.abort();
@@ -413,6 +420,7 @@ class _ChannelRefreshCoordinator {
   /// refreshes, but not a scope change: its loading status must not look
   /// owned when the user returns to the old scope.
   void retireScope() {
+    batches = _GrantBatches();
     retireInFlight();
     _directoryGeneration++;
     _directoryOnlyGeneration = null;
@@ -542,13 +550,18 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
   final seenEventIds = <String>{};
   int? until;
   String? beforeId;
-  for (var pageIndex = 0; pageIndex < _maxChannelDirectoryPages; pageIndex++) {
+  final size = fence != null && fence.forBackgroundRun
+      ? fence._coordinator.batches.memberships
+      : _channelDirectoryPageSize;
+  const capacity = _maxChannelDirectoryPages * _channelDirectoryPageSize;
+  final pages = (capacity / size).ceil();
+  for (var pageIndex = 0; pageIndex < pages; pageIndex++) {
     fence?.ensureCurrent();
     final filters = [
       NostrFilter(
         kinds: [kind],
         tags: tags,
-        limit: _channelDirectoryPageSize,
+        limit: size,
         since: since,
         until: until,
         extensions: {
@@ -576,8 +589,8 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
     final last = page.last;
     until = last.createdAt;
     beforeId = last.id;
-    if (pageIndex == _maxChannelDirectoryPages - 1) {
-      throw StateError('$operation exceeded $_maxChannelDirectoryPages pages');
+    if (pageIndex == pages - 1) {
+      throw StateError('$operation exceeded $pages pages');
     }
   }
   return events;

@@ -21,7 +21,9 @@ extension _SessionQuery on RelaySessionNotifier {
     // for new queries, then closes the retired client after its peers finish.
     // Up to four grant queries can overlap. Cap each before buffering and
     // again during gzip expansion, including non-success responses.
-    final maxBytes = canSend == null ? null : 4 * 1024 * 1024;
+    // Leave room for a single busy channel (600 8 KiB posts take
+    // about 5 MiB as JSON). The grant reduces batches on overflow.
+    final maxBytes = canSend == null ? null : 8 * 1024 * 1024;
     final response = await _httpQueryClient.post(
       Uri.parse(url),
       headers: {
