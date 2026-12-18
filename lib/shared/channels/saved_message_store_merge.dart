@@ -8,6 +8,8 @@ part of 'saved_message_store.dart';
 /// caller has also left out messages that deletions removed.
 typedef SavedCatchUpWindow = ({int coveredFrom, List<NostrEvent> events});
 
+enum PageMerge { saved, ineligible, retry }
+
 /// Extends saved channel pages from what a reconnect catch-up already read.
 extension SavedMessageCatchUp on SavedMessageStore {
   /// Merges each channel's [windows] entry into its saved page, and returns
@@ -28,8 +30,8 @@ extension SavedMessageCatchUp on SavedMessageStore {
   Future<Set<String>> mergeCatchUp(
     SavedMessageScope scope,
     Map<String, SavedCatchUpWindow> windows, {
-    // A missing page or an incompatible window cannot benefit from retry.
-    Set<String>? retryable,
+    // Report each result before starting the next queued write.
+    void Function(String, PageMerge)? onPage,
   }) async {
     if (windows.isEmpty) return const {};
     final key = _scopeKey(scope);
@@ -38,7 +40,9 @@ extension SavedMessageCatchUp on SavedMessageStore {
       for (final channelId in windows.keys)
         channelId: capture(scope, (channelId: channelId, rootId: '')),
     };
-    final newest = await _enqueueWithoutPurge((directory) async {
+    final newest = await _enqueueWithoutPurge(<String, _PageSpan>{}, (
+      directory,
+    ) async {
       final channelIds = [
         for (final channelId in windows.keys)
           if (isCurrent(tickets[channelId]!)) channelId,
@@ -50,23 +54,36 @@ extension SavedMessageCatchUp on SavedMessageStore {
       if (result.reset) _reportReset();
       return result.newest;
     });
-    if (newest == null) {
-      retryable?.addAll(windows.keys.where((id) => isCurrent(tickets[id]!)));
-      return const {};
+    final incorporated = <String>{};
+    void finish(String id, PageMerge result) {
+      if (result == PageMerge.saved) incorporated.add(id);
+      onPage?.call(id, result);
     }
 
-    final incorporated = <String>{};
     for (final MapEntry(key: channelId, value: window) in windows.entries) {
-      final span = newest[channelId];
-      if (span == null || window.coveredFrom > span.newest + 1) continue;
       final ticket = tickets[channelId]!;
+      final span = newest?[channelId];
+      if (span == null || window.coveredFrom > span.newest + 1) {
+        finish(
+          channelId,
+          newest == null && isCurrent(ticket)
+              ? PageMerge.retry
+              : PageMerge.ineligible,
+        );
+        continue;
+      }
       final (:rows, :skipped) = _rowsToAdd(ticket, window.events, span);
       // A skipped message is not on the page, so the window is not either.
       if (rows.isEmpty) {
-        if (skipped.isEmpty && isCurrent(ticket)) incorporated.add(channelId);
+        finish(
+          channelId,
+          skipped.isEmpty && isCurrent(ticket)
+              ? PageMerge.saved
+              : PageMerge.ineligible,
+        );
         continue;
       }
-      final written = await _enqueueWithoutPurge((directory) async {
+      final written = await _enqueueWithoutPurge(false, (directory) async {
         if (!isCurrent(ticket)) return null;
         final result = await _runCatchUpOnWorker(
           _CatchUpRequest(
@@ -82,8 +99,11 @@ extension SavedMessageCatchUp on SavedMessageStore {
         if (result.reset) _reportReset();
         return result.retryable ? null : result.written;
       });
-      if (written == null && isCurrent(ticket)) retryable?.add(channelId);
-      if (written == true) incorporated.add(channelId);
+      finish(channelId, switch (written) {
+        true => PageMerge.saved,
+        null when isCurrent(ticket) => PageMerge.retry,
+        _ => PageMerge.ineligible,
+      });
     }
     return incorporated;
   }
@@ -125,13 +145,14 @@ extension SavedMessageCatchUp on SavedMessageStore {
   /// Runs [operation] on the serial queue unless a purge is pending, which
   /// must finish, by a later save, before anything is read or written.
   Future<T?> _enqueueWithoutPurge<T>(
+    T blocked,
     Future<T?> Function(String directory) operation,
   ) => _enqueue<T?>((directory) async {
     final marker = (await _purgeMarker(directory))!;
     final needsReset = await _withPurgeMarker(
       () async => _needsReset ??= await _purgePending(marker),
     );
-    return needsReset ? null : await operation(directory);
+    return needsReset ? blocked : await operation(directory);
   });
 }
 

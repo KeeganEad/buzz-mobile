@@ -191,13 +191,26 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
   bool get _aborted => _abort.isCompleted;
   bool get forBackgroundRun => stopped != null;
 
+  // History groups may each fan out into several original-post requests.
+  // Share the grant budget across them, including outstanding history reads.
+  int _available = _historyRequestConcurrency;
+  final _waiting = Queue<Completer<void>>();
+
   Future<List<NostrEvent>> query(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
   ) async {
     ensureCurrent();
     if (!forBackgroundRun) return session.queryRelay(filters);
+    if (_available > 0) {
+      _available--;
+    } else {
+      final slot = Completer<void>();
+      _waiting.add(slot);
+      await slot.future;
+    }
     try {
+      ensureCurrent();
       return await session.queryInBackground(
         filters,
         () => isCurrent,
@@ -206,6 +219,12 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
     } on RelayQueryException catch (error) {
       if (error.statusCode == 429) abort();
       rethrow;
+    } finally {
+      if (_waiting.isEmpty) {
+        _available++;
+      } else {
+        _waiting.removeFirst().complete();
+      }
     }
   }
 

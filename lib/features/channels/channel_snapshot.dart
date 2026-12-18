@@ -112,13 +112,13 @@ extension _ChannelSnapshots on ChannelsNotifier {
         verifiedHuddleIds: Set.of(_verifiedHuddleIds),
       );
       return storage
-          .write(token, snapshot)
+          .writeResult(token, snapshot)
           .then<bool>(
-            (saved) {
-              if (!saved) {
+            (result) {
+              if (result == SnapshotWrite.failed) {
                 debugPrint('[ChannelsNotifier] snapshot was not saved');
               }
-              return saved;
+              return result != SnapshotWrite.failed;
             },
             onError: (Object error, StackTrace stack) {
               debugPrint('[ChannelsNotifier] snapshot write failed: $error');

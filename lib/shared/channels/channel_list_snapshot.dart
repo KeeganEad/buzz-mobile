@@ -40,6 +40,8 @@ class ChannelListSnapshotToken {
   final int _epoch;
 }
 
+enum SnapshotWrite { saved, oversized, failed }
+
 /// Stores the last authoritative channel list per relay and identity.
 ///
 /// The data is a cache derived from relay events: unreadable, unsupported or
@@ -116,8 +118,15 @@ class ChannelListSnapshotStorage {
   Future<bool> write(
     ChannelListSnapshotToken token,
     ChannelListSnapshot snapshot,
+  ) async => await writeResult(token, snapshot) == SnapshotWrite.saved;
+
+  /// A list outside the cache budget cannot be repaired by downloading its
+  /// message history again. Preserve that distinction for background reads.
+  Future<SnapshotWrite> writeResult(
+    ChannelListSnapshotToken token,
+    ChannelListSnapshot snapshot,
   ) async {
-    if ((_epochs[token._key] ?? 0) != token._epoch) return false;
+    if ((_epochs[token._key] ?? 0) != token._epoch) return SnapshotWrite.failed;
     final raw = snapshot.channels.length > maxChannelListSnapshotChannels
         ? null
         : jsonEncode({
@@ -130,11 +139,11 @@ class ChannelListSnapshotStorage {
       // An older, smaller snapshot no longer describes this list.
       _savedValues.remove(token._key);
       await _prefs.remove(token._key);
-      return false;
+      return SnapshotWrite.oversized;
     }
     if (_savedValues[token._key] == raw &&
         _prefs.getString(token._key) == raw) {
-      return true;
+      return SnapshotWrite.saved;
     }
     // The token check and SharedPreferences' synchronous in-memory update run
     // without an intervening await, so a later remove always wins.
@@ -145,7 +154,7 @@ class ChannelListSnapshotStorage {
     if (saved && (_epochs[token._key] ?? 0) == token._epoch) {
       _savedValues[token._key] = raw;
     }
-    return saved;
+    return saved ? SnapshotWrite.saved : SnapshotWrite.failed;
   }
 
   /// Deletes the scope's snapshot and retires its outstanding tokens.

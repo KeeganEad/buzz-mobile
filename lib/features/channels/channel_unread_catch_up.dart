@@ -113,12 +113,18 @@ extension _UnreadCatchUp on ChannelsNotifier {
     int sentAt,
     SavedMessageScope? scopeAtStart,
     Set<String> deletedIds,
-    Set<String> retryable, {
-    required bool waitForWrite,
+    _ChannelRefreshFence fence,
+    int subscriptionGeneration, {
+    required void Function(String, PageMerge) onPage,
   }) async {
     // The identity the response belongs to, not whichever is active now.
     final scope = _lifecycleRef.read(savedMessageScopeProvider);
-    if (scope == null || scope != scopeAtStart) return;
+    if (scope == null || scope != scopeAtStart) {
+      for (final id in channelById.keys) {
+        onPage(id, PageMerge.ineligible);
+      }
+      return;
+    }
     final coverage = _lifecycleRef.read(_catchUpCoverageProvider);
 
     final messages = <String, List<NostrEvent>>{};
@@ -135,7 +141,6 @@ extension _UnreadCatchUp on ChannelsNotifier {
     }
     final windows = <String, SavedCatchUpWindow>{};
     final pending = <String, _CatchUpCoverage>{};
-    final prior = <String, _CatchUpCoverage?>{};
     for (final channelId in channelById.keys) {
       final window = messages[channelId] ?? const <NostrEvent>[];
       // A skipped or failed read did not move the cursor.
@@ -144,6 +149,7 @@ extension _UnreadCatchUp on ChannelsNotifier {
       if (window.length >= _unreadCatchUpLimit ||
           (deletionCounts[channelId] ?? 0) >= _unreadCatchUpLimit) {
         coverage.remove(channelId);
+        onPage(channelId, PageMerge.ineligible);
         continue;
       }
       final since = sinceByChannel[channelId]!;
@@ -161,31 +167,38 @@ extension _UnreadCatchUp on ChannelsNotifier {
       ];
       if (fresh.isEmpty) {
         coverage[channelId] = (from: from, sentAt: sentAt);
+        onPage(channelId, PageMerge.ineligible);
       } else {
         // Recorded once the page holds the window: coverage of messages that
         // never reached the page would join a later window across them.
         // Ordinary reads advance immediately. Break their chain until the
         // page is confirmed, so a concurrent read cannot bridge a gap.
-        if (!waitForWrite) coverage.remove(channelId);
-        prior[channelId] = coverage[channelId];
+        if (!fence.forBackgroundRun) coverage.remove(channelId);
         windows[channelId] = (coveredFrom: from, events: fresh);
         pending[channelId] = (from: from, sentAt: sentAt);
       }
     }
     if (windows.isEmpty) return;
-    final incorporated = await _lifecycleRef
+    await _lifecycleRef
         .read(savedMessageStoreProvider)
-        .mergeCatchUp(scope, windows, retryable: retryable);
-    // Keep the old evidence until a write settles. A foreground retry may
-    // already have advanced it while this grant was expiring.
-    for (final id in windows.keys) {
-      if (coverage[id] != prior[id] || retryable.contains(id)) continue;
-      if (incorporated.contains(id)) {
-        coverage[id] = pending[id]!;
-      } else {
-        coverage.remove(id);
-      }
-    }
+        .mergeCatchUp(
+          scope,
+          windows,
+          onPage: (id, result) {
+            // Equal timestamps (or two missing entries) do not imply ownership.
+            // A later read owns coverage as soon as it retires this generation.
+            if (!_lifecycleRef.mounted ||
+                _isCatchUpRetired(fence, subscriptionGeneration)) {
+              return;
+            }
+            if (result == PageMerge.saved) {
+              coverage[id] = pending[id]!;
+            } else if (result == PageMerge.ineligible) {
+              coverage.remove(id);
+            }
+            onPage(id, result);
+          },
+        );
   }
 
   void _notifyUnreadReadinessChanged() {
@@ -387,9 +400,9 @@ extension _UnreadCatchUp on ChannelsNotifier {
         return;
       }
 
-      void advanceHistory() {
+      void advanceHistory([String? id]) {
         _recordUnreadCaughtUp(
-          readAtByChannel,
+          id == null ? readAtByChannel : {id: readAtByChannel[id]},
           requestedAt,
           failedChannelIds,
           cursorsAtStart: cursorsAtStart,
@@ -436,7 +449,21 @@ extension _UnreadCatchUp on ChannelsNotifier {
       pruneHomeFeedTargets(_lifecycleRef, {...headDeletedIds, ...homeTargets});
 
       // After the deletions above, which retire the saved pages they change.
-      final retryPages = <String>{};
+      // Page writes are ordered. Each channel can advance once both its
+      // own page and the shared activity snapshot have settled.
+      final ready = <String>[];
+      var listReady = false;
+      void pageFinished(String id, PageMerge result) {
+        if (!fence.forBackgroundRun) return;
+        if (result == PageMerge.retry) {
+          incomplete = true;
+        } else if (listReady) {
+          advanceHistory(id);
+        } else {
+          ready.add(id);
+        }
+      }
+
       final pages = _extendSavedPages(
         events,
         channelById,
@@ -445,8 +472,9 @@ extension _UnreadCatchUp on ChannelsNotifier {
         requestedAt,
         savedScopeAtStart,
         {...batchDeletedIds, ...headDeletedIds},
-        retryPages,
-        waitForWrite: fence.forBackgroundRun,
+        fence,
+        subscriptionGeneration,
+        onPage: pageFinished,
       );
 
       final me = myPk.toLowerCase();
@@ -653,15 +681,23 @@ extension _UnreadCatchUp on ChannelsNotifier {
         subscriptionGeneration,
       );
       if (fence.forBackgroundRun) {
-        await Future.wait([pages, activity]);
+        Future<void> saveList() async {
+          await activity;
+          fence.ensureCurrent();
+          final saved = await _saveGrantSnapshot(fence);
+          fence.ensureCurrent();
+          if (!saved) {
+            incomplete = true;
+            return;
+          }
+          listReady = true;
+          for (final id in ready) {
+            advanceHistory(id);
+          }
+        }
+
+        await Future.wait([pages, saveList()]);
         fence.ensureCurrent();
-        // Keep the saved list current even if a sibling request stalls.
-        final saved = await _saveGrantSnapshot(fence);
-        incomplete |= !saved;
-        failedChannelIds.addAll(retryPages);
-        incomplete |= retryPages.isNotEmpty;
-        fence.ensureCurrent();
-        if (saved) advanceHistory();
         bool needsRoots() =>
             channelById.keys.any(_homeRoots.pending.containsKey);
         if (!needsRoots()) return;

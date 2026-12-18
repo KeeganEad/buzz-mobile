@@ -65,36 +65,16 @@ extension _HomeRootRecovery on ChannelsNotifier {
         for (final entry in missingRoots.entries)
           entry.key: entry.value.keys.toList(),
       };
-      while (remaining.isNotEmpty) {
-        final batch = <String, Set<String>>{};
-        final filters = <NostrFilter>[];
-        // The relay limits the entire JSON array to 1 MiB, separately
-        // from its per-filter event cap. Include brackets and separators.
-        var bytes = 2;
-        for (final entry in remaining.entries) {
-          final ids = entry.value.take(_unreadCatchUpLimit).toList();
-          final filter = NostrFilter(
-            kinds: EventKind.channelMessageEventKinds,
-            authors: [myPk],
-            ids: ids,
-            tags: {
-              '#h': [entry.key],
-            },
-            limit: ids.length,
-          );
-          bytes +=
-              utf8.encode(jsonEncode(filter.toJson())).length +
-              (filters.isEmpty ? 0 : 1);
-          if (bytes >= 1 << 20) break;
-          batch[entry.key] = ids.toSet();
-          filters.add(filter);
-          if (filters.length == kMaxExplicitChannelValues) break;
-        }
-        if (filters.isEmpty) break;
+      Future<void> recover(List<List<NostrFilter>> requests) async {
+        final batch = {
+          for (final request in requests)
+            for (final filter in request)
+              filter.tags['#h']!.single: filter.ids!.toSet(),
+        };
         final failed = <String>{};
-        final roots = await _fetchChannelHistoryBatch(
+        final roots = await _fetchHistoryRequests(
           session,
-          filters,
+          requests,
           operation: 'thread root lookup',
           fence: fence,
           failedChannelIds: failed,
@@ -108,7 +88,7 @@ extension _HomeRootRecovery on ChannelsNotifier {
           for (final id in batch.keys) {
             remaining.remove(id);
           }
-          continue;
+          return;
         }
         for (final entry in batch.entries) {
           final ids = remaining[entry.key]!;
@@ -150,6 +130,25 @@ extension _HomeRootRecovery on ChannelsNotifier {
             fence.forBackgroundRun &&
             !await _saveGrantSnapshot(fence)) {
           fence.historyComplete = false;
+        }
+      }
+
+      while (remaining.isNotEmpty) {
+        if (!_lifecycleRef.mounted ||
+            _isCatchUpRetired(fence, subscriptionGeneration)) {
+          return;
+        }
+        final requests = _rootRequests(remaining, myPk);
+        if (requests.isEmpty) break;
+        if (fence.forBackgroundRun) {
+          // Apply each answer before expiry even when a peer stalls.
+          await Future.wait([
+            for (final request in requests) recover([request]),
+          ]);
+        } else {
+          // The history reader bounds concurrency and fallback. Publish the
+          // combined foreground result and persist participation only once.
+          await recover(requests);
         }
       }
     } catch (error) {
@@ -286,4 +285,38 @@ extension _HomeRootRecovery on ChannelsNotifier {
     if (changed.isNotEmpty) _publishUnreadCatchUp(changed);
     return changed.isNotEmpty;
   }
+}
+
+// NIP-10 parsing accepts only 64-byte ASCII hex IDs. Size the envelope
+// with an empty array, then add two quotes per ID and n - 1 commas.
+List<List<NostrFilter>> _rootRequests(
+  Map<String, List<String>> remaining,
+  String myPk,
+) {
+  final requests = <List<NostrFilter>>[];
+  var bytes = 2;
+  for (final entry in remaining.entries) {
+    final ids = entry.value.take(_unreadCatchUpLimit).toList();
+    final filter = NostrFilter(
+      kinds: EventKind.channelMessageEventKinds,
+      authors: [myPk],
+      ids: ids,
+      tags: {
+        '#h': [entry.key],
+      },
+      limit: ids.length,
+    );
+    final envelope = filter.toJson()..['ids'] = const <String>[];
+    final size = utf8.encode(jsonEncode(envelope)).length + 67 * ids.length - 1;
+    if (size + 2 >= 1 << 20) continue;
+    if (requests.isEmpty ||
+        requests.last.length == kMaxExplicitChannelValues ||
+        bytes + 1 + size >= 1 << 20) {
+      requests.add([]);
+      bytes = 2;
+    }
+    bytes += size + (requests.last.isEmpty ? 0 : 1);
+    requests.last.add(filter);
+  }
+  return requests;
 }

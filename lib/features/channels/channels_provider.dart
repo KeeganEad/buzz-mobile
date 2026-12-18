@@ -788,6 +788,24 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       requests.last.add(filter);
       channelValues += values;
     }
+    return _fetchHistoryRequests(
+      session,
+      requests,
+      operation: operation,
+      fence: fence,
+      optional: optional,
+      failedChannelIds: failedChannelIds,
+    );
+  }
+
+  Future<List<NostrEvent>?> _fetchHistoryRequests(
+    RelaySessionNotifier session,
+    List<List<NostrFilter>> requests, {
+    required String operation,
+    required _ChannelRefreshFence fence,
+    bool optional = false,
+    Set<String>? failedChannelIds,
+  }) async {
     final events = <NostrEvent>[];
     final fallback = <NostrFilter>[];
     var deadline = false;
