@@ -18,7 +18,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/physics.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
@@ -254,7 +253,7 @@ class MessageContent extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // Qualified mentions later in a message can disambiguate or invalidate
-    // an alias in its opening. Resolve once, before splitting the Markdown.
+    // an alias in its opening. Resolve once, before deriving a plain preview.
     final signedMentionPubkeys = loadMentionProfiles(ref, tags, mentionNames);
     final (resolvedMentionNames, mentionBindings) = _resolveTaggedMentions(
       ref,
@@ -262,19 +261,17 @@ class MessageContent extends HookConsumerWidget {
       mentionNames,
       signedMentionPubkeys,
     );
-    Widget body(String source, {bool details = false, bool last = true}) =>
-        HookConsumer(
-          builder: (context, ref, _) => _body(
-            context,
-            ref,
-            source,
-            signedMentionPubkeys,
-            resolvedMentionNames,
-            mentionBindings,
-            details: details,
-            last: last,
-          ),
-        );
+    Widget body({bool details = false}) => HookConsumer(
+      builder: (context, ref, _) => _body(
+        context,
+        ref,
+        content,
+        signedMentionPubkeys,
+        resolvedMentionNames,
+        mentionBindings,
+        details: details,
+      ),
+    );
     final id = detailsId;
     if (id != null && bubble && isDetailsMessage(tags)) {
       return ConstrainedBox(
@@ -303,15 +300,18 @@ class MessageContent extends HookConsumerWidget {
                 content: content,
                 initiallyOpen: openDetails,
                 style: baseStyle ?? chatBodyTextStyle,
-                builder: (source, {required last}) =>
-                    body(source, details: true, last: last),
+                mentionNames: resolvedMentionNames,
+                mentionLabels: mentionLabels,
+                mentionBindings: mentionBindings,
+                edited: edited,
+                child: body(details: true),
               ),
             ),
           ),
         ),
       );
     }
-    return body(content);
+    return body();
   }
 
   Widget _body(
@@ -322,9 +322,7 @@ class MessageContent extends HookConsumerWidget {
     Map<String, String> resolvedMentionNames,
     Map<String, Set<String>> mentionBindings, {
     bool details = false,
-    bool last = true,
   }) {
-    final edited = this.edited && last;
     final markdownTheme = GptMarkdownTheme.of(context);
     final resolvedChatColors = ChatColors.of(context);
     // The fallback palette is newly allocated; keep the nested theme stable so
