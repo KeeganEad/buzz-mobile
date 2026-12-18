@@ -353,7 +353,11 @@ class _PhotoWindow {
     bool preview = false,
   }) {
     if (disposed || (value - index).abs() > 2) return Future.value(null);
-    return (loads[(value, preview)] ??= _PhotoLoad(
+    final existing = loads[(value, preview)];
+    // Native asks again on the next zoom, so a failed load starts over rather
+    // than answering null until the photo leaves the window.
+    if (existing != null && !existing.failed) return existing.result;
+    return (loads[(value, preview)] = _PhotoLoad(
       provider,
       configuration,
       shouldForwardFrame: () => !disposed && value == index,
@@ -417,6 +421,7 @@ class _PhotoLoad {
   bool disposed = false;
   bool detached = false;
   bool receivedFrame = false;
+  bool failed = false;
 
   // One encoding and one latest frame per load, including while the platform
   // channel is busy. Never queue an animation's entire decoded frame history.
@@ -470,7 +475,10 @@ class _PhotoLoad {
     if (disposed) return;
     disposed = true;
     timer.cancel();
-    if (!first.isCompleted) first.complete(null);
+    if (!first.isCompleted) {
+      failed = true;
+      first.complete(null);
+    }
     nextFrame?.dispose();
     nextFrame = null;
     detach();

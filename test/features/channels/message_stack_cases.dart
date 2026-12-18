@@ -3,7 +3,7 @@ part of 'message_content_test.dart';
 void stackJourneyTests() {
   testWidgets(
     'under data saver an iOS stack opens the native gallery on its medium '
-    'copies and zooms into the large one',
+    'copies and zooms into the large one or a saved original',
     (tester) async {
       const base = 'https://relay.example';
       final urls = [
@@ -22,15 +22,25 @@ void stackJourneyTests() {
         return presented.future;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(zoom, null));
+      final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR4nGNgaPj/H4xhDABS0gn5PEa22gAAAABJRU5ErkJggg==',
+      );
+      final directory = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('stack_data_saver_test'),
+      ))!;
+      addTearDown(
+        () => tester.runAsync(() => directory.delete(recursive: true)),
+      );
+      // The second photo's original was saved by an earlier viewing.
+      final disk = (await tester.runAsync(() async {
+        final disk = MediaDiskCache.open(directory);
+        await disk.write(urls[1], png, immutable: true);
+        return disk;
+      }))!;
       final requests = <String>[];
       final client = MockClient((request) async {
         requests.add(request.url.toString());
-        return http.Response.bytes(
-          base64Decode(
-            'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEElEQVR4nGNgaPj/H4xhDABS0gn5PEa22gAAAABJRU5ErkJggg==',
-          ),
-          200,
-        );
+        return http.Response.bytes(png, 200);
       });
       await tester.pumpWidget(
         _testable(
@@ -45,6 +55,7 @@ void stackJourneyTests() {
           disableAnimations: true,
           overrides: [
             mediaHttpClientProvider.overrideWithValue(client),
+            mediaDiskCacheProvider.overrideWithValue(disk),
             mediaGetAuthServiceProvider.overrideWithValue(
               MediaGetAuthService(baseUrl: base, nsec: null),
             ),
@@ -52,7 +63,7 @@ void stackJourneyTests() {
         ),
       );
       Future<void> waitFor(bool Function() done, String what) async {
-        for (var attempt = 0; attempt < 200; attempt++) {
+        for (var attempt = 0; attempt < 1000; attempt++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 10)),
           );
@@ -62,26 +73,50 @@ void stackJourneyTests() {
         fail('Never saw $what');
       }
 
-      await waitFor(() => requests.length == 2, 'the medium copies');
+      // The second card shows its saved original.
+      await waitFor(() => requests.length == 1, 'the first medium copy');
       await tester.tap(find.byKey(const ValueKey('stack-card:0')));
       await waitFor(() => present != null, 'the native gallery');
       expect(present!['loadImagesOnZoom'], isTrue);
 
       // The gallery asks for the full image once the photo is zoomed.
-      unawaited(
-        messenger.handlePlatformMessage(
-          zoom.name,
-          zoom.codec.encodeMethodCall(
-            MethodCall('image', {'session': present!['session'], 'index': 0}),
+      Future<Object?> zoomInto(int index) {
+        final reply = Completer<Object?>();
+        unawaited(
+          messenger.handlePlatformMessage(
+            zoom.name,
+            zoom.codec.encodeMethodCall(
+              MethodCall('image', {
+                'session': present!['session'],
+                'index': index,
+              }),
+            ),
+            (data) => reply.complete(
+              data == null ? null : zoom.codec.decodeEnvelope(data),
+            ),
           ),
-          (_) {},
-        ),
-      );
+        );
+        return reply.future;
+      }
+
+      unawaited(zoomInto(0));
       final large = urls.first.replaceFirst('.png', '.large.webp');
       await waitFor(() => requests.contains(large), 'the large copy');
       expect(requests.where(urls.contains), isEmpty);
+
+      Object? saved;
+      unawaited(zoomInto(1).then((value) => saved = value));
+      await waitFor(() => saved != null, 'the saved original');
+      expect(requests.where((url) => url.contains('f6')), isEmpty);
       presented.complete('closed');
       await waitFor(() => true, 'the gallery closing');
+      // Closing waits on index work started in fake time, so it needs both
+      // clocks to advance.
+      await tester.pumpWidget(const SizedBox.shrink());
+      var closed = false;
+      unawaited(disk.dispose().whenComplete(() => closed = true));
+      await waitFor(() => closed, 'the disk cache closing');
+      await tester.pump(const Duration(minutes: 5));
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );

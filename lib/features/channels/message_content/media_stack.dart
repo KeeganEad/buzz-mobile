@@ -179,6 +179,7 @@ class _MessageImageStack extends HookConsumerWidget {
                           url: item.url,
                           auth: auth,
                           client: ref.read(mediaHttpClientProvider),
+                          diskCache: ref.read(mediaDiskCacheProvider),
                           variant: dataSaverOn ? MediaVariant.large : null,
                           fullResolution: dataSaverOn,
                         ),
