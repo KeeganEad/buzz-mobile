@@ -95,7 +95,9 @@ Future<Channel?> _resolve(
     // A membership the list hasn't settled may be joined: the tap fails like
     // a failed lookup, so it can be tried again, rather than reporting it
     // gone. The same rule holds links back ([ChannelMembershipWaits]).
+    // A directory row it found isn't opened in its place.
     if (notifier.awaitsMembership(channelId, channel)) {
+      channel = null;
       throw StateError('membership of $channelId not settled');
     }
     channel ??= await notifier.fetchOpenChannel(channelId);

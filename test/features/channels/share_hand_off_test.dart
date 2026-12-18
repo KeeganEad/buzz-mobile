@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:buzz/features/channels/channel.dart';
+import 'package:buzz/features/channels/channel_link_navigation.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/deep_link_dispatcher.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
@@ -702,6 +703,45 @@ void main() {
 
       expect(find.text('Opening conversation…'), findsOneWidget);
       expect(container.read(pendingDeepLinkProvider), same(link));
+    });
+
+    testWidgets('an in-app tap on an unsettled channel with a directory row '
+        'offers a retry and opens nothing', (tester) async {
+      final container = await pumpDispatcher(
+        tester,
+        link: null,
+        channels: () => channels = _UncheckedChannelsNotifier(
+          {_private.id},
+          rows: [
+            _channel,
+            Channel(
+              id: _private.id,
+              name: 'open',
+              channelType: 'stream',
+              visibility: 'open',
+              description: '',
+              createdBy: 'creator',
+              createdAt: DateTime(2026),
+              memberCount: 2,
+              isMember: false,
+            ),
+          ],
+        ),
+      );
+      await container.read(channelsProvider.future);
+      final opened = <Channel?>[];
+      final context = tester.element(find.byType(Scaffold).first);
+      final ref = tester
+          .state<ConsumerState>(find.byType(DeepLinkDispatcher))
+          .ref;
+      await tester.runAsync(() async {
+        opened.add(await resolveChannelToOpen(context, ref, _private.id));
+      });
+      await tester.pumpAndSettle();
+
+      expect(opened, [null]);
+      expect(find.text('Could not open the conversation'), findsOneWidget);
+      expect(container.read(pendingDeepLinkProvider), isNull);
     });
 
     testWidgets('sign-out drops it, its notice and its items', (tester) async {
