@@ -181,7 +181,8 @@ class _MessageImageStack extends HookConsumerWidget {
                           client: ref.read(mediaHttpClientProvider),
                           diskCache: ref.read(mediaDiskCacheProvider),
                           variant: dataSaverOn ? MediaVariant.large : null,
-                          fullResolution: dataSaverOn,
+                          // A zoom: a saved smaller copy never stands in.
+                          fullResolution: true,
                         ),
                       ),
                   ],
