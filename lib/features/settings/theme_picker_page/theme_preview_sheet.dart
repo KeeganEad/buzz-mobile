@@ -25,11 +25,16 @@ class _ThemePreviewExperience extends HookConsumerWidget {
     // Until the user taps a swatch, the preview follows the saved color,
     // including one synced from another device while this sheet is open.
     final savedAccent = ref.watch(
-      communityThemeProvider.select((t) => chatColorIndex(t.accent)),
+      communityThemeProvider.select((t) => t.accent),
     );
-    final draftAccent = pickedAccent.value ?? savedAccent;
+    final draftAccent = pickedAccent.value ?? chatColorIndex(savedAccent);
+    final pickedWire = switch (pickedAccent.value) {
+      final index? => chatColorChoices[index].wireValue,
+      null => null,
+    };
     final hasChanges =
-        draftMode.value != savedMode || draftAccent != savedAccent;
+        draftMode.value != savedMode ||
+        (pickedWire != null && pickedWire != savedAccent);
     final platformBrightness = MediaQuery.platformBrightnessOf(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final brightness = switch (draftMode.value) {
@@ -70,10 +75,7 @@ class _ThemePreviewExperience extends HookConsumerWidget {
           .setPreference(
             CommunityThemePreference(
               theme: current.theme,
-              accent: switch (pickedAccent.value) {
-                final index? => chatColorChoices[index].wireValue,
-                null => current.accent,
-              },
+              accent: pickedWire ?? current.accent,
               followSystem: current.followSystem,
             ),
           );
@@ -101,7 +103,11 @@ class _ThemePreviewExperience extends HookConsumerWidget {
               ),
         nativeActions: [
           if (hasChanges)
-            IosNavigationAction(label: 'Set', onPressed: applySelection),
+            IosNavigationAction(
+              label: 'Set',
+              keepInHeaderOnDuo: split,
+              onPressed: applySelection,
+            ),
         ],
         leading: split ? null : _ThemePreviewBackButton(onPressed: goBack),
         title: const Text('Appearance'),

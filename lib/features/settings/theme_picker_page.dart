@@ -32,21 +32,16 @@ class ThemePickerPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final parent = DuoToolbarScope.maybeOf(context);
-    if (parent != null && ConversationPaneScope.isBaseRouteOf(context)) {
-      return const _ThemePreviewExperience();
-    }
-    final strip = parent == null
-        ? FoldGeometry.of(context).strip
-        : parent.strip;
-    final insets =
-        parent?.contentInsets ??
-        EdgeInsets.only(
-          left: strip?.side == FoldStripSide.left ? strip!.width : 0,
-          right: strip?.side == FoldStripSide.right ? strip!.width : 0,
-        );
+    // The pane outlives its selection during the Back animation.
+    if (parent != null) return const _ThemePreviewExperience();
+    final strip = FoldGeometry.of(context).strip;
+    final insets = EdgeInsets.only(
+      left: strip?.side == FoldStripSide.left ? strip!.width : 0,
+      right: strip?.side == FoldStripSide.right ? strip!.width : 0,
+    );
     return DuoToolbarScope(
       strip: strip,
-      active: parent?.active ?? true,
+      active: true,
       contentInsets: insets,
       child: MediaQuery.removePadding(
         context: context,

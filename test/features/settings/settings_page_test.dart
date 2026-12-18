@@ -83,6 +83,17 @@ void main() {
   ) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1000, 800);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      SystemChannels.platform_views,
+      (call) async => null,
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        null,
+      ),
+    );
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -258,18 +269,66 @@ void main() {
     expect(set, findsNothing);
     tester.widget<IosGlassNavigationButton>(mode).onPressed!();
     await tester.pumpAndSettle();
-    expect(set, findsOneWidget);
+    expect(set, findsNothing);
     expect(find.byKey(const ValueKey('duo-toolbar-Back')), findsNothing);
-    expect(
-      tester
-          .getRect(set)
-          .overlaps(
-            tester.getRect(
-              find.byKey(const ValueKey('duo-toolbar-Close settings')),
-            ),
-          ),
-      isFalse,
+    final header = find.byWidgetPredicate(
+      (w) =>
+          w is IosNavigationBar &&
+          w.title == 'Appearance' &&
+          w.actions.any((a) => a.label == 'Set'),
     );
+    final bar = tester.widget<IosNavigationBar>(header);
+    expect(bar.horizontalControls, isTrue);
+    final bounds = tester.getRect(header);
+    expect(bounds.height, greaterThanOrEqualTo(44));
+    expect(bounds.right - bar.titleInsets.right, lessThanOrEqualTo(874 - 76));
+    expect(bounds.top, greaterThanOrEqualTo(0));
+    expect(bounds.bottom, lessThanOrEqualTo(402));
+    // Hit-test the trailing control area inside the native surface. UIKit
+    // dispatches the action within that surface on device.
+    final target = Alignment(
+      1 - 2 * (bar.titleInsets.right + 42) / bounds.width,
+      0,
+    );
+    final surface = find.descendant(
+      of: header,
+      matching: find.byType(UiKitView),
+    );
+    expect(surface.hitTestable(at: target), findsOneWidget);
+    final platform = find.descendant(
+      of: surface,
+      matching: find.byElementPredicate(
+        (e) => e is RenderObjectElement && e.renderObject is RenderUiKitView,
+      ),
+    );
+    final id = tester.renderObject<RenderUiKitView>(platform).viewController.id;
+    final channel = '${tester.widget<UiKitView>(surface).viewType}/$id';
+    final action = bar.actions.indexWhere((a) => a.label == 'Set');
+    await messenger.handlePlatformMessage(
+      channel,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('action', '$action'),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(prefs.getString(appearanceModeKey), ThemeMode.dark.name);
+    expect(header, findsNothing);
+    tester.view.physicalSize = const Size(951, 669);
+    await tester.pumpAndSettle();
+    tester
+        .widget<IosGlassNavigationButton>(
+          find.descendant(
+            of: accent,
+            matching: find.byType(IosGlassNavigationButton),
+          ),
+        )
+        .onPressed!();
+    await tester.pumpAndSettle();
+    final grid = find.byKey(const ValueKey('accent-selection-grid'));
+    expect(tester.getSize(grid).width, lessThanOrEqualTo(320));
+    Navigator.of(tester.element(grid)).pop();
+    await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(accent).dx,
       greaterThan(tester.getCenter(find.text('Set status')).dx),
@@ -682,7 +741,15 @@ void main() {
     );
     await tester.tap(find.text('Appearance'));
     await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('theme-preview-appearance-action-button')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Light'), findsOneWidget);
     await tester.tap(find.byTooltip('Back'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Light'), findsOneWidget);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Set status'));
     expect(opened, ['status']);
