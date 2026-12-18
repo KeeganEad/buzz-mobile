@@ -348,6 +348,11 @@ class _FixedRelayConfigNotifier extends RelayConfigNotifier {
       const RelayConfig(baseUrl: 'https://relay.example', nsec: null);
 }
 
+/// Starts on the fixed relay; [use] switches to another community.
+class _SwitchableRelayConfig extends _FixedRelayConfigNotifier {
+  void use(String baseUrl) => state = RelayConfig(baseUrl: baseUrl, nsec: null);
+}
+
 const _hexMe =
     '1111111111111111111111111111111111111111111111111111111111111111';
 const _hexAlice =
@@ -889,70 +894,72 @@ void main() {
     expect(inbox.read().map((item) => item.id), ['agent-mention']);
   });
 
-  test('a retired read that finishes after its restart changes nothing the '
-      'newer read published', () async {
+  test('a retired read that finishes after the newer one remembers nothing '
+      'as quiet for the newer community', () async {
     final agent = 'a' * 64;
-    NostrEvent mention(String id, int at, String pubkey, String channel) =>
-        NostrEvent(
-          id: id,
-          pubkey: pubkey,
-          createdAt: 1_700_000_000 + at,
-          kind: 9,
-          tags: [
-            const ['p', 'me_pk'],
-            ['h', channel],
-          ],
-          content: id,
-          sig: '',
-        );
-    final session = _RecordingSessionNotifier()
-      ..seed(mention('agent-old', 100, agent, 'channel-1'))
-      ..seed(mention('human', 200, 'other_pk', 'channel-1'));
+    final mention = NostrEvent(
+      id: 'agent-mention',
+      pubkey: agent,
+      createdAt: 1_700_000_100,
+      kind: 9,
+      tags: const [
+        ['p', 'me_pk'],
+        ['h', 'channel-1'],
+      ],
+      content: 'progress',
+      sig: '',
+    );
+    final session = _RecordingSessionNotifier()..seed(mention);
     final container = _quietContainer(session, agent, const ['channel-1']);
-    // The first reads start while the extension names the channel and are
-    // held. It stops naming the channel, then a restart replaces them with a
-    // newer read, which publishes first.
+    final relay =
+        container.read(relayConfigProvider.notifier) as _SwitchableRelayConfig;
+    final scopes =
+        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
+    // The first community's read is held.
     final old = session.batchGate = Completer<void>();
     final inbox = container.listen(inboxItemsProvider, (_, _) {});
     addTearDown(inbox.close);
-    final scopes =
-        container.read(quietAgentScopesProvider.notifier) as _QuietScopes;
-    scopes.set(
-      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
-    );
     await container.read(channelsProvider.future);
     await _waitFor(() => session.queries.isNotEmpty);
     await pumpEventQueue();
-    scopes.set(QuietAgentScopes.none);
+
+    // Another community loads, without the message, and publishes first.
+    session.unseed(mention.id);
     final before = session.queries.length;
     final current = session.batchGate = Completer<void>();
-    container.invalidate(activityProvider);
+    relay.use('https://other.example');
     final read = container.read(activityProvider.future);
     await _waitFor(() => session.queries.length > before);
     session.batchGate = null;
     current.complete();
-    expect((await read).mentions.map((item) => item.id), [
-      'human',
-      'agent-old',
-    ]);
+    expect((await read).all, isEmpty);
 
-    // The retired read finishes only now.
+    // The first community's read finishes, with the message, while an
+    // extension names its channel.
+    scopes.set(
+      QuietAgentScopes.of(const [QuietAgentConversation.channel('channel-1')]),
+    );
+    session.seed(mention);
     old.complete();
     await pumpEventQueue();
 
+    // Once the channel is no longer named, the newer community shows it.
+    scopes.set(QuietAgentScopes.none);
+    await container.read(activityProvider.notifier).refresh();
+    await pumpEventQueue();
     expect(
       container
           .read(activityProvider)
           .requireValue
           .mentions
           .map((item) => item.id),
-      ['human', 'agent-old'],
+      [mention.id],
     );
-    expect(inbox.read().map((item) => item.id), ['human', 'agent-old']);
+    expect(inbox.read().map((item) => item.id), [mention.id]);
   });
 
-  test('an agent no longer named when a failed refill finishes takes no '
-      'slot from an older mention the refill would have kept', () async {
+  test('an agent no longer named when a failed refill page finishes is kept, '
+      'with the older mention past that page', () async {
     final agent = 'a' * 64;
     NostrEvent mention(
       String id,
@@ -4801,7 +4808,7 @@ ProviderContainer _quietContainer(
   final container = ProviderContainer(
     overrides: [
       if (readReady) readStateProvider.overrideWith(_ReadyReads.new),
-      relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+      relayConfigProvider.overrideWith(_SwitchableRelayConfig.new),
       myPubkeyProvider.overrideWithValue('me_pk'),
       relaySessionProvider.overrideWith(() => session),
       channelsProvider.overrideWith(
