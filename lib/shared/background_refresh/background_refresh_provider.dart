@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
+import '../../features/activity/activity_provider.dart';
 import '../../features/age_gate/age_signal_provider.dart';
 import '../../features/channels/channels_provider.dart';
 import '../auth/auth.dart';
@@ -42,8 +43,14 @@ final backgroundRefreshRunProvider = Provider<BackgroundRefresh>((ref) {
       // The app never connects an age-restricted session.
       return ref.read(ageSignalProvider) != AgeSignalState.restricted;
     },
-    refresh: (stopped) =>
-        ref.read(channelsProvider.notifier).refreshForBackgroundRun(stopped),
+    refresh: (stopped) => ref
+        .read(channelsProvider.notifier)
+        .refreshForBackgroundRun(
+          stopped,
+          refreshActivity: ref.exists(activityProvider)
+              ? ref.read(activityProvider.notifier).refreshInBackground
+              : null,
+        ),
   );
   // Opening the app ends a run: the refresh the app does on open takes over.
   ref.onDispose(run.expire);

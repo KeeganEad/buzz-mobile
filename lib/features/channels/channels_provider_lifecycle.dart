@@ -616,7 +616,14 @@ class _LatestWindowUnavailable implements Exception {
 extension BackgroundChannelRead on ChannelsNotifier {
   /// The foreground owns the generation. A grant only borrows its current
   /// value, so a later foreground read always wins, even during expiry.
-  Future<bool> refreshForBackgroundRun(RefreshStop stopped) async {
+  Future<bool> refreshForBackgroundRun(
+    RefreshStop stopped, {
+    Future<bool> Function(
+      Future<List<NostrEvent>> Function(List<NostrFilter>),
+      bool Function(),
+    )?
+    refreshActivity,
+  }) async {
     // Ordinary reads can publish after a grant borrowing their generation.
     if (stopped() || _ordinaryListReads != 0 || _backgroundRefreshInFlight) {
       return false;
@@ -637,9 +644,26 @@ extension BackgroundChannelRead on ChannelsNotifier {
       fence.ensureCurrent();
       _hasLoaded = true;
       _listState = AsyncData(channels);
-      await _catchUpUnreadEvents(channels, fence, _subscriptionVersion);
-      fence.ensureCurrent();
-      if (!await _saveGrantSnapshot(fence)) return false;
+      // The new DM list is available. Share the four HTTP slots, and save
+      // channel progress even if the Activity read is slow or fails.
+      Future<bool> history() async {
+        await _catchUpUnreadEvents(channels, fence, _subscriptionVersion);
+        fence.ensureCurrent();
+        return _saveGrantSnapshot(fence);
+      }
+
+      final results = await Future.wait([
+        history(),
+        if (refreshActivity != null)
+          refreshActivity(
+            (filters) => fence.query(
+              _lifecycleRef.read(relaySessionProvider.notifier),
+              filters,
+            ),
+            () => fence.isCurrent,
+          ),
+      ]);
+      if (results.contains(false)) return false;
       fence.ensureCurrent();
       return _channelListChangesRead >= _channelListChanges &&
           !_needsSnapshotRevalidation &&

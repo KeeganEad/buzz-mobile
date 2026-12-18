@@ -12,11 +12,11 @@ On a cold background launch for a `BGAppRefreshTask`, the app registers the task
 
 ## Activity freshness
 
-Refresh the Activity feed when iOS gives the app a background refresh opportunity and check again when the app returns to the foreground. The first read improves what the user sees immediately. The second catches changes since that read, including anything missed if iOS skipped or interrupted it. For example, if a mention arrives after the background refresh, show the saved feed immediately and add the mention when the foreground check completes.
+Refresh the Activity feed when iOS gives the app a background refresh opportunity and check again when the app returns to the foreground. The first read improves what the user sees immediately. The second catches changes since that read, including anything missed if iOS skipped or interrupted it. For example, if a mention arrives after the background refresh, show the in-memory feed immediately and add the mention when the foreground check completes.
 
-Keep the feed and its progress together for each account and community. After the initial load, request a bounded batch of changes, including updates and removals. Advance progress only through changes saved successfully. If the app falls behind, continue from that point. A missing or invalid checkpoint calls for a bounded initial load. A background read must yield to foreground work, and a rate limit on that read must not delay a send.
+The longer-term plan is to keep the feed and its progress together for each account and community. After the initial load, request a bounded batch of changes, including updates and removals. Advance progress only through changes saved successfully. If the app falls behind, continue from that point. A missing or invalid checkpoint calls for a bounded initial load. A background read must yield to foreground work, and a rate limit on that read must not delay a send.
 
-This is the intended behavior. The scheduled refresh currently updates the channel list and unread history. Channel activity times alone do not update the Activity feed.
+Today both reads fetch the latest bounded feed into memory. The background read shares the channel refresh deadline and request budget. The foreground read can replace it even when membership has not changed.
 
 ## Considered options
 

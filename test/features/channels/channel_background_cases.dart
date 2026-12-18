@@ -270,12 +270,23 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
             .contains(mention.pubkey);
         expect(unclaimed(mention), isTrue);
         leave();
-        // Only Activity retains the mention. Learning the channel type must
-        // not claim its sender or schedule an ordinary profile query.
-        relay.stored.remove(mention);
+        // Learning the channel type must not trigger a profile query.
+        final fresh = relay.sign(
+          kind: 9,
+          tags: [
+            ['h', _stream],
+            ['p', relay.pubkey],
+          ],
+          content: 'fresh',
+        );
+        relay.seed([fresh]);
         addChannel(_stream, 'stream');
         runRefresh();
         expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(
+          activity.read().requireValue.mentions.map((e) => e.id),
+          contains(fresh.id),
+        );
         expect(unclaimed(mention), isTrue);
         expect(profiles.requests, isNot(contains(mention.pubkey)));
         open();
@@ -311,18 +322,18 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
           channels.read().requireValue.any((c) => c.id == _dm && c.isDm),
           isTrue,
         );
-        expect(fetchedDm(), 0);
+        expect(fetchedDm(), 1);
         held.complete();
         settle();
         expect(outcome, BackgroundRefreshOutcome.completed);
         addChannel(_fourth, 'second dm');
         runRefresh();
         expect(outcome, BackgroundRefreshOutcome.completed);
-        expect(fetchedDm(), 0);
+        expect(fetchedDm(), 2);
         relay.seed([lateMention]);
         open();
         settle();
-        expect(fetchedDm(), 1);
+        expect(fetchedDm(), 3);
         expect(
           profiles.requests.where((key) => key == lateMention.pubkey),
           hasLength(1),
@@ -338,15 +349,57 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
         unawaited(relay.session.publish(post).then((e) => delivered = e));
         settle();
         expect(delivered?.id, post.id);
+        // A replay can arrive on either side of suspension. Even a timer
+        // already scheduled before the pause must defer the ordinary read.
+        NostrEvent reply(String text) => relay.sign(
+          kind: 9,
+          tags: [
+            ['h', _dm],
+          ],
+          content: text,
+        );
+        relay.deliver(reply('before'));
+        async.flushMicrotasks();
         leave();
+        settle();
+        relay.deliver(reply('after'));
+        settle();
+        expect(fetchedDm(), 3);
         addChannel('88888888-8888-4888-8888-888888888888', 'third dm');
         runRefresh();
         expect(status(), SessionStatus.connected);
         expect(outcome, BackgroundRefreshOutcome.completed);
-        expect(fetchedDm(), 1);
+        expect(fetchedDm(), 4);
         open();
         settle();
-        expect(fetchedDm(), 2);
+        expect(fetchedDm(), 5);
+
+        // No membership change. A foreground read supersedes the held
+        // background feed, and can see a mention received in the meantime.
+        leave();
+        final pendingFeed = relay.holdQuery(match: (f) => f['limit'] == 30);
+        runRefresh();
+        expect(outcome, isNull);
+        expect(fetchedDm(), 6);
+        final newer = relay.sign(
+          kind: 9,
+          tags: [
+            ['h', _stream],
+            ['p', relay.pubkey],
+          ],
+          content: 'after the grant',
+        );
+        relay.seed([newer]);
+        open();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.opened);
+        pendingFeed.complete();
+        settle();
+        expect(fetchedDm(), 7);
+        expect(
+          activity.read().requireValue.mentions.map((e) => e.id),
+          contains(newer.id),
+        );
       });
     },
   );
