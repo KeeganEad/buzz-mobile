@@ -86,6 +86,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     // pending account reload into a refresh of the previous account.
     void refreshFeed() => ref.invalidateSelf(asReload: state.asData == null);
 
+    // A suspended refresh can change membership. Defer ordinary reads
+    // (which share foreground send limits) until the app is back.
+    var pendingFeed = false;
+    void refreshWhenForeground() {
+      pendingFeed = !ref.read(appForegroundProvider);
+      if (!pendingFeed) refreshFeed();
+    }
+
     // Read again once per new connection, for what it missed and for live
     // subscriptions. The socket states on the way there (disconnected,
     // reconnecting) would each download the whole feed again.
@@ -94,14 +102,17 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         (session) => session.status == SessionStatus.connected,
       ),
       (_, connected) {
-        if (connected) refreshFeed();
+        if (connected) refreshWhenForeground();
       },
     );
     final sessionState = ref.read(relaySessionProvider);
     // React to the DM channel set (loading → data, membership changes) so a
     // cold start where channels resolve after the first fetch still surfaces
     // DMs without a manual refresh.
-    ref.listen(channelsProvider.select(_dmChannelKey), (_, _) => refreshFeed());
+    ref.listen(
+      channelsProvider.select(_dmChannelKey),
+      (_, _) => refreshWhenForeground(),
+    );
 
     final generation = ++_subscriptionGeneration;
     final currentScope =
@@ -127,6 +138,26 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
     ref.listen(quietAgentMessagesProvider, (_, _) => requiet());
     ref.listen(channelsProvider.select(_channelTypesKey), (_, _) => requiet());
+
+    ref.listen(appForegroundProvider, (_, foreground) {
+      if (!foreground) return;
+      // The session handles resume after this notification. A reconnect
+      // rebuilds the feed itself, including its sender checks.
+      scheduleMicrotask(() {
+        if (!ref.mounted ||
+            generation != _subscriptionGeneration ||
+            !ref.read(appForegroundProvider) ||
+            ref.read(relaySessionProvider).status != SessionStatus.connected) {
+          return;
+        }
+        if (pendingFeed) {
+          pendingFeed = false;
+          refreshFeed();
+        } else {
+          requiet();
+        }
+      });
+    });
 
     // The read can page, so live delivery replays from the start of the
     // read: nothing that arrives while it runs is missed.
@@ -767,7 +798,12 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     QuietAgentMessages quiet,
     int generation,
   ) {
-    if (feed == null || generation != _subscriptionGeneration) return;
+    // unknownSenders claims each key once, before the lookup is queued.
+    if (feed == null ||
+        generation != _subscriptionGeneration ||
+        !ref.read(appForegroundProvider)) {
+      return;
+    }
     final channelTypes = _channelTypes(ref.read(channelsProvider));
     final senders = <String>{
       for (final item in feed.all)

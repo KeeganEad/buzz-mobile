@@ -1,12 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:buzz/features/activity/activity_provider.dart';
 import 'package:buzz/features/channels/channels_provider.dart';
 import 'package:buzz/features/channels/channel_unread.dart';
 import 'package:buzz/features/age_gate/age_signal_provider.dart';
 import 'package:buzz/features/channels/channel.dart';
 import 'package:buzz/features/channels/unread_badge/unread_badge_provider.dart';
 import 'package:buzz/features/profile/profile_provider.dart';
+import 'package:buzz/shared/agents/quiet_agent_messages.dart';
+import 'package:buzz/shared/extensions/quiet_agent_scopes.dart';
+import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/profile/user_profile.dart';
+import 'package:buzz_extension_api/buzz_extension_api.dart';
 import 'package:buzz/shared/background_refresh/background_refresh.dart';
 import 'package:buzz/shared/background_refresh/background_refresh_provider.dart';
 import 'package:buzz/shared/channels/channel_list_snapshot.dart';

@@ -1,5 +1,26 @@
 part of 'channels_sync_journey_test.dart';
 
+class _ActivityScopes extends QuietAgentScopesNotifier {
+  @override
+  QuietAgentScopes build() => QuietAgentScopes.of(const [
+    QuietAgentConversation.channel(_stream),
+    QuietAgentConversation.channel(_dm),
+    QuietAgentConversation.channel(_lateStream),
+  ]);
+}
+
+const _lateStream = '77777777-7777-4777-8777-777777777777';
+const _stream = '66666666-6666-4666-8666-666666666666';
+
+class _ActivityProfiles extends UserCacheNotifier {
+  final requests = <String>[];
+  @override
+  Map<String, UserProfile> build() => const {};
+  @override
+  void requestInBackground(Iterable<String> pubkeys) =>
+      requests.addAll(pubkeys);
+}
+
 void _backgroundCases(TestWidgetsFlutterBinding binding) {
   test(
     'a grant updates a suspended app and yields to a foreground read',
@@ -22,15 +43,18 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
             tags: [
               ['d', id],
               ['name', name],
-              ['t', 'stream'],
+              ['t', name.endsWith('dm') ? 'dm' : 'stream'],
               ['public'],
             ],
           ),
         ]);
         addChannel(_channel, 'general');
+        final profiles = _ActivityProfiles();
         final container = ProviderContainer(
           overrides: [
             ...relay.overrides,
+            quietAgentScopesProvider.overrideWith(_ActivityScopes.new),
+            userCacheProvider.overrideWith(() => profiles),
             savedPrefsProvider.overrideWithValue(prefs),
             ageSignalProvider.overrideWith(_AgeSignal.new),
             // The stored community list lives in the keychain.
@@ -158,6 +182,118 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
         pending.complete();
         settle();
         expect(names(), unorderedEquals(['general', 'added', 'third']));
+
+        // Activity stays mounted even while Home is suspended.
+        final mention = relay.sign(
+          kind: 9,
+          tags: [
+            ['h', _stream],
+            ['p', relay.pubkey],
+          ],
+          content: 'hello',
+        );
+        final lateMention = relay.sign(
+          kind: 9,
+          tags: [
+            ['h', _lateStream],
+            ['p', relay.pubkey],
+          ],
+          content: 'later',
+        );
+        relay.seed([mention, lateMention]);
+        final activity = container.listen(activityProvider, (_, _) {});
+        settle();
+        expect(
+          activity.read().requireValue.mentions.map((e) => e.id),
+          contains(mention.id),
+        );
+        bool unclaimed(NostrEvent mention) => container
+            .read(quietAgentMessagesProvider)
+            .unknownSenders(
+              mention,
+              channelType: 'stream',
+              markRequested: false,
+            )
+            .contains(mention.pubkey);
+        expect(unclaimed(mention), isTrue);
+        leave();
+        // Only Activity retains the mention. Learning the channel type must
+        // not claim its sender or schedule an ordinary profile query.
+        relay.stored.remove(mention);
+        addChannel(_stream, 'stream');
+        runRefresh();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(unclaimed(mention), isTrue);
+        expect(profiles.requests, isNot(contains(mention.pubkey)));
+        open();
+        settle();
+        expect(
+          profiles.requests.where((key) => key == mention.pubkey),
+          hasLength(1),
+        );
+        settle();
+        leave();
+        async.elapse(const Duration(minutes: 3));
+        now = now.add(const Duration(minutes: 3));
+        relay.stored.remove(lateMention);
+        addChannel(_lateStream, 'late');
+        runRefresh();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(unclaimed(lateMention), isTrue);
+        expect(profiles.requests, isNot(contains(lateMention.pubkey)));
+        addChannel(_dm, 'dm');
+        final held = relay.holdQuery(match: (f) => f['limit'] == 1000);
+        final beforeDm = relay.queries.length;
+        int fetchedDm() => relay.queries
+            .skip(beforeDm)
+            .expand((q) => q)
+            .where(
+              (f) =>
+                  f['limit'] == 30 && (f['#h'] as List?)?.contains(_dm) == true,
+            )
+            .length;
+        runRefresh();
+        expect(outcome, isNull);
+        expect(
+          channels.read().requireValue.any((c) => c.id == _dm && c.isDm),
+          isTrue,
+        );
+        expect(fetchedDm(), 0);
+        held.complete();
+        settle();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        addChannel(_fourth, 'second dm');
+        runRefresh();
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(fetchedDm(), 0);
+        relay.seed([lateMention]);
+        open();
+        settle();
+        expect(fetchedDm(), 1);
+        expect(
+          profiles.requests.where((key) => key == lateMention.pubkey),
+          hasLength(1),
+        );
+        final post = relay.sign(
+          kind: 9,
+          tags: [
+            ['h', _dm],
+          ],
+          content: 'back',
+        );
+        NostrEvent? delivered;
+        unawaited(relay.session.publish(post).then((e) => delivered = e));
+        settle();
+        expect(delivered?.id, post.id);
+        leave();
+        addChannel('88888888-8888-4888-8888-888888888888', 'third dm');
+        runRefresh();
+        expect(status(), SessionStatus.connected);
+        expect(outcome, BackgroundRefreshOutcome.completed);
+        expect(fetchedDm(), 1);
+        open();
+        settle();
+        expect(fetchedDm(), 2);
       });
     },
   );
