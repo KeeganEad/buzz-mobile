@@ -24,14 +24,9 @@ class _FeedCard extends HookConsumerWidget {
         defaultTargetPlatform == TargetPlatform.iOS &&
         DuoToolbarScope.maybeStripOf(context) != null &&
         DuoToolbarScope.besideConversationOf(context);
-    // An inherited dependency would outlive the visit while the tab is mounted.
-    final pane = useListenable(
-      splitDuo && _HomeVisibility.of(context)
-          ? context
-                .getInheritedWidgetOfExactType<ConversationPaneScope>()
-                ?.notifier
-          : null,
-    );
+    ConversationPaneController? readPane(BuildContext context) => context
+        .getInheritedWidgetOfExactType<ConversationPaneScope>()
+        ?.notifier;
     final duoRoute =
         !splitDuo &&
         defaultTargetPlatform == TargetPlatform.iOS &&
@@ -215,6 +210,7 @@ class _FeedCard extends HookConsumerWidget {
           );
       final forumReply = item.channel.isForum && focusComposer;
       final phoneThread = phone && thread != null && !item.channel.isForum;
+      final pane = splitDuo ? readPane(context) : null;
       final preserveComposer =
           pane != null && pane.holdsWork && !pane.losesWorkWhenHidden;
       final inCenteredRoute = (duoRoute || preserveComposer) && !openOnStack;
@@ -455,18 +451,6 @@ class _FeedCard extends HookConsumerWidget {
       );
     }
 
-    final active = pane?.selectedId;
-    final isSelected =
-        active != null &&
-        DuoToolbarScope.showsAdjacentConversationOf(context) &&
-        (item.messageId == active || item.marks.containsKey(active));
-    final cardShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(40),
-      side: isSelected
-          ? BorderSide(color: context.colors.onSurface, width: 2)
-          : BorderSide.none,
-    );
-
     final peers = item.channel.isDm
         ? item.channel.participantPubkeys
               .map((p) => p.toLowerCase())
@@ -586,10 +570,10 @@ class _FeedCard extends HookConsumerWidget {
         ),
       ),
     );
-    return Semantics(
+    Widget frame(BuildContext context, bool? isSelected) => Semantics(
       container: true,
       explicitChildNodes: true,
-      selected: splitDuo ? isSelected : null,
+      selected: isSelected,
       onTap: openCard,
       onTapHint: replyOnTap ? 'Reply' : null,
       child: Padding(
@@ -617,12 +601,35 @@ class _FeedCard extends HookConsumerWidget {
             margin: EdgeInsets.zero,
             elevation: 0,
             color: cardColor,
-            shape: cardShape,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(40),
+              side: isSelected == true
+                  ? BorderSide(color: context.colors.onSurface, width: 2)
+                  : BorderSide.none,
+            ),
             clipBehavior: Clip.antiAlias,
             child: content,
           ),
         ),
       ),
+    );
+
+    // Keep the preview above the visibility and selection listeners. Rebuilding
+    // it on departure can retry an expired profile lookup for a hidden card.
+    return HookBuilder(
+      builder: (context) {
+        final pane = useListenable(
+          splitDuo && _HomeVisibility.of(context) ? readPane(context) : null,
+        );
+        if (!splitDuo) return frame(context, null);
+        final active = pane?.selectedId;
+        return frame(
+          context,
+          active != null &&
+              DuoToolbarScope.showsAdjacentConversationOf(context) &&
+              (item.messageId == active || item.marks.containsKey(active)),
+        );
+      },
     );
   }
 }

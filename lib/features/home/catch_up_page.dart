@@ -900,7 +900,7 @@ class _HomeVisibility extends InheritedModel<_HomeAspect> {
       (aspects.contains(_HomeAspect.cache) && oldWidget.cached != cached);
 }
 
-/// Only this leaf watches visibility. Preserve the rendered child when
+/// Preserve the rendered child when visibility changes and
 /// resubscribing delivers the same value as before the tab switch.
 class _VisibleHomeValue<T> extends HookConsumerWidget {
   const _VisibleHomeValue({

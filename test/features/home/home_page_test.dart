@@ -2872,33 +2872,54 @@ void main() {
       selectTab(tester, MobileTab.home);
       await tester.pumpAndSettle();
       expect(find.text('Swipe this card'), findsOneWidget);
-      selectTab(tester, MobileTab.messages);
-      await tester.pumpAndSettle();
-      final pane = messagesPane(tester);
-      pane.open('first', (_) => const Text('First'));
-      await tester.pumpAndSettle();
-      final hidden = <Element>{};
-      void collect(Element element) {
-        hidden.add(element);
-        element.visitChildren(collect);
-      }
-
-      collect(tester.element(find.byType(CatchUpPage, skipOffstage: false)));
+      final card = find.byKey(const ValueKey(('card-body', 'summary-swipe')));
+      final preview = tester.element(card);
       final rebuilt = <Element>{};
       final original = debugOnRebuildDirtyWidget;
       debugOnRebuildDirtyWidget = (element, _) => rebuilt.add(element);
       try {
+        selectTab(tester, MobileTab.messages);
+        await tester.pumpAndSettle();
+        expect(rebuilt.contains(preview), isFalse);
+        final pane = messagesPane(tester);
+        pane.open('first', (_) => const Text('First'));
+        await tester.pumpAndSettle();
+        final hidden = <Element>{};
+        void collect(Element element) {
+          hidden.add(element);
+          element.visitChildren(collect);
+        }
+
+        collect(tester.element(find.byType(CatchUpPage, skipOffstage: false)));
+        rebuilt.clear();
         pane.open('other', (_) => const Text('Other'));
         await tester.pumpAndSettle();
         pane.clear();
         await tester.pumpAndSettle();
         pane.open('next', (_) => const Text('Next'));
         await tester.pumpAndSettle();
+        expect(find.text('Next'), findsOneWidget);
+        expect(rebuilt.intersection(hidden), isEmpty);
+
+        selectTab(tester, MobileTab.home);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSemantics(card).flagsCollection.isSelected,
+          ui.Tristate.isFalse,
+        );
+        pane.open('m', (_) => const Text('Mention'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSemantics(card).flagsCollection.isSelected,
+          ui.Tristate.isTrue,
+        );
+        selectTab(tester, MobileTab.activity);
+        await tester.pumpAndSettle();
+        expect(preview.mounted, isTrue);
+        expect(rebuilt.contains(preview), isFalse);
       } finally {
         debugOnRebuildDirtyWidget = original;
       }
-      expect(find.text('Next'), findsOneWidget);
-      expect(rebuilt.intersection(hidden), isEmpty);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
     testWidgets('taps beside the rail reach the conversation', (tester) async {
