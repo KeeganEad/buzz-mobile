@@ -172,38 +172,3 @@ Future<List<NostrEvent>> _fetchHuddleStarts(
     return const [];
   }
 }
-
-/// Per account and community. Narrow the next grant after overflow, without
-/// moving a cursor or reducing the window that proves a channel caught up.
-class _GrantBatches {
-  int memberships = 64;
-  int channels = 16;
-  String? _blocked;
-  DateTime? _retryAt;
-
-  bool blocked(List<NostrFilter> filters, DateTime now) {
-    if (_retryAt == null || !now.isBefore(_retryAt!)) return false;
-    return _blocked == jsonEncode(filters);
-  }
-
-  void overflow(List<NostrFilter> filters, DateTime now) {
-    if (filters.length == 1 &&
-        filters.single.kinds.contains(39002) &&
-        memberships > 1) {
-      memberships ~/= 2;
-      return;
-    }
-    final ids = {
-      for (final filter in filters)
-        if (filter.limit == _unreadCatchUpLimit) ...?filter.tags['#h'],
-    };
-    if (ids.length > 1 && channels > 1) {
-      channels = min(channels ~/ 2, ids.length ~/ 2);
-      return;
-    }
-    // A single oversized window cannot be split safely. Back off the
-    // unchanged request, leaving foreground recovery available immediately.
-    _blocked = jsonEncode(filters);
-    _retryAt = now.add(const Duration(hours: 1));
-  }
-}

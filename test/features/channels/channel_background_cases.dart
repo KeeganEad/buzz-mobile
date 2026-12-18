@@ -209,11 +209,6 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
         runRefresh();
         expect(outcome, BackgroundRefreshOutcome.completed);
         expect(startAt(retry), startAt(oversized));
-        int width(int index) => relay.queries
-            .skip(index)
-            .firstWhere((q) => q.any(historyForGeneral))
-            .length;
-        expect(width(retry), lessThan(width(oversized)));
         relay.stored.removeWhere(largeWindow.toSet().contains);
         expect(
           savedTime(),
@@ -487,28 +482,6 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
       }
       bool unread(Map<String, dynamic> f) =>
           f['limit'] == 1000 && f.containsKey('#h');
-      // Keep the same 257 memberships. The second page overflows at
-      // the original size. Subsequent grants must use the smaller size
-      // from the start, including after an unrelated history failure.
-      bool roster(Map<String, dynamic> f) =>
-          (f['kinds'] as List).contains(39002);
-      relay.failQuery(
-        (f) => roster(f) && f['before_id'] != null,
-        status: 200,
-        body: ' ' * (8 * 1024 * 1024) + '[]',
-      );
-      final first = relay.queries.length;
-      runRefresh();
-      expect(outcome, BackgroundRefreshOutcome.incomplete);
-      expect(
-        relay.queries
-            .skip(first)
-            .expand((q) => q)
-            .where(roster)
-            .map((f) => f['limit']),
-        [64, 64],
-      );
-      expect(names(), ['general']);
       final before = relay.queries.length;
       relay.failQuery(unread);
       runRefresh();
@@ -520,9 +493,6 @@ void _backgroundCases(TestWidgetsFlutterBinding binding) {
       runRefresh();
       expect(outcome, BackgroundRefreshOutcome.completed);
       expect(names(), hasLength(257));
-      final pages = relay.queries.skip(before).expand((q) => q).where(roster);
-      expect(pages.where((f) => f['before_id'] == null), hasLength(2));
-      expect(pages.map((f) => f['limit']), everyElement(32));
     });
   });
 

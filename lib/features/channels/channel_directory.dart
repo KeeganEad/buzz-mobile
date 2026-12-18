@@ -211,18 +211,12 @@ class _ChannelRefreshFence implements _DirectoryLoadFence {
     }
     try {
       ensureCurrent();
-      if (_coordinator.batches.blocked(filters, _coordinator.clock())) {
-        abort();
-        throw const StaleChannelRefresh();
-      }
       return await session.queryInBackground(
         filters,
         () => isCurrent,
         cancel: _abort.future,
       );
     } on RelayResponseTooLarge {
-      ensureCurrent();
-      _coordinator.batches.overflow(filters, _coordinator.clock());
       // Even an optional lookup must not turn a truncated reply into a
       // successful grant. Stop siblings before they issue another request.
       abort();
@@ -393,7 +387,6 @@ class _ChannelRefreshCoordinator {
         authorities: () => ref.read(membershipAuthorityStoreProvider),
       );
 
-  var batches = _GrantBatches();
   _ChannelRefreshFence? _grant;
   void watchGrant(_ChannelRefreshFence grant, RefreshStop stop) {
     _grant?.abort();
@@ -420,7 +413,6 @@ class _ChannelRefreshCoordinator {
   /// refreshes, but not a scope change: its loading status must not look
   /// owned when the user returns to the old scope.
   void retireScope() {
-    batches = _GrantBatches();
     retireInFlight();
     _directoryGeneration++;
     _directoryOnlyGeneration = null;
@@ -550,9 +542,7 @@ Future<List<NostrEvent>> _fetchPaginatedChannelEvents(
   final seenEventIds = <String>{};
   int? until;
   String? beforeId;
-  final size = fence != null && fence.forBackgroundRun
-      ? fence._coordinator.batches.memberships
-      : _channelDirectoryPageSize;
+  final size = fence?.forBackgroundRun == true ? 64 : _channelDirectoryPageSize;
   const capacity = _maxChannelDirectoryPages * _channelDirectoryPageSize;
   final pages = (capacity / size).ceil();
   for (var pageIndex = 0; pageIndex < pages; pageIndex++) {

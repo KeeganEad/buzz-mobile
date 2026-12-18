@@ -269,8 +269,8 @@ extension _UnreadCatchUp on ChannelsNotifier {
 
     // Each channel has a message and a deletion filter. Apply a completed
     // request without waiting for any other request in its wave.
-    final size = fence._coordinator.batches.channels;
-    final wave = size * _historyRequestConcurrency;
+    const size = 16;
+    const wave = size * _historyRequestConcurrency;
     fence.historyComplete = true;
     for (var start = 0; start < active.length; start += wave) {
       fence.ensureCurrent();
