@@ -2,7 +2,135 @@ part of 'channels_provider_test.dart';
 
 enum _PageOverlap { membership, takeover, sameSecond, grant }
 
+class _ObservedRows extends ListBase<NostrEvent> {
+  _ObservedRows(this.event, this.onRead);
+  final NostrEvent event;
+  final void Function() onRead;
+  @override
+  int get length => 1;
+  @override
+  set length(int value) => throw UnsupportedError('fixed length');
+  @override
+  NostrEvent operator [](int index) {
+    onRead();
+    return event;
+  }
+
+  @override
+  void operator []=(int index, NostrEvent value) =>
+      throw UnsupportedError('read only');
+}
+
 void _pageOverlapCases() {
+  for (final background in [false, true]) {
+    test(
+      background
+          ? 'opening during the span read skips row classification'
+          : 'ordinary merge yields before classifying the next page',
+      () async {
+        final directory = await Directory.systemTemp.createTemp('buzz-span');
+        addTearDown(() => directory.delete(recursive: true));
+        var open = false;
+        var duringSpan = false;
+        final container = _containerWithSavedPages(
+          _GrantRelay(),
+          directory,
+          root: () async {
+            // The saved pages have warmed the purge marker. The next event
+            // runs while the span request is on the worker.
+            if (duringSpan) Timer.run(() => open = true);
+            return directory;
+          },
+        );
+        final store = container.read(savedMessageStoreProvider);
+        final trace = <String>[];
+        final windows = <String, SavedCatchUpWindow>{};
+        final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        for (final id in [_channelA, _channelB]) {
+          await _savePage(container, id, [_othersPost(id, now - 60, 'saved')]);
+          windows[id] = (
+            coveredFrom: now - 60,
+            events: _ObservedRows(
+              _othersPost(id, now, 'new'),
+              () => trace.add('read $id'),
+            ),
+          );
+        }
+        duringSpan = background;
+        await store.mergeCatchUp(
+          _savedPageScope,
+          windows,
+          active: background ? () => !open : null,
+          onPage: (id, result) => trace.add('done $id'),
+        );
+        expect(open, background);
+        expect(
+          trace,
+          background
+              ? <String>[]
+              : [
+                  'read $_channelA',
+                  'done $_channelA',
+                  'read $_channelB',
+                  'done $_channelB',
+                ],
+        );
+      },
+    );
+  }
+
+  test(
+    'unrelated deletion during an ordinary write preserves the next post',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('buzz-delete');
+      addTearDown(() => directory.delete(recursive: true));
+      final session = _GrantRelay();
+      final deleted = Completer<void>();
+      var operations = 0;
+      var interrupt = -1;
+      late final ProviderContainer container;
+      container = _containerWithSavedPages(
+        session,
+        directory,
+        root: () async {
+          if (++operations == interrupt) {
+            // The next event follows the ticket check and worker dispatch.
+            Timer.run(() {
+              container.read(savedMessageStoreProvider).removeChannelEvents(
+                _savedPageScope,
+                _channelA,
+                {'d' * 64},
+              );
+              deleted.complete();
+            });
+          }
+          return directory;
+        },
+      );
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final old = _othersPost(_channelA, now - 3600, 'old');
+      final middle = _othersPost(_channelA, now - 2400, 'middle');
+      final later = _othersPost(_channelA, now, 'later');
+      await _savePage(container, _channelA, [old]);
+      session.recentMessages = [middle];
+      interrupt = operations + 2;
+      await container.read(channelsProvider.future);
+      final notifier = container.read(channelsProvider.notifier);
+      await notifier.waitForUnreadCatchUp();
+      await deleted.future.timeout(const Duration(seconds: 4));
+      expect(await _pageIds(container, _channelA), [old.id, middle.id]);
+      session.recentMessages = [later];
+      await notifier.refresh();
+      await notifier.waitForUnreadCatchUp();
+      await _waitForPageLength(container, _channelA, 3);
+      expect(await _pageIds(container, _channelA), [
+        old.id,
+        middle.id,
+        later.id,
+      ]);
+    },
+  );
+
   for (final scenario in _PageOverlap.values) {
     test(
       switch (scenario) {
@@ -265,6 +393,7 @@ void _pageOverlapCases() {
         final saved = await store.mergeCatchUp(
           _savedPageScope,
           windows,
+          active: () => true,
           onPage: (id, result) {
             if (id == _channelA) {
               store.removeChannelEvents(_savedPageScope, _channelB, {

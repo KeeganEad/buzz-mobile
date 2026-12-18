@@ -8,6 +8,8 @@ part of 'saved_message_store.dart';
 /// caller has also left out messages that deletions removed.
 typedef SavedCatchUpWindow = ({int coveredFrom, List<NostrEvent> events});
 
+typedef _PageAdditions = ({List<NostrEvent> rows, List<String> skipped});
+
 enum PageMerge { saved, ineligible, retry }
 
 /// Extends saved channel pages from what a reconnect catch-up already read.
@@ -56,15 +58,50 @@ extension SavedMessageCatchUp on SavedMessageStore {
       if (result.reset) _reportReset();
       return result.newest;
     });
+    if (active?.call() == false) return const {};
     final incorporated = <String>{};
     void finish(String id, PageMerge result) {
       if (result == PageMerge.saved) incorporated.add(id);
       onPage?.call(id, result);
     }
 
-    // Classify every span before an eligible write can block other pages.
-    final eligible =
-        <String, ({List<NostrEvent> rows, List<String> skipped})>{};
+    Future<void> write(String channelId, _PageAdditions additions) async {
+      final ticket = tickets[channelId]!;
+      // Edits and deletions retire the channel ticket synchronously. Check
+      // again on the queue before using rows classified before another write.
+      if (!isCurrent(ticket)) {
+        finish(channelId, PageMerge.ineligible);
+        return;
+      }
+      final window = windows[channelId]!;
+      final written = await _enqueueWithoutPurge(false, (directory) async {
+        if (active?.call() == false || !isCurrent(ticket)) return null;
+        final result = await _runCatchUpOnWorker(
+          _CatchUpRequest(
+            path: _path(directory, key),
+            channelIds: [channelId],
+            coveredFrom: window.coveredFrom,
+            rows: additions.rows,
+            skipped: additions.skipped,
+            payloadBudget: payloadBudget,
+            databasePageLimit: databasePageLimit,
+          ),
+        );
+        if (result.reset) _reportReset();
+        return result.retryable ? null : result.written;
+      });
+      finish(channelId, switch (written) {
+        // Ordinary catch-up keeps credit for a completed write. A deletion
+        // queued during the write applies afterwards, even for unrelated IDs.
+        true when active == null || isCurrent(ticket) => PageMerge.saved,
+        null when isCurrent(ticket) => PageMerge.retry,
+        _ => PageMerge.ineligible,
+      });
+    }
+
+    // Only a background grant needs all no-write results before a slow save.
+    // In the foreground, yield at each write before scanning the next page.
+    final eligible = <String, _PageAdditions>{};
     for (final MapEntry(key: channelId, value: window) in windows.entries) {
       final ticket = tickets[channelId]!;
       final span = newest?[channelId];
@@ -88,39 +125,16 @@ extension SavedMessageCatchUp on SavedMessageStore {
         );
         continue;
       }
-      eligible[channelId] = (rows: rows, skipped: skipped);
+      final additions = (rows: rows, skipped: skipped);
+      if (active == null) {
+        await write(channelId, additions);
+      } else {
+        eligible[channelId] = additions;
+      }
     }
     for (final MapEntry(key: channelId, value: additions) in eligible.entries) {
       if (active?.call() == false) break;
-      final ticket = tickets[channelId]!;
-      // Edits and deletions retire the channel ticket synchronously. Check
-      // again on the queue before using rows classified before another write.
-      if (!isCurrent(ticket)) {
-        finish(channelId, PageMerge.ineligible);
-        continue;
-      }
-      final window = windows[channelId]!;
-      final written = await _enqueueWithoutPurge(false, (directory) async {
-        if (active?.call() == false || !isCurrent(ticket)) return null;
-        final result = await _runCatchUpOnWorker(
-          _CatchUpRequest(
-            path: _path(directory, key),
-            channelIds: [channelId],
-            coveredFrom: window.coveredFrom,
-            rows: additions.rows,
-            skipped: additions.skipped,
-            payloadBudget: payloadBudget,
-            databasePageLimit: databasePageLimit,
-          ),
-        );
-        if (result.reset) _reportReset();
-        return result.retryable ? null : result.written;
-      });
-      finish(channelId, switch (written) {
-        true when isCurrent(ticket) => PageMerge.saved,
-        null when isCurrent(ticket) => PageMerge.retry,
-        _ => PageMerge.ineligible,
-      });
+      await write(channelId, additions);
     }
     return incorporated;
   }
@@ -130,7 +144,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
   /// on, other than the targets of edits and deletions this store has seen,
   /// which come back as [skipped]. One older than the page's newest message
   /// reached the relay late, as a retried send or a skewed clock does.
-  ({List<NostrEvent> rows, List<String> skipped}) _rowsToAdd(
+  _PageAdditions _rowsToAdd(
     SavedMessageTicket ticket,
     List<NostrEvent> events,
     _PageSpan span,
