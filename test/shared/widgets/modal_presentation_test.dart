@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
@@ -11,6 +13,120 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final (size, padding, open) in [
+    (const Size(390, 844), const FakeViewPadding(top: 59), false),
+    (const Size(466, 678), const FakeViewPadding(right: 76), false),
+    (const Size(951, 669), const FakeViewPadding(left: 76), true),
+    (const Size(669, 951), const FakeViewPadding(top: 82, bottom: 34), true),
+    (const Size(768, 1024), const FakeViewPadding(top: 24), false),
+  ]) {
+    testWidgets('native profile placement at $size', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      tester.view.padding = tester.view.viewPadding = padding;
+      const channel = MethodChannel('buzz/profile_sheet');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      Map? request;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'prepare') request = call.arguments as Map;
+        return false;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        tester.view.reset();
+        debugDefaultTargetPlatformOverride = null;
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.iOS),
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showBuzzModalBottomSheet<void>(
+                  context: context,
+                  detentCorners: true,
+                  nativeDuoProfile: true,
+                  showRailCloseButton: true,
+                  showCloseButton: false,
+                  builder: (_) => const Text('Profile'),
+                ),
+                child: const Text('Show'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Show'));
+      await tester.pumpAndSettle();
+      expect(find.text('Profile'), findsOneWidget);
+      expect(request, isNotNull);
+      expect(request?['centered'] == true, open);
+      expect(request?['expanded'], open);
+      expect(request?['allowRailClose'] == true, open || padding.right > 0);
+      debugDefaultTargetPlatformOverride = null;
+    });
+  }
+  for (final cover in [false, true]) {
+    testWidgets(
+      'nested actions check the profile after expansion (covered: $cover)',
+      (tester) async {
+        const channel = MethodChannel('buzz/profile_sheet');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final expansion = Completer<void>();
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'expand');
+          expect(call.arguments, {'id': 42});
+          await expansion.future;
+          return null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final nav = GlobalKey<NavigatorState>();
+        final offset = ValueNotifier(0.0);
+        addTearDown(offset.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              navigatorKey: nav,
+              home: NativeProfileSheet(
+                id: 42,
+                expanded: false,
+                offset: offset,
+                child: Builder(
+                  builder: (context) => TextButton(
+                    onPressed: () => showBuzzModalBottomSheet<void>(
+                      context: context,
+                      title: 'Link',
+                      builder: (_) => const Text('Copy link'),
+                    ),
+                    child: const Text('Actions'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Actions'));
+        await tester.pump();
+        expect(find.text('Copy link'), findsNothing);
+        if (cover) {
+          unawaited(
+            nav.currentState!.push(
+              MaterialPageRoute<void>(
+                builder: (_) => const Text('Destination'),
+              ),
+            ),
+          );
+          await tester.pump();
+        }
+        expansion.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('Copy link'), cover ? findsNothing : findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  }
+
   testWidgets('open sheet follows folding without losing its draft or Close', (
     tester,
   ) async {

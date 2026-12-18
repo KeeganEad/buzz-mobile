@@ -56,6 +56,9 @@ class ForumPostCard extends HookConsumerWidget {
     final profile =
         ref.watch(userCacheProvider.select((cache) => cache[pk])) ??
         ref.read(userCacheProvider.notifier).get(pk);
+    // A name only a background lookup cached still gets its verified name.
+    final users = ref.read(userCacheProvider.notifier);
+    if (users.needsSeenTracking(pk)) users.trackSeen([pk]);
     final displayName = watchChannelIdentityLabel(ref, post.channelId, pk);
     final isAgent =
         ref.watch(agentMentionPubkeysProvider(post.channelId)).contains(pk) ||

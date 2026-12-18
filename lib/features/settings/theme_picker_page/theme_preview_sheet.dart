@@ -9,15 +9,32 @@ class _ThemePreviewExperience extends HookConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final inRail = DuoToolbarScope.maybeOf(context)?.strip != null;
-    final draftMode = useState(ref.read(appearanceModeProvider));
+    final strip = DuoToolbarScope.maybeOf(context)?.strip;
+    final view = View.of(context);
+    final split =
+        ConversationPaneScope.isBaseRouteOf(context) &&
+        usesConversationPanes(
+          context,
+          strip: strip,
+          windowSize: view.physicalSize / view.devicePixelRatio,
+        );
+    final inRail = !split && strip != null;
+    final savedMode = ref.watch(appearanceModeProvider);
+    final draftMode = useState(savedMode);
     final pickedAccent = useState<int?>(null);
     // Until the user taps a swatch, the preview follows the saved color,
     // including one synced from another device while this sheet is open.
     final savedAccent = ref.watch(
-      communityThemeProvider.select((t) => chatColorIndex(t.accent)),
+      communityThemeProvider.select((t) => t.accent),
     );
-    final draftAccent = pickedAccent.value ?? savedAccent;
+    final draftAccent = pickedAccent.value ?? chatColorIndex(savedAccent);
+    final pickedWire = switch (pickedAccent.value) {
+      final index? => chatColorChoices[index].wireValue,
+      null => null,
+    };
+    final hasChanges =
+        draftMode.value != savedMode ||
+        (pickedWire != null && pickedWire != savedAccent);
     final platformBrightness = MediaQuery.platformBrightnessOf(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final brightness = switch (draftMode.value) {
@@ -58,17 +75,15 @@ class _ThemePreviewExperience extends HookConsumerWidget {
           .setPreference(
             CommunityThemePreference(
               theme: current.theme,
-              accent: switch (pickedAccent.value) {
-                final index? => chatColorChoices[index].wireValue,
-                null => current.accent,
-              },
+              accent: pickedWire ?? current.accent,
               followSystem: current.followSystem,
             ),
           );
-      Navigator.of(context).pop();
+      pickedAccent.value = null;
+      if (!split) Navigator.of(context).pop();
     }
 
-    void close() {
+    void goBack() {
       unawaited(HapticFeedback.lightImpact());
       Navigator.of(context).pop();
     }
@@ -79,17 +94,26 @@ class _ThemePreviewExperience extends HookConsumerWidget {
         automaticallyImplyLeading: false,
         centerTitle: true,
 
-        nativeLeading: IosNavigationAction(
-          label: 'Close',
-          symbol: 'xmark',
-          onPressed: close,
-        ),
+        nativeLeading: split
+            ? null
+            : IosNavigationAction(
+                label: 'Back',
+                symbol: 'chevron.backward',
+                onPressed: goBack,
+              ),
         nativeActions: [
-          IosNavigationAction(label: 'Set', onPressed: applySelection),
+          if (hasChanges)
+            IosNavigationAction(
+              label: 'Set',
+              keepInHeaderOnDuo: split,
+              onPressed: applySelection,
+            ),
         ],
-        leading: _ThemePreviewCloseButton(onPressed: close),
+        leading: split ? null : _ThemePreviewBackButton(onPressed: goBack),
         title: const Text('Appearance'),
-        actions: [_ThemePreviewSetButton(onPressed: applySelection)],
+        actions: [
+          if (hasChanges) _ThemePreviewSetButton(onPressed: applySelection),
+        ],
       ),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -159,7 +183,7 @@ class _ThemePreviewExperience extends HookConsumerWidget {
       overlayChildBuilder: (context) {
         final scope = DuoToolbarScope.maybeOf(context);
         final strip = scope?.strip;
-        if (strip == null) return const SizedBox.shrink();
+        if (!inRail || strip == null) return const SizedBox.shrink();
         final window =
             View.of(context).physicalSize / View.of(context).devicePixelRatio;
         final wide = usesConversationPanes(
@@ -337,8 +361,8 @@ class _ThemeDevicePairPreview extends StatelessWidget {
   }
 }
 
-class _ThemePreviewCloseButton extends StatelessWidget {
-  const _ThemePreviewCloseButton({required this.onPressed});
+class _ThemePreviewBackButton extends StatelessWidget {
+  const _ThemePreviewBackButton({required this.onPressed});
 
   final VoidCallback onPressed;
 
@@ -346,9 +370,9 @@ class _ThemePreviewCloseButton extends StatelessWidget {
   Widget build(BuildContext context) {
     if (defaultTargetPlatform == TargetPlatform.iOS) {
       return IosGlassNavigationButton(
-        key: const ValueKey('theme-preview-close'),
-        icon: IosGlassNavigationIcon.close,
-        semanticLabel: 'Close preview',
+        key: const ValueKey('theme-preview-back'),
+        icon: IosGlassNavigationIcon.back,
+        semanticLabel: 'Back',
         onPressed: onPressed,
         width: 44,
         height: 44,
@@ -358,8 +382,8 @@ class _ThemePreviewCloseButton extends StatelessWidget {
     return SizedBox.square(
       dimension: defaultTargetPlatform == TargetPlatform.android ? Grid.xl : 44,
       child: IconButton(
-        key: const ValueKey('theme-preview-close'),
-        tooltip: 'Close preview',
+        key: const ValueKey('theme-preview-back'),
+        tooltip: 'Back',
         onPressed: onPressed,
         style: defaultTargetPlatform == TargetPlatform.android
             ? androidNavigationButtonStyle(context)
@@ -371,7 +395,7 @@ class _ThemePreviewCloseButton extends StatelessWidget {
                   borderRadius: BorderRadius.circular(Radii.dialog),
                 ),
               ),
-        icon: const Icon(BuzzIcons.x, size: 24),
+        icon: const Icon(BuzzIcons.chevronLeft, size: 24),
       ),
     );
   }

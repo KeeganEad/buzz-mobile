@@ -1,6 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui show Tristate;
+
+import 'package:duo_kit/duo_kit.dart';
+import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
+import 'package:buzz/shared/widgets/profile_workspace.dart';
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/main.dart' show buildRootProviderScope;
@@ -329,9 +335,11 @@ Future<void> _openHome(
       ],
       child: MaterialApp(
         theme: dark ? AppTheme.dark() : AppTheme.light(),
-        builder: iosMetricsHost
-            ? (context, child) => IosNavigationMetricsHost(child: child!)
-            : null,
+        builder: (context, child) => ProfileWorkspace(
+          child: iosMetricsHost
+              ? IosNavigationMetricsHost(child: child!)
+              : child!,
+        ),
         home: pane == null
             ? page
             : ConversationPaneScope(
@@ -1775,14 +1783,44 @@ void main() {
       io,
       beforeLoad: released.future,
     );
-    await openSaved(b, storage: unreadScope, preload: false);
+    // Saved cards that land after the loader's first frame show and take
+    // taps at once, and a reconnect moves them only for the stale notice.
+    final offline = _ReactionRelay(initialStatus: SessionStatus.disconnected);
+    await prefs.setBool('inbox.optionsTip.v2', true);
+    await openSaved(
+      b,
+      storage: unreadScope,
+      preload: false,
+      session: offline,
+      page: homeShell(),
+    );
     expect(find.byType(SkeletonShimmer), findsWidgets);
     expect(find.text('First community mention'), findsNothing);
     released.complete();
     await tester.runAsync(() => unreadScope.load(unreadScope.capture(root, b)));
-    await tester.pumpAndSettle();
-    expect(find.text('Second community mention'), findsOneWidget);
+    await tester.pump();
+    await tester.pump();
+    final savedCard = find.text('Second community mention');
+    final greeting = find.byKey(const ValueKey('Collecting your updates'));
+    expect(savedCard.hitTestable(), findsOneWidget);
     expect(find.byType(SkeletonShimmer), findsNothing);
+    expect(greeting, findsNothing);
+    final restoredAt = tester.getTopLeft(savedCard).dy;
+    await tester.pump(const Duration(milliseconds: 300));
+    offline.setStatus(SessionStatus.connecting, reconnectAttempt: 1);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.text(staleNotice), findsOneWidget);
+    expect(greeting, findsNothing);
+    final noticeAt = tester.getTopLeft(savedCard).dy;
+    expect(noticeAt, greaterThan(restoredAt));
+    await tester.pumpAndSettle();
+    expect(greeting, findsNothing);
+    expect(tester.getTopLeft(savedCard).dy, noticeAt);
+    await tester.tap(savedCard);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ChannelDetailPage), findsOneWidget);
+    await prefs.remove('inbox.optionsTip.v2');
 
     final revisedRoot = Directory('${path.path}/revised');
     final revisedCache = Directory('${revisedRoot.path}/home-feed')
@@ -2415,6 +2453,279 @@ void main() {
     );
   });
 
+  testWidgets('a new card above a scrolled feed leaves the screen still', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n',
+      createdAt: 100 + n,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    final shown = [
+      for (var n = 0; n < 10; n++)
+        if (find.text('Mention number $n').hitTestable().evaluate().isNotEmpty)
+          find.text('Mention number $n'),
+    ];
+    expect(shown, isNotEmpty);
+    final before = [for (final card in shown) tester.getTopLeft(card)];
+
+    // Two arrive at once, then one more: each lands above the screen.
+    for (final batch in [
+      [10, 11],
+      [12],
+    ]) {
+      live.value = buildInboxItems([
+        for (final n in batch) mention(n),
+        ...live.value.map((row) => row.item),
+      ]);
+      await tester.pump();
+      expect(
+        [for (final card in shown) tester.getTopLeft(card)],
+        before,
+        reason: 'the cards on screen do not move in the frame it arrives',
+      );
+      await tester.pumpAndSettle();
+      expect([for (final card in shown) tester.getTopLeft(card)], before);
+    }
+    expect(find.text('Mention number 12'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a card swiped read and scrolled off the top leaves no gap', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n',
+      createdAt: 100 + n,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    final feed = find.byType(Scrollable).first;
+    await tester.drag(feed, const Offset(0, -500));
+    await tester.pumpAndSettle();
+    final shown =
+        [
+          for (var n = 0; n < 10; n++)
+            if (find
+                .text('Mention number $n')
+                .hitTestable()
+                .evaluate()
+                .isNotEmpty)
+              find.text('Mention number $n'),
+        ]..sort(
+          (a, b) => tester.getTopLeft(a).dy.compareTo(tester.getTopLeft(b).dy),
+        );
+    expect(shown.length, greaterThan(1));
+    final swiped = shown.first;
+    final bottom = tester
+        .getRect(find.ancestor(of: swiped, matching: find.byType(Card)).first)
+        .bottom;
+
+    // Swipe, then scroll the card above the screen before its slide-out ends.
+    await tester.drag(swiped, const Offset(-320, 0));
+    await tester.drag(feed, Offset(0, -bottom - 40));
+    await tester.pump();
+    final rest = [
+      for (var n = 0; n < 10; n++)
+        if (find.text('Mention number $n').hitTestable().evaluate().isNotEmpty)
+          find.text('Mention number $n'),
+    ];
+    expect(rest, isNotEmpty);
+    final before = [for (final card in rest) tester.getTopLeft(card)];
+    for (var frame = 0; frame < 60; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        [for (final card in rest) tester.getTopLeft(card)],
+        before,
+        reason: 'frame $frame: the cards on screen stay where they are',
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(swiped, findsNothing, reason: 'the swipe did mark the card read');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('scrolling back after a change above follows the finger', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    FeedItem mention(int n) => FeedItem(
+      id: 'mention-$n',
+      kind: 9,
+      pubkey: author,
+      content: 'Mention number $n${n == 9 ? '\nLine' * 19 : ''}',
+      createdAt: 100 + n,
+      channelId: 'mobile',
+      channelName: 'mobile',
+      tags: const [],
+      category: 'mention',
+    );
+    final live = ValueNotifier(
+      buildInboxItems([for (var n = 0; n < 10; n++) mention(n)]),
+    );
+    addTearDown(live.dispose);
+    await _openHome(tester, liveInbox: live);
+    final feed = find.byType(CustomScrollView).first;
+    await tester.drag(feed, const Offset(0, -1450));
+    await tester.pumpAndSettle();
+    // A short card replaces the tall first card, so the list's estimate of
+    // the cards above the screen is off until they lay out again.
+    live.value = buildInboxItems([
+      mention(10),
+      ...live.value.map((row) => row.item),
+    ]);
+    await tester.pumpAndSettle();
+
+    final screen = tester.getRect(feed);
+    Map<int, double> onScreen() => {
+      for (var n = 0; n <= 10; n++)
+        if (find.byKey(ValueKey(('card', 'mention-$n'))).evaluate().isNotEmpty)
+          n: tester.getTopLeft(find.byKey(ValueKey(('card', 'mention-$n')))).dy,
+    }..removeWhere((_, y) => y < screen.top || y > screen.bottom);
+
+    final gesture = await tester.startGesture(screen.center);
+    addTearDown(gesture.removePointer);
+    // Get past the touch slop before measuring.
+    await gesture.moveBy(const Offset(0, 40));
+    await tester.pump(const Duration(milliseconds: 16));
+    for (var step = 0; step < 12; step++) {
+      final before = onScreen();
+      await gesture.moveBy(const Offset(0, 40));
+      await tester.pump(const Duration(milliseconds: 16));
+      final after = onScreen();
+      for (final MapEntry(key: n, value: y) in before.entries) {
+        if (after[n] case final moved?) {
+          expect(
+            moved - y,
+            moreOrLessEquals(40, epsilon: 0.5),
+            reason: 'mention $n at step $step moves with the finger',
+          );
+        }
+      }
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  // Each case re-sorts the card across the top edge, given as offsets from
+  // that card and how much newer each reply is than the next newer card.
+  for (final (name, replies) in [
+    ('a reply that re-sorts the top card', [(0, 5)]),
+    (
+      'replies that re-sort the top card and the one after it',
+      [(0, 5), (-1, 4)],
+    ),
+    (
+      'replies to the top card and cards on both sides',
+      [(2, 28), (1, 27), (0, 26), (-1, 25)],
+    ),
+  ]) {
+    testWidgets('$name does not scroll the feed', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      String rootId(int n) => n.toRadixString(16).padLeft(64, 'c');
+      FeedItem reply(int n, {int? at, bool later = false}) => FeedItem(
+        id: (n + (later ? 100 : 200)).toRadixString(16).padLeft(64, 'd'),
+        kind: 9,
+        pubkey: author,
+        content: 'Thread number $n ${later ? 'continued' : 'original'}',
+        createdAt: at ?? 1000 + n * 10,
+        channelId: 'DM',
+        channelName: 'DM',
+        tags: [
+          ['e', rootId(n), '', 'reply'],
+        ],
+        category: 'activity',
+      );
+      final initial = [for (var n = 0; n < 12; n++) reply(n)];
+      final live = ValueNotifier(buildInboxItems(initial));
+      addTearDown(live.dispose);
+      await _openHome(
+        tester,
+        includeDm: true,
+        liveInbox: live,
+        viewer: root,
+        relay: _ReactionRelay(),
+        relayParents: true,
+        page: HomePage(
+          settingsPageBuilder: (_) => const SizedBox(),
+          onAgents: (_) {},
+          openBestieConversation: (_, _, _) async {},
+        ),
+      );
+      final feed = find
+          .descendant(
+            of: find.byType(CatchUpPage),
+            matching: find.byType(CustomScrollView),
+          )
+          .first;
+      final scroll = tester.widget<CustomScrollView>(feed).controller!;
+      scroll.jumpTo(1300);
+      await tester.pumpAndSettle();
+      final screenTop = tester.getTopLeft(feed).dy;
+      Finder card(int n) =>
+          find.byKey(ValueKey(('card', 'dm-thread:DM:${rootId(n)}')));
+      Map<int, double> positions() => {
+        for (var n = 0; n < 12; n++)
+          if (card(n).evaluate().isNotEmpty) n: tester.getTopLeft(card(n)).dy,
+      };
+      // The card across the top edge is the last one that starts above it.
+      final top =
+          (positions().entries.where((e) => e.value <= screenTop).toList()
+                ..sort((a, b) => a.value.compareTo(b.value)))
+              .last
+              .key;
+
+      // The reply moves that card up past the next newer one. The cards around
+      // it stay where they are in the feed, so the feed must not scroll after it.
+      live.value = buildInboxItems([
+        ...initial,
+        for (final (card, newer) in replies)
+          reply(top + card, at: 1000 + (top + 1) * 10 + newer, later: true),
+      ]);
+      await tester.pump();
+      expect(scroll.offset, 1300, reason: 'the frame the reply arrives');
+      final nextFrame = positions();
+      await tester.pumpAndSettle();
+      expect(scroll.offset, 1300, reason: 'at rest');
+      expect(positions(), nextFrame);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('source view groups mentions, Solo and thread replies', (
     tester,
   ) async {
@@ -2469,7 +2780,35 @@ void main() {
     await drag.moveBy(const Offset(-260, 0));
     await tester.pump();
     expect(tester.widget<CircularProgressIndicator>(indicator).value, 1);
+    expect(
+      tester.getSize(card).width,
+      tester.getSize(swipe).width,
+      reason: 'a card with short text still fills the feed width',
+    );
+    // The nearest card below must slide up into the space, not jump.
+    double top(Element card) =>
+        (card.renderObject! as RenderBox).localToGlobal(Offset.zero).dy;
+    final below =
+        find
+            .byType(Card)
+            .evaluate()
+            .where((other) => top(other) > before.top)
+            .toList()
+          ..sort((a, b) => top(a).compareTo(top(b)));
+    final next = below.first;
+    final start = top(next);
     await drag.up();
+    final tops = <double>[];
+    for (var frame = 0; frame < 60 && next.mounted; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      if (next.mounted) tops.add(top(next));
+    }
+    expect(tops.last, lessThan(start));
+    expect(
+      tops.where((y) => y < start - 1 && y > tops.last + 1),
+      isNotEmpty,
+      reason: 'the space closes over several frames',
+    );
     await tester.pumpAndSettle();
     expect(
       reads
@@ -2734,6 +3073,25 @@ void main() {
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  testWidgets('a short DM fills the Updates column on Duo in portrait', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.viewPadding = const FakeViewPadding(top: 82, bottom: 34);
+    tester.view.padding = tester.view.viewPadding;
+    addTearDown(tester.view.reset);
+    await _openHome(tester, includeDm: true, viewer: root, inbox: const []);
+    final card = find.ancestor(
+      of: find.text('DM with Honey'),
+      matching: find.byType(Card),
+    );
+    final bounds = tester.getRect(card);
+    final feed = tester.getRect(find.byType(CustomScrollView).first);
+    expect(bounds.left, feed.left + 4);
+    expect(bounds.right, feed.right - 4);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('rotating the open Duo keeps Home scrolled', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(951, 669);
@@ -2771,6 +3129,157 @@ void main() {
     expect(position().pixels, 150);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
+  Future<void> tapDuoUpdate(WidgetTester tester, String text) async {
+    final message = find.text(text);
+    await tester.scrollUntilVisible(
+      message,
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(message), alignment: .5);
+    await tester.pumpAndSettle();
+    final card = find.ancestor(of: message, matching: find.byType(Card));
+    expect(card, findsOneWidget);
+    expect(
+      tester.getSize(card).width,
+      tester.getSize(find.byType(CustomScrollView).first).width - 8,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('Reply')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: card, matching: find.byTooltip('React with emoji')),
+      findsNothing,
+    );
+    await tester.tap(message);
+  }
+
+  testWidgets('Duo Activity uses the standard read action on the open thread', (
+    tester,
+  ) async {
+    final pane = await _openDuoInbox(tester, page: const ActivityPage());
+    final row = find.byKey(const ValueKey('inbox-row-reply'));
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(pane.selectedId, 'reply');
+    expect(
+      find.byKey(const ValueKey('activity-selection-reply')),
+      findsOneWidget,
+    );
+    final scope = ProviderScope.containerOf(tester.element(row), listen: false);
+    expect(scope.read(readStateProvider).contexts, isEmpty);
+    await tester.drag(row, const Offset(-320, 0));
+    await tester.pumpAndSettle();
+    expect(scope.read(readStateProvider).contexts, {
+      threadContextKey(root): 100,
+    });
+    expect(
+      tester.getTopLeft(row).dy,
+      greaterThan(
+        tester.getTopLeft(find.byKey(const ValueKey('inbox-row-mention'))).dy,
+      ),
+    );
+    expect(pane.selectedId, 'reply');
+    expect(find.byType(ChannelDetailPage), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  for (final (text, id) in [
+    ('Which frame?', 'mention'),
+    ('Update in Walkthrough prep', 'Walkthrough prep'),
+    ('Keep the wide shot.', 'reply'),
+    ('See all replies', 'reply'),
+  ]) {
+    testWidgets('Duo Summary opens $text beside its cards', (tester) async {
+      final pane = await _openDuoInbox(tester);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(CatchUpPage)),
+        listen: false,
+      );
+      final entry = scope
+          .read(homeVisibleFeedProvider)
+          .singleWhere((e) => e.messageId == id);
+      final card = find.byKey(ValueKey(('card-body', entry.id)));
+      await tapDuoUpdate(tester, text);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(pane.selectedId, id);
+      if (text == 'See all replies') {
+        final page = tester.widget<ChannelDetailPage>(
+          find.byType(ChannelDetailPage),
+        );
+        expect(page.initialMessageId, root);
+        expect(page.initialThreadRootId, root);
+      }
+      expect(tester.testTextInput.isVisible, isFalse);
+      final list = tester.getRect(find.byType(CatchUpPage));
+      expect(list.width, 375);
+      expect(
+        tester.getRect(find.byType(ChannelDetailPage)).left,
+        greaterThanOrEqualTo(list.right),
+      );
+      expect(
+        find.byKey(const ValueKey('conversation-backdrop-fade')),
+        findsNothing,
+      );
+      expect(
+        tester.getSemantics(card).flagsCollection.isSelected,
+        ui.Tristate.isTrue,
+      );
+      final shape =
+          tester
+                  .widget<Card>(
+                    find.descendant(of: card, matching: find.byType(Card)),
+                  )
+                  .shape!
+              as RoundedRectangleBorder;
+      expect(shape.side.width, 2);
+      await tester.drag(card, const Offset(-320, 0));
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(pane.selectedId, id);
+      expect(find.byType(ChannelDetailPage), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+  }
+
+  testWidgets('Duo covers staged work with a centered Updates conversation', (
+    tester,
+  ) async {
+    final pane = await _openDuoInbox(tester, showPlaceholder: true);
+    pane.open(
+      'Walkthrough prep',
+      (_) => HookBuilder(
+        builder: (context) {
+          usePinPopGuard(context, () => true, lostWhenCovered: () => false);
+          return const Scaffold(body: Text('Staged composer'));
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Select a conversation'), findsOneWidget);
+    final card = find.byKey(
+      const ValueKey(('card-body', 'source:Walkthrough prep')),
+    );
+    expect(
+      tester.getSemantics(card).flagsCollection.isSelected,
+      ui.Tristate.isFalse,
+    );
+    await tapDuoUpdate(tester, 'Update in Walkthrough prep');
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('conversation-backdrop-fade')),
+      findsOneWidget,
+    );
+    expect(pane.selectedId, 'Walkthrough prep');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(pane.holdsWork, isTrue);
+    expect(
+      find.byKey(const ValueKey('conversation-backdrop-fade')),
+      findsNothing,
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('Home opens a chat in the same centered Duo column', (
     tester,
   ) async {
@@ -2785,26 +3294,7 @@ void main() {
       timeline: const [],
     );
     final feed = tester.getRect(find.byType(CustomScrollView).first);
-    final card = find.ancestor(
-      of: find.text('Update in Walkthrough prep'),
-      matching: find.byType(Card),
-    );
-    final reply = find.descendant(of: card, matching: find.text('Reply'));
-    await tester.scrollUntilVisible(
-      reply,
-      260,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await Scrollable.ensureVisible(tester.element(reply), alignment: .5);
-    await tester.pumpAndSettle();
-    final button = tester.widget<TextButton>(
-      find.ancestor(of: reply, matching: find.byType(TextButton)).first,
-    );
-    expect(
-      button.style!.backgroundColor!.resolve({}),
-      AppTheme.light().colorScheme.surfaceContainerHighest,
-    );
-    await tester.tap(reply);
+    await tapDuoUpdate(tester, 'Update in Walkthrough prep');
     await tester.pump();
     final fade = find.byKey(const ValueKey('conversation-backdrop-fade'));
     double opacity() => tester.widget<Opacity>(fade).opacity;
@@ -2838,6 +3328,59 @@ void main() {
           .color,
       AppTheme.light().scaffoldBackgroundColor,
     );
+    // UIKit resizes the surface before a swipe makes the conversation
+    // current. Verify the actual controls before any unrelated resize.
+    const bridge = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final restored = Completer<bool>();
+    late int id;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      id = (call.arguments as Map)['id'] as int;
+      if (call.method == 'dismiss') return restored.future;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+    final closed = showNativeProfileSheet<void>(
+      context: tester.element(chatPage),
+      centered: true,
+      builder: (_) => const Text('Profile'),
+      fallback: () async {},
+    );
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(540, 621);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding();
+    await tester.pumpAndSettle();
+    await messenger.handlePlatformMessage(
+      bridge.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('dismissed', {'id': id}),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    void expectCentered() {
+      expect(
+        tester
+            .getRect(
+              find
+                  .descendant(of: chatPage, matching: find.byType(ComposeBar))
+                  .first,
+            )
+            .width,
+        499,
+      );
+      expect(tester.getCenter(back), const Offset(907, 140));
+    }
+
+    expectCentered();
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      right: 76,
+    );
+    restored.complete(false);
+    await tester.pumpAndSettle();
+    await closed;
+    expectCentered();
     // A thread the chat opens stays in its column, and Back returns to it.
     final column = CenteredConversationRoute.ofFirstPage(
       tester.element(chatPage),
@@ -2882,13 +3425,7 @@ void main() {
 
     // A thread whose root loads late opens only once nothing covers the chat,
     // and replaces the chat so Back returns straight to Home.
-    final threadReply = find.descendant(
-      of: find.ancestor(
-        of: find.text('Keep the wide shot.'),
-        matching: find.byType(Card),
-      ),
-      matching: find.text('Reply'),
-    );
+    final threadReply = find.text('Keep the wide shot.');
     await tester.scrollUntilVisible(
       threadReply,
       260,
@@ -2896,7 +3433,9 @@ void main() {
     );
     await Scrollable.ensureVisible(tester.element(threadReply), alignment: .5);
     await tester.pumpAndSettle();
-    await tester.tap(threadReply);
+    await tester.longPress(threadReply);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reply').hitTestable().last);
     await tester.pumpAndSettle();
     final app = Navigator.of(tester.element(chatPage), rootNavigator: true);
     app.push(
@@ -3020,12 +3559,15 @@ void main() {
       260,
       scrollable: find.byType(Scrollable).first,
     );
-    final reply = tester.getRect(
-      find.descendant(
-        of: card,
-        matching: find.widgetWithText(TextButton, 'Reply'),
-      ),
+    final button = find.descendant(
+      of: card,
+      matching: find.widgetWithText(TextButton, 'Reply'),
     );
+    expect(
+      tester.widget<TextButton>(button).style!.backgroundColor!.resolve({}),
+      AppTheme.light().colorScheme.surfaceContainerHighest,
+    );
+    final reply = tester.getRect(button);
     final emoji = tester.getRect(
       find.descendant(of: card, matching: find.byTooltip('React with emoji')),
     );
@@ -3040,10 +3582,6 @@ void main() {
       card,
       250,
       scrollable: find.byType(Scrollable).first,
-    );
-    final button = find.descendant(
-      of: card,
-      matching: find.widgetWithText(TextButton, 'Reply'),
     );
     final label = find.descendant(of: button, matching: find.text('Reply'));
     expect(tester.getSize(button).height, greaterThan(reply.height));
@@ -3804,4 +4342,33 @@ void main() {
       },
     );
   }
+}
+
+Future<ConversationPaneController> _openDuoInbox(
+  WidgetTester tester, {
+  bool showPlaceholder = false,
+  Widget page = const CatchUpPage(segmentControl: SizedBox(height: 48)),
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(951, 669);
+  tester.view.viewPadding = const FakeViewPadding(right: 76);
+  tester.view.padding = tester.view.viewPadding;
+  addTearDown(tester.view.reset);
+  final pane = ConversationPaneController();
+  addTearDown(pane.dispose);
+  await _openHome(
+    tester,
+    page: Builder(
+      builder: (context) => AdaptiveConversationPane(
+        strip: FoldGeometry.of(context).strip,
+        showPlaceholder: showPlaceholder,
+        controller: pane,
+        preferredListWidth: 375,
+        listToolbarSlots: 1,
+        list: page,
+      ),
+    ),
+    timeline: const [],
+  );
+  return pane;
 }

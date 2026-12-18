@@ -294,9 +294,12 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// be read or written is returned without being recorded.
   public func claimFirstUnpresented(
     _ candidates: [(event: VerifiedNostrEvent, scope: BuzzNotificationCacheScope)],
-    scopes: [BuzzNotificationCacheScope]
+    scopes: [BuzzNotificationCacheScope],
+    canClaim: () -> Bool = { true }
   ) throws -> Int? {
-    try locked {
+    guard !candidates.isEmpty else { return nil }
+    return try locked {
+      guard canClaim() else { return nil }
       var shown: [String: Result<[PresentedMessage], Error>] = [:]
       func presented(_ scope: BuzzNotificationCacheScope) -> Result<[PresentedMessage], Error> {
         if let cached = shown[scope.directoryName] { return cached }
@@ -322,12 +325,14 @@ public final class BuzzNotificationCache: @unchecked Sendable {
           }
         }
         do {
-          try unlockedAccess(candidate.scope, write: true) { state in
+          try unlockedAccess(candidate.scope, write: true, canWrite: canClaim) { state in
             state.presented =
               [PresentedMessage(
                 id: candidate.event.id, createdAt: candidate.event.createdAt,
                 watermark: watermark)] + (state.presented ?? [])
           }
+        } catch is CancellationError {
+          return nil
         } catch BuzzNotificationCacheError.revoked {
           continue
         } catch {
@@ -383,6 +388,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
   /// ``access(_:write:_:)`` for a caller that already holds the lock.
   private func unlockedAccess<T>(
     _ scope: BuzzNotificationCacheScope, write: Bool = false,
+    canWrite: () -> Bool = { true },
     _ operation: (inout State) throws -> T
   ) throws -> T {
     guard isCurrent(scope) else { throw BuzzNotificationCacheError.revoked }
@@ -442,6 +448,7 @@ public final class BuzzNotificationCache: @unchecked Sendable {
         data = try encoder.encode(state)
       }
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      guard canWrite() else { throw CancellationError() }
       try data.write(to: file, options: .atomic)
     }
     return result

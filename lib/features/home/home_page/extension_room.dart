@@ -3,6 +3,8 @@ part of '../home_page.dart';
 /// The chat toolbar actions the open Duo rail keeps room for, below its own
 /// buttons and above the tabs.
 const _railChatActions = 3;
+// Profile is above the detail actions. Compose follows the tab group.
+const _railControls = 1;
 
 /// How many extension destinations get a button in a tab bar [width] wide,
 /// beside New, while every tab keeps a full touch target.
@@ -31,12 +33,13 @@ int _railExtensionRoom(BuildContext context, Size window, FoldStrip strip) {
       strip.rect.bottom -
       bottomInset -
       MessagesNavigationBar.railHeight -
+      Grid.xs -
+      MessagesNavigationBar.railWidth -
       anchor.dy;
   final slots =
       (tabsTop - duoToolbarActionsExtent(_railChatActions)) /
       duoToolbarSlotExtent;
-  // Less the community and New buttons' slots.
-  return math.max(0, slots.floor() - 2);
+  return math.max(0, slots.floor() - _railControls);
 }
 
 /// The community menu's entries for every extension destination, including

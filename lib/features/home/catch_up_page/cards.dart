@@ -328,6 +328,7 @@ class _ReactionBubble extends HookConsumerWidget {
                   onToggle: (emoji) => toggleReaction(
                     context,
                     container,
+                    channelId,
                     TimelineMessage(
                       id: message.id,
                       pubkey: message.pubkey,

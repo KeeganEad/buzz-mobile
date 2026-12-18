@@ -37,10 +37,15 @@ void main() {
     expect(app.badges, isEmpty);
     expect(app.sent(EventKind.readState), isNotEmpty);
 
+    // A teammate posts while the app is closed. The launch catch-up finds it
+    // behind Home, and Messages has it in the frame that brings it up.
     await app.quit();
+    app.teammatePosts(_launch, 'shipped while you were away', offline: true);
     await app.launch();
-    await app.openTab('Messages');
-    expect(app.badges, isEmpty);
+    await app.openTab('Messages', firstFrameOnly: true);
+    expect(app.badges, {'launch': 'Unread'});
+    await app.settle();
+    expect(app.badges, {'launch': 'Unread'});
     app.expectSees(['general']);
     await app.tapText('general');
     app.expectSees(['can someone review the launch plan?', 'on it']);
@@ -71,7 +76,10 @@ void main() {
     ]);
     expect(app.sees('You’re all caught up.'), isFalse);
 
-    await app.openTab('Messages');
+    // Messages kept up behind Home: nothing is left to catch up on the tap.
+    await app.openTab('Messages', firstFrameOnly: true);
+    expect(app.badges, {'general': 'Needs your attention'});
+    await app.settle();
     expect(app.badges, {'general': 'Needs your attention'});
     await app.tapText('general');
     app.expectSees(['who owns the launch plan?']);

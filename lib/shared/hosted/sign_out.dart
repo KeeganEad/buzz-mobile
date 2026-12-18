@@ -67,6 +67,7 @@ Future<void> confirmSignOut(BuildContext context, WidgetRef ref) async {
     // Reveal the Sign in landing under the page that signed out.
     navigator.popUntil((route) => route.isFirst);
   } catch (e) {
+    if (!messenger.mounted) return;
     messenger.showFeedbackSnackBar(
       SnackBar(content: Text('Failed to sign out: $e')),
       kind: ToastKind.error,

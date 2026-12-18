@@ -191,8 +191,6 @@ void main() {
       settingsPageBuilder: _buildSettingsPage,
       communityInvitePageBuilder: (_) =>
           const Scaffold(body: Text('Invite destination')),
-      communityAppearancePageBuilder: (_) =>
-          const Scaffold(body: Text('Appearance destination')),
       onSettingsTransitionProgress: onSettingsTransitionProgress ?? (_) {},
       soloSliver: soloSliver,
       onSearch: onSearch,
@@ -1020,7 +1018,6 @@ void main() {
     testWidgets(
       'Messages spacing from filter chips to the first section on ${platform.name}',
       (tester) async {
-        debugDefaultTargetPlatformOverride = platform;
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = const Size(402, 874);
         addTearDown(tester.view.reset);
@@ -1089,6 +1086,27 @@ void main() {
         if (platform == TargetPlatform.iOS) {
           final paintedBottom = chip.bottom;
           expect(heading.top - paintedBottom, Grid.inventorySectionTopInset);
+          // On either Duo display the first channel and heading share the chip gutter.
+          tester.view.viewPadding = const FakeViewPadding(right: 76);
+          for (final size in [const Size(951, 669), const Size(466, 678)]) {
+            tester.view.physicalSize = size;
+            await tester.pumpAndSettle();
+            final filter = tester.getRect(
+              find.byKey(const ValueKey('filter-selection')),
+            );
+            final section = tester.getRect(find.text('Team'));
+            expect(
+              section.top - filter.bottom,
+              closeTo(Grid.inventorySectionTopInset, .01),
+            );
+            expect(section.left, filter.left);
+            expect(
+              tester
+                  .getRect(find.byKey(const ValueKey('channel-icon-gap-team')))
+                  .left,
+              filter.left,
+            );
+          }
         } else {
           final title = tester.getRect(find.text('Messages').first);
           expect(
@@ -1104,8 +1122,8 @@ void main() {
             tester.getRect(find.byType(FrostedAppBar)).bottom,
           ),
         );
-        debugDefaultTargetPlatformOverride = null;
       },
+      variant: TargetPlatformVariant.only(platform),
     );
   }
 
@@ -3701,11 +3719,11 @@ void main() {
       expect(find.byType(BuzzSheetHeader), findsNothing);
       expect(find.text('Community settings'), findsOneWidget);
       expect(find.text('Invite'), findsOneWidget);
-      expect(find.text('Appearance'), findsOneWidget);
+      expect(find.text('Appearance'), findsNothing);
       expect(find.text('Remove community'), findsNothing);
 
       expect(
-        tester.getTopLeft(find.text('Appearance')).dy,
+        tester.getTopLeft(find.text('Invite')).dy,
         lessThan(tester.getTopLeft(find.text('Switch Community')).dy),
       );
       if (Platform.environment['COMMUNITY_SCREENSHOTS'] case final directory?) {
@@ -3722,20 +3740,6 @@ void main() {
           image.dispose();
         });
       }
-      await tester.tap(find.text('Appearance'));
-      await tester.pumpAndSettle();
-      expect(find.text('Appearance destination'), findsOneWidget);
-      expect(find.text('Community settings'), findsNothing);
-      Navigator.of(tester.element(find.text('Appearance destination'))).pop();
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.byWidgetPredicate(
-          (widget) =>
-              widget is Semantics &&
-              widget.properties.label == 'Community settings',
-        ),
-      );
-      await tester.pumpAndSettle();
       await tester.tap(find.text('Invite'));
       await tester.pumpAndSettle();
       expect(find.text('Invite destination'), findsOneWidget);
@@ -3783,13 +3787,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final appearanceBefore = tester.getRect(find.text('Appearance'));
+      final switchBefore = tester.getRect(find.text('Switch Community'));
       expect(find.text('Invite'), findsNothing);
       ready.complete(role);
       await tester.pumpAndSettle();
       expect(find.text('Invite'), findsNothing);
-      expect(tester.getRect(find.text('Appearance')), appearanceBefore);
-      Navigator.of(tester.element(find.text('Appearance'))).pop();
+      expect(tester.getRect(find.text('Switch Community')), switchBefore);
+      Navigator.of(tester.element(find.text('Switch Community'))).pop();
       await tester.pumpAndSettle();
       await tester.tap(
         find.byWidgetPredicate(
@@ -3976,11 +3980,16 @@ void main() {
         expect(find.byType(BottomSheet), findsNothing);
         openMenu();
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Appearance'));
+        await tester.tap(find.byKey(const Key('community-menu-switch')));
         await tester.pumpAndSettle();
-        expect(find.text('Appearance destination'), findsOneWidget);
+        expect(
+          find.byKey(const Key('community-switcher-page')),
+          findsOneWidget,
+        );
         expect(dialog, findsNothing);
-        Navigator.of(tester.element(find.text('Appearance destination'))).pop();
+        Navigator.of(
+          tester.element(find.byKey(const Key('community-switcher-page'))),
+        ).pop();
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       }
@@ -4019,7 +4028,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Invite'), findsNothing);
-    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Appearance'), findsNothing);
     await tester.tap(find.byKey(const Key('community-menu-switch')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('community-switcher-sheet')), findsNothing);
@@ -4082,7 +4091,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Community settings'), findsOneWidget);
+    expect(find.text('Community settings'), findsNothing);
     expect(find.text('Switch communities'), findsNothing);
     expect(find.text('Edit'), findsNothing);
     expect(find.byKey(const Key('community-switcher-options')), findsNothing);

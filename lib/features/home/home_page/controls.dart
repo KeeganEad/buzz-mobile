@@ -51,6 +51,20 @@ class _FeedHeaderKeys {
 }
 
 extension _HomeControls on HomePage {
+  /// Settings rises from the bottom like Search, on an opaque page that keeps
+  /// the platform's Back gestures.
+  Route<void> _settingsRoute(bool reducedMotion) => BottomUpPageRoute<void>(
+    // As a Material page route does, so screen readers announce the new
+    // screen.
+    builder: (context) => Semantics(
+      scopesRoute: true,
+      explicitChildNodes: true,
+      child: settingsPageBuilder(context),
+    ),
+    reducedMotion: reducedMotion,
+    platformBackGestures: true,
+  );
+
   ({
     Widget Function() profileButton,
     Widget Function(bool, ConversationPaneController?) inboxOptions,
@@ -62,11 +76,12 @@ extension _HomeControls on HomePage {
   })
   _headerControls({
     required BuildContext context,
+    required bool hasRail,
     required VoidCallback openSettings,
-    required ValueChanged<WidgetBuilder> openPage,
     required ValueChanged<VoidCallback> cover,
     required ValueNotifier<InboxFilter> activityType,
     required ValueNotifier<String> activitySender,
+    required ValueNotifier<ActivitySort> activitySort,
     required ValueNotifier<bool> showSummary,
     required VoidCallback openSearch,
     required List<({String label, String symbol, VoidCallback? onPressed})>
@@ -92,18 +107,23 @@ extension _HomeControls on HomePage {
           materialIcon: BuzzIcons.user,
           semanticLabel: 'Your profile',
           onPressed: openSettings,
-          profileBuilder: (child) => _ProfileMenuData(
-            child: child,
-            appearance: communityAppearancePageBuilder == null
-                ? null
-                : () => openPage(communityAppearancePageBuilder!),
-          ),
+          profileBuilder: (child) => _ProfileMenuData(child: child),
         ),
       ],
     );
-    void openActivityFilters() => cover(() {
-      if (changeTab(MobileTab.activity)) {
-        unawaited(showActivityFilters(context, activityType, activitySender));
+    final filtersOpen = useValueNotifier(false);
+    void openActivityFilters() => cover(() async {
+      if (!changeTab(MobileTab.activity)) return;
+      filtersOpen.value = true;
+      try {
+        await showActivityFilters(
+          context,
+          activityType,
+          activitySender,
+          activitySort,
+        );
+      } finally {
+        if (context.mounted) filtersOpen.value = false;
       }
     });
     void openOptions() => cover(() async {
@@ -149,11 +169,13 @@ extension _HomeControls on HomePage {
     });
     Widget inboxOptions(bool visible, ConversationPaneController? adjacent) =>
         NavigationIconButton(
-          overlay: !visible
-              ? null
-              : _InboxTipAnchor(adjacent, mayCover, () {
+          // Keep the overlay's widget type constant so a segment switch
+          // doesn't recreate the native glass button underneath it.
+          overlay: visible && showSummary.value
+              ? _InboxTipAnchor(adjacent, mayCover, () {
                   if (context.mounted) openOptions();
-                }),
+                })
+              : const SizedBox.shrink(),
           icon: IosGlassNavigationIcon.more,
           materialIcon: BuzzIcons.ellipsis,
           semanticLabel: 'Inbox options',
@@ -236,7 +258,7 @@ extension _HomeControls on HomePage {
     );
     Widget segmentControl() => Padding(
       padding: EdgeInsets.only(
-        top: usesPinnedInboxToolbar(context)
+        top: hasRail || usesPhoneHomeToolbar(context)
             ? phoneFilterTopGap +
                   math.max(
                     0.0,
@@ -256,6 +278,9 @@ extension _HomeControls on HomePage {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: Grid.gutter),
           child: _ActivitySegments(
+            filtersOpen: filtersOpen,
+            type: activityType,
+            sender: activitySender,
             selectedTab: selectedTab,
             progress: page,
             onChanged: (value) {
@@ -288,19 +313,14 @@ Widget _homeRail(
   required FoldStrip? strip,
   required bool showWorkspaceNavigation,
   required double progress,
-  required bool homeSelected,
-  required GlobalKey homeCommunityAvatar,
-  required Widget Function() communityMenuButton,
+  required Widget Function() profileButton,
   required List<({String label, String symbol, VoidCallback? onPressed})>
   creationActions,
   required List<HostedExtensionDestination> railDestinations,
   required bool Function() mayCover,
-  required MobileTab selectedTab,
-  required Widget Function() searchButton,
   required Widget Function(Axis) navigationBar,
 }) {
   final window = MediaQuery.sizeOf(context);
-  final wide = usesConversationPanes(context, strip: strip);
   return _NativeControlsGate(
     builder: (railContext, visible) {
       if (strip == null ||
@@ -335,27 +355,9 @@ Widget _homeRail(
                   hasScrollBody: false,
                   child: Column(
                     children: [
-                      // Activity is its own tab here, so the rail has no
-                      // bell. The slot stays, so New holds its place as the
-                      // tabs change.
-                      if (homeSelected)
-                        SizedBox(
-                          key: homeCommunityAvatar,
-                          child: communityMenuButton(),
-                        )
-                      else
-                        const SizedBox.square(
-                          dimension: buzzNavigationActionSize,
-                        ),
-                      const SizedBox(height: Grid.xs),
-                      IosMessageCreateButton(
-                        key: const ValueKey('home-rail-new'),
-                        actions: creationActions,
-                        dividerBefore: const {3},
-                        accessibilityLabel: 'New',
-                        width: buzzNavigationActionSize,
-                        height: buzzNavigationActionSize,
-                        plain: false,
+                      KeyedSubtree(
+                        key: const ValueKey('home-rail-profile'),
+                        child: profileButton(),
                       ),
                       ExtensionDestinationStrip(
                         destinations: railDestinations,
@@ -363,17 +365,19 @@ Widget _homeRail(
                         size: buzzNavigationActionSize,
                         canOpen: mayCover,
                       ),
-                      // Home here has no header, so the rail carries its
-                      // Search as it does its community menu. Folded, the
-                      // rail carries Messages' Search too: its header keeps
-                      // the room beside the rising title.
-                      if (homeSelected ||
-                          (!wide && selectedTab == MobileTab.messages)) ...[
-                        const SizedBox(height: Grid.xs),
-                        searchButton(),
-                      ],
                       const Spacer(),
                       navigationBar(Axis.vertical),
+                      const SizedBox(height: Grid.xs),
+                      IosMessageCreateButton(
+                        key: const ValueKey('home-rail-new'),
+                        icon: 'compose',
+                        actions: creationActions,
+                        dividerBefore: const {3},
+                        accessibilityLabel: 'New',
+                        width: MessagesNavigationBar.railWidth,
+                        height: MessagesNavigationBar.railWidth,
+                        plain: false,
+                      ),
                     ],
                   ),
                 ),
@@ -387,8 +391,7 @@ Widget _homeRail(
 }
 
 class _ProfileMenuData extends HookConsumerWidget {
-  const _ProfileMenuData({required this.child, required this.appearance});
-  final VoidCallback? appearance;
+  const _ProfileMenuData({required this.child});
   final Widget Function(NavigationProfile) child;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -441,7 +444,7 @@ class _ProfileMenuData extends HookConsumerWidget {
         'away' => context.appColors.warning,
         _ => context.buzz.statusOffline,
       }).toARGB32(),
-      appearance: appearance,
+      appearance: null,
       avatar: useFuture(future, preserveState: false).data,
     ));
   }
@@ -555,7 +558,11 @@ class _InboxTouchGuard extends HookConsumerWidget {
 
     return Listener(
       onPointerDown: (event) {
-        if (prefs.containsKey(_inboxTipKey)) return;
+        // The tip never shows once seen or while Updates is hidden.
+        if (prefs.containsKey(_inboxTipKey) ||
+            prefs.getBool('inbox.showSummary.v1') == false) {
+          return;
+        }
         pointers.add(event.pointer);
         held.value = true;
       },
@@ -604,7 +611,10 @@ class _InboxTipAnchor extends HookConsumerWidget {
         )?.position.isScrollingNotifier;
     final moving = useListenableSelector(
       scrolling,
-      () => !prefs.containsKey(key) && scrolling?.value == true,
+      () =>
+          !prefs.containsKey(key) &&
+          prefs.getBool('inbox.showSummary.v1') != false &&
+          scrolling?.value == true,
     );
     final active =
         !chatOpen &&
@@ -636,25 +646,32 @@ class _InboxTipAnchor extends HookConsumerWidget {
       }
     }
 
+    final reveal = useAnimationController(
+      duration: const Duration(milliseconds: 400),
+    );
+    final opacity = useMemoized(
+      () => reveal.drive(CurveTween(curve: Curves.easeInOut)),
+      [reveal],
+    );
     void close() {
       markSeen();
       remove();
+      reveal.stop();
       if (context.mounted) showing.value = false;
     }
 
-    final reveal = useAnimationController(
-      duration: const Duration(milliseconds: 800),
-    );
-    final opacity = useMemoized(
-      () => reveal.drive(
-        CurveTween(curve: const Interval(.5, 1, curve: Curves.easeInOut)),
-      ),
-      [reveal],
-    );
     // A late UIKit measurement moves an existing tip without replaying
     // the reveal or treating the saved preference as a dismissal.
     final anchor = useRef(Offset.zero);
-    useEffect(() => remove, eligibility);
+    // Removing the tip also ends its fade; the reveal effect's cleanup
+    // runs first and still sees the entry.
+    useEffect(
+      () => () {
+        remove();
+        reveal.stop();
+      },
+      eligibility,
+    );
     useEffect(() {
       if (!active ||
           (entry.value == null && prefs.containsKey(key)) ||
@@ -662,10 +679,9 @@ class _InboxTipAnchor extends HookConsumerWidget {
         return null;
       }
       var cancelled = false;
-      void present() {
-        // Match RenderAnimatedOpacity's eight-bit paint threshold.
-        if (Color.getAlphaFromOpacity(opacity.value) == 0) return;
-        reveal.removeListener(present);
+      Timer? pause;
+      // Where the tip would point, or null while it can't show.
+      Offset? locate() {
         if (cancelled ||
             !context.mounted ||
             held.value ||
@@ -676,10 +692,10 @@ class _InboxTipAnchor extends HookConsumerWidget {
             ModalRoute.isCurrentOf(context) != true ||
             !TickerMode.valuesOf(context).enabled ||
             !mayCover()) {
-          return;
+          return null;
         }
         final box = context.findRenderObject() as RenderBox?;
-        if (box == null || !box.hasSize) return;
+        if (box == null || !box.hasSize) return null;
         final center = box.localToGlobal(box.size.center(Offset.zero));
         final button = Rect.fromCenter(
           center: center,
@@ -689,8 +705,12 @@ class _InboxTipAnchor extends HookConsumerWidget {
         final inHeader = header != null && header.intersect(button) == button;
         if (!(Offset.zero & size).contains(center) ||
             (button.top < topInset && !inHeader)) {
-          return;
+          return null;
         }
+        return center;
+      }
+
+      void place(Offset center) {
         anchor.value = center;
         if (entry.value case final current?) {
           current.markNeedsBuild();
@@ -709,22 +729,42 @@ class _InboxTipAnchor extends HookConsumerWidget {
         showing.value = true;
       }
 
+      void present() {
+        // Match RenderAnimatedOpacity's eight-bit paint threshold.
+        if (Color.getAlphaFromOpacity(opacity.value) == 0) return;
+        reveal.removeListener(present);
+        final center = locate();
+        if (center == null) {
+          reveal.stop();
+          return;
+        }
+        place(center);
+      }
+
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (cancelled) return;
         if (entry.value != null) {
-          present();
+          if (locate() case final center?) place(center);
           return;
         }
-        reveal.addListener(present);
         if (reduced) {
+          reveal.addListener(present);
           reveal.value = 1;
-        } else {
-          reveal.forward(from: 0);
+          return;
         }
+        // Pause without ticking, and start the fade only for a tip that
+        // can show.
+        pause = Timer(const Duration(milliseconds: 400), () {
+          if (locate() == null) return;
+          reveal.addListener(present);
+          reveal.forward(from: 0);
+        });
       });
       return () {
         cancelled = true;
+        pause?.cancel();
         reveal.removeListener(present);
+        if (entry.value == null) reveal.stop();
       };
     }, [...eligibility, header]);
     return PopScope<Object?>(

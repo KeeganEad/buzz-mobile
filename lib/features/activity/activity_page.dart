@@ -13,6 +13,7 @@ import '../../shared/widgets/ios_navigation_bar.dart' show IosNavigationBar;
 import '../../shared/widgets/top_edge_fade.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 
+import 'package:duo_kit/duo_kit.dart' show FoldGeometry;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -106,6 +107,26 @@ const _activityTypeOptions = {
   InboxFilter.drafts: 'Drafts',
 };
 
+enum ActivitySort { chronological, unreadFirst }
+
+// Roll in the order the choices appear in the sheet, including sender changes.
+({String text, int order}) activityFilterTitle(
+  InboxFilter type,
+  String sender,
+) {
+  final order =
+      _activityTypeOptions.keys.toList().indexOf(type) * _senderOptions.length;
+  final label = _activityTypeOptions[type]!;
+  if (type == InboxFilter.drafts || type == InboxFilter.reminders) {
+    return (text: label, order: order);
+  }
+  final base = type == InboxFilter.all ? 'All Activity' : label;
+  return (
+    text: sender == 'Anyone' ? base : '$base · $sender',
+    order: order + _senderOptions.keys.toList().indexOf(sender),
+  );
+}
+
 /// Snapshot only the openers that can move between these two filters.
 /// Participation itself is mutable, so compare membership by value.
 @immutable
@@ -129,6 +150,7 @@ class ActivityPage extends HookConsumerWidget {
     this.showSegments = true,
     this.typeFilter,
     this.senderFilter,
+    this.sortOrder,
     this.attentionGroups,
     this.manualChannels,
     this.leading,
@@ -138,6 +160,7 @@ class ActivityPage extends HookConsumerWidget {
 
   final ValueNotifier<InboxFilter>? typeFilter;
   final ValueNotifier<String>? senderFilter;
+  final ValueListenable<ActivitySort>? sortOrder;
   final Widget? segmentControl;
   final bool showSegments;
   final Provider<List<AttentionGroup>?>? attentionGroups;
@@ -161,6 +184,7 @@ class ActivityPage extends HookConsumerWidget {
     final localType = useValueNotifier(InboxFilter.all);
     final localSender = useValueNotifier('Anyone');
     final filter = useListenable(typeFilter ?? localType);
+    final display = useListenable(sortOrder)?.value ?? ActivitySort.unreadFirst;
     final sender = useListenable(senderFilter ?? localSender);
     final agents = ref.watch(knownAgentPubkeysProvider);
     final profiles = ref.watch(userCacheProvider);
@@ -186,6 +210,18 @@ class ActivityPage extends HookConsumerWidget {
       hasLoaded ? inboxItemsProvider : observedInboxItemsProvider,
     );
     final myPk = ref.watch(myPubkeyProvider);
+    final strip = DuoToolbarScope.maybeStripOf(context);
+    final splitDuo =
+        defaultTargetPlatform == TargetPlatform.iOS &&
+        strip != null &&
+        DuoToolbarScope.besideConversationOf(context);
+    final selectedId = splitDuo
+        ? ConversationPaneScope.maybeOf(context)?.selectedId
+        : null;
+    InboxItem? selectedSolo;
+
+    // The current read, whose `complete` says whether a source failed.
+    final feed = feedAsync.asData?.value;
 
     final channels = channelsAsync.asData?.value ?? const <Channel>[];
     final channelById = {for (final c in channels) c.id: c};
@@ -266,6 +302,9 @@ class ActivityPage extends HookConsumerWidget {
         if (events.isEmpty) continue;
         final row = buildInboxItems(events, isDmChannel: isDm).first;
         attentionRows.add(row);
+        if (selectedId != null && group.soloMarks.containsKey(selectedId)) {
+          selectedSolo = row;
+        }
         if (group.soloMarks.isNotEmpty &&
             sender.value == 'Anyone' &&
             !byMention &&
@@ -719,7 +758,11 @@ class ActivityPage extends HookConsumerWidget {
         onDelete: (draft) =>
             ref.read(composeDraftsProvider.notifier).remove(draft.key),
       );
-    } else if (feedAsync.hasError && allItems.isEmpty && visibleItems.isEmpty) {
+    } else if (allItems.isEmpty &&
+        visibleItems.isEmpty &&
+        (feedAsync.hasError || feed?.complete == false)) {
+      // A read that failed with nothing to show offers Retry, not an empty
+      // inbox.
       bodySliver = _FillSurface(child: _ErrorView(onRetry: refresh));
     } else if (!hasLoaded && allItems.isEmpty && visibleItems.isEmpty) {
       bodySliver = const _LoadingSkeleton();
@@ -728,7 +771,12 @@ class ActivityPage extends HookConsumerWidget {
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
-      final sections = _activitySections(visibleItems, isDone, today);
+      final sections = _activitySections(
+        visibleItems,
+        isDone,
+        today,
+        groupUnread: display == ActivitySort.unreadFirst,
+      );
       bodySliver = DecoratedSliver(
         decoration: BoxDecoration(
           color: context.colors.surface,
@@ -757,7 +805,12 @@ class ActivityPage extends HookConsumerWidget {
                     item: item,
                     channel: channel,
                     currentPubkey: myPk,
+                    chronological: display == ActivitySort.chronological,
                     isDone: read,
+                    selected: splitDuo
+                        ? item == selectedSolo ||
+                              item.groupItems.any((e) => e.id == selectedId)
+                        : null,
                     onTap: () => unawaited(openItem(item)),
                     onMarkRead: () => markItemRead(item),
                     onMarkUnread: () => markItemUnread(item),
@@ -819,7 +872,6 @@ class ActivityPage extends HookConsumerWidget {
     final portraitHeader = measurePortrait
         ? IosNavigationMetrics.of(context).portraitHeaderFor(windowSize)
         : null;
-    final strip = DuoToolbarScope.maybeStripOf(context);
     final closeInRail =
         showClose &&
         defaultTargetPlatform == TargetPlatform.iOS &&
@@ -873,7 +925,7 @@ class ActivityPage extends HookConsumerWidget {
     );
     if (segmentControl case final control?) {
       final ios = defaultTargetPlatform == TargetPlatform.iOS;
-      final pinnedInbox = usesPinnedInboxToolbar(context);
+      final pinnedInbox = usesPhoneHomeToolbar(context);
       final top = frostedAppBarHeight(context, alignWithStatusRegion: ios);
       final inset = MediaQuery.paddingOf(context).top;
       final toolbar = FrostedAppBar(

@@ -243,21 +243,63 @@ final class NativeAddMembersViewController: UITableViewController, UISearchResul
     let error = state["error"] as? String ?? ""
     // A notice says what to do next; it is not a failure.
     let message = error.isEmpty ? state["notice"] as? String ?? "" : error
-    if message.isEmpty {
-      tableView.tableFooterView = nil
-    } else {
-      let label = UILabel()
-      label.text = message
-      label.textColor = error.isEmpty ? .secondaryLabel : Self.errorColor
-      label.font = .preferredFont(forTextStyle: .footnote)
-      label.adjustsFontForContentSizeCategory = true
-      label.numberOfLines = 0
-      label.textAlignment = .center
-      label.frame = CGRect(x: 20, y: 0, width: max(1, tableView.bounds.width - 40), height: 0)
-      label.sizeToFit()
-      tableView.tableFooterView = label
-      UIAccessibility.post(notification: .announcement, argument: message)
+    showResult(message, isError: !error.isEmpty)
+  }
+
+  /// The text of the result shown above the list, or empty.
+  private(set) var shownResult = ""
+  private var resultLabel: UILabel?
+
+  /// Says how an add went at the top of the list, where someone who picked
+  /// from the first rows is looking, not in a footer below every result. A
+  /// new result also scrolls to the top and is announced; one that is already
+  /// shown is left alone, so typing in the search field doesn't repeat it.
+  private func showResult(_ message: String, isError: Bool) {
+    guard message != shownResult else {
+      resultLabel?.textColor = isError ? Self.errorColor : .secondaryLabel
+      return
     }
+    shownResult = message
+    guard !message.isEmpty else {
+      resultLabel = nil
+      tableView.tableHeaderView = nil
+      return
+    }
+    let label = UILabel()
+    label.text = message
+    label.textColor = isError ? Self.errorColor : .secondaryLabel
+    label.font = .preferredFont(forTextStyle: .footnote)
+    label.adjustsFontForContentSizeCategory = true
+    label.numberOfLines = 0
+    label.textAlignment = .center
+    resultLabel = label
+    let holder = UIView()
+    holder.addSubview(label)
+    tableView.tableHeaderView = holder
+    layoutResult()
+    tableView.setContentOffset(
+      CGPoint(x: 0, y: -tableView.adjustedContentInset.top),
+      animated: !UIAccessibility.isReduceMotionEnabled)
+    UIAccessibility.post(notification: .announcement, argument: message)
+  }
+
+  /// Sizes the result to the table's width, which UIKit leaves to the owner
+  /// of a header, so a rotation or a Dynamic Type change re-measures it.
+  private func layoutResult() {
+    guard let label = resultLabel, let holder = tableView.tableHeaderView else { return }
+    let width = max(1, tableView.bounds.width)
+    let textWidth = max(1, width - 40)
+    let height = label.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
+    label.frame = CGRect(x: 20, y: 12, width: textWidth, height: height)
+    let frame = CGRect(x: 0, y: 0, width: width, height: height + 24)
+    guard holder.frame != frame else { return }
+    holder.frame = frame
+    tableView.tableHeaderView = holder
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    layoutResult()
   }
 
   func updateSearchResults(for searchController: UISearchController) {
@@ -272,6 +314,8 @@ final class NativeAddMembersViewController: UITableViewController, UISearchResul
   @objc private func add() {
     guard !busy && !selected.isEmpty else { return }
     state["submitting"] = true
+    state["error"] = nil
+    state["notice"] = nil
     applyState()
     send("submit", [:])
   }

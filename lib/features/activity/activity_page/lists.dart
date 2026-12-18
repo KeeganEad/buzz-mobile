@@ -30,7 +30,7 @@ class _RemindersList extends HookConsumerWidget {
     if (reminders.isEmpty) {
       return const _FillSurface(
         child: _EmptySurface(
-          icon: BuzzIcons.clock,
+          icon: Icon(BuzzIcons.clock),
           message: 'No reminders',
           detail: 'Reminders you set will show up here.',
         ),
@@ -98,7 +98,7 @@ class _DraftsList extends ConsumerWidget {
     if (drafts.isEmpty) {
       return const _FillSurface(
         child: _EmptySurface(
-          icon: BuzzIcons.edit,
+          icon: Icon(BuzzIcons.edit),
           message: 'No drafts',
           detail: 'Unsent messages you start composing will show up here.',
         ),

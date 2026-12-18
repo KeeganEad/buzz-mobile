@@ -862,8 +862,10 @@ void main() {
       late String recoveryCode;
       late _FakeSensitiveActionAuthorizer authorizer;
       late DateTime now;
+      late int socketsCreated;
 
       setUp(() async {
+        socketsCreated = 0;
         final source = nostr.Keys(sourceSecret);
         recoveryCode =
             'nostrpair://${source.public}'
@@ -879,6 +881,7 @@ void main() {
                 required onMessage,
                 required onDisconnected,
               }) {
+                socketsCreated++;
                 socket = ControllablePairingSocket(
                   ephemeralPrivkey: ephemeralPrivkey,
                   onMessage: onMessage,
@@ -897,6 +900,14 @@ void main() {
         );
         container.read(pairingProvider);
         notifier = container.read(pairingProvider.notifier);
+      });
+
+      test('malformed recovery query fails before opening a socket', () async {
+        await notifier.pair('$recoveryCode&extra=%FF');
+        final state = container.read(pairingProvider);
+        expect(socketsCreated, 0);
+        expect(state.status, PairingStatus.error);
+        expect(state.errorMessage, startsWith('Invalid pairing code:'));
       });
 
       test('recovery authorization honors biometric protection', () async {

@@ -42,6 +42,7 @@ void loadIdentityNameOwners(Ref ref, IdentityNames names) {
 /// [candidates]). Pass [shown] when the context also holds identities that are
 /// only compared, such as a channel roster whose names another owner loads,
 /// so opening the view does not queue a profile read for every one of them.
+/// [preloaded] keys already have a loader for this opening, even on a miss.
 /// [sources] replaces the client-wide facts for views that adjust them.
 IdentityNames watchIdentityNames(
   WidgetRef ref,
@@ -49,6 +50,7 @@ IdentityNames watchIdentityNames(
   Set<String> agentPubkeys = const {},
   Map<String, String> fallbackNames = const {},
   Iterable<String>? shown,
+  Set<String> preloaded = const {},
   IdentityNameSources? sources,
 }) {
   final IdentityNameSources facts =
@@ -67,11 +69,15 @@ IdentityNames watchIdentityNames(
           for (final key in shown)
             if (names.candidates.contains(key.toLowerCase())) key.toLowerCase(),
         };
+  final cache = ref.read(userCacheProvider.notifier);
   final missing = {
     for (final key in loadFor)
-      if (!facts.profiles.containsKey(key)) key,
+      // A profile only a background read cached still gets its verified
+      // name: preload tracks it and reads no kind 0 for a current profile.
+      if (!facts.profiles.containsKey(key) || cache.needsSeenTracking(key)) key,
     ...names.missingOwnerProfiles(loadFor),
   };
+  missing.removeAll(preloaded);
   if (missing.isNotEmpty) {
     Future.microtask(() {
       if (ref.context.mounted) {

@@ -1,6 +1,7 @@
 import 'package:buzz/features/activity/inbox_local_state_provider.dart';
 import 'package:buzz/features/activity/inbox_unread_provider.dart';
 import 'package:buzz/shared/read_state/thread_follows_format.dart';
+import 'package:buzz/shared/widgets/agent_navigation_icon.dart';
 import 'package:buzz/shared/widgets/inbox_read_swipe.dart';
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
@@ -173,6 +174,7 @@ void main() {
     TextDirection textDirection = TextDirection.ltr,
     Provider<List<AttentionGroup>?>? groups,
     ValueNotifier<String>? senderFilter,
+    ValueNotifier<ActivitySort>? sortOrder,
     bool tab = false,
     Widget? segments,
     ValueNotifier<InboxFilter>? typeFilter,
@@ -221,6 +223,7 @@ void main() {
                 showClose: !tab,
                 attentionGroups: groups,
                 senderFilter: senderFilter,
+                sortOrder: sortOrder,
                 segmentControl: segments,
                 typeFilter: typeFilter,
                 leading: tab
@@ -482,6 +485,8 @@ void main() {
     addTearDown(tester.view.reset);
     final type = ValueNotifier(InboxFilter.all);
     final sender = ValueNotifier('Anyone');
+    final view = ValueNotifier(ActivitySort.unreadFirst);
+    addTearDown(view.dispose);
     addTearDown(type.dispose);
     addTearDown(sender.dispose);
     final tabReselection = ValueNotifier(0);
@@ -493,7 +498,7 @@ void main() {
         typeFilter: type,
         segments: Builder(
           builder: (context) => GestureDetector(
-            onTap: () => showActivityFilters(context, type, sender),
+            onTap: () => showActivityFilters(context, type, sender, view),
             child: const SizedBox(height: 32, child: Text('Segments')),
           ),
         ),
@@ -577,12 +582,32 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(drafts);
     await tester.pumpAndSettle();
-    Navigator.of(tester.element(drafts)).pop();
+    await tester.tap(find.byTooltip('Apply filters'));
     await tester.pumpAndSettle();
 
     expect(find.text('Draft 0'), findsOneWidget);
     expect(position().maxScrollExtent, greaterThan(0));
     expect(position().pixels, position().minScrollExtent);
+  });
+
+  testWidgets('with no rows, Activity offers Retry when a source failed', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      await buildTestable(
+        feed: HomeFeedResponse(
+          mentions: const [],
+          needsAction: const [],
+          activity: const [],
+          agentActivity: const [],
+          complete: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('No activity yet'), findsNothing);
+    expect(find.text('Retry'), findsOneWidget);
   });
 
   testWidgets('shows error view with retry button', (tester) async {
@@ -782,6 +807,17 @@ void main() {
           svg.colorFilter,
           ColorFilter.mode(theme.colorScheme.onSurface, BlendMode.srcIn),
         );
+        continue;
+      }
+      if (id == 'ag1') {
+        final mark = tester.widget<AgentNavigationIcon>(
+          find.descendant(
+            of: badge,
+            matching: find.byType(AgentNavigationIcon),
+          ),
+        );
+        expect(mark.size, 16);
+        expect(mark.color, theme.colorScheme.onSurface);
         continue;
       }
       final icon = tester.widget<Icon>(
@@ -1508,8 +1544,11 @@ void main() {
   testWidgets('Unread heading precedes unread rows and read rows follow', (
     tester,
   ) async {
+    final view = ValueNotifier(ActivitySort.unreadFirst);
+    addTearDown(view.dispose);
     await tester.pumpWidget(
       await buildTestable(
+        sortOrder: view,
         // ch1 fully read; ch2 (thread) unread.
         readContexts: {'ch1': now},
       ),
@@ -1529,6 +1568,28 @@ void main() {
       tester.getBottomLeft(find.text('Unread')).dy,
       lessThanOrEqualTo(tester.getTopLeft(_unreadRow('a1')).dy),
     );
+    final dot = find.byKey(const ValueKey('inbox-unread-dot-a1'));
+    expect(dot, findsNothing);
+    view.value = ActivitySort.chronological;
+    await tester.pumpAndSettle();
+    expect(find.text('Unread'), findsNothing);
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('inbox-row-ag1'))).dy,
+      lessThan(tester.getTopLeft(_unreadRow('a1')).dy),
+    );
+    expect(_unreadRow('ag1'), findsNothing);
+    expect(find.byKey(const ValueKey('inbox-unread-dot-ag1')), findsNothing);
+    expect(tester.getSize(dot), const Size.square(6));
+    final time = find.byKey(const ValueKey('activity-timestamp-a1'));
+    expect(tester.getCenter(dot).dy, closeTo(tester.getCenter(time).dy, .1));
+    expect(tester.getRect(dot).left, greaterThan(tester.getRect(time).right));
+    await tester.drag(
+      find.byKey(const ValueKey('inbox-row-a1')),
+      const Offset(-500, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(dot, findsNothing);
+    expect(time, findsOneWidget);
   });
 
   testWidgets(

@@ -173,6 +173,7 @@ final class BuzzNotificationReplyBridge {
   func handle(
     _ response: UNNotificationResponse,
     center: UNUserNotificationCenter = .current(),
+    startEngine: () -> Void,
     completion: @escaping () -> Void
   ) -> Bool {
     guard response.actionIdentifier == BuzzNotificationReplyContext.actionIdentifier else {
@@ -221,6 +222,8 @@ final class BuzzNotificationReplyBridge {
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.sendTimeout) { [weak self] in
       self?.expire(request.id)
     }
+    // A cold start can take time. Protect the text and count startup against the deadline.
+    startEngine()
     notifyFlutter?()
     return true
   }

@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'adaptive_conversation_pane.dart';
 import 'bottom_up_page_route.dart';
 import 'package:duo_kit/duo_kit.dart';
@@ -30,7 +31,7 @@ import 'navigation_button_group.dart';
 export 'buzz_navigation_metrics.dart' show androidNavigationButtonStyle;
 export 'ios_navigation_bar.dart' show IosNavigationAction;
 
-part 'frosted_navigation_layout.dart';
+part 'frosted_app_bar/centered_navigation_layout.dart';
 part 'frosted_title_room.dart';
 
 /// Space below the Android conversation toolbar controls.
@@ -101,13 +102,30 @@ double _nativeCompactHeight(BuildContext context, [double titleHeight = 0]) {
             duoHeaderTopClearance;
 }
 
+/// The Duo cover has a side rail and a phone-sized window.
+bool isIosDuoCover(BuildContext context) {
+  if (defaultTargetPlatform != TargetPlatform.iOS) return false;
+  final scope = DuoToolbarScope.maybeOf(context);
+  final strip = scope == null ? FoldGeometry.of(context).strip : scope.strip;
+  return strip != null && isCompactDuoWindow(context);
+}
+
 bool hasIosPortraitHeader(BuildContext context) {
   if (defaultTargetPlatform != TargetPlatform.iOS) return false;
-  final view = View.of(context);
   return IosNavigationMetrics.of(
         context,
-      ).portraitHeaderFor(view.physicalSize / view.devicePixelRatio) !=
+      ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context)) !=
       null;
+}
+
+double _rowTop(
+  BuildContext context,
+  double height,
+  bool alignWithStatusRegion,
+) {
+  final camera = alignWithStatusRegion ? duoCoverCameraCenterY(context) : null;
+  final safeTop = MediaQuery.paddingOf(context).top;
+  return camera == null ? safeTop : max(safeTop, camera - height / 2);
 }
 
 /// Returns the total height of the [FrostedAppBar] including safe area padding.
@@ -126,9 +144,9 @@ double frostedAppBarHeight(
 }) {
   final portraitHeader =
       alignWithStatusRegion && defaultTargetPlatform == TargetPlatform.iOS
-      ? IosNavigationMetrics.of(context).portraitHeaderFor(
-          View.of(context).physicalSize / View.of(context).devicePixelRatio,
-        )
+      ? IosNavigationMetrics.of(
+          context,
+        ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context))
       : null;
   if (portraitHeader != null && useNativeNavigation) {
     return max(MediaQuery.paddingOf(context).top, portraitHeader.bottom) +
@@ -150,8 +168,9 @@ double frostedAppBarHeight(
             : 0) +
         bottomHeight;
   }
-  return MediaQuery.paddingOf(context).top +
-      _barContentHeight(context, titleStyle, titleContentHeight) +
+  final height = _barContentHeight(context, titleStyle, titleContentHeight);
+  return _rowTop(context, height, alignWithStatusRegion) +
+      height +
       bottomHeight;
 }
 
@@ -366,14 +385,13 @@ class FrostedAppBar extends StatelessWidget {
 
   /// The two-panel Messages list, whose expanded title centers in its pane.
   bool _isSplitMessages(BuildContext context, FoldStrip? strip) {
-    final view = View.of(context);
     return nativeLargeTitleWithActions &&
         (nativeLargeTitle || nativeTitle == '') &&
         strip != null &&
         usesConversationPanes(
           context,
           strip: strip,
-          windowSize: view.physicalSize / view.devicePixelRatio,
+          windowSize: ProfileWorkspace.windowSizeOf(context),
         );
   }
 
@@ -511,11 +529,10 @@ class FrostedAppBar extends StatelessWidget {
       final offset = IosNavigationScrollScope.maybeOf(context);
       // The bar reads the scroll offset itself, so scrolling rebuilds only
       // the frame around it, not its native payload.
-      final view = View.of(context);
       final portraitHeader = alignWithStatusRegion
           ? IosNavigationMetrics.of(
               context,
-            ).portraitHeaderFor(view.physicalSize / view.devicePixelRatio)
+            ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context))
           : null;
       final portraitTitleRow = nativeLargeTitleWithActions
           ? portraitHeader
@@ -533,23 +550,9 @@ class FrostedAppBar extends StatelessWidget {
       var actionsTop =
           MediaQuery.paddingOf(context).top +
           (_barContentHeight(context, titleStyle, titleContentHeight) - 44) / 2;
-      final window = View.of(context);
-      if (nativeLargeTitleWithActions &&
-          strip != null &&
-          isCompactDuoWindow(context) &&
-          window.physicalSize.height > window.physicalSize.width) {
-        // duo_kit's portrait cover camera is 37pt wide, inset 29.3pt.
-        // Some OS versions report only the status strip, without its camera.
-        final camera = FoldGeometry.of(context).occlusions
-            .where(
-              (rect) =>
-                  strip.rect.overlaps(rect) &&
-                  rect.width > 0 &&
-                  (rect.width - rect.height).abs() < 1 &&
-                  rect.center.dy < 100,
-            )
-            .firstOrNull;
-        actionsTop = (camera?.center.dy ?? 47.8) - 22;
+      if (nativeLargeTitleWithActions && strip != null) {
+        final camera = duoCoverCameraCenterY(context);
+        if (camera != null) actionsTop = camera - buzzNavigationActionSize / 2;
       }
       if (splitMessages) {
         // Match the gap from the portrait controls to the large-title area.
@@ -617,6 +620,7 @@ class FrostedAppBar extends StatelessWidget {
         ephemeralLabel: nativeEphemeralLabel?.value,
         titleAvatar: nativeTitleAvatar,
         titleAvatars: nativeTitleAvatars,
+        coverPortrait: nativeTitleAvatars.isNotEmpty && isIosDuoCover(context),
         titleMaxWidth: nativeTitleMaxWidth,
         titlePresenceColor: nativeTitlePresenceColor,
         titleRefreshing: nativeTitleRefreshing,
@@ -853,22 +857,30 @@ class FrostedAppBar extends StatelessWidget {
   }) {
     final portraitHeader =
         alignWithStatusRegion && defaultTargetPlatform == TargetPlatform.iOS
-        ? IosNavigationMetrics.of(context).portraitHeaderFor(
-            View.of(context).physicalSize / View.of(context).devicePixelRatio,
-          )
+        ? IosNavigationMetrics.of(
+            context,
+          ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context))
         : null;
-    final topPadding = portraitHeader?.top ?? MediaQuery.paddingOf(context).top;
     final scrollUnder = FrostedScrollUnderScope.maybeOf(context);
     final isScrolledUnder =
         alwaysFrosted || (scrollUnder?.isScrolledUnder ?? false);
     final paintsFrost = frosted && isScrolledUnder;
     final canPop = Navigator.canPop(context);
     final effectiveTitleStyle = _effectiveTitleStyle(context, titleStyle);
-    final barContentHeight = _barContentHeight(
-      context,
-      titleStyle,
-      titleContentHeight,
-    );
+    final barContentHeight =
+        portraitHeader != null &&
+            title == null &&
+            collapsingTitle == null &&
+            !useNativeNavigation
+        ? portraitHeader.height
+        : _barContentHeight(context, titleStyle, titleContentHeight);
+    final topPadding =
+        portraitHeader?.top ??
+        _rowTop(
+          context,
+          barContentHeight,
+          alignWithStatusRegion && !useNativeNavigation,
+        );
     // Standing in for the native bar, [bottom] stays where the native bar
     // put it, so it doesn't jump while a route covers the page.
     final double bottomTop;

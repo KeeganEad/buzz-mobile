@@ -112,6 +112,7 @@ class _HeldUpload extends MediaUploadService {
     XFile image, {
     ValueChanged<double>? onProgress,
     UploadCancellationToken? cancellationToken,
+    MediaUploadUsage? usage,
   }) {
     calls++;
     return result.future;

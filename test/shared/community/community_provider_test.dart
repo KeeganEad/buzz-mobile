@@ -12,6 +12,7 @@ import 'package:buzz/shared/channels/channel_list_snapshot.dart';
 import 'package:buzz/shared/channels/open_channel_directory_storage.dart';
 import 'package:buzz/shared/channels/saved_message_store.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
+import 'package:buzz/shared/relay/buzz_v1/activity_store.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -920,6 +921,31 @@ void main() {
         await cache.write(oldToken, snapshot);
         await cache.write(restoredToken, snapshot);
         await prefs.setString('unrelated', 'keep');
+        // Saved relay unreads, under the provider's https form of the relay.
+        final oldActivity = activityStorageKey(
+          oldKeys.public,
+          RelayConfig(baseUrl: community.relayUrl).baseUrl,
+        );
+        final orphanActivity = activityStorageKey(
+          'restored',
+          'https://orphan.example',
+        );
+        Future<File> seedActivity(String key) async {
+          final file = activityStorageFile(mediaRoot, key);
+          await file.parent.create(recursive: true);
+          await file.writeAsString('{}');
+          return file;
+        }
+
+        Future<bool> eventuallyFileExists(File file) async {
+          for (var i = 0; i < 100 && await file.exists(); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return file.exists();
+        }
+
+        final oldActivityFile = await seedActivity(oldActivity);
+        final orphanActivityFile = await seedActivity(orphanActivity);
         final oldMedia = await seedMedia(
           MediaDiskCache.directoryFor(mediaRoot, community.id, oldKeys.public),
         );
@@ -940,6 +966,8 @@ void main() {
         expect(cache.read(oldKeys.public, community.relayUrl), isNotNull);
         expect(cache.read('restored', 'https://orphan.example'), isNull);
         expect(await cache.write(restoredToken, snapshot), isFalse);
+        expect(await eventuallyFileExists(orphanActivityFile), isFalse);
+        expect(await oldActivityFile.exists(), isTrue);
         expect(await eventuallyExists(orphanMedia), isFalse);
         expect(await oldMedia.exists(), isTrue);
         expect(await oldAvatars.exists(), isTrue);
@@ -955,6 +983,7 @@ void main() {
         expect(await eventuallyExists(oldMedia), isFalse);
         expect(await eventuallyExists(oldAvatars), isFalse);
         expect(await eventuallyExists(oldDirectory), isFalse);
+        expect(await eventuallyFileExists(oldActivityFile), isFalse);
         expect(
           await eventuallyExists(
             MediaDiskCache.communityDirectory(mediaRoot, community.id),
@@ -973,6 +1002,56 @@ void main() {
         );
         await container.read(communityListProvider.future);
         expect(prefs.getKeys(), {'unrelated'});
+      },
+    );
+
+    test(
+      'removal does not wait for the caches root to drop saved relay unreads',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final mediaRoot = await Directory.systemTemp.createTemp('media_root');
+        addTearDown(() => mediaRoot.delete(recursive: true));
+        final keys = nostr.Keys.generate();
+        final community = Community.create(
+          name: 'Stored',
+          relayUrl: 'wss://cached.example.com:443',
+          nsec: keys.nsec,
+        );
+        await communityStorage.save(community);
+        await communityStorage.saveActiveId(community.id);
+        final activityFile = activityStorageFile(
+          mediaRoot,
+          activityStorageKey(
+            keys.public,
+            RelayConfig(baseUrl: community.relayUrl).baseUrl,
+          ),
+        );
+        await activityFile.parent.create(recursive: true);
+        await activityFile.writeAsString('{}');
+        // The caches root resolves only after the removal, as when the
+        // platform's path lookup is slow at sign-out.
+        final root = Completer<Directory?>();
+        container = createContainer(
+          overrides: [
+            savedPrefsProvider.overrideWithValue(prefs),
+            mediaCacheRootProvider.overrideWith((ref) => root.future),
+          ],
+        );
+        await container.read(communityListProvider.future);
+
+        await container
+            .read(communityListProvider.notifier)
+            .removeCommunity(community.id)
+            .timeout(const Duration(seconds: 5));
+        expect(await communityStorage.loadAll(), isEmpty);
+        expect(await activityFile.exists(), isTrue);
+
+        root.complete(mediaRoot);
+        for (var i = 0; i < 100 && await activityFile.exists(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(await activityFile.exists(), isFalse);
       },
     );
 

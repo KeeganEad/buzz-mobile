@@ -90,15 +90,18 @@ void main() {
       }),
     );
 
-    Future<void> saveSession() => const FlutterSecureStorage().write(
-      key: 'buzz_hosted_session_block_example_com_v1',
-      value: jsonEncode({
-        'origin': organization.toString(),
-        'credential': 'org-secret',
-        'subject': 'member',
-        'expires_at': expiry.toIso8601String(),
-      }),
-    );
+    Future<void> saveSession([String subject = 'member', String? credential]) =>
+        const FlutterSecureStorage().write(
+          key: 'buzz_hosted_session_block_example_com_v1',
+          value: jsonEncode({
+            'origin': organization.toString(),
+            'credential':
+                credential ??
+                (subject == 'member' ? 'org-secret' : 'other-secret'),
+            'subject': subject,
+            'expires_at': expiry.toIso8601String(),
+          }),
+        );
 
     HostedRelayAuth relayAuth(
       BuilderlabAccountClient organizationAccount, {
@@ -123,6 +126,192 @@ void main() {
       assertionLifetime = 120;
       tokenFor = (_) => 'org-token';
     });
+
+    test('queued relay work cannot take a replacement credential', () async {
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final requests = <String>[];
+      final account = BuilderlabAccountClient(
+        accountOrigin: organization,
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/auth/me')) {
+            if (request.headers['X-BB-Session-Credential'] == 'other-secret') {
+              started.complete();
+              await release.future;
+            }
+            return http.Response(
+              jsonEncode({
+                'subject': 'member',
+                'expires_at': expiry.toIso8601String(),
+              }),
+              200,
+            );
+          }
+          requests.add(request.url.path);
+          return http.Response('{}', 403);
+        }),
+      );
+      addTearDown(account.dispose);
+      await saveSession();
+      await account.restore();
+      final auth = relayAuth(account);
+      addTearDown(auth.dispose);
+      await saveSession('member', 'other-secret');
+      final restore = account.restore();
+      await started.future;
+      final lookup = expectLater(
+        auth.headers(relay),
+        throwsA(AccountFailure.denied),
+      );
+      final assertion = expectLater(
+        account.relayAssertion(
+          relay.baseUrl,
+          keys.nsec,
+          expectedSubject: 'member',
+        ),
+        throwsA(AccountFailure.denied),
+      );
+      release.complete();
+      await restore;
+      await Future.wait([lookup, assertion]);
+      expect(requests, isEmpty);
+      expect(auth.failure, isNull);
+    });
+
+    test('a caller joining after restore shares the first refusal', () async {
+      await saveSession();
+      final started = Completer<void>();
+      final release = Completer<void>();
+      var lookups = 0;
+      final client = BuilderlabAccountClient(
+        accountOrigin: organization,
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/auth/me')) {
+            return http.Response(
+              jsonEncode({
+                'subject': 'member',
+                'expires_at': expiry.toIso8601String(),
+              }),
+              200,
+            );
+          }
+          expect(request.url.path, endsWith('/nostr-identities/current'));
+          if (++lookups == 1) started.complete();
+          await release.future;
+          return http.Response('{}', 403);
+        }),
+      );
+      addTearDown(client.dispose);
+      final auth = relayAuth(client);
+      addTearDown(auth.dispose);
+      final first = auth.headers(relay);
+      await started.future;
+      final second = auth.headers(relay);
+      final failures = [
+        for (final call in [first, second])
+          expectLater(call, throwsA(AccountFailure.denied)),
+      ];
+      release.complete();
+      await Future.wait(failures);
+      expect(lookups, 1);
+    });
+
+    for (final (lateSuccess, newWaiter, cold, inBrowser) in [
+      (true, false, false, false),
+      (false, false, false, false),
+      (false, true, false, false),
+      (true, false, true, false),
+      (true, false, false, true),
+      (false, false, false, true),
+    ]) {
+      test(
+        'both old calls stop after a login switch (late success: $lateSuccess, new waiter: $newWaiter, cold: $cold, browser open: $inBrowser)',
+        () async {
+          final started = Completer<void>();
+          final release = Completer<void>();
+          final issuers = <String>[];
+          final client = BuilderlabAccountClient(
+            accountOrigin: organization,
+            httpClient: MockClient((request) async {
+              final credential = request.headers['X-BB-Session-Credential']!;
+              if (request.url.path.endsWith('/auth/me')) {
+                return http.Response(
+                  jsonEncode({
+                    'subject': credential == 'org-secret' ? 'member' : 'other',
+                    'expires_at': expiry.toIso8601String(),
+                  }),
+                  200,
+                );
+              }
+              final lookup = request.url.path.endsWith(
+                '/nostr-identities/current',
+              );
+              issuers.add(credential);
+              if (credential == 'org-secret' && lookup != lateSuccess) {
+                started.complete();
+                await release.future;
+                if (!lateSuccess) return http.Response('{}', 403);
+              }
+              if (lookup) return http.Response('{"identity":null}', 200);
+              expect(request.url.path, endsWith('/identity/assertions'));
+              return http.Response(
+                jsonEncode({
+                  'assertion': testAssertion(credential),
+                  'nostr_pubkey': keys.public,
+                  'expires_at':
+                      DateTime.now().millisecondsSinceEpoch ~/ 1000 + 120,
+                }),
+                200,
+              );
+            }),
+          );
+          addTearDown(client.dispose);
+          final auth = relayAuth(client);
+          addTearDown(auth.dispose);
+          await saveSession();
+          if (!cold) await client.restore();
+          if (inBrowser) {
+            auth.rejected(relay, 'Bearer refused', terminal: true);
+            expect(auth.failure, AccountFailure.denied);
+          }
+          final first = auth.headers(relay);
+          if (!cold) await started.future;
+          final waiting = auth.headers(relay);
+          if (cold) await started.future;
+          await client.clearLocalSession();
+          Future<void> replaceLogin() async {
+            await saveSession('other', 'second');
+            expect((await client.restore())?.subject, 'other');
+          }
+
+          if (!inBrowser) await replaceLogin();
+          final next = newWaiter ? auth.headers(relay) : null;
+          final stopped = [
+            for (final call in [first, waiting])
+              expectLater(call, throwsA(AccountFailure.denied)),
+          ];
+          release.complete();
+          await Future.wait(stopped);
+          if (inBrowser) {
+            expect(auth.failure, isNull);
+            await replaceLogin();
+          }
+          if (!newWaiter) {
+            expect(issuers, ['org-secret', if (lateSuccess) 'org-secret']);
+          }
+          expect(auth.failure, isNull);
+          expect(await (next ?? auth.headers(relay)), {
+            'Nostr-Federated-Identity': 'Bearer ${testAssertion("second")}',
+          });
+          expect(issuers, [
+            'org-secret',
+            if (lateSuccess) 'org-secret',
+            'second',
+            'second',
+          ]);
+        },
+      );
+    }
 
     test(
       'signed-in member gets an assertion for the exact relay and its key',

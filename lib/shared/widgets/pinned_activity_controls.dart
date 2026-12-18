@@ -4,16 +4,13 @@ import 'package:flutter/semantics.dart' show OrdinalSortKey;
 
 import 'package:flutter_hooks/flutter_hooks.dart';
 import '../theme/theme.dart';
+import 'duo_toolbar.dart';
 import 'ios_navigation_bar.dart';
 import 'ios_scroll_to_top.dart';
 import 'navigation_backdrop.dart';
 
 /// Space to the first line box, allowing for the heading’s own leading.
 const inboxHeadingGap = Grid.md - Grid.quarter;
-
-bool usesPinnedInboxToolbar(BuildContext context) =>
-    defaultTargetPlatform == TargetPlatform.iOS &&
-    MediaQuery.sizeOf(context).shortestSide < 600;
 
 Widget _statusEdge(double top) => IgnorePointer(
   child: NavigationBackdrop(
@@ -51,6 +48,7 @@ class ActivityScrollScaffold extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
+    final page = context.dependOnInheritedWidgetOfExactType<InboxPageOffset>();
     final offset = useValueNotifier(0.0);
     final scrolling = useValueNotifier(false);
     return IosScrollToTop(
@@ -71,10 +69,12 @@ class ActivityScrollScaffold extends HookWidget {
             return false;
           },
           child: Scaffold(
-            backgroundColor: backgroundColor,
+            backgroundColor: page?.paintsCanvas == true
+                ? Colors.transparent
+                : backgroundColor,
             // UIKit paints the soft edge beyond the bar's bounds. Keep it
             // outside the sliver and its clip, as on Messages.
-            body: usesPinnedInboxToolbar(context)
+            body: usesPhoneHomeToolbar(context)
                 ? Stack(
                     fit: StackFit.expand,
                     children: [
@@ -82,7 +82,10 @@ class ActivityScrollScaffold extends HookWidget {
                         container: true,
                         explicitChildNodes: true,
                         sortKey: const OrdinalSortKey(1),
-                        child: body,
+                        child: Padding(
+                          padding: duoContentInsetsOf(context),
+                          child: body,
+                        ),
                       ),
                       Semantics(
                         container: true,
@@ -114,7 +117,7 @@ List<Widget> activityHeaderSlivers(
   Widget? scrollingToolbar,
   double? toolbarHeight,
 }) {
-  if (scrollingToolbar != null && usesPinnedInboxToolbar(context)) {
+  if (scrollingToolbar != null && usesPhoneHomeToolbar(context)) {
     return [
       SliverToBoxAdapter(child: SizedBox(height: toolbarHeight!)),
       SliverToBoxAdapter(child: _FixedDuringSwipe(child: segments)),
@@ -197,12 +200,20 @@ class InboxPageOffset extends InheritedWidget {
     required super.child,
     required this.progress,
     required this.index,
+    required this.distance,
+    required this.paintsCanvas,
   });
   final Animation<double> progress;
   final int index;
+  // The page includes the Duo rail inset, even when the labels exclude it.
+  final double distance;
+  final bool paintsCanvas;
   @override
   bool updateShouldNotify(InboxPageOffset oldWidget) =>
-      oldWidget.progress != progress || oldWidget.index != index;
+      oldWidget.progress != progress ||
+      oldWidget.index != index ||
+      oldWidget.distance != distance ||
+      oldWidget.paintsCanvas != paintsCanvas;
 }
 
 class _FixedDuringSwipe extends StatelessWidget {
@@ -215,14 +226,15 @@ class _FixedDuringSwipe extends StatelessWidget {
     return AnimatedBuilder(
       animation: page.progress,
       child: child,
-      builder: (context, child) => FractionalTranslation(
-        translation: Offset(
-          (page.progress.value - page.index) *
-              (Directionality.of(context) == TextDirection.ltr ? 1 : -1),
-          0,
-        ),
-        child: child,
-      ),
+      builder: (context, child) {
+        final dx =
+            (page.progress.value - page.index) *
+            (Directionality.of(context) == TextDirection.ltr ? 1 : -1);
+        return Transform.translate(
+          offset: Offset(dx * page.distance, 0),
+          child: child,
+        );
+      },
     );
   }
 }
