@@ -22,7 +22,14 @@ bool isMentionKey(String key) => _key.hasMatch(key);
 ///
 /// Unread catch-up asks this of every message it reads, most of which carry
 /// no `p` tag, so it is one pass that does nothing for the other tags.
-bool tagsAddress(Iterable<List<String>> tags, String pubkey) {
+///
+/// Set [caseSensitive] when reconstructing a relay filter. Display and
+/// notification matching normalize hex keys, but relay tag values are exact.
+bool tagsAddress(
+  Iterable<List<String>> tags,
+  String pubkey, {
+  bool caseSensitive = false,
+}) {
   String? normalized;
   var workflow = false;
   var ownerAttribution = false;
@@ -30,7 +37,9 @@ bool tagsAddress(Iterable<List<String>> tags, String pubkey) {
     if (tag.length < 2) continue;
     final name = tag[0];
     if (name == 'p') {
-      if (tag[1].toLowerCase() != (normalized ??= pubkey.toLowerCase())) {
+      if (caseSensitive
+          ? tag[1] != pubkey
+          : tag[1].toLowerCase() != (normalized ??= pubkey.toLowerCase())) {
         continue;
       }
       // Any other `p` tag for the key addresses it, workflow or not.

@@ -679,6 +679,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       reach: refill.reach,
       limits: [for (final filter in filters) filter.limit],
       dmChannels: dmChannelIdSet,
+      recipient: myPk,
     );
     _requestUnknownSenders(
       response,
@@ -713,11 +714,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     final reads = _reads[next];
     if (next.complete || reads == null) return next;
     final loadedIds = {for (final item in next.all) item.id};
-    bool supplies(int source, FeedItem item) =>
-        _supplies(source, item, reads.dmChannels);
     bool missingFromRead(FeedItem item) => reads.reach.entries.any(
       (read) =>
-          supplies(read.key, item) &&
+          _supplies(read.key, item, reads) &&
           !read.value.beyondLimit.contains(item.id) &&
           !(read.value.cursor?.precedes(item) ?? false),
     );
@@ -730,7 +729,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     for (final source in reads.failed) {
       final window = [
         for (final item in [...next.all, ...missed])
-          if (supplies(source, item) &&
+          if (_supplies(source, item, reads) &&
               !channels.isUnreadDeleted(item.id, channelId: item.channelId))
             item,
       ]..sort(_feedOrder);
@@ -764,12 +763,16 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// [item]: the mention, approval and agent-activity reads each return
   /// their own category, and the DM read returns chat messages in the DM
   /// channels it read, which show as mentions when they mention the reader.
-  static bool _supplies(int source, FeedItem item, Set<String> dmChannels) =>
+  static bool _supplies(int source, FeedItem item, _Reads reads) =>
       switch (source) {
-        0 => item.category == 'mention',
+        // A DM can display as a mention even if the relay's exact
+        // recipient filter would never have returned it.
+        0 =>
+          item.category == 'mention' &&
+              tagsAddress(item.tags, reads.recipient, caseSensitive: true),
         1 => item.category == 'needs_action',
         2 => item.category == 'agent_activity',
-        3 => item.kind == 9 && dmChannels.contains(item.channelId),
+        3 => item.kind == 9 && reads.dmChannels.contains(item.channelId),
         _ => false,
       };
 
@@ -907,7 +910,11 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     for (final MapEntry(:key, :value) in filter.tags.entries) {
       final name = key.startsWith('#') ? key.substring(1) : key;
       if (name == 'p') {
-        if (!value.any((key) => tagsAddress(event.tags, key))) return false;
+        if (!value.any(
+          (key) => tagsAddress(event.tags, key, caseSensitive: true),
+        )) {
+          return false;
+        }
         continue;
       }
       if (!event.tags.any(
@@ -1003,6 +1010,7 @@ typedef _Reads = ({
   Map<int, _Coverage> reach,
   List<int> limits,
   Set<String> dmChannels,
+  String recipient,
 });
 
 extension on _Cursor {

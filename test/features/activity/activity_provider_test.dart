@@ -1567,60 +1567,85 @@ void main() {
       expect(feed.mentions.map((item) => item.id), isNot(contains('dm')));
     });
 
-    test(
-      'workflow attribution from DM history does not fill the mention page',
-      () async {
-        final session = _RecordingSessionNotifier()
-          ..seed(message('removed', 1, channel: 'dm-1'));
-        final container = await start(session);
-        expect(
-          container.read(activityProvider).requireValue.mentions.single.id,
-          'removed',
-        );
-        session.unseed('removed');
-        for (var i = 0; i < 48; i++) {
-          session.seed(message('channel-$i', 100 + i, channel: 'channel-1'));
-        }
-        for (final explicit in [false, true]) {
-          session.seed(
-            NostrEvent(
-              id: 'workflow-$explicit',
-              pubkey: 'agent_pk',
-              createdAt: 1700000300,
-              kind: 9,
-              content: 'workflow',
-              sig: '',
-              tags: [
-                ['h', 'dm-1'],
-                ['buzz:workflow', 'true'],
-                ['p', 'me_pk', '', 'owner'],
-                if (explicit) ['p', 'me_pk'],
-              ],
-            ),
+    for (final uppercase in [false, true]) {
+      test(
+        'DM history respects exact mention recipients (uppercase: $uppercase)',
+        () async {
+          NostrEvent upperDm(String id, int at) => NostrEvent(
+            id: id,
+            pubkey: 'agent_pk',
+            createdAt: 1700000000 + at,
+            kind: 9,
+            content: 'hi',
+            sig: '',
+            tags: [
+              ['h', 'dm-1'],
+              ['p', 'ME_PK'],
+            ],
           );
-        }
-        // The DM page ends above the deleted mention, then fails to refill.
-        for (var i = 0; i < 28; i++) {
-          session.seed(
-            message(
-              'plain-$i',
-              200 + i,
-              channel: 'dm-1',
-              mention: false,
-              quiet: i == 0,
-            ),
+          final session = _RecordingSessionNotifier()
+            ..seed(message('removed', 1, channel: 'dm-1'))
+            ..seed(upperDm('cached', 2));
+          final container = await start(session);
+          expect(
+            container
+                .read(activityProvider)
+                .requireValue
+                .mentions
+                .map((item) => item.id),
+            ['cached', 'removed'],
           );
-        }
-        session.failPages = true;
-        final feed = await refresh(container);
-        expect(feed.complete, isFalse);
-        expect(feed.mentions.map((item) => item.id), [
-          'workflow-true',
-          for (var i = 47; i >= 0; i--) 'channel-$i',
-        ]);
-      },
-    );
-
+          session.unseed('removed');
+          for (var i = 0; i < 48; i++) {
+            session.seed(message('channel-$i', 100 + i, channel: 'channel-1'));
+          }
+          for (final explicit in [false, true]) {
+            if (!explicit && uppercase) {
+              session.seed(upperDm('uppercase', 301));
+              continue;
+            }
+            session.seed(
+              NostrEvent(
+                id: 'workflow-$explicit',
+                pubkey: 'agent_pk',
+                createdAt: 1700000300,
+                kind: 9,
+                content: 'workflow',
+                sig: '',
+                tags: [
+                  ['h', 'dm-1'],
+                  ['buzz:workflow', 'true'],
+                  ['p', 'me_pk', '', 'owner'],
+                  if (explicit) ['p', 'me_pk'],
+                ],
+              ),
+            );
+          }
+          // The DM page ends above the deleted mention, then fails to refill.
+          for (var i = 0; i < 28; i++) {
+            session.seed(
+              message(
+                'plain-$i',
+                200 + i,
+                channel: 'dm-1',
+                mention: false,
+                quiet: i < 2,
+              ),
+            );
+          }
+          session.failPages = true;
+          final feed = await refresh(container);
+          expect(feed.complete, isFalse);
+          expect(feed.mentions.map((item) => item.id), [
+            if (uppercase) 'uppercase',
+            'workflow-true',
+            for (var i = 47; i >= 0; i--) 'channel-$i',
+            // Only the DM read can return this display mention. Its refill failed.
+            'cached',
+          ]);
+        },
+      );
+    }
     test('a DM read that fails keeps its mentions past what the mention read '
         'loaded', () async {
       // 50 newer channel mentions fill the mention window, so the DM that
