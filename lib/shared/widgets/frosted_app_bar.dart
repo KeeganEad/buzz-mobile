@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'adaptive_conversation_pane.dart';
 import 'bottom_up_page_route.dart';
 import 'package:duo_kit/duo_kit.dart';
@@ -103,10 +104,9 @@ double _nativeCompactHeight(BuildContext context, [double titleHeight = 0]) {
 
 bool hasIosPortraitHeader(BuildContext context) {
   if (defaultTargetPlatform != TargetPlatform.iOS) return false;
-  final view = View.of(context);
   return IosNavigationMetrics.of(
         context,
-      ).portraitHeaderFor(view.physicalSize / view.devicePixelRatio) !=
+      ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context)) !=
       null;
 }
 
@@ -136,9 +136,9 @@ double frostedAppBarHeight(
 }) {
   final portraitHeader =
       alignWithStatusRegion && defaultTargetPlatform == TargetPlatform.iOS
-      ? IosNavigationMetrics.of(context).portraitHeaderFor(
-          View.of(context).physicalSize / View.of(context).devicePixelRatio,
-        )
+      ? IosNavigationMetrics.of(
+          context,
+        ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context))
       : null;
   if (portraitHeader != null && useNativeNavigation) {
     return max(MediaQuery.paddingOf(context).top, portraitHeader.bottom) +
@@ -356,14 +356,13 @@ class FrostedAppBar extends StatelessWidget {
 
   /// The two-panel Messages list, whose expanded title centers in its pane.
   bool _isSplitMessages(BuildContext context, FoldStrip? strip) {
-    final view = View.of(context);
     return nativeLargeTitleWithActions &&
         (nativeLargeTitle || nativeTitle == '') &&
         strip != null &&
         usesConversationPanes(
           context,
           strip: strip,
-          windowSize: view.physicalSize / view.devicePixelRatio,
+          windowSize: ProfileWorkspace.windowSizeOf(context),
         );
   }
 
@@ -484,11 +483,10 @@ class FrostedAppBar extends StatelessWidget {
       final offset = IosNavigationScrollScope.maybeOf(context);
       // The bar reads the scroll offset itself, so scrolling rebuilds only
       // the frame around it, not its native payload.
-      final view = View.of(context);
       final portraitHeader = alignWithStatusRegion
           ? IosNavigationMetrics.of(
               context,
-            ).portraitHeaderFor(view.physicalSize / view.devicePixelRatio)
+            ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context))
           : null;
       final portraitTitleRow = nativeLargeTitleWithActions
           ? portraitHeader
@@ -798,9 +796,9 @@ class FrostedAppBar extends StatelessWidget {
   }) {
     final portraitHeader =
         alignWithStatusRegion && defaultTargetPlatform == TargetPlatform.iOS
-        ? IosNavigationMetrics.of(context).portraitHeaderFor(
-            View.of(context).physicalSize / View.of(context).devicePixelRatio,
-          )
+        ? IosNavigationMetrics.of(
+            context,
+          ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context))
         : null;
     final scrollUnder = FrostedScrollUnderScope.maybeOf(context);
     final isScrolledUnder =

@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
@@ -233,9 +234,9 @@ class IosNavigationBar extends HookConsumerWidget {
     final viewKey = useMemoized(GlobalKey.new);
     final reportedSlot = useState<({int layout, Rect rect})?>(null);
     final layoutCounter = useRef(0);
-    final portraitHeader = IosNavigationMetrics.of(context).portraitHeaderFor(
-      View.of(context).physicalSize / View.of(context).devicePixelRatio,
-    );
+    final portraitHeader = IosNavigationMetrics.of(
+      context,
+    ).portraitHeaderFor(ProfileWorkspace.windowSizeOf(context));
     final inlinePortrait = portraitHeader != null && titleAvatars.isNotEmpty;
     final portraitLayout = useMemoized(() => ++layoutCounter.value, [
       inlinePortrait,

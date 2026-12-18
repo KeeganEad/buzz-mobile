@@ -11,6 +11,7 @@ import 'shared/community/community.dart';
 import 'shared/community/community_provider.dart';
 import 'shared/diagnostics/diagnostic_reporter.dart';
 import 'shared/hosted/account_identity_store.dart';
+import 'shared/hosted/builderlab_account.dart';
 import 'shared/hosted/hosted_relay_auth.dart';
 import 'shared/hosted/organization_join_failure.dart';
 import 'shared/hosted/organization_environment.dart';
@@ -46,16 +47,23 @@ class OrganizationAppEntry extends HookConsumerWidget {
       // Reports name the request that failed during this attempt, not before.
       account.lastUnavailableCause = null;
       account.lastRejectedRequest = null;
-      account.lastAssertedPubkey = null;
       // Read now: the identity sheet can report after this landing unmounts.
       final reporter = ref.read(diagnosticReporterProvider);
+      // A failed session recheck can clear the verified account.
+      final session = account.account;
+      account.clearAssertedPubkey(session);
+      final lookup = RefusalEvidence();
       void report(String cause, [StackTrace? stackTrace]) {
         reporter.reportError(
           OrganizationJoinFailure(
             step: step,
             cause: cause,
+            subject: session?.subject,
+            refusals: step == OrganizationJoinStep.identityLookup
+                ? lookup.refusals
+                : const [],
             // A first join binds its key at the assertion.
-            pubkey: bound ?? account.lastAssertedPubkey,
+            pubkey: bound ?? account.assertedPubkeyFor(session),
           ),
           stackTrace ?? StackTrace.current,
           operation: DiagnosticOperation.organizationJoin,
@@ -66,7 +74,7 @@ class OrganizationAppEntry extends HookConsumerWidget {
       }
 
       try {
-        bound = await organizationBoundPubkey(account);
+        bound = await lookup.observe(() => organizationBoundPubkey(account));
         if (!current()) return;
         Community community;
         if (bound != null) {
@@ -150,7 +158,17 @@ class OrganizationAppEntry extends HookConsumerWidget {
       } catch (error, stackTrace) {
         debugPrint('Organization community entry failed: $error');
         if (context.mounted) {
-          report(OrganizationJoinFailure.causeOf(error, account), stackTrace);
+          report(
+            step == OrganizationJoinStep.identityLookup &&
+                    (error == AccountFailure.denied ||
+                        error == AccountFailure.accountSetupRequired)
+                ? lookup.lookupDenial(
+                    session?.buzzEnabled,
+                    setupRequired: error == AccountFailure.accountSetupRequired,
+                  )
+                : OrganizationJoinFailure.causeOf(error, account),
+            stackTrace,
+          );
           joinFailed.value = _JoinFailure.failed;
         }
       } finally {

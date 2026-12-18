@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:buzz/features/onboarding/self_hosted_entry_sheet.dart';
+import 'package:buzz/features/pairing/pairing_provider.dart';
 import 'package:buzz/features/settings/settings_page.dart';
 import 'package:buzz/onboarding_app_entry.dart';
 import 'package:buzz/shared/auth/auth.dart';
@@ -16,6 +17,7 @@ import 'package:buzz/shared/hosted/organization_environment.dart';
 import 'package:buzz/shared/hosted/organization_join_failure.dart';
 import 'package:buzz/shared/hosted/organization_sign_in.dart';
 import 'package:buzz/shared/push/push_bridge.dart';
+import 'package:buzz/shared/relay/relay.dart' show relaySessionProvider;
 import 'package:buzz/shared/widgets/ios_navigation_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -28,6 +30,7 @@ import 'package:http/testing.dart';
 import 'package:nostr/nostr.dart' as nostr;
 
 import '../../helpers/widget_helpers.dart';
+import '../../helpers/fake_relay.dart';
 import '../../helpers/test_assertion.dart';
 
 /// Runs as an internal build, for example:
@@ -59,14 +62,19 @@ void main() {
 
       // The first join is cancelled after its probe bound the new key. The
       // retry must reuse that key, which exists only in the pending slot.
-      _Auth.dropNext = true;
+      final probe = harness.holdProbe = Completer<void>();
       await harness.signIn();
+      await tester.pumpWidget(const SizedBox());
+      probe.complete();
+      await harness.settle();
+      await harness.open();
       expect(await harness.saved(), isEmpty);
       final cancelled = harness.probes.single.community;
       expect(tenant.bound, cancelled.pubkey);
       await harness.signIn();
 
-      final login = harness.browserUrls.single;
+      expect(harness.browserUrls, hasLength(2));
+      final login = harness.browserUrls.first;
       expect(login.origin, OrganizationEnvironment.origin!.origin);
       expect(login.path, '/api/goose/v1/auth/login');
       expect(login.queryParameters['product'], 'buzz');
@@ -163,7 +171,7 @@ void main() {
       // credential that sign-out was retiring.
       await harness.signIn();
       debugDefaultTargetPlatformOverride = null;
-      expect(harness.browserUrls, hasLength(2));
+      expect(harness.browserUrls, hasLength(3));
       final second = await harness.joinedCommunity();
       expect(second.pubkey, first.pubkey);
       expect(tenant.recoveries, 0);
@@ -306,6 +314,7 @@ void main() {
       // A report names the key the account had bound by then, including one
       // a first join's assertion bound. Until the lookup answers, no member.
       for (final failure in harness.reports) {
+        expect(failure.subject, 'member');
         expect(
           failure.pubkey,
           failure.step == OrganizationJoinStep.identityLookup
@@ -331,6 +340,113 @@ void main() {
     }, skip: skip);
   }
 
+  testWidgets('missing product is attributed to the verified account', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final tenant = _Tenant()
+      ..identityStatus = 403
+      ..products = ['BUILDERLAB_PRODUCT_BUILDERLAB'];
+    final harness = _Harness(tester, tenant);
+    await harness.open();
+    await harness.signIn();
+    final failure = harness.reports.single;
+    expect(failure.subject, 'member');
+    expect(failure.cause, 'account.denied.http403.buzzNotListed');
+  }, skip: skip);
+  for (final expired in [true, false]) {
+    testWidgets(
+      'identity 401 with ${expired ? "expired" : "timed out"} session recheck',
+      (tester) async {
+        FlutterSecureStorage.setMockInitialValues({});
+        final tenant = _Tenant()..identityStatus = 401;
+        final harness = _Harness(tester, tenant);
+        await harness.open();
+        await harness.signIn();
+        expect(
+          harness.reports.single.cause,
+          'account.denied.http401.validSession',
+        );
+        harness.reports.clear();
+        if (expired) {
+          tenant.sessionStatus = 401;
+        } else {
+          tenant.sessionTimeout = true;
+        }
+        await harness.signIn();
+        final failure = harness.reports.single;
+        expect(failure.subject, 'member');
+        expect(
+          failure.cause,
+          expired ? 'account.signedOut' : 'account.unavailable.timedOut',
+        );
+        expect(
+          failure.refusals.map((r) => (r.sessionCheck, r.status, r.rayId)),
+          [
+            (false, 401, '1111222233334444'),
+            if (expired) (true, 401, 'abcdef0123456789'),
+          ],
+        );
+      },
+      skip: skip,
+    );
+  }
+  testWidgets('setup required preserves the identity refusal on the error', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final tenant = _Tenant()
+      ..needsDetails = true
+      ..identityStatus = 403;
+    final harness = _Harness(tester, tenant);
+    await harness.open();
+    await harness.signIn();
+    expect(
+      harness.reports.single.cause,
+      'account.denied.http403.setupRequired',
+    );
+  }, skip: skip);
+  testWidgets(
+    'denials followed by a successful retry stay with the same account',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final tenant = _Tenant()..identityStatus = 401;
+      final harness = _Harness(tester, tenant);
+      await harness.open();
+      await harness.signIn();
+      tenant.sessionStatus = 403;
+      await harness.signIn();
+      tenant.sessionStatus = null;
+      tenant.identityStatus = 403;
+      await harness.signIn();
+      tenant.serverDate = 'Mon, 01 Jan 2001 00:00:00 GMT';
+      await harness.signIn();
+      tenant.identityStatus = null;
+      await harness.signIn();
+      await harness.joinedCommunity();
+      expect(harness.reports.map((e) => e.cause), [
+        'account.denied.http401.validSession',
+        'account.denied.http401.sessionCheck403',
+        'account.denied.http403.buzzListed',
+        'account.denied.http403.clockSkewSuspected',
+      ]);
+      expect(
+        harness.reports.map(
+          (failure) =>
+              failure.refusals.map((r) => (r.sessionCheck, r.status, r.rayId)),
+        ),
+        [
+          [(false, 401, '1111222233334444')],
+          [(false, 401, '1111222233334444'), (true, 403, 'abcdef0123456789')],
+          [(false, 403, '0123456789abcdef')],
+          [(false, 403, '0123456789abcdef')],
+        ],
+      );
+      expect(harness.reports.map((e) => e.subject), everyElement('member'));
+    },
+    skip: skip,
+  );
+
   testWidgets('a sheet join that fails after admission keeps its message and '
       'its report', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -349,12 +465,21 @@ void main() {
     await harness.signIn();
     // Admission makes the member authenticated, so the app swaps the landing
     // for Home under the sheet. The sheet's next storage read then fails.
-    _Auth.onAdmitted = () => storage.failNext = true;
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(_AuthGate)),
+    );
+    final subscription = container.listen(authProvider, (_, next) {
+      if (next.value?.status == AuthStatus.authenticated) {
+        storage.failNext = true;
+      }
+    });
     await tester.tap(find.bySemanticsLabel(RegExp('^Use ')));
     await harness.settle();
     expect(find.text('Home'), findsOneWidget);
 
+    subscription.close();
     storage.held!.complete();
+
     await harness.settle();
 
     expect(
@@ -368,6 +493,13 @@ void main() {
       harness.reports.map((failure) => '${failure.step.name} ${failure.cause}'),
       ['admission other.StateError'],
     );
+
+    // The sheet stays open after the failed read. Retrying the same key
+    // finishes cleanup for the join that already activated the community.
+    await tester.tap(find.bySemanticsLabel(RegExp('^Use ')));
+    await harness.settle();
+    expect(find.text('Home'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Use ')), findsNothing);
   }, skip: skip);
 
   test('communities on other relays stay stored but hidden and are never '
@@ -403,6 +535,20 @@ void main() {
     expect(await storage.loadAll(), isEmpty);
     expect((await everything.loadAll()).map((item) => item.id), [other.id]);
   }, skip: skip);
+  test('internal pairing asks for desktop recovery on invalid input', () async {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    for (final code in [
+      'nostrpair://desktop?mode=recover&extra=%FF',
+      'buzz://legacy?mode=recover',
+    ]) {
+      await container.read(pairingProvider.notifier).pair(code);
+      expect(
+        container.read(pairingProvider).errorMessage,
+        'Scan a desktop recovery code.',
+      );
+    }
+  }, skip: skip);
 }
 
 final _otherKey = nostr.Keys.generate();
@@ -413,6 +559,11 @@ final _otherKey = nostr.Keys.generate();
 class _Tenant {
   String? bound;
   int? identityStatus;
+  int? sessionStatus;
+  var sessionTimeout = false;
+  var needsDetails = false;
+  String? serverDate;
+  List<String>? products = ['BUILDERLAB_PRODUCT_BUZZ'];
   final backups = <String, String>{};
   String? sealed;
   var enrollments = 0;
@@ -429,10 +580,32 @@ class _Tenant {
           'session_credential': 'session',
           'expires_at': expiry.toIso8601String(),
         };
+      case '/v1/auth/me' when sessionTimeout:
+        throw TimeoutException('session check');
+      case '/v1/auth/me' when sessionStatus != null:
+        return http.Response(
+          '{}',
+          sessionStatus!,
+          headers: {'CF-Ray': 'abcdef0123456789-LAX'},
+        );
       case '/v1/auth/me':
-        result = {'subject': 'member', 'expires_at': expiry.toIso8601String()};
+        result = {
+          'subject': 'member',
+          'expires_at': expiry.toIso8601String(),
+          'enabled_products': ?products,
+          if (needsDetails) 'account_status': 'ACCOUNT_STATUS_NEEDS_DETAILS',
+        };
       case '/v1/buzz/nostr-identities/current' when identityStatus != null:
-        return http.Response('{}', identityStatus!);
+        return http.Response(
+          '{}',
+          identityStatus!,
+          headers: {
+            'date': ?serverDate,
+            'cf-ray': identityStatus == 401
+                ? '1111222233334444-SFO'
+                : '0123456789abcdef',
+          },
+        );
       case '/v1/buzz/nostr-identities/current':
         result = {
           'identity': bound == null ? null : {'pubkey_hex': bound},
@@ -514,6 +687,7 @@ class _Harness {
 
   /// Thrown by the relay check instead of admitting the member.
   Object? refusal;
+  Completer<void>? holdProbe;
 
   /// The app's community storage.
   CommunityStorage storage = CommunityStorage();
@@ -553,6 +727,7 @@ class _Harness {
       WidgetHelpers.testable(
         disableAnimations: true,
         overrides: [
+          relaySessionProvider.overrideWith(() => FakeRelay().session),
           organizationAccountProvider.overrideWith((ref) {
             final account = BuilderlabAccountClient(
               accountOrigin: origin,
@@ -571,7 +746,9 @@ class _Harness {
           organizationSignInProvider.overrideWith((ref) {
             final signIn = OrganizationSignIn(
               account: ref.watch(organizationAccountProvider)!,
-              browser: _Browser(browserUrls.add, origin: origin),
+              browser: _Browser((uri) {
+                browserUrls.add(uri);
+              }, origin: origin),
               reconnect: () async {},
             );
             ref.onDispose(signIn.dispose);
@@ -581,9 +758,9 @@ class _Harness {
           relayProbeProvider.overrideWithValue((community, headers) async {
             if (refusal case final refusal?) throw refusal;
             probes.add((community: community, headers: headers));
+            await holdProbe?.future;
           }),
           diagnosticReporterProvider.overrideWithValue(_Reports(reports)),
-          authProvider.overrideWith(_Auth.new),
           communityStorageProvider.overrideWithValue(storage),
         ],
         child: child,
@@ -656,41 +833,6 @@ class _Browser extends BrowserAuth {
       );
   @override
   Future<void> initialize() async {}
-}
-
-/// Admission at the relay boundary: saves the community as the real
-/// notifier does once the relay accepts it.
-class _Auth extends AuthNotifier {
-  /// The next admission returns without saving, as a cancelled one does.
-  static var dropNext = false;
-
-  @override
-  Future<AuthState> build() async =>
-      const AuthState(status: AuthStatus.unauthenticated);
-
-  @override
-  Future<void> authenticateWithCommunity(
-    Community community, {
-    bool Function()? shouldContinue,
-    bool activate = true,
-  }) async {
-    if (dropNext) {
-      dropNext = false;
-      return;
-    }
-    final storage = CommunityStorage();
-    await storage.saveAll([...await storage.loadAll(), community]);
-    if (onAdmitted case final admitted?) {
-      onAdmitted = null;
-      admitted();
-      state = AsyncData(
-        AuthState(status: AuthStatus.authenticated, community: community),
-      );
-    }
-  }
-
-  /// Runs once at the next admission, which then authenticates the member.
-  static void Function()? onAdmitted;
 }
 
 /// Community storage whose read after [failNext] waits for [held], then fails.

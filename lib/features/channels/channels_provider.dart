@@ -24,6 +24,7 @@ import 'channel_management_provider.dart'
     show ChannelMember, channelDetailsProvider;
 import 'channel_mutes/channel_mutes_provider.dart';
 import 'huddle_channel_filter.dart';
+import 'membership_authority_store.dart';
 import 'saved_channel_page.dart';
 import '../../shared/read_state/read_state_provider.dart';
 import '../../shared/read_state/read_state_time.dart';
@@ -35,6 +36,7 @@ import 'unread_badge/observed_unread_event.dart';
 import 'unread_badge/should_notify_for_event.dart';
 
 part 'channel_directory.dart';
+part 'channel_list_reads.dart';
 part 'huddle_creation_receipts.dart';
 part 'channel_lookup.dart';
 part 'channel_unread_deletions.dart';
@@ -159,7 +161,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   String? _memberSnapshotPubkey;
   Map<String, List<ChannelMember>> _memberSnapshotsByChannelId = const {};
   bool _hasAuthoritativeMemberships = false;
-  List<NostrEvent> _directoryMetas = const [];
+  Map<String, NostrEvent> _directoryMetas = const {};
   // The scope and read times of [_directoryMetas]; a switch resets them.
   final _savedDirectory = _SavedDirectory();
   Set<String> _hiddenDmIds = const {};
@@ -193,8 +195,10 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// Keeps [channel], opened before this list has it, findable by
   /// [channelById] and [channelByIdProvider] until the list has it.
   void rememberOpened(Channel channel) {
+    // A later, older list row must not bring back a manager it replaced.
+    ref.read(membershipAuthorityStoreProvider).acceptChannel(channel);
     // The open's background refresh may have listed it already.
-    if (state.value?.any((listed) => listed.id == channel.id) ?? false) return;
+    if (state.asData?.value.any((row) => row.id == channel.id) ?? false) return;
     ref.read(_openedAheadProvider.notifier).remember(channel);
   }
 
@@ -264,7 +268,7 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       _memberSnapshotPubkey = pubkey;
       _memberSnapshotsByChannelId = const {};
       _hasAuthoritativeMemberships = false;
-      _directoryMetas = const [];
+      _directoryMetas = const {};
       _savedDirectory.reset();
       _hiddenDmIds = const {};
       _verifiedHuddleIds.clear();
@@ -467,7 +471,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // ever regresses. The composite cursor preserves tied-timestamp rows.
     if (fetchDirectory) {
       final read = await _refreshCoordinator.loadDirectory(session, fence);
-      if (read != null) _installFullRead(read, fence.scope);
+      if (read != null) {
+        _installFullRead(read, fence.scope, joining: memberChannelIds);
+      }
     }
     final directoryMetas = _directoryMetas;
 
@@ -475,10 +481,11 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     // but stale revisions from before the relay's d_tag backfill can linger.
     final dedupedMetas = _latestChannelEvents([
       ...memberMetas,
-      ..._directoryMetas,
+      ..._directoryMetas.values,
     ], kind: 39000);
     final parsedMetas = {
-      for (final event in dedupedMetas) event: ChannelData.fromEvent(event),
+      for (final event in dedupedMetas.values)
+        event: ChannelData.fromEvent(event),
     };
     // Membership discovery already returned the full authoritative rosters.
     // Their owner roles validate Huddle links without downloading them again.
@@ -558,15 +565,19 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
     if (hiddenDmIds != null) _hiddenDmIds = Set.unmodifiable(hiddenDmIds);
 
     final channels = <Channel>[];
+    final authorities = ref.read(membershipAuthorityStoreProvider);
     for (final entry in visibleMetas) {
       final id = entry.value.id;
       final isMember = memberChannelIds.contains(id);
       final channel = _channelFromMeta(
         entry.key,
         entry.value,
+        authorities,
         isMember: isMember,
         displayNames: displayNames,
       );
+      // Preserve the newest manager across membership loss or a directory drop.
+      authorities.acceptChannel(channel, onlyTracked: !isMember);
       // Ephemeral (TTL) channels are surfaced in the list with an
       // `_EphemeralBadge` rendered in `channels_page.dart` — they shouldn't be
       // hidden. Desktop shows them too. Previously dropped here unconditionally,
@@ -838,7 +849,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// can render real names instead of the relay-canonical "DM" name.
   Channel _channelFromMeta(
     NostrEvent event,
-    ChannelData data, {
+    ChannelData data,
+    MembershipAuthorityStore authorities, {
     required bool isMember,
     Map<String, String> displayNames = const {},
   }) {
@@ -877,6 +889,9 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
       ttlDeadline: data.ttlDeadline,
       isUnlisted: data.isUnlisted,
       joinsAsGuest: data.joinsAsGuest,
+      authorityScope: authorities.scope,
+      membershipAuthority: data.membershipAuthority,
+      metadataRevision: (createdAt: event.createdAt, id: event.id),
     );
   }
 
@@ -1039,18 +1054,30 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// filters the read by the caller's access, so call this only on a
   /// connected session. Like directory discovery, a private channel or DM
   /// opens only from the member list. Returns null when no channel qualifies.
-  Future<Channel?> fetchOpenChannel(String channelId) async {
-    final metas = await ref
-        .read(relaySessionProvider.notifier)
-        .fetchHistory(NostrFilters.channelMetadata([channelId]));
-    final latest = _latestChannelEvents(
-      metas,
-      kind: 39000,
-    ).where((event) => event.getTagValue('d') == channelId).firstOrNull;
-    if (latest == null) return null;
-    final data = ChannelData.fromEvent(latest);
-    if (data.visibility == 'private' || data.channelType == 'dm') return null;
-    return _channelFromMeta(latest, data, isMember: false);
+  Future<Channel?> fetchOpenChannel(
+    String channelId, {
+    bool strong = false,
+  }) async {
+    final authorities = ref.read(membershipAuthorityStoreProvider);
+    final finish = authorities.beginOpen(channelId);
+    try {
+      _seedOpenFromDirectory(channelId, authorities);
+      final metas = await _readChannelMetadata(channelId, strong: strong);
+      final latest = _latestChannelEvents(metas, kind: 39000)[channelId];
+      if (latest == null) return null;
+      final data = ChannelData.fromEvent(latest);
+      if (data.visibility == 'private' || data.channelType == 'dm') return null;
+      final channel = _channelFromMeta(
+        latest,
+        data,
+        authorities,
+        isMember: false,
+      );
+      authorities.acceptChannel(channel);
+      return channel;
+    } finally {
+      finish();
+    }
   }
 
   /// Makes the directory available to a reader that just opened: restores

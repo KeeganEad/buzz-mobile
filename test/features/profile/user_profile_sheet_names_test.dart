@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:buzz/shared/widgets/ios_glass_navigation_button.dart';
 import 'package:buzz/features/channels/message_mention_pill.dart';
 import 'package:buzz/features/profile/profile_details.dart';
 import 'package:buzz/shared/mentions/agent_identity_provider.dart';
@@ -9,7 +10,7 @@ import 'package:buzz/shared/widgets/navigation_backdrop.dart';
 import 'package:buzz/features/profile/profile_sheet_layout.dart';
 import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 import 'package:flutter/services.dart';
-import 'package:buzz/shared/relay/relay_provider.dart';
+import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/hosted/builderlab_build.dart';
 import 'package:buzz/shared/utils/string_utils.dart';
 import 'package:buzz/shared/widgets/buzz_toast.dart';
@@ -24,7 +25,7 @@ import 'package:buzz/shared/theme/theme.dart';
 import 'package:buzz/shared/theme/profile_contrast.dart';
 import 'dart:ui' show SemanticsAction;
 import 'package:buzz/shared/custom_emoji/custom_emoji_render.dart';
-import 'package:buzz/shared/relay/nostr_models.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -783,6 +784,136 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(UserProfileSheet), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('photo Back stays inside the left rail safe area', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(678, 466);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      left: 76,
+    );
+    addTearDown(tester.view.reset);
+    var tapped = false;
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: ProfileSheetLayout(
+              hero: const Text('Scout'),
+              body: const SizedBox(),
+              initiallyExpanded: true,
+              photoOpen: true,
+              enlargedPhoto: const SizedBox.expand(),
+              onPhotoBack: () => tapped = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final back = find.byWidgetPredicate(
+      (w) =>
+          w is IosGlassNavigationButton &&
+          w.icon == IosGlassNavigationIcon.back,
+    );
+    expect(tester.getTopLeft(back).dx, greaterThanOrEqualTo(76));
+    tester.widget<IosGlassNavigationButton>(back).onPressed!();
+    await tester.pumpAndSettle();
+    expect(tapped, true);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('folded Duo profile fills the bottom inset behind its content', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    const channel = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    late Map request;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'prepare') request = call.arguments as Map;
+      return call.method == 'prepare' || call.method == 'present';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.view.physicalSize = const Size(466, 678);
+    tester.view.padding = const FakeViewPadding(right: 76, bottom: 34);
+    tester.view.viewPadding = tester.view.padding;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          userCacheProvider.overrideWith(
+            () => _UserCache({
+              scout: UserProfile(pubkey: scout, displayName: 'Scout'),
+            }),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showUserProfileSheet(
+                  context,
+                  scout,
+                  initiallyExpanded: true,
+                ),
+                child: const Text('Open profile'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open profile'));
+    await tester.pumpAndSettle();
+    final viewport = find.byType(SingleChildScrollView).first;
+    expect(
+      tester.getBottomRight(find.byType(ProfileSheetLayout)),
+      const Offset(466, 678),
+    );
+    final padding = tester.widget<SingleChildScrollView>(viewport).padding!;
+    expect(padding.resolve(TextDirection.ltr).bottom, 34);
+    expect(padding.resolve(TextDirection.ltr).right, 76);
+    expect(find.byType(NativeProfileSheet), findsOneWidget);
+    final close = find.byKey(const ValueKey('buzz-sheet-ios-glass-close'));
+    expect(close, findsNothing);
+    expect(request['allowRailClose'], true);
+    Future<void> moveClose(bool rail) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('railOwnership', {'id': request['id'], 'inRail': rail}),
+        ),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    tester.view.physicalSize = const Size(669, 951);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      top: 82,
+    );
+    await moveClose(false);
+    expect(close, findsOneWidget);
+    tester.view.physicalSize = const Size(678, 466);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      left: 76,
+    );
+    await moveClose(true);
+    expect(close, findsNothing);
+    await messenger.handlePlatformMessage(
+      channel.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('railClose', {'id': request['id']}),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(NativeProfileSheet), findsNothing);
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets(
     'agent sheet keeps scroll content inside landscape and bottom insets',

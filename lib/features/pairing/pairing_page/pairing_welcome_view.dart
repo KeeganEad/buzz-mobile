@@ -336,6 +336,7 @@ class _PairingWelcomeView extends HookWidget {
     }
 
     final canRevealOptions =
+        onSignIn == null &&
         connectionLanding &&
         !showConnectionOptions &&
         !existingUser &&

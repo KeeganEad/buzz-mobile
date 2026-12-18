@@ -1,3 +1,4 @@
+import 'package:buzz/shared/widgets/profile_workspace.dart';
 import '../../shared/widgets/reduce_motion.dart';
 import '../../shared/widgets/use_scroll_to_top_on.dart';
 
@@ -273,8 +274,7 @@ class CatchUpPage extends HookConsumerWidget {
     final feedKey = useMemoized(GlobalKey.new);
     final fold = FoldGeometry.of(context);
     final strip = DuoToolbarScope.maybeStripOf(context) ?? fold.strip;
-    final window =
-        View.of(context).physicalSize / View.of(context).devicePixelRatio;
+    final window = ProfileWorkspace.windowSizeOf(context);
     final cover =
         defaultTargetPlatform == TargetPlatform.iOS &&
         strip != null &&

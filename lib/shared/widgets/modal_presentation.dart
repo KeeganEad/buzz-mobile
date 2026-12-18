@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../theme/theme.dart';
 import 'buzz_sheet_header.dart';
 import 'native_profile_sheet.dart';
+import 'profile_workspace.dart';
 import 'ios_composition_layer.dart';
 import 'duo_toolbar.dart';
 import 'ios_navigation_bar.dart';
@@ -46,6 +47,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
   Color? barrierColor,
   bool nativeIosBarrier = false,
   bool detentCorners = false,
+  bool nativeDuoProfile = false,
   bool initiallyExpanded = false,
   bool isScrollControlled = false,
   double scrollControlDisabledMaxHeightRatio = 9.0 / 16.0,
@@ -66,11 +68,12 @@ Future<T?> showBuzzModalBottomSheet<T>({
   bool? requestFocus,
 }) {
   final isIos = defaultTargetPlatform == TargetPlatform.iOS;
-  final startsFullWidth =
-      useDuoFullWidth &&
-      (DuoToolbarScope.maybeOf(context)?.strip ??
-              FoldGeometry.of(context).strip) !=
-          null;
+  final localProfile = ProfileWorkspace.inViewport(context);
+  final initialStrip = !localProfile && useDuoFullWidth
+      ? DuoToolbarScope.maybeOf(context)?.strip ??
+            FoldGeometry.of(context).strip
+      : null;
+  final startsFullWidth = initialStrip != null;
   final theme = Theme.of(context);
   // Explicitly colored sheets (for example the dark Huddle drawer) own their
   // complete surface treatment. Standard utility sheets use the quieter page
@@ -88,9 +91,10 @@ Future<T?> showBuzzModalBottomSheet<T>({
   Widget buildSheet(BuildContext sheetContext) {
     // Read the current window on every posture change. Keeping these values
     // outside the builder leaves Close owned by a rail that may disappear.
-    final strip =
-        DuoToolbarScope.maybeOf(sheetContext)?.strip ??
-        FoldGeometry.of(sheetContext).strip;
+    final strip = localProfile
+        ? null
+        : DuoToolbarScope.maybeOf(sheetContext)?.strip ??
+              FoldGeometry.of(sheetContext).strip;
     final fullWidth = strip != null && useDuoFullWidth;
     final currentTheme = detentCorners ? Theme.of(sheetContext) : sheetTheme;
     final currentSurface = detentCorners
@@ -132,8 +136,8 @@ Future<T?> showBuzzModalBottomSheet<T>({
                   child: SafeArea(
                     top: false,
                     bottom: false,
-                    left: fullWidth && padHorizontal,
-                    right: fullWidth && padHorizontal,
+                    left: (fullWidth || localProfile) && padHorizontal,
+                    right: (fullWidth || localProfile) && padHorizontal,
                     child: _SheetContent(
                       title: title,
                       showCloseButton: showCloseButton,
@@ -205,7 +209,7 @@ Future<T?> showBuzzModalBottomSheet<T>({
 
   Future<T?> flutterSheet() {
     if (isIos && nativeIosBarrier) {
-      final navigator = Navigator.of(context, rootNavigator: true);
+      final navigator = Navigator.of(context, rootNavigator: !localProfile);
       final localizations = MaterialLocalizations.of(context);
       return navigator.push(
         _NativeBarrierSheetRoute<T>(
@@ -249,7 +253,8 @@ Future<T?> showBuzzModalBottomSheet<T>({
       isScrollControlled: isScrollControlled,
       scrollControlDisabledMaxHeightRatio: scrollControlDisabledMaxHeightRatio,
       useRootNavigator:
-          (isIos && useDuoFullWidth) || startsFullWidth || useRootNavigator,
+          !localProfile &&
+          ((isIos && useDuoFullWidth) || startsFullWidth || useRootNavigator),
       isDismissible: isDismissible,
       enableDrag: enableDrag,
       // The shared header owns the handle so Android does not reserve a second
@@ -266,11 +271,27 @@ Future<T?> showBuzzModalBottomSheet<T>({
     );
   }
 
-  if (isIos && detentCorners && !startsFullWidth) {
+  if (isIos && detentCorners && (!startsFullWidth || nativeDuoProfile)) {
+    final view = View.of(context);
+    final window = view.physicalSize / view.devicePixelRatio;
+    // In portrait the inner display's status cluster moves above the sheet.
+    final portraitCluster =
+        window.height > window.width &&
+        view.viewPadding.top / view.devicePixelRatio > 50;
+    final centered =
+        nativeDuoProfile &&
+        window.shortestSide >= 600 &&
+        (startsFullWidth || portraitCluster);
     return showNativeProfileSheet<T>(
+      allowRailClose:
+          nativeDuoProfile &&
+          showRailCloseButton &&
+          (startsFullWidth || centered),
+      initiallyInRail: startsFullWidth && !centered,
       context: context,
       builder: builder,
-      initiallyExpanded: initiallyExpanded,
+      centered: centered,
+      initiallyExpanded: centered || initiallyExpanded,
       fallback: flutterSheet,
     );
   }
@@ -451,7 +472,7 @@ Future<T?> showBuzzDialog<T>({
     barrierColor: barrierColor,
     barrierLabel: barrierLabel,
     useSafeArea: useSafeArea,
-    useRootNavigator: useRootNavigator,
+    useRootNavigator: useRootNavigator && !ProfileWorkspace.inViewport(context),
     routeSettings: routeSettings,
     anchorPoint: anchorPoint,
     traversalEdgeBehavior: traversalEdgeBehavior,

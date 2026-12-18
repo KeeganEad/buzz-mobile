@@ -16,6 +16,7 @@ import 'app_route_observer.dart';
 import 'bottom_up_page_route.dart';
 import 'covered_route_keyboard_insets.dart';
 import 'ios_navigation_metrics.dart';
+import 'profile_workspace.dart';
 import 'duo_workspace_scaffold.dart';
 import 'reduce_motion.dart';
 
@@ -339,8 +340,7 @@ class ConversationPaneScope
 
   static bool _isWide(BuildContext context) => usesConversationPanes(
     context,
-    windowSize:
-        View.of(context).physicalSize / View.of(context).devicePixelRatio,
+    windowSize: ProfileWorkspace.windowSizeOf(context),
   );
 
   /// Depends only on [active], which flips whenever a route covers the pane,

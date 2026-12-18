@@ -183,8 +183,7 @@ class _FeedCard extends HookConsumerWidget {
     // Home's column may be narrower than the window on tablets.
     final phone = !usesConversationPanes(
       context,
-      windowSize:
-          View.of(context).physicalSize / View.of(context).devicePixelRatio,
+      windowSize: ProfileWorkspace.windowSizeOf(context),
     );
     final replyOnTap = phone && !openOnStack;
     // On an unfolded Duo, tapping opens the chat without focusing its composer.

@@ -162,8 +162,7 @@ class PairingPage extends HookConsumerWidget {
             return;
           }
         }
-        if (identityRecoveryOnly &&
-            Uri.tryParse(code)?.queryParameters['mode'] != 'recover') {
+        if (identityRecoveryOnly && !isDesktopRecoveryCode(code.trim())) {
           ScaffoldMessenger.of(context).showFeedbackSnackBar(
             const SnackBar(content: Text('Scan a desktop recovery code.')),
             kind: ToastKind.generic,

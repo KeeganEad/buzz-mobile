@@ -5,6 +5,8 @@ import 'dart:ui' as ui show Tristate;
 
 import 'package:duo_kit/duo_kit.dart';
 import 'package:flutter_hooks/flutter_hooks.dart' show HookBuilder;
+import 'package:buzz/shared/widgets/profile_workspace.dart';
+import 'package:buzz/shared/widgets/native_profile_sheet.dart';
 
 import 'package:buzz/features/channels/channel_timeline_projection.dart';
 import 'package:buzz/main.dart' show buildRootProviderScope;
@@ -333,9 +335,11 @@ Future<void> _openHome(
       ],
       child: MaterialApp(
         theme: dark ? AppTheme.dark() : AppTheme.light(),
-        builder: iosMetricsHost
-            ? (context, child) => IosNavigationMetricsHost(child: child!)
-            : null,
+        builder: (context, child) => ProfileWorkspace(
+          child: iosMetricsHost
+              ? IosNavigationMetricsHost(child: child!)
+              : child!,
+        ),
         home: pane == null
             ? page
             : ConversationPaneScope(
@@ -3324,6 +3328,59 @@ void main() {
           .color,
       AppTheme.light().scaffoldBackgroundColor,
     );
+    // UIKit resizes the surface before a swipe makes the conversation
+    // current. Verify the actual controls before any unrelated resize.
+    const bridge = MethodChannel('buzz/profile_sheet');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final restored = Completer<bool>();
+    late int id;
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      id = (call.arguments as Map)['id'] as int;
+      if (call.method == 'dismiss') return restored.future;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+    final closed = showNativeProfileSheet<void>(
+      context: tester.element(chatPage),
+      centered: true,
+      builder: (_) => const Text('Profile'),
+      fallback: () async {},
+    );
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(540, 621);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding();
+    await tester.pumpAndSettle();
+    await messenger.handlePlatformMessage(
+      bridge.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('dismissed', {'id': id}),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    void expectCentered() {
+      expect(
+        tester
+            .getRect(
+              find
+                  .descendant(of: chatPage, matching: find.byType(ComposeBar))
+                  .first,
+            )
+            .width,
+        499,
+      );
+      expect(tester.getCenter(back), const Offset(907, 140));
+    }
+
+    expectCentered();
+    tester.view.physicalSize = const Size(951, 669);
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(
+      right: 76,
+    );
+    restored.complete(false);
+    await tester.pumpAndSettle();
+    await closed;
+    expectCentered();
     // A thread the chat opens stays in its column, and Back returns to it.
     final column = CenteredConversationRoute.ofFirstPage(
       tester.element(chatPage),

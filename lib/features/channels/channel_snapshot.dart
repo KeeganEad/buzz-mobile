@@ -30,8 +30,11 @@ extension _ChannelSnapshots on ChannelsNotifier {
     if (snapshot == null) return null;
     try {
       _verifiedHuddleIds.addAll(snapshot.verifiedHuddleIds);
+      final authorities = _lifecycleRef.read(membershipAuthorityStoreProvider);
       final channels = snapshot.channels
-          .map(Channel.fromJson)
+          .map(
+            (json) => Channel.fromJson(json, authorityScope: authorities.scope),
+          )
           .where(
             (channel) =>
                 channel.isMember &&
@@ -46,6 +49,9 @@ extension _ChannelSnapshots on ChannelsNotifier {
                 ),
           )
           .toList();
+      for (final channel in channels) {
+        authorities.acceptChannel(channel);
+      }
       _hiddenDmIds = Set.unmodifiable(snapshot.hiddenDmIds);
       _hasLoaded = true;
       _hasCachedSnapshot = true;
