@@ -10,6 +10,7 @@ import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/profile/verified_profile_owner.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme_provider.dart';
+import 'package:buzz/shared/verified_profiles/verified_profile_directory.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -488,12 +489,23 @@ void main() {
       await cache2.admit([named(known, 'Known'), named(other, 'Other')]),
       isTrue,
     );
-    expect(cache2.needsSeenTracking(known), isFalse);
+    // A link that first shows it tracks its verified name, with no kind 0
+    // read.
+    expect(cache2.needsLinkedLookup(known), isFalse);
+    expect(cache2.needsSeenTracking(known), isTrue);
+    expect(cache2.needsSeenTracking(other), isTrue);
+    cache2.trackSeen([known]);
+    expect(
+      launch2.read(verifiedProfilesProvider.notifier).needsTracking(known),
+      isFalse,
+    );
     launch2.dispose();
     await pumpEventQueue();
 
     final launch3 = cacheScope(_ProfileSession([]));
-    expect(launch3.read(userCacheProvider)[known]?.displayName, 'Known');
+    final restored = launch3.read(userCacheProvider);
+    expect(restored[known]?.displayName, 'Known');
+    expect(restored.containsKey(other), isFalse);
   });
 
   test('a kind:0 that declares is_agent without an owner keeps the flag '

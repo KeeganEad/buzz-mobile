@@ -77,6 +77,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// conversation is named, so nothing then tracks more than main does. A surface that shows one of these names
   /// tracks it then ([trackSeen]), as it would have looked it up itself.
   final Set<String> _untracked = {};
+
+  /// Keys in [_untracked] the snapshot still saves: profiles it restored, or
+  /// that someone saw, before [admit] stored them again unseen.
+  final Set<String> _savedUntracked = {};
   bool _backgroundFlushing = false;
   Timer? _backgroundTimer;
 
@@ -101,6 +105,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _background.clear();
     _backgroundInFlight.clear();
     _untracked.clear();
+    _savedUntracked.clear();
     // A rebuild closes the subscription, so the next link opens a new one.
     _reconnects = null;
     ref.onDispose(() {
@@ -135,7 +140,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           // A name only a background read stored, which nobody has seen,
           // is left out, so the next launch looks it up and tracks its
           // verified name on first view, as on main.
-          if (_latest[key] case final profile? when !_untracked.contains(key))
+          if (_latest[key] case final profile?
+              when !_untracked.contains(key) || _savedUntracked.contains(key))
             (
               profile: profile,
               createdAt: order.createdAt,
@@ -336,9 +342,12 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     final generation = _generation;
     final malformed = <String>{};
     final keys = {for (final event in events) event.pubkey.toLowerCase()};
-    // A profile already cached, such as one restored from the snapshot,
-    // keeps its place in the next snapshot.
-    final known = keys.where(state.containsKey).toSet();
+    // A profile the snapshot would save, such as one it restored, keeps
+    // its place there, though its verified name is still tracked on view.
+    final saved = {
+      for (final key in keys)
+        if (state.containsKey(key) && !_untracked.contains(key)) key,
+    };
     if (!await _verifyAndMerge(
       events,
       generation,
@@ -347,7 +356,8 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     )) {
       return false;
     }
-    _noteUntracked(keys.difference(known));
+    _noteUntracked(keys);
+    _savedUntracked.addAll(saved.where(_untracked.contains));
     // A foreground lookup of them that hasn't gone out is answered too, so
     // it downloads none of them again and holds up no other avatar.
     final answered = keys.difference(malformed).where(state.containsKey);
@@ -496,6 +506,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     final keys = [for (final pubkey in pubkeys) pubkey.toLowerCase()];
     var seenCached = false;
     for (final key in keys) {
+      _savedUntracked.remove(key);
       if (_untracked.remove(key) && _latest.containsKey(key)) {
         seenCached = true;
       }
@@ -663,7 +674,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
           if (_absentSince.length > _maxAbsent) {
             final evicted = _absentSince.keys.first;
             _absentSince.remove(evicted);
-            if (!state.containsKey(evicted)) _untracked.remove(evicted);
+            if (!state.containsKey(evicted)) {
+              _untracked.remove(evicted);
+              _savedUntracked.remove(evicted);
+            }
           }
         }
         remaining -= batch.length;
