@@ -9,6 +9,15 @@ import 'user_profile.dart';
 import 'profile_event_parser.dart';
 import 'profile_snapshot.dart';
 
+// A visible batch may render valid peers while skipping a malformed
+// profile. A queue check needs the outcome for the specific key it joined.
+class _ProfileBatch {
+  final done = Completer<bool>();
+  final skipped = <String>{};
+  Future<bool> verified(String key) =>
+      done.future.then((ok) => ok && !skipped.contains(key));
+}
+
 /// Cache of user profiles, fetched in batches from the relay.
 ///
 /// Verified profiles persist per identity and relay ([ProfileSnapshotStorage])
@@ -33,7 +42,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// [admit]), so their parsing never holds up [_verificationQueue].
   Future<void> _backgroundVerificationQueue = Future.value();
   Timer? _batchTimer;
-  Completer<bool>? _batchCompleter;
+  _ProfileBatch? _batchCompleter;
 
   /// Restored from the snapshot and not yet checked with the relay this scope.
   final Set<String> _unrevalidated = {};
@@ -81,7 +90,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   Timer? _backgroundTimer;
 
   /// Completes when the batch query on the wire has finished.
-  Completer<bool>? _flightCompleter;
+  _ProfileBatch? _flightCompleter;
   Completer<Set<String>>? _backgroundFlight;
   void Function()? _snapshotWriter;
   Timer? _snapshotTimer;
@@ -112,7 +121,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       _pending.clear();
       _batchTimer?.cancel();
       _batchTimer = null;
-      _batchCompleter?.complete(false);
+      _batchCompleter?.done.complete(false);
       _batchCompleter = null;
       _backgroundPending.clear();
       _backgroundTimer?.cancel();
@@ -442,17 +451,17 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     // caller wait on the network.
     normalized.where(_unrevalidated.contains).forEach(_scheduleFetch);
     if (uncached.isEmpty && !alreadyPending) {
-      return awaitsFlight ? flight.future : Future.value(true);
+      return awaitsFlight ? flight.done.future : Future.value(true);
     }
     _pending.addAll(uncached);
     _backgroundPending.removeAll(uncached);
     _background.removeAll(uncached);
-    final completer = _batchCompleter ??= Completer<bool>();
+    final completer = _batchCompleter ??= _ProfileBatch();
     _scheduleBatch();
-    if (!awaitsFlight) return completer.future;
+    if (!awaitsFlight) return completer.done.future;
     return Future.wait([
-      flight.future,
-      completer.future,
+      flight.done.future,
+      completer.done.future,
     ]).then((results) => results.every((succeeded) => succeeded));
   }
 
@@ -525,9 +534,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       keys.map((key) async {
         if (!_checks.containsKey(key)) {
           final answer = _pending.contains(key)
-              ? _batchCompleter!.future
+              ? _batchCompleter!.verified(key)
               : _inFlight.contains(key)
-              ? _flightCompleter!.future
+              ? _flightCompleter!.verified(key)
               : _backgroundFlight!.future.then(
                   (skipped) => !skipped.contains(key),
                 );
@@ -642,7 +651,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _backgroundPending.remove(pubkey);
     _background.remove(pubkey);
     _pending.add(pubkey);
-    _batchCompleter ??= Completer<bool>();
+    _batchCompleter ??= _ProfileBatch();
     _scheduleBatch();
   }
 
@@ -679,7 +688,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 
     final pubkeys = _pending.toList();
     _pending.clear();
-    final completer = _batchCompleter ?? Completer<bool>();
+    final completer = _batchCompleter ?? _ProfileBatch();
     _batchCompleter = null;
     _flightCompleter = completer;
 
@@ -692,10 +701,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
       result = await _fetchProfiles(
         pubkeys,
         generation,
+        skipped: completer.skipped,
         onAnswered: () {
           // All requested pages are ready.
           succeeded = true;
-          completer.complete(true);
+          completer.done.complete(true);
         },
       );
     } finally {
@@ -703,7 +713,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         _inFlight.removeAll(pubkeys);
         _afterFlight(result.unanswered, failed: result.failed);
       }
-      if (!completer.isCompleted) completer.complete(succeeded);
+      if (!completer.done.isCompleted) completer.done.complete(succeeded);
       if (identical(_flightCompleter, completer)) _flightCompleter = null;
       _flushInFlight = false;
       if (ref.mounted) {

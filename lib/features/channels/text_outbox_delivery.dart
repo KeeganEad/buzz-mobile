@@ -128,12 +128,14 @@ final class TextOutboxDelivery {
     this.soloReady,
     this.idle,
     this.membersReady,
+    this.retainDirectory,
     this.receipts,
     this.wake,
     required this.showAccepted,
   });
 
   final bool Function(TextOutboxMessage)? membersReady;
+  final void Function(String channel)? retainDirectory;
   final OutboxReceipts? receipts;
   final VoidCallback? wake;
   final TextOutboxStore store;
@@ -187,8 +189,13 @@ final class TextOutboxDelivery {
     while (active()) {
       final rows = await store.list(scope);
       for (final row in rows) {
-        if (row.status == TextOutboxStatus.pending &&
-            store.takeRetry(scope, row.id)) {
+        if (row.status != TextOutboxStatus.pending) continue;
+        // Keep existing roster listeners across pauses without starting
+        // new requests for rows that aren't eligible to send yet.
+        if (row.ordered || row.draft.personal) {
+          retainDirectory?.call(row.draft.channelId);
+        }
+        if (store.takeRetry(scope, row.id)) {
           checks.retry(row.id);
         }
       }

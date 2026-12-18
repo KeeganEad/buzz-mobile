@@ -415,6 +415,7 @@ final textOutboxRunnerProvider = Provider<void>((ref) {
         wake: () {
           if (isCurrent()) retryChecks();
         },
+        retainDirectory: usedDirectories.add,
         membersReady: (message) {
           final draft = message.draft;
           if ((!draft.personal && !message.ordered) ||

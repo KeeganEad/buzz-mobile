@@ -786,6 +786,61 @@ void main() {
     },
   );
 
+  test('closed Solo retains one roster across two pauses', () async {
+    final relay = _Relay(
+      List.generate(
+        3,
+        (_) => RelayEventRejectedException('error: unavailable'),
+      ),
+    );
+    final roster = Completer<List<ChannelMember>>();
+    final sent = Completer<void>();
+    var reads = 0;
+    for (final id in ['a', 'b']) {
+      await store.enqueue(_scope, id, _draft(id, channelId: id));
+    }
+    await store.enqueue(
+      _scope,
+      'c',
+      _draft('c', personal: true, recipients: [_reference]),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        authProvider.overrideWith(_Auth.new),
+        relaySessionProvider.overrideWith(() => relay),
+        relayConfigProvider.overrideWith(_Config.new),
+        textOutboxScopeProvider.overrideWithValue(_scope),
+        textOutboxStoreProvider.overrideWithValue(store),
+        composeDraftsProvider.overrideWith(_Drafts.new),
+        userCacheProvider.overrideWith(() => _Cache({})),
+        channelMembersProvider('channel').overrideWith((ref) {
+          reads++;
+          return roster.future;
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    relay.onPublish = (event) {
+      if (relay.published.length == 3) {
+        roster.complete([
+          ChannelMember(
+            pubkey: _reference,
+            displayName: 'C',
+            role: 'bot',
+            joinedAt: DateTime(2026),
+          ),
+        ]);
+      }
+      if (event.content == 'c') sent.complete();
+    };
+    await container.read(authProvider.future);
+    container.read(textOutboxRunnerProvider);
+    await sent.future.timeout(const Duration(seconds: 12));
+    expect(relay.published.take(4).map((e) => e.content), ['a', 'b', 'a', 'c']);
+    expect(reads, 1);
+    await store.changes.first.timeout(const Duration(seconds: 5));
+  });
+
   testWidgets('a failed row cannot starve recovering chats', (tester) async {
     final checks = OutboxReceipts(schedule: Zone.current.createTimer);
     addTearDown(checks.dispose);
