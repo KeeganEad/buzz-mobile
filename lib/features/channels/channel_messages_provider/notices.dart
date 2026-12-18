@@ -35,7 +35,84 @@ ChannelPageCursor _nextCursor(
   return ChannelPageCursor(createdAt: last.createdAt, eventId: last.id);
 }
 
+typedef _QueryEvents = Future<List<NostrEvent>> Function(List<NostrFilter>);
+
+class _RetiredWindow implements Exception {}
+
+extension ChannelNoticeVisibility on ChannelMessagesNotifier {
+  /// An older drag can enter the page Search already fetched without
+  /// reaching the threshold for another message page.
+  void resumeSearchNotices({Iterable<TimelineMessage>? visible}) {
+    if (_resumeAfterPage) return;
+    final deferred = _searchFloor;
+    if (visible != null) {
+      if (deferred == null) return;
+      final floor = _historyFloor;
+      // Display order can interleave pages by millisecond. Only a message
+      // inside the preloaded relay interval calls for the deferred read.
+      if (floor == null ||
+          !visible.any(
+            (message) =>
+                !message.isSystem &&
+                message.createdAt == deferred.createdAt &&
+                message.id.compareTo(deferred.eventId) > 0 &&
+                (floor.createdAt < deferred.createdAt ||
+                    message.id.compareTo(floor.eventId) <= 0),
+          )) {
+        return;
+      }
+    }
+    // A clamped drag can join the first preload before it sets its floor.
+    if (_olderInFlight != null) {
+      _resumeAfterPage = true;
+      return;
+    }
+    if (deferred == null) return;
+    _searchFloor = null;
+    if (_usingChannelWindow &&
+        _noticeFillVersion == null &&
+        _noticeCursor?.eventId == deferred.eventId) {
+      unawaited(_fillNotices());
+    }
+  }
+
+  /// A thread can watch this channel while covering its timeline.
+  VoidCallback registerVisibleTimeline() {
+    _visibleTimelines++;
+    _wakeNoticeReader();
+    return () => _visibleTimelines--;
+  }
+}
+
 extension _ChannelNotices on ChannelMessagesNotifier {
+  List<NostrEvent> _windowEvents() => flattenChannelWindowEvents(
+    _windowStore,
+    notices: _notices.values,
+    noticeAux: _noticeAux.values,
+  );
+
+  // The live overlay discards rows below the message floor. The notice
+  // query may already have taken its snapshot of this entire second.
+  void _retainFloorNotice(NostrEvent event) {
+    if (event.channelId != channelId ||
+        _notices.containsKey(event.id) ||
+        _notices.length + _reservedNotices >= _maxNotices) {
+      return;
+    }
+    final floor = channelWindowFloor(_windowStore);
+    if (floor != null &&
+        event.createdAt == floor.createdAt &&
+        isOlderThanChannelCursor(event, floor)) {
+      _notices[event.id] = event;
+      _liveFloorIds.add(event.id);
+    }
+  }
+
+  void _wakeNoticeReader() {
+    _noticeWait?.complete();
+    _noticeWait = null;
+  }
+
   /// Reads the window's system notices newest first, down to its oldest
   /// loaded row. Pages leave notices out (see
   /// [EventKind.channelWindowPageKinds]), so the messages show first and the
@@ -51,20 +128,37 @@ extension _ChannelNotices on ChannelMessagesNotifier {
     }
     _noticeFillVersion = initVersion;
     _noticeFillAgain = false;
-    final session = _summarySession;
+    var expanding = false;
+    // Pause at each request boundary, including between auxiliary pages.
+    // A warm return continues the same read. Detach and disposal retire it.
+    Future<List<NostrEvent>> query(List<NostrFilter> filters) async {
+      while (_isCurrentInit(initVersion) &&
+          (!_hasListeners || (expanding && _visibleTimelines == 0))) {
+        await (_noticeWait ??= Completer<void>()).future;
+      }
+      if (!_isCurrentInit(initVersion)) throw _RetiredWindow();
+      return _summarySession.queryRelay(filters);
+    }
+
     try {
       while (_isCurrentInit(initVersion) &&
           !_noticesReachedStart &&
           _notices.length < _maxNotices) {
         final cursor = _noticeCursor;
         final floor = channelWindowFloor(_windowStore);
-        // Notices below the oldest loaded row wait for the next page.
-        if (cursor != null &&
-            floor != null &&
-            !isChannelCursorOlder(floor, cursor)) {
-          break;
+        if (floor != null && cursor != null) {
+          if (!isChannelCursorOlder(floor, cursor)) break;
+          // Only the extra Search page may defer a short read's overlap.
+          // A full response ends at a notice ID, never this message ID.
+          if (cursor.eventId == _searchFloor?.eventId &&
+              floor.createdAt == cursor.createdAt) {
+            break;
+          }
         }
-        final page = await session.queryRelay([
+        // Keep an initial read and its auxiliary requests independent of
+        // timeline visibility, even if an older page lands mid-request.
+        expanding = _windowStore.pages.length > 1;
+        final page = await query([
           NostrFilters.channelNotices(
             channelId,
             since: floor?.createdAt,
@@ -95,26 +189,27 @@ extension _ChannelNotices on ChannelMessagesNotifier {
         // Pages carry their rows' reactions; notices read apart need their
         // own. Read them before the notices count as read, so a failure
         // reads the whole page again.
-        final aux = await readChannelMessageAux(session, channelId, [
+        // Live notices can take free slots during these awaits.
+        _reservedNotices = events.length;
+        // A notice can arrive live and in the same response. Its slot
+        // is counted already, but it still needs its first auxiliary read.
+        events.addAll(page.where((event) => _liveFloorIds.contains(event.id)));
+        final aux = await _readMessageAux(query, channelId, [
           for (final event in events) event.id,
         ]);
         if (!_isCurrentInit(initVersion)) return;
+        _reservedNotices = 0;
         if (page.length < NostrFilters.channelNoticePageSize) {
-          if (floor == null) {
-            _noticesReachedStart = true;
-          } else {
-            // Only this range is exhausted. Resume below its message floor
-            // when older pages arrive, even if it was empty. Same-second
-            // notices below the floor are retained and may be read again;
-            // merging by id keeps them unique. Use the captured floor: a
-            // page may have extended the window while this read was in flight.
-            _noticeCursor = floor;
-          }
+          // Keep the captured message cursor. A notice can be stored
+          // below it after this response without reaching us live.
+          _noticeCursor = floor;
+          _noticesReachedStart = floor == null;
         } else {
           _noticeCursor = _nextCursor(page, cursor, 'System notices');
         }
         for (final event in events) {
           _notices[event.id] = event;
+          _liveFloorIds.remove(event.id);
         }
         for (final event in aux) {
           _noticeAux[event.id] = event;
@@ -135,12 +230,15 @@ extension _ChannelNotices on ChannelMessagesNotifier {
         _lastKnownMessages = merged;
         _historyState = AsyncData(merged);
       }
+    } on _RetiredWindow {
+      return;
     } catch (error) {
       debugPrint(
         '[ChannelMessagesNotifier] system notices failed for $channelId: $error',
       );
     } finally {
       if (_noticeFillVersion == initVersion) {
+        _reservedNotices = 0;
         _noticeFillVersion = null;
         // A page that loaded during a failed read still needs its notices.
         if (_noticeFillAgain && _isCurrentInit(initVersion)) {
@@ -158,9 +256,21 @@ Future<List<NostrEvent>> readChannelMessageAux(
   String channelId,
   List<String> messageIds, {
   bool includeEdits = false,
+}) => _readMessageAux(
+  session.queryRelay,
+  channelId,
+  messageIds,
+  includeEdits: includeEdits,
+);
+
+Future<List<NostrEvent>> _readMessageAux(
+  _QueryEvents query,
+  String channelId,
+  List<String> messageIds, {
+  bool includeEdits = false,
 }) async {
   if (messageIds.isEmpty) return const [];
-  final aux = await _readTargeting(session, channelId, messageIds, [
+  final aux = await _readTargeting(query, channelId, messageIds, [
     ...NostrFilters.channelAuxKinds,
     if (includeEdits) EventKind.streamMessageEdit,
   ]);
@@ -172,7 +282,7 @@ Future<List<NostrEvent>> readChannelMessageAux(
   ];
   if (deletableIds.isEmpty) return aux;
   final removed = await _readTargeting(
-    session,
+    query,
     channelId,
     deletableIds,
     _deletionKinds,
@@ -184,7 +294,7 @@ Future<List<NostrEvent>> readChannelMessageAux(
 /// deletions that target them with no channel, [_auxTargetBatch] targets
 /// per read. See [NostrFilters.channelAux].
 Future<List<NostrEvent>> _readTargeting(
-  RelaySessionNotifier session,
+  _QueryEvents query,
   String channelId,
   List<String> eventIds,
   List<int> kinds,
@@ -193,12 +303,12 @@ Future<List<NostrEvent>> _readTargeting(
   for (var start = 0; start < eventIds.length; start += _auxTargetBatch) {
     final batch = eventIds.skip(start).take(_auxTargetBatch).toList();
     final inChannel = await _readAllAux(
-      session,
+      query,
       batch,
       kinds,
       channelId: channelId,
     );
-    final deletions = await _readAllAux(session, batch, _deletionKinds);
+    final deletions = await _readAllAux(query, batch, _deletionKinds);
     for (final event in [...inChannel, ...deletions]) {
       byId[event.id] = event;
     }
@@ -209,7 +319,7 @@ Future<List<NostrEvent>> _readTargeting(
 /// Every [NostrFilters.channelAux] event of [kinds] for [eventIds], page
 /// by page.
 Future<List<NostrEvent>> _readAllAux(
-  RelaySessionNotifier session,
+  _QueryEvents query,
   List<String> eventIds,
   List<int> kinds, {
   String? channelId,
@@ -217,7 +327,7 @@ Future<List<NostrEvent>> _readAllAux(
   final events = <NostrEvent>[];
   ChannelPageCursor? cursor;
   for (var page = 0; page < _maxAuxPages; page++) {
-    final read = await session.queryRelay([
+    final read = await query([
       NostrFilters.channelAux(
         eventIds,
         channelId: channelId,

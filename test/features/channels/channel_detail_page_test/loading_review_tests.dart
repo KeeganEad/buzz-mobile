@@ -1,6 +1,39 @@
 part of '../channel_detail_page_test.dart';
 
 void _loadingReviewTests() {
+  testWidgets('message sheet keeps history retry idle', (tester) async {
+    final notifier = _FakeMessagesNotifier([
+      _textMsg(
+        id: 'msg',
+        pubkey: 'alice',
+        content: 'Long press me',
+        createdAt: 1000,
+      ),
+    ], failOlderFetch: true);
+    await tester.pumpWidget(
+      _buildTestable(messages: const [], messagesNotifier: notifier),
+    );
+    await tester.pumpAndSettle();
+    final retry = find.text('Load earlier messages');
+    expect(retry, findsOneWidget);
+    expect(notifier.fetchOlderCalls, 1);
+    await tester.longPress(findRichText('Long press me'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Reply'), findsOneWidget);
+    expect(retry, findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('buzz-loading-indicator-spinner')),
+      findsNothing,
+    );
+    expect(notifier.fetchOlderCalls, 1);
+    Navigator.of(tester.element(find.text('Reply'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(notifier.fetchOlderCalls, 2);
+  });
+
   testWidgets(
     'a queued send stays above the composer when its pending row disappears',
     (tester) async {

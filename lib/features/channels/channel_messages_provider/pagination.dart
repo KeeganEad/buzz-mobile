@@ -197,19 +197,45 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
     _notifySummaryListeners();
   }
 
+  ChannelPageCursor? get _historyFloor => _usingChannelWindow
+      ? channelWindowFloor(_windowStore)
+      : _legacyHistoryCursor;
+
   bool _isDetachedTarget(String eventId) {
     final event = _deepLinkEvents[eventId];
-    final floor = _usingChannelWindow
-        ? channelWindowFloor(_windowStore)
-        : _legacyHistoryCursor;
+    final floor = _historyFloor;
     return event != null &&
         floor != null &&
         !_reachedOldest &&
         isOlderThanChannelCursor(event, floor);
   }
 
-  Future<bool> _fetchOlder() async {
-    if (_reachedOldest || _initInFlight || _accessDenial != null) return false;
+  List<NostrEvent> _withDeepLinkEvents(List<NostrEvent> events) {
+    final ids = events.map((event) => event.id).toSet();
+    return [
+      ...events,
+      ..._deepLinkEvents.values.where((event) => ids.add(event.id)),
+    ]..sort(compareChannelTimelineEventsChronologically);
+  }
+
+  // Null means no progress. Even a page with no new rows can advance the
+  // cursor. Search checks which returned IDs actually appeared in the list.
+  Future<Iterable<String>?> _requestOlder(bool searchContext) {
+    // Ordinary paging can join a Search preload. Release the deferred
+    // notices once, at the new floor or the retained one on failure.
+    if (!searchContext) _resumeAfterPage = true;
+    return _olderInFlight ??= _fetchOlder(searchContext).whenComplete(() {
+      _olderInFlight = null;
+      if (_resumeAfterPage) {
+        _resumeAfterPage = false;
+        resumeSearchNotices();
+      }
+    });
+  }
+
+  Future<Iterable<String>?> _fetchOlder(bool searchContext) async {
+    if (_reachedOldest || _initInFlight || _accessDenial != null) return null;
+    if (searchContext && _searchFloor != null) return null;
     final initVersion = _initVersion;
 
     final session = _summarySession;
@@ -217,13 +243,18 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
       final cursor = channelWindowNextCursor(_windowStore);
       if (cursor == null) {
         _reachedOldest = true;
-        return false;
+        return null;
       }
       try {
         final pageVersion = ++_threadQuerySerial;
+        final before = searchContext ? channelWindowFloor(_windowStore) : null;
         final page = await _fetchWindowPage(session, cursor);
-        if (!_isCurrentInit(initVersion)) return false;
+        if (!_isCurrentInit(initVersion)) return null;
         _updateWindowStore((store) => appendOlderChannelWindow(store, page));
+        if (before != null &&
+            channelWindowFloor(_windowStore)?.createdAt == before.createdAt) {
+          _searchFloor = before;
+        }
         _reconcilePageSummaries(page, pageVersion);
         _reachedOldest = !channelWindowHasMore(_windowStore);
         final flattened = _withDeepLinkEvents(_windowEvents());
@@ -232,18 +263,19 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         _historyState = AsyncData(flattened);
         _notifySummaryListeners();
         unawaited(_fillNotices());
-        return page.rows.isNotEmpty || page.aux.isNotEmpty;
+        if (page.rows.isEmpty && page.aux.isEmpty) return null;
+        return page.rows.map((row) => row.event.id);
       } catch (error) {
         debugPrint(
           '[ChannelMessagesNotifier] failed to fetch older channel window page for $channelId: $error',
         );
-        return false;
+        return null;
       }
     }
 
     // Retained notification targets are isolated rows, not a history page.
     final oldest = _legacyHistoryCursor;
-    if (oldest == null) return false;
+    if (oldest == null) return null;
     final older = await session.fetchHistory(
       NostrFilters.messages(
         channelId,
@@ -252,16 +284,19 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
         beforeId: oldest.eventId,
       ),
     );
-    if (!_isCurrentInit(initVersion)) return false;
+    if (!_isCurrentInit(initVersion)) return null;
     if (older.isEmpty) {
       _reachedOldest = true;
-      return false;
+      return null;
     }
     final preceding =
         older.where((event) => isOlderThanChannelCursor(event, oldest)).toList()
           ..sort(compareChannelTimelineEventsChronologically);
-    if (preceding.isEmpty) return false;
+    if (preceding.isEmpty) return null;
     _legacyHistoryCursor = _nextCursor(preceding, oldest, 'Channel history');
+    if (searchContext && _legacyHistoryCursor?.createdAt == oldest.createdAt) {
+      _searchFloor = oldest;
+    }
     final seenIds = _historyState.value?.map((e) => e.id).toSet() ?? {};
     // A relay can repeat an event within one page, not just across pages.
     final deduped = preceding.where((e) => seenIds.add(e.id)).toList();
@@ -272,6 +307,6 @@ extension _ChannelHistoryPagination on ChannelMessagesNotifier {
       _lastKnownMessages = merged;
       return merged;
     });
-    return true;
+    return deduped.map((event) => event.id);
   }
 }

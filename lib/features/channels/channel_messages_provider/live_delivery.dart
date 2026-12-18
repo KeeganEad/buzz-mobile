@@ -169,6 +169,7 @@ extension _ChannelLiveDelivery on ChannelMessagesNotifier {
         }
 
         if (_usingChannelWindow) {
+          if (event.kind == EventKind.systemMessage) _retainFloorNotice(event);
           if (_mergeWindowEventIntoStore(
             event,
             summaryVersion: summaryVersion,

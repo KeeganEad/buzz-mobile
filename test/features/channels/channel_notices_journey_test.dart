@@ -46,6 +46,15 @@ Iterable<Map<String, dynamic>> _noticeReads(FakeRelay relay) => relay.queries
     .expand((filters) => filters)
     .where((filter) => (filter['kinds'] as List).singleOrNull == 40099);
 
+List<NostrEvent> _burst(FakeRelay relay) => [
+  for (var i = 1; i <= 120; i++)
+    NostrEvent.fromJson({
+      ..._message(relay, i).toJson(),
+      'created_at': 50,
+      'id': '${i.toRadixString(16).padLeft(2, '0')}${'0' * 62}',
+    }),
+];
+
 void main() {
   // The real notifier and session issue HTTP filters; only the network is
   // fake. The fixture applies since, the composite cursor and the limit, so
@@ -88,6 +97,7 @@ void main() {
         final notifier = container.read(
           channelMessagesProvider(_channelId).notifier,
         );
+        addTearDown(notifier.registerVisibleTimeline());
         void older() {
           var completed = false;
           notifier.fetchOlder().then((loaded) {
@@ -114,18 +124,23 @@ void main() {
 
         // A short OR empty bounded response must not finish all history.
         // The previous boundary's hidden same-second notices now show too.
+        final stored = NostrEvent.fromJson({
+          ..._notice(relay, 102, 'Stored after the initial response').toJson(),
+          'id': 'f' * 64,
+        });
+        relay.seed([stored]);
         older();
-        checkIds([...messages.skip(51), ...burst, ...boundary, middle]);
+        checkIds([...messages.skip(51), ...burst, ...boundary, stored, middle]);
         expect(_noticeReads(relay).last['since'], 52);
 
         // This range has no notices. It still advances, without rereading
         // the newest range or abandoning the notices before message history.
         older();
-        checkIds([...messages.skip(1), ...burst, ...boundary, middle]);
+        checkIds([...messages.skip(1), ...burst, ...boundary, stored, middle]);
         expect(_noticeReads(relay).last['since'], 2);
         older();
         expect(_noticeReads(relay).last['since'], isNull);
-        checkIds([...messages, ...burst, ...boundary, middle, oldest]);
+        checkIds([...messages, ...burst, ...boundary, stored, middle, oldest]);
         expect(notifier.reachedOldest, isTrue);
         final reads = relay.queries.length;
         notifier.fetchOlder().then((loaded) => expect(loaded, isFalse));
@@ -138,14 +153,7 @@ void main() {
   test('same-second message pages reveal cached notices without a gap', () {
     fakeAsync((clock) {
       final relay = FakeRelay();
-      final messages = [
-        for (var i = 1; i <= 120; i++)
-          NostrEvent.fromJson({
-            ..._message(relay, i).toJson(),
-            'created_at': 50,
-            'id': '${i.toRadixString(16).padLeft(2, '0')}${'0' * 62}',
-          }),
-      ];
+      final messages = _burst(relay);
       final notice = NostrEvent.fromJson({
         ..._notice(relay, 50, 'Between equal-second messages').toJson(),
         // Between the 50th (0x32) and 51st (0x33) message in relay order.
@@ -171,19 +179,91 @@ void main() {
       final notifier = container.read(
         channelMessagesProvider(_channelId).notifier,
       );
+      addTearDown(notifier.registerVisibleTimeline());
+      // Stored after the snapshot, with no live delivery.
+      final late = NostrEvent.fromJson({
+        ..._notice(relay, 50, 'Late notice').toJson(),
+        'id': '329${'0' * 61}',
+      });
+      relay.seed([late]);
       notifier.fetchOlder().then((loaded) => expect(loaded, isTrue));
       settle();
-      expect(ids(), hasLength(101));
+      expect(ids(), contains(late.id));
+      expect(ids(), hasLength(102));
       expect(ids().where((id) => id == notice.id), hasLength(1));
       expect(_noticeReads(relay), hasLength(2));
       expect(_noticeReads(relay).last['since'], 50);
       notifier.fetchOlder().then((loaded) => expect(loaded, isTrue));
       settle();
-      expect(ids(), hasLength(122));
+      expect(ids(), hasLength(123));
       expect(ids(), contains(beforeMessages.id));
       expect(_noticeReads(relay).last['since'], isNull);
     });
   });
+
+  for (final newer in [41, 91]) {
+    test(
+      'warm Search opens share one context page until an older drag: newer=$newer',
+      () {
+        fakeAsync((clock) {
+          final relay = FakeRelay();
+          final burst = _burst(relay);
+          relay.seed([
+            ...burst,
+            for (var i = 51; i <= 50 + newer; i++) _message(relay, i),
+          ]);
+          final container = ProviderContainer(overrides: relay.overrides);
+          addTearDown(container.dispose);
+          final provider = channelMessagesProvider(_channelId);
+          void settle() => clock.elapse(const Duration(milliseconds: 50));
+          final notifier = container.read(provider.notifier);
+          void open({required bool preload}) {
+            final sub = container.listen(provider, (_, _) {});
+            final hide = notifier.registerVisibleTimeline();
+            settle();
+            if (preload) {
+              notifier.fetchSearchPage();
+            } else {
+              notifier.resumeSearchNotices();
+            }
+            settle();
+            hide();
+            sub.close();
+            settle();
+          }
+
+          // With 91 newer messages, the first preload crosses seconds and
+          // must read notices before the first same-second preload.
+          final reads = newer == 91 ? 2 : 1;
+          if (newer == 91) open(preload: true);
+          open(preload: true);
+          expect(container.read(provider).requireValue, hasLength(newer + 59));
+          expect(_noticeReads(relay), hasLength(reads));
+          final late = NostrEvent.fromJson({
+            ..._notice(relay, 50, 'Stored after the first read').toJson(),
+            'id': '098${'0' * 61}',
+          });
+          relay.seed([late]);
+          open(preload: true);
+          expect(container.read(provider).requireValue, hasLength(newer + 59));
+          expect(_noticeReads(relay), hasLength(reads));
+
+          // Return to the first hit and drag without paging messages again.
+          open(preload: false);
+          expect(_noticeReads(relay), hasLength(reads + 1));
+          expect(_noticeReads(relay).last['before_id'], burst[8].id);
+          expect(
+            container.read(provider).requireValue.map((e) => e.id),
+            contains(late.id),
+          );
+          // After entering the preloaded range, another hit can add context.
+          open(preload: true);
+          expect(container.read(provider).requireValue, hasLength(newer + 110));
+          expect(_noticeReads(relay), hasLength(reads + 1));
+        });
+      },
+    );
+  }
 
   for (final hasMessage in [false, true]) {
     test('channel start retains earlier notices: message=$hasMessage', () {

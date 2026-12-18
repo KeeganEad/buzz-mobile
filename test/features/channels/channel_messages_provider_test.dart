@@ -873,6 +873,33 @@ void main() {
       expect(container.read(meMessagesProvider(_channelId)).value!.length, 351);
     },
   );
+  for (final solo in [true, false]) {
+    test('WebSocket Search shares a same-second page (solo: $solo)', () async {
+      final relay = _CursorRelay();
+      if (!solo) relay._queryResults.add(Exception('window unavailable'));
+      final container = _buildContainer(relay);
+      addTearDown(container.dispose);
+      final provider = solo
+          ? meMessagesProvider(_channelId)
+          : channelMessagesProvider(_channelId);
+      container.read(provider);
+      await relay.subscribed;
+      await _pumpEventQueue();
+      final notifier = container.read(provider.notifier);
+      expect(await notifier.fetchSearchPage(), hasLength(100));
+      expect(await notifier.fetchSearchPage(), isNull);
+      final loaded = container.read(provider).value!;
+      expect(loaded.length, 300);
+      if (solo) {
+        notifier.resumeSearchNotices(visible: formatTimeline(loaded));
+        expect(notifier.hasPendingSearchContext, isFalse);
+      }
+      expect(await notifier.fetchOlder(), isTrue);
+      expect(notifier.hasPendingSearchContext, isFalse);
+      expect(container.read(provider).value!.length, 351);
+    });
+  }
+
   test('Solo paginates through more than 100 equal-second events', () async {
     final relay = _CursorRelay();
     final container = _buildContainer(relay);
@@ -1732,7 +1759,7 @@ void main() {
         .map((event) => event.id)
         .toList();
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -1755,6 +1782,7 @@ void main() {
     final notifier = container.read(
       channelMessagesProvider(_channelId).notifier,
     );
+    addTearDown(notifier.registerVisibleTimeline());
     expect(await notifier.fetchOlder(), isTrue);
     await _pumpEventQueue();
     expect(relaySession.noticeFilters, hasLength(3));
@@ -1817,7 +1845,7 @@ void main() {
         .map((event) => event.id)
         .toList();
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -1833,6 +1861,7 @@ void main() {
     final notifier = container.read(
       channelMessagesProvider(_channelId).notifier,
     );
+    addTearDown(notifier.registerVisibleTimeline());
     expect(await notifier.fetchOlder(), isTrue);
     await _pumpEventQueue();
     expect(relaySession.noticeFilters, hasLength(3));
@@ -1873,10 +1902,8 @@ void main() {
         ],
       ],
     );
-    relaySession.noticeResults.addAll([
-      [_joinNotice(joinedId, 50)],
-      [_joinNotice(joinedId, 50)],
-    ]);
+    final initial = Completer<List<NostrEvent>>();
+    relaySession.noticeResults.add(initial.future);
     relaySession.auxEvents.addAll([
       aux('kept', EventKind.reaction, joinedId, content: '👍'),
       aux('removed', EventKind.reaction, joinedId, content: '🎉'),
@@ -1887,8 +1914,16 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
+    await _pumpEventQueue();
+
+    relaySession.emit(_joinNotice(joinedId, 50));
+    relaySession.emit(_joinNotice(id('21'), 50));
+    await _pumpEventQueue();
+    initial.complete([_joinNotice(joinedId, 50)]);
+    await _pumpEventQueue();
+    relaySession.emit(_joinNotice(id('22'), 50));
     await _pumpEventQueue();
 
     // The reactions the page would have carried, then their deletions: each
@@ -1916,19 +1951,28 @@ void main() {
       container
           .read(channelMessagesProvider(_channelId))
           .requireValue
-          .where((event) => event.id == joinedId),
+          .where((event) => event.kind == EventKind.systemMessage),
       isEmpty,
     );
     relaySession.emit(aux('live', EventKind.reaction, joinedId, content: '🔥'));
     final notifier = container.read(
       channelMessagesProvider(_channelId).notifier,
     );
+    addTearDown(notifier.registerVisibleTimeline());
     expect(await notifier.fetchOlder(), isTrue);
     await _pumpEventQueue();
     expect(
       reads,
       hasLength(4),
       reason: 'cached notices need no auxiliary reread',
+    );
+    expect(
+      container
+          .read(channelMessagesProvider(_channelId))
+          .requireValue
+          .where((event) => event.kind == EventKind.systemMessage)
+          .map((event) => event.id),
+      unorderedEquals([joinedId, id('21'), id('22')]),
     );
     final joined = formatTimeline(
       container.read(channelMessagesProvider(_channelId)).value!,
@@ -1977,10 +2021,20 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    final held = relaySession.holdAux = Completer<void>();
+    final provider = channelMessagesProvider(_channelId);
+    final listener = container.listen(provider, (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
+    expect(relaySession.auxFilters, hasLength(1));
+    listener.close();
+    held.complete();
+    await _pumpEventQueue();
+    expect(relaySession.auxFilters, hasLength(1));
 
+    container.listen(provider, (_, _) {});
+    await _pumpEventQueue();
+    expect(relaySession.noticeFilters, hasLength(1));
     final reactionReads = relaySession.auxFilters
         .where((filter) => filter.kinds.contains(EventKind.reaction))
         .toList();
@@ -2025,7 +2079,7 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -2076,7 +2130,7 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -2117,7 +2171,7 @@ void main() {
       ]);
       final container = _buildContainer(relaySession);
       addTearDown(container.dispose);
-      container.read(channelMessagesProvider(_channelId));
+      container.listen(channelMessagesProvider(_channelId), (_, _) {});
       await relaySession.subscribed;
       await _pumpEventQueue();
       expect(relaySession.noticeFilters, hasLength(1));
@@ -2131,9 +2185,13 @@ void main() {
     });
   }
 
-  for (final fails in [false, true]) {
+  for (final (fails, search) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
     test(
-      'a page that loads during a notice read gets its notices: fails=$fails',
+      'older page loads during initial notice read: fails=$fails search=$search',
       () async {
         const id = _paddedId;
         final relaySession = _RecordingRelaySessionNotifier(
@@ -2147,20 +2205,25 @@ void main() {
               ),
             ],
             [
-              _event(id: id('a10'), createdAt: 10),
-              _bounds(dTag: '${_channelId.toLowerCase()}:100:${id('a100')}'),
+              _event(id: id('a200'), createdAt: search ? 100 : 10),
+              _bounds(
+                hasMore: search,
+                cursorCreatedAt: search ? 100 : null,
+                cursorId: search ? id('a200') : null,
+                dTag: '${_channelId.toLowerCase()}:100:${id('a100')}',
+              ),
             ],
           ],
         );
         final firstRead = Completer<List<NostrEvent>>();
         relaySession.noticeResults.addAll([
           firstRead.future,
-          [_joinNotice(id('n50'), 50)],
+          [_joinNotice(id('a150'), search ? 100 : 50)],
         ]);
         final container = _buildContainer(relaySession);
         addTearDown(container.dispose);
 
-        container.read(channelMessagesProvider(_channelId));
+        container.listen(channelMessagesProvider(_channelId), (_, _) {});
         await relaySession.subscribed;
         await _pumpEventQueue();
         expect(relaySession.noticeFilters, hasLength(1));
@@ -2168,7 +2231,15 @@ void main() {
         final notifier = container.read(
           channelMessagesProvider(_channelId).notifier,
         );
-        expect(await notifier.fetchOlder(), isTrue);
+        addTearDown(notifier.registerVisibleTimeline());
+        if (search) {
+          expect(await notifier.fetchSearchPage(), isNotEmpty);
+          final queries = relaySession.queryFilters.length;
+          expect(await notifier.fetchSearchPage(), isNull);
+          expect(relaySession.queryFilters, hasLength(queries));
+        } else {
+          expect(await notifier.fetchOlder(), isTrue);
+        }
         await _pumpEventQueue();
         expect(relaySession.noticeFilters, hasLength(1));
 
@@ -2178,15 +2249,25 @@ void main() {
           firstRead.complete([]);
         }
         await _pumpEventQueue();
+        if (search) {
+          expect(relaySession.noticeFilters, hasLength(1));
+          notifier.resumeSearchNotices();
+          await _pumpEventQueue();
+        }
         expect(relaySession.noticeFilters, hasLength(2));
         expect(relaySession.noticeFilters.first.since, 100);
-        expect(relaySession.noticeFilters.last.since, isNull);
+        expect(relaySession.noticeFilters.last.since, search ? 100 : null);
+        expect(relaySession.noticeFilters.last.until, fails ? null : 100);
+        expect(
+          relaySession.noticeFilters.last.extensions['before_id'],
+          fails ? null : id('a100'),
+        );
         expect(
           container
               .read(channelMessagesProvider(_channelId))
               .value!
               .map((event) => event.id),
-          [id('a10'), id('n50'), id('a100')],
+          [id('a200'), id('a150'), id('a100')],
         );
       },
     );
@@ -2213,7 +2294,7 @@ void main() {
     final container = _buildContainer(relaySession);
     addTearDown(container.dispose);
 
-    container.read(channelMessagesProvider(_channelId));
+    container.listen(channelMessagesProvider(_channelId), (_, _) {});
     await relaySession.subscribed;
     await _pumpEventQueue();
 
@@ -2265,12 +2346,13 @@ void main() {
         ]);
         final container = _buildContainer(relaySession);
         addTearDown(container.dispose);
-        container.read(channelMessagesProvider(_channelId));
+        container.listen(channelMessagesProvider(_channelId), (_, _) {});
         await relaySession.subscribed;
         await _pumpEventQueue();
         final notifier = container.read(
           channelMessagesProvider(_channelId).notifier,
         );
+        addTearDown(notifier.registerVisibleTimeline());
         for (var page = 1; page < 5; page++) {
           expect(await notifier.fetchOlder(), isTrue);
           await _pumpEventQueue();
@@ -8457,6 +8539,7 @@ class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
   /// Notice reaction and deletion reads ([NostrFilters.channelAux]), kept
   /// apart from [queryFilters].
   /// They answer from [auxEvents] the way the relay does.
+  Completer<void>? holdAux;
   final List<NostrFilter> auxFilters = [];
   final List<NostrEvent> auxEvents = [];
   final List<void Function(NostrEvent)> _listeners = [];
@@ -8509,6 +8592,7 @@ class _RecordingRelaySessionNotifier extends RelaySessionNotifier {
         )) {
       final filter = filters.single;
       auxFilters.add(filter);
+      if (holdAux != null) await holdAux!.future;
       // As for a system channel (NIP-CL): a read sees the channel's events
       // only when it names the channel in `#h`, and sees events with no
       // channel only when it does not.

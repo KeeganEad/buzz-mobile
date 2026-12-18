@@ -47,7 +47,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   bool _hasLoadedHistory = false;
   bool _historyRefreshFailed = false;
   AsyncError<List<NostrEvent>>? _accessDenial;
-  Future<bool>? _olderInFlight;
+  Future<Iterable<String>?>? _olderInFlight;
   bool _usingChannelWindow = false;
   ChannelPageCursor? _legacyHistoryCursor;
   bool _initialWindowQueryInFlight = false;
@@ -80,14 +80,19 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// Reactions to [_notices] and deletions of those reactions.
   final Map<String, NostrEvent> _noticeAux = {};
 
-  /// Where the next older notice read starts: null before the first read.
+  /// A full read ends at a notice ID. A short read ends at a message ID.
   ChannelPageCursor? _noticeCursor;
   bool _noticesReachedStart = false;
+  ChannelPageCursor? _searchFloor;
+  bool _resumeAfterPage = false;
+  Completer<void>? _noticeWait;
+  int _visibleTimelines = 0;
+  int _reservedNotices = 0;
+  final _liveFloorIds = <String>{};
 
   /// The init a notice read is running for, so only one runs per window.
   int? _noticeFillVersion;
 
-  /// Whether a page loaded while a notice read ran, so the read runs again.
   bool _noticeFillAgain = false;
   final Set<String> _liveSummaryRootsDuringInitialWindowQuery = {};
 
@@ -218,6 +223,9 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   /// history, as after a reconnect, to become current again.
   bool get isCatchingUp => _initInFlight && hasLoadedMessages;
 
+  /// A warm Search hit shares the context already loaded for this burst.
+  bool get hasPendingSearchContext => _searchFloor != null;
+
   /// Whether a read of the newest window is running or still to come, as
   /// while offline, before a detached chat rebuilds or behind Retry.
   bool get windowRefreshDue =>
@@ -308,6 +316,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     });
     ref.onResume(() {
       _hasListeners = true;
+      _wakeNoticeReader();
       _liveDetachTimer?.cancel();
       _liveDetachTimer = null;
       if (_liveDetached) {
@@ -323,6 +332,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     });
     ref.onDispose(() {
       _initVersion++;
+      _wakeNoticeReader();
       _liveDetachTimer?.cancel();
       _liveDetachTimer = null;
       _deletionOwnerQueue.pause();
@@ -347,9 +357,13 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     }
     _resetWindowStore();
     _notices.clear();
+    _liveFloorIds.clear();
     _noticeAux.clear();
     _noticeCursor = null;
     _noticesReachedStart = false;
+    _searchFloor = null;
+    _resumeAfterPage = false;
+    _reservedNotices = 0;
     _noticeFillAgain = false;
     // A reconnect window can lag a confirmed thread query and contains only
     // top-level rows. Keep known replies as summary evidence, including their
@@ -544,6 +558,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _overflowFloors.clear();
     _deepLinkEvents.clear();
     _notices.clear();
+    _liveFloorIds.clear();
     _noticeAux.clear();
   }
 
@@ -1117,12 +1132,6 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
 
   bool _isCurrentInit(int initVersion) => initVersion == _initVersion;
 
-  List<NostrEvent> _windowEvents() => flattenChannelWindowEvents(
-    _windowStore,
-    notices: _notices.values,
-    noticeAux: _noticeAux.values,
-  );
-
   /// Stops live work for a chat that stayed hidden; resume catches it up.
   void _detachLive() {
     _liveDetachTimer?.cancel();
@@ -1130,6 +1139,7 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
     _liveDetached = true;
     // Retire an unfinished init so its subscription can't install later.
     _initVersion++;
+    _wakeNoticeReader();
     _initInFlight = false;
     _initialWindowQueryInFlight = false;
     _liveSummaryRootsDuringInitialWindowQuery.clear();
@@ -1170,21 +1180,14 @@ class ChannelMessagesNotifier extends Notifier<AsyncValue<List<NostrEvent>>>
   void releaseDeepLinkEvents(Iterable<String> eventIds) =>
       _releaseDeepLinkHolds(eventIds);
 
-  List<NostrEvent> _withDeepLinkEvents(List<NostrEvent> events) {
-    final ids = events.map((event) => event.id).toSet();
-    return [
-      ...events,
-      ..._deepLinkEvents.values.where((event) => ids.add(event.id)),
-    ]..sort(compareChannelTimelineEventsChronologically);
-  }
-
   AsyncValue<List<NostrEvent>> get _historyState => state;
   set _historyState(AsyncValue<List<NostrEvent>> value) => state = value;
 
   /// Concurrent callers share one in-flight page; pages continue one cursor.
-  Future<bool> fetchOlder() => _olderInFlight ??= _fetchOlder().whenComplete(
-    () => _olderInFlight = null,
-  );
+  Future<bool> fetchOlder() => _requestOlder(false).then((ids) => ids != null);
+
+  /// Row IDs for this Search page, or null when the cursor did not advance.
+  Future<Iterable<String>?> fetchSearchPage() => _requestOlder(true);
 }
 
 int _currentUnixSeconds() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
