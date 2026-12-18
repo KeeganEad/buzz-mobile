@@ -250,6 +250,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
   private var reportedAvatarFrame: CGRect?
   private var flutterSafeTop: CGFloat = 0
   private var reportedPortraitHeader: [CGFloat]?
+  private var coverPortrait = false
   private var inlinePortrait = false
   private var portraitLayout = 0
   private var reportedPortraitSlot: CGRect?
@@ -472,14 +473,20 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
       let trailing = headerTrailing ?? content.navigationItem.rightBarButtonItems?.first?.customView
       let leadingFrame = leading.map { $0.convert($0.bounds, to: container) }
       let trailingFrame = trailing.map { $0.convert($0.bounds, to: container) }
-      let inlineLeft = (leadingFrame?.maxX ?? 64) + 16
-      let inlineRight = (trailingFrame?.minX ?? (row?.maxX ?? container.bounds.width) - 64) - 16
+      // On the cover, Back and actions live in the side rail. Use the
+      // inset chat edges in place of the portrait row's control frames.
+      let inlineLeft = (leadingFrame?.maxX ?? (coverPortrait ? titleInsetLeft : 64)) + 16
+      let trailingEdge = coverPortrait ? container.bounds.width - titleInsetRight
+        : (row?.maxX ?? container.bounds.width) - 64
+      let inlineRight = (trailingFrame?.minX ?? trailingEdge) - 16
       let available = inlinePortrait ? max(0, inlineRight - inlineLeft) : max(0, titleWidth - 48)
       let width = min(title.intrinsicContentSize.width, min(available, titleMaxWidth ?? available))
       let inlineCenterY = leadingFrame?.midY ?? trailingFrame?.midY
         ?? row?.midY ?? navigation.navigationBar.frame.midY
+      let titleY = coverPortrait ? container.bounds.midY - 22 :
+        (inlinePortrait ? inlineCenterY - 22 : flutterSafeTop + portraitTopPadding + 56 - floatingTitleLift)
       title.frame = CGRect(x: inlinePortrait ? inlineLeft : center - width / 2,
-                           y: inlinePortrait ? inlineCenterY - 22 : flutterSafeTop + portraitTopPadding + 56 - floatingTitleLift,
+                           y: titleY,
                            width: width, height: 44)
       // This overlay is outside UINavigationBar, which normally lays out the
       // effect content after constraining its title. Apply that pass here too.
@@ -543,6 +550,7 @@ private final class IosNavigationBarView: NSObject, FlutterPlatformView {
     standaloneSurface = nil
     horizontalControls = args["horizontalControls"] as? Bool == true
     portraitLayout = args["portraitLayout"] as? Int ?? 0
+    coverPortrait = args["coverPortrait"] as? Bool == true
     inlinePortrait = args["inlinePortrait"] as? Bool == true
     centerTitleInPane = args["centerTitleInPane"] as? Bool == true
     portraitTopPadding = CGFloat((args["portraitTopPadding"] as? NSNumber)?.doubleValue ?? 0)

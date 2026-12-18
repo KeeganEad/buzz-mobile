@@ -30,6 +30,10 @@ const _capsuleOrder = [
 // Three 56-point items keep the selection fill snug around each icon.
 const _nativeTabWidth = 208.0;
 
+// UIKit's glass extends beyond the 56-point slot. Flutter composites modal
+// scrims within the platform view's bounds, so include both glass edges.
+const _nativeTabHeight = mobileTabBarHeight + 8;
+
 // A Material tab inside the capsule's inset: the bar height less its padding.
 const _tabWidth = 56.0;
 const _tabHeight = mobileTabBarHeight - Grid.half * 2;
@@ -184,8 +188,10 @@ class MessagesNavigationBar extends HookWidget {
             final width = math.min(constraints.maxWidth, iosTabBarMaxWidth);
             return SizedBox(
               width: width,
-              height: 56,
+              height: mobileTabBarHeight,
               child: OverflowBox(
+                minHeight: _nativeTabHeight,
+                maxHeight: _nativeTabHeight,
                 alignment: Alignment.center,
                 // UIKit insets the glass capsule by 20 points on each side.
                 minWidth: width + 40,
@@ -204,8 +210,10 @@ class MessagesNavigationBar extends HookWidget {
       }
       return SizedBox(
         width: _navigationWidth,
-        height: 56,
+        height: mobileTabBarHeight,
         child: OverflowBox(
+          minHeight: _nativeTabHeight,
+          maxHeight: _nativeTabHeight,
           alignment: Alignment.center,
           minWidth: _nativeTabWidth,
           maxWidth: _nativeTabWidth,

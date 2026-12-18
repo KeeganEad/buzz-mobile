@@ -13,6 +13,7 @@ import '../../shared/widgets/ios_navigation_bar.dart' show IosNavigationBar;
 import '../../shared/widgets/top_edge_fade.dart';
 import '../../shared/widgets/top_level_page_header.dart';
 
+import 'package:duo_kit/duo_kit.dart' show FoldGeometry;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -106,6 +107,26 @@ const _activityTypeOptions = {
   InboxFilter.drafts: 'Drafts',
 };
 
+enum ActivitySort { chronological, unreadFirst }
+
+// Roll in the order the choices appear in the sheet, including sender changes.
+({String text, int order}) activityFilterTitle(
+  InboxFilter type,
+  String sender,
+) {
+  final order =
+      _activityTypeOptions.keys.toList().indexOf(type) * _senderOptions.length;
+  final label = _activityTypeOptions[type]!;
+  if (type == InboxFilter.drafts || type == InboxFilter.reminders) {
+    return (text: label, order: order);
+  }
+  final base = type == InboxFilter.all ? 'All Activity' : label;
+  return (
+    text: sender == 'Anyone' ? base : '$base · $sender',
+    order: order + _senderOptions.keys.toList().indexOf(sender),
+  );
+}
+
 /// Snapshot only the openers that can move between these two filters.
 /// Participation itself is mutable, so compare membership by value.
 @immutable
@@ -129,6 +150,7 @@ class ActivityPage extends HookConsumerWidget {
     this.showSegments = true,
     this.typeFilter,
     this.senderFilter,
+    this.sortOrder,
     this.attentionGroups,
     this.manualChannels,
     this.leading,
@@ -138,6 +160,7 @@ class ActivityPage extends HookConsumerWidget {
 
   final ValueNotifier<InboxFilter>? typeFilter;
   final ValueNotifier<String>? senderFilter;
+  final ValueListenable<ActivitySort>? sortOrder;
   final Widget? segmentControl;
   final bool showSegments;
   final Provider<List<AttentionGroup>?>? attentionGroups;
@@ -161,6 +184,7 @@ class ActivityPage extends HookConsumerWidget {
     final localType = useValueNotifier(InboxFilter.all);
     final localSender = useValueNotifier('Anyone');
     final filter = useListenable(typeFilter ?? localType);
+    final display = useListenable(sortOrder)?.value ?? ActivitySort.unreadFirst;
     final sender = useListenable(senderFilter ?? localSender);
     final agents = ref.watch(knownAgentPubkeysProvider);
     final profiles = ref.watch(userCacheProvider);
@@ -747,7 +771,12 @@ class ActivityPage extends HookConsumerWidget {
     } else if (visibleItems.isEmpty) {
       bodySliver = _FillSurface(child: _EmptyFilterState(filter: filter.value));
     } else {
-      final sections = _activitySections(visibleItems, isDone, today);
+      final sections = _activitySections(
+        visibleItems,
+        isDone,
+        today,
+        groupUnread: display == ActivitySort.unreadFirst,
+      );
       bodySliver = DecoratedSliver(
         decoration: BoxDecoration(
           color: context.colors.surface,
@@ -776,6 +805,7 @@ class ActivityPage extends HookConsumerWidget {
                     item: item,
                     channel: channel,
                     currentPubkey: myPk,
+                    chronological: display == ActivitySort.chronological,
                     isDone: read,
                     selected: splitDuo
                         ? item == selectedSolo ||

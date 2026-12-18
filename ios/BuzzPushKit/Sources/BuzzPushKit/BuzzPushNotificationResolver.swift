@@ -337,7 +337,7 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
     var seen = Set<String>()
     let unique = messages.filter { seen.insert($0.id).inserted }
     guard !unique.isEmpty, installation.utf8.count == 32,
-      installation.allSatisfy({ $0.isHexDigit && !$0.isUppercase }),
+      installation.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }),
       let url = URL(string: "/buzz/v1/push/eligible", relativeTo: relayURL)
     else { completion([], assertion); return }
 

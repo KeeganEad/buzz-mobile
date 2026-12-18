@@ -48,6 +48,7 @@ class ActivityScrollScaffold extends HookWidget {
 
   @override
   Widget build(BuildContext context) {
+    final page = context.dependOnInheritedWidgetOfExactType<InboxPageOffset>();
     final offset = useValueNotifier(0.0);
     final scrolling = useValueNotifier(false);
     return IosScrollToTop(
@@ -68,7 +69,9 @@ class ActivityScrollScaffold extends HookWidget {
             return false;
           },
           child: Scaffold(
-            backgroundColor: backgroundColor,
+            backgroundColor: page?.paintsCanvas == true
+                ? Colors.transparent
+                : backgroundColor,
             // UIKit paints the soft edge beyond the bar's bounds. Keep it
             // outside the sliver and its clip, as on Messages.
             body: usesPhoneHomeToolbar(context)
@@ -198,16 +201,19 @@ class InboxPageOffset extends InheritedWidget {
     required this.progress,
     required this.index,
     required this.distance,
+    required this.paintsCanvas,
   });
   final Animation<double> progress;
   final int index;
   // The page includes the Duo rail inset, even when the labels exclude it.
   final double distance;
+  final bool paintsCanvas;
   @override
   bool updateShouldNotify(InboxPageOffset oldWidget) =>
       oldWidget.progress != progress ||
       oldWidget.index != index ||
-      oldWidget.distance != distance;
+      oldWidget.distance != distance ||
+      oldWidget.paintsCanvas != paintsCanvas;
 }
 
 class _FixedDuringSwipe extends StatelessWidget {

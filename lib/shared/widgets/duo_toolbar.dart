@@ -249,6 +249,7 @@ class DuoToolbarPortal extends HookConsumerWidget {
                           .clamp(0.0, double.infinity),
                 ),
                 child: SingleChildScrollView(
+                  primary: false,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [

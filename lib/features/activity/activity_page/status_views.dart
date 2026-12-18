@@ -86,7 +86,7 @@ class _LoadingSkeleton extends StatelessWidget {
 }
 
 class _EmptySurface extends StatelessWidget {
-  final IconData icon;
+  final Widget icon;
   final String message;
   final String? detail;
 
@@ -100,7 +100,13 @@ class _EmptySurface extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: Grid.lg, color: context.colors.onSurfaceVariant),
+            IconTheme.merge(
+              data: IconThemeData(
+                size: Grid.lg,
+                color: context.colors.onSurfaceVariant,
+              ),
+              child: icon,
+            ),
             const SizedBox(height: Grid.xxs),
             Text(
               message,
@@ -132,6 +138,12 @@ class _EmptyFilterState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (filter == InboxFilter.agentActivity) {
+      return const _EmptySurface(
+        icon: AgentNavigationIcon(size: Grid.lg),
+        message: 'No agent updates',
+      );
+    }
     final (icon, message) = switch (filter) {
       InboxFilter.dm => (BuzzIcons.messageSquare, 'No direct messages yet'),
       InboxFilter.mention => (BuzzIcons.atSign, 'No mentions yet'),
@@ -144,10 +156,10 @@ class _EmptyFilterState extends StatelessWidget {
         BuzzIcons.activity,
         'No recent conversation activity',
       ),
-      InboxFilter.agentActivity => (BuzzIcons.bot, 'No agent updates'),
+
       _ => (BuzzIcons.bell, 'No activity yet'),
     };
-    return _EmptySurface(icon: icon, message: message);
+    return _EmptySurface(icon: Icon(icon), message: message);
   }
 }
 

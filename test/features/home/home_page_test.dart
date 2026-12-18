@@ -97,14 +97,36 @@ void main() {
   }
 
   setUp(() {
+    final toolbarChannels = <MethodChannel>{};
+    addTearDown(() {
+      for (final channel in toolbarChannels) {
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+      }
+    });
     homeTabs = null;
     homeTabsParams = null;
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform_views,
       (call) async {
+        // Rasterizing the folded Inbox also flushes native toolbar updates.
+        if (call.method == 'create' &&
+            const {
+              'buzz/navigation_glass',
+              'buzz/navigation_glass_group',
+            }.contains(call.arguments['viewType'])) {
+          final channel = MethodChannel(
+            "${call.arguments['viewType']}/${call.arguments['id']}",
+          );
+          toolbarChannels.add(channel);
+          binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            channel,
+            (_) async => null,
+          );
+        }
         if (call.method == 'create' &&
             call.arguments['viewType'] == 'buzz/home_tabs') {
           homeTabs = MethodChannel("buzz/home_tabs/${call.arguments['id']}");
+          toolbarChannels.add(homeTabs!);
           final params = call.arguments['params'] as Uint8List;
           homeTabsParams =
               const StandardMessageCodec().decodeMessage(
@@ -2990,7 +3012,8 @@ void main() {
       'Duo tabs share an empty state without dismissing the Messages chat',
       (tester) async {
         await openDuo(tester);
-        final hint = find.text('Read and reply to messages here.');
+        final prompt = find.text('Select a conversation');
+        expect(find.text('Read and reply to messages here.'), findsNothing);
         final badge = find.ancestor(
           of: find.byIcon(BuzzIcons.messageCircle),
           matching: find.byType(CircleAvatar),
@@ -2998,7 +3021,7 @@ void main() {
         expect(tester.getSize(badge), const Size.square(64));
         // Between the divider and the rail, excluding both.
         expect(tester.getCenter(badge).dx, (376 + 875) / 2);
-        expect(hint, findsOneWidget);
+        expect(prompt, findsOneWidget);
         late Route<Object?> route;
         ConversationPaneScope.maybeOf(
           tester.element(find.text('Personal workspace')),
@@ -3011,7 +3034,7 @@ void main() {
           find.byType(Navigator, skipOffstage: false).first,
         );
         expect(isOpenChannelShown(route, top()), isTrue);
-        expect(hint, findsNothing);
+        expect(prompt, findsNothing);
         final divider = find.byKey(const ValueKey('duo-divider'));
         route.navigator!.push(
           ConversationPageRoute<void>(
@@ -3023,8 +3046,7 @@ void main() {
         selectTab(tester, MobileTab.home);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
-        expect(find.text('Select a conversation'), findsOneWidget);
-        expect(hint, findsOneWidget);
+        expect(prompt, findsOneWidget);
         expect(find.text('Conversation'), findsNothing);
         expect(divider, findsOneWidget);
         expect(find.bySemanticsLabel('List width'), findsOneWidget);
@@ -3038,17 +3060,17 @@ void main() {
         selectTab(tester, MobileTab.activity);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
-        expect(hint, findsOneWidget);
+        expect(prompt, findsOneWidget);
         selectTab(tester, MobileTab.search);
         await tester.pumpAndSettle();
-        expect(hint, findsOneWidget);
+        expect(prompt, findsOneWidget);
         selectTab(tester, MobileTab.home);
         await tester.pumpAndSettle();
-        expect(find.text('Select a conversation'), findsOneWidget);
+        expect(prompt, findsOneWidget);
         tester.view.physicalSize = const Size(466, 678);
         await tester.pumpAndSettle();
         expect(isOpenChannelShown(route, top()), isFalse);
-        expect(hint, findsNothing);
+        expect(prompt, findsNothing);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
@@ -3649,8 +3671,60 @@ void main() {
       expect(find.text('Agents'), findsOneWidget);
       expect(find.text('Settings'), findsOneWidget);
       await tester.tap(find.text('Settings'));
+      final destination = find.text('Your profile destination');
+      for (var i = 0; i < 60 && destination.evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(milliseconds: 60));
+      // Settings rises from the bottom, like Search, rather than pushing in
+      // from the side.
+      final rising = tester.getTopLeft(destination);
       await tester.pumpAndSettle();
       expect(find.text('Your profile destination'), findsOneWidget);
+      final rested = tester.getTopLeft(destination);
+      expect(rising.dx, rested.dx);
+      expect(rising.dy, greaterThan(rested.dy));
+      // Screen readers are told a new screen opened.
+      final semantics = tester.ensureSemantics();
+      await tester.pump();
+      expect(
+        tester.getSemantics(
+          find
+              .ancestor(
+                of: destination,
+                matching: find.byWidgetPredicate(
+                  (widget) =>
+                      widget is Semantics &&
+                      widget.properties.scopesRoute == true,
+                ),
+              )
+              .first,
+        ),
+        isSemantics(scopesRoute: true),
+      );
+      semantics.dispose();
+      // Settled, it hides Home, and Android's predictive Back still previews.
+      expect(ModalRoute.of(tester.element(destination))!.opaque, isTrue);
+      Future<void> backGesture(String method, [Object? arguments]) =>
+          messenger.handlePlatformMessage(
+            'flutter/backgesture',
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall(method, arguments),
+            ),
+            (_) {},
+          );
+      Map<String, Object?> backEvent(double progress) => {
+        'touchOffset': [progress * 200, 400.0],
+        'progress': progress,
+        'swipeEdge': 0,
+      };
+      await backGesture('startBackGesture', backEvent(0));
+      await backGesture('updateBackGestureProgress', backEvent(0.6));
+      await tester.pump();
+      expect(tester.getTopLeft(destination), isNot(rested));
+      await backGesture('cancelBackGesture');
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(destination), rested);
       Navigator.of(tester.element(find.text('Your profile destination'))).pop();
       await tester.pumpAndSettle();
       expect(selected('Activity'), isTrue);
@@ -4614,7 +4688,7 @@ void main() {
       final requests = <Map>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
         requests.add(call.arguments as Map);
-        return {'type': 'mention', 'sender': 'Agents'};
+        return {'type': 'mention', 'sender': 'Agents', 'view': 'chronological'};
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       tester.view.physicalSize = const Size(390, 844);
@@ -4626,11 +4700,28 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
       await tester.pumpAndSettle();
+      final colors = utilitySheetThemeData(
+        Theme.of(
+          tester.element(find.byKey(const ValueKey('activity-filter-chevron'))),
+        ),
+      ).colorScheme;
+      expect(requests.single['pageBackgroundArgb'], colors.surface.toARGB32());
+      expect(
+        requests.single['containerBackgroundArgb'],
+        colors.surfaceContainerHighest.toARGB32(),
+      );
       final rows = [
         ...requests.single['types'] as List,
         ...requests.single['senders'] as List,
       ];
-      expect(rows, hasLength(9));
+      expect((requests.single['types'] as List).map((row) => row['label']), [
+        'All',
+        'Threads',
+        'Mentions',
+        'DMs',
+        'Reminders',
+        'Drafts',
+      ]);
       expect(
         rows.singleWhere((row) => row['label'] == 'Threads')['icon'],
         'thread-spool',
@@ -4647,9 +4738,122 @@ void main() {
       expect(requests, hasLength(2));
       expect(requests.last['type'], 'mention');
       expect(requests.last['sender'], 'Agents');
+      expect(requests.first['view'], 'unreadFirst');
+      expect(requests.last['view'], 'chronological');
+      expect(requests.last.containsKey('unreadOnly'), isFalse);
+      expect(
+        (requests.first['views'] as List).map(
+          (row) => (row['label'], row['icon']),
+        ),
+        [('Chronological', 'history'), ('Unread first', 'mail')],
+      );
+      expect(find.text('Mentions · Agents'), findsOneWidget);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
+
+  testWidgets(
+    'Android opens filters immediately and keeps Close left of Apply',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(await buildHome());
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Inbox options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Activity filters'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final sort = find.byKey(const ValueKey('activity-choice-Chronological'));
+      expect(sort, findsOneWidget);
+      await tester.pumpAndSettle();
+      final close = find.byTooltip('Close sheet');
+      final apply = find.byTooltip('Apply filters');
+      final position = tester.getCenter(close);
+      expect(position.dx, lessThan(195));
+      expect(apply, findsNothing);
+      await tester.tap(sort);
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(close), position);
+      expect(tester.getCenter(apply).dx, greaterThan(195));
+      await tester.tap(apply);
+      await tester.pumpAndSettle();
+      expect(sort, findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets('Activity title rolls both ways and respects Reduce Motion', (
+    tester,
+  ) async {
+    const channel = MethodChannel('buzz/activity_filters');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var type = 'dm';
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => {'type': type, 'sender': 'Anyone', 'view': 'unreadFirst'},
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All Activity'));
+    await tester.pumpAndSettle();
+    final arrow = find.byKey(const ValueKey('activity-filter-chevron'));
+    Finder title(String text) =>
+        find.descendant(of: inboxTabs, matching: find.text(text));
+    for (final forward in [true, false]) {
+      type = forward ? 'dm' : 'all';
+      final next = forward ? 'DMs' : 'All Activity';
+      final previous = forward ? 'All Activity' : 'DMs';
+      final start = tester.getCenter(arrow).dx;
+      await tester.tap(arrow);
+      await tester.pump();
+      // The feed lays out first. The ticker starts on the following frame.
+      expect(tester.getCenter(arrow).dx, start);
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 160));
+      final middle = tester.getCenter(arrow).dx;
+      expect(title(previous), findsOneWidget);
+      final hidden = find.byType(CatchUpPage, skipOffstage: false);
+      Finder hiddenTitle(String label) => find.descendant(
+        of: hidden,
+        matching: find.text(label, skipOffstage: false),
+        skipOffstage: false,
+      );
+      expect(hiddenTitle(previous), findsNothing);
+      expect(hiddenTitle(next), findsOneWidget);
+      final line = find
+          .ancestor(
+            of: title(next),
+            matching: find.byType(FractionalTranslation),
+          )
+          .first;
+      expect(
+        tester.widget<FractionalTranslation>(line).translation.dy,
+        forward ? greaterThan(0) : lessThan(0),
+      );
+      await tester.pumpAndSettle();
+      final end = tester.getCenter(arrow).dx;
+      expect(
+        middle,
+        inExclusiveRange(start < end ? start : end, start < end ? end : start),
+      );
+      expect(title(previous), findsNothing);
+    }
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    type = 'dm';
+    await tester.tap(arrow);
+    await tester.pump();
+    await tester.pump();
+    expect(title('DMs'), findsOneWidget);
+    expect(title('All Activity'), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   void useFallbackFilters(WidgetTester tester) {
     const channel = MethodChannel('buzz/activity_filters');
@@ -4660,6 +4864,139 @@ void main() {
     );
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
   }
+
+  testWidgets('Folded Duo keeps Activity filters beside either rail', (
+    tester,
+  ) async {
+    const channel = MethodChannel('buzz/activity_filters');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var presentations = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'present');
+      presentations++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(466, 678);
+    addTearDown(tester.view.reset);
+    void rail(bool left, {bool consumed = false}) {
+      tester.view.viewPadding = left
+          ? const FakeViewPadding(left: 76)
+          : const FakeViewPadding(right: 76);
+      tester.view.padding = consumed
+          ? const FakeViewPadding()
+          : tester.view.viewPadding;
+    }
+
+    rail(false);
+    await tester.pumpWidget(await buildHome());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All Activity'));
+    await tester.pumpAndSettle();
+    for (final left in [true, false]) {
+      rail(left, consumed: true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
+      await tester.pumpAndSettle();
+      expect(presentations, left ? 1 : 2);
+      expect(find.text('What to show'), findsNothing);
+    }
+    // Only engines without the UIKit presenter use the shared fallback.
+    useFallbackFilters(tester);
+    await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
+    await tester.pumpAndSettle();
+    final close = find.byKey(
+      const ValueKey('duo-toolbar-Close Activity filters'),
+    );
+    final apply = find.byKey(const ValueKey('duo-toolbar-Apply filters'));
+    final sort = find.byKey(const ValueKey('activity-choice-Chronological'));
+    expect(apply, findsNothing);
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    expect(apply, findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('activity-choice-Unread first')),
+    );
+    await tester.pumpAndSettle();
+    expect(apply, findsNothing);
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    for (final (left, consumed) in [
+      (false, false),
+      (false, true),
+      (true, true),
+      (true, false),
+    ]) {
+      rail(left, consumed: consumed);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getCenter(close).dx,
+        left ? lessThan(76) : greaterThan(390),
+      );
+      expect(tester.getCenter(apply).dx, tester.getCenter(close).dx);
+      expect(
+        tester.getCenter(apply).dy,
+        greaterThan(tester.getCenter(close).dy),
+      );
+      expect(tester.getRect(sort).left, greaterThanOrEqualTo(left ? 76 : 0));
+      expect(tester.getRect(sort).right, lessThanOrEqualTo(left ? 466 : 390));
+    }
+    final header = find.text('Activity filters');
+    expect(tester.getCenter(header).dy, inInclusiveRange(220, 290));
+    await tester.drag(sort, const Offset(0, -170));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(header).dy, lessThan(80));
+    await tester.dragFrom(tester.getCenter(header), const Offset(0, 180));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(header).dy, inInclusiveRange(220, 290));
+    await tester.dragFrom(tester.getCenter(header), const Offset(0, -170));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(header).dy, lessThan(80));
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(sort).trailing, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('activity-choice-Mentions')));
+    await tester.pumpAndSettle();
+    Finder title(String name) =>
+        find.descendant(of: inboxTabs, matching: find.text(name));
+    expect(title('All Activity'), findsOneWidget);
+    tester
+        .widget<IosNavigationBar>(
+          find.descendant(of: apply, matching: find.byType(IosNavigationBar)),
+        )
+        .leading!
+        .onPressed!();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(title('All Activity'), findsOneWidget);
+    expect(title('Mentions'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('activity-choice-All')));
+    await tester.pumpAndSettle();
+    tester
+        .widget<IosNavigationBar>(
+          find.descendant(of: close, matching: find.byType(IosNavigationBar)),
+        )
+        .leading!
+        .onPressed!();
+    await tester.pumpAndSettle();
+    expect(title('Mentions'), findsOneWidget);
+    expect(sort, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('activity-filter-chevron')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('activity-choice-All')));
+    await tester.pumpAndSettle();
+    await tester.dragFrom(tester.getCenter(header), const Offset(0, 190));
+    await tester.pumpAndSettle();
+    expect(header, findsNothing);
+    expect(title('Mentions'), findsOneWidget);
+    expect(find.byType(ActivityPage), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('Inbox chevron and ellipsis share type and sender selections', (
     tester,
@@ -4677,19 +5014,37 @@ void main() {
     await tester.pumpAndSettle();
     Finder choice(String label) =>
         find.byKey(ValueKey('activity-choice-$label'));
-    for (final label in ['Mentions', 'Agents']) {
+    expect(
+      find.descendant(
+        of: choice('Chronological'),
+        matching: find.byIcon(BuzzIcons.history),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: choice('Unread first'),
+        matching: find.byIcon(BuzzIcons.mail),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('Apply filters'), findsNothing);
+    for (final label in ['Chronological', 'Mentions', 'Agents']) {
       await tester.ensureVisible(choice(label));
       await tester.pumpAndSettle();
       await tester.tap(choice(label));
       await tester.pumpAndSettle();
     }
-    Navigator.of(tester.element(choice('Agents'))).pop();
+    expect(find.text('Unread only'), findsNothing);
+    await tester.tap(find.byTooltip('Apply filters'));
     await tester.pumpAndSettle();
+    expect(find.text('Mentions · Agents'), findsOneWidget);
     pressNativeNavigationControl(tester, 'Inbox options');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Activity filters'));
     await tester.pumpAndSettle();
-    for (final label in ['Mentions', 'Agents']) {
+    expect(find.byTooltip('Apply filters'), findsNothing);
+    for (final label in ['Chronological', 'Mentions', 'Agents']) {
       expect(tester.widget<ListTile>(choice(label)).trailing, isNotNull);
     }
     await tester.ensureVisible(choice('Drafts'));
@@ -4697,9 +5052,12 @@ void main() {
     await tester.tap(choice('Drafts'));
     await tester.pumpAndSettle();
     expect(choice('Anyone'), findsNothing);
-    Navigator.of(tester.element(choice('Drafts'))).pop();
+    await tester.tap(find.byTooltip('Apply filters'));
     await tester.pumpAndSettle();
-    expect(find.text('All Activity'), findsOneWidget);
+    expect(
+      find.descendant(of: inboxTabs, matching: find.text('Drafts')),
+      findsOneWidget,
+    );
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   void checkToolbarOrder(WidgetTester tester, Finder content) {
@@ -4962,7 +5320,13 @@ void main() {
       tester.view.padding = tester.view.viewPadding;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(await buildHome(dark: dark));
+      final screen = GlobalKey();
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: screen,
+          child: await buildHome(dark: dark),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.text('All Activity'));
       await tester.pumpAndSettle();
@@ -5083,6 +5447,54 @@ void main() {
         closeTo(105, .01),
       );
       if (wide) expect(tester.getRect(detail), chat);
+      final rail = wide ? 0.0 : 76.0;
+      if (!dark) {
+        final theme = Theme.of(tester.element(find.byType(HomePage)));
+        final expected = Color.lerp(
+          utilitySurfaceThemeData(theme).scaffoldBackgroundColor,
+          theme.colorScheme.surface,
+          1 - 105 / (tester.getSize(find.byType(ActivityPage)).width - rail),
+        );
+        if (!wide) {
+          await tester.pump();
+          final boundary =
+              screen.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary;
+          final image = boundary.toImageSync();
+          await tester.runAsync(() async {
+            final bytes = (await image.toByteData(
+              format: ui.ImageByteFormat.rawStraightRgba,
+            ))!;
+            image.dispose();
+            // Sample the quiet margin on each side of the rail boundary.
+            for (final x in [388, 392]) {
+              final pixel = bytes.getUint32((320 * 466 + x) * 4);
+              expect(
+                pixel >> 8,
+                expected!.toARGB32() & 0xffffff,
+                reason: 'at x=$x',
+              );
+            }
+          });
+        }
+        for (final index in [0, 1]) {
+          final canvas = find.byKey(ValueKey('inbox-canvas-$index'));
+          expect(
+            tester.widget<ColoredBox>(canvas).color,
+            index == 1 ? expected : Colors.transparent,
+          );
+          final scaffold = find
+              .descendant(
+                of: find.byType(index == 0 ? CatchUpPage : ActivityPage),
+                matching: find.byType(Scaffold),
+              )
+              .first;
+          expect(
+            tester.widget<Scaffold>(scaffold).backgroundColor,
+            Colors.transparent,
+          );
+        }
+      }
       for (final rect in tester.renderObjectList<RenderBox>(inboxTabs)) {
         expect(rect.localToGlobal(Offset.zero).dx, closeTo(tabs.left, .01));
       }
@@ -5111,9 +5523,20 @@ void main() {
       final outgoing = tester.getRect(find.byType(CatchUpPage));
       final incoming = tester.getRect(find.byType(ActivityPage));
       expect(outgoing.width, width);
-      expect(outgoing.right, closeTo(incoming.left, .01));
-      expect(-outgoing.left, closeTo(width * Curves.easeOut.transform(.5), 1));
+      expect(outgoing.right - rail, closeTo(incoming.left, .01));
+      expect(
+        -outgoing.left,
+        closeTo((width - rail) * Curves.easeOut.transform(.5), 1),
+      );
       if (wide) expect(tester.getRect(detail), chat);
+      // Start a real row gesture on the exposed part of Activity while
+      // Updates is still mounted above it.
+      final rowDrag = await tester.startGesture(tester.getCenter(row));
+      await rowDrag.moveBy(const Offset(-30, 0));
+      await rowDrag.moveBy(const Offset(-120, 0));
+      await tester.pump();
+      expect(find.text('Mark read'), findsOneWidget);
+      await rowDrag.cancel();
       await tester.pump(const Duration(milliseconds: 110));
       expect(tester.getRect(inboxTabs), tabs);
       expect(find.byType(CatchUpPage), findsNothing);
@@ -5259,6 +5682,26 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('Inbox tip covers the full iPhone Air glass tab bar', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 3;
+    tester.view.physicalSize = const Size(1260, 2736);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(await buildHome(tipSeen: false));
+    await settleTip(tester);
+    expect(find.text('Your Inbox, your way'), findsOneWidget);
+    final slot = tester.getRect(find.byType(MessagesNavigationBar));
+    final host = tester.getRect(
+      find.byWidgetPredicate(
+        (widget) => widget is UiKitView && widget.viewType == 'buzz/home_tabs',
+      ),
+    );
+    expect(slot.height, 56);
+    expect(host.center.dy, slot.center.dy);
+    expect(host.height, greaterThanOrEqualTo(62));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   for (final tab in [MobileTab.home, MobileTab.activity]) {
     testWidgets('Inbox defers the tip beside a tablet chat on $tab', (

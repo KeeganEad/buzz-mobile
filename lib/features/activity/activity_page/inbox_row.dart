@@ -17,6 +17,7 @@ class _InboxRow extends HookConsumerWidget {
   final DateTime today;
   final Channel? channel;
   final String? currentPubkey;
+  final bool chronological;
   final bool isDone;
   final bool? selected;
   final VoidCallback onTap;
@@ -29,6 +30,7 @@ class _InboxRow extends HookConsumerWidget {
     required this.today,
     required this.channel,
     required this.currentPubkey,
+    required this.chronological,
     required this.isDone,
     required this.selected,
     required this.onTap,
@@ -44,7 +46,7 @@ class _InboxRow extends HookConsumerWidget {
     // Day headings supply the date. Broader groups and older unreads
     // still need a date on each row.
     final timeOnly =
-        isDone &&
+        (isDone || chronological) &&
         date.isAfter(
           DateTime(today.year, today.month, today.day - 7, 23, 59, 59),
         );
@@ -262,6 +264,23 @@ class _InboxRow extends HookConsumerWidget {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
+                              if (chronological && !isDone) ...[
+                                const SizedBox(width: Grid.xxs),
+                                Semantics(
+                                  label: 'Unread',
+                                  child: Container(
+                                    key: ValueKey(
+                                      'inbox-unread-dot-${item.id}',
+                                    ),
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: context.colors.primary,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                           const SizedBox(height: Grid.quarter),
@@ -554,6 +573,10 @@ class _ActivityAvatarBadge extends StatelessWidget {
       'solo' => bubble('assets/images/tabler-message-circle-spark.svg'),
       _ when item.threadRootId != null => Center(
         child: _threadSpool(context, activityBadgeIconSize),
+      ),
+      'agent_activity' => AgentNavigationIcon(
+        size: activityBadgeIconSize,
+        color: color,
       ),
       _ => glyph(BuzzIcons.bot),
     };

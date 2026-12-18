@@ -716,18 +716,22 @@ void main() {
         'limit=500&before=1',
       ]);
 
+      relay.failAfter(2, http.Response('', 503));
       async.elapse(store.retryAt!.difference(clock.now()));
       expect(relay.requests.map((r) => r.url.query).skip(2), [
         'limit=500&before=1',
         'limit=500&before=2',
         'since=4.0',
       ]);
+      expect(store.state.status, ActivityStatus.failed);
+      expect(storage.saved, isNull);
+
+      relay.remove('channel', 'random');
+      async.elapse(store.retryAt!.difference(clock.now()));
+      expect(relay.requests.skip(5).map((r) => r.url.query), ['since=4.0']);
+      expect(storage.saved!.marker, relay.marker);
       expect(store.state.status, ActivityStatus.ready);
-      expect(store.state.rows.keys, {
-        'channel:general',
-        'channel:random',
-        'dm:dm1',
-      });
+      expect(store.state.rows.keys, {'channel:general', 'dm:dm1'});
     });
   });
 

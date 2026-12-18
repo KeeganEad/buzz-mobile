@@ -251,6 +251,36 @@ void main() {
 
       await chord(LogicalKeyboardKey.comma, modifiers: [mod]);
       expect(find.text('Settings destination'), findsOneWidget);
+      if (platform == TargetPlatform.android) {
+        // A committed predictive Back closes Settings, not the chat it covers.
+        final chat = pane.selectedId;
+        expect(chat, isNotNull);
+        Future<void> backGesture(String method, [Object? arguments]) =>
+            tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+              'flutter/backgesture',
+              const StandardMethodCodec().encodeMethodCall(
+                MethodCall(method, arguments),
+              ),
+              (_) {},
+            );
+        await backGesture('startBackGesture', {
+          'touchOffset': [0.0, 400.0],
+          'progress': 0.0,
+          'swipeEdge': 0,
+        });
+        await backGesture('updateBackGestureProgress', {
+          'touchOffset': [120.0, 400.0],
+          'progress': 0.6,
+          'swipeEdge': 0,
+        });
+        await tester.pump();
+        await backGesture('commitBackGesture');
+        await tester.pumpAndSettle();
+        expect(find.text('Settings destination'), findsNothing);
+        expect(pane.selectedId, chat);
+        await chord(LogicalKeyboardKey.comma, modifiers: [mod]);
+        expect(find.text('Settings destination'), findsOneWidget);
+      }
       await chord(LogicalKeyboardKey.bracketLeft, modifiers: [mod]);
       expect(find.text('Settings destination'), findsNothing);
 

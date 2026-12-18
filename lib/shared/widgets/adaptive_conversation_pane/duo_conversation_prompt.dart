@@ -25,14 +25,6 @@ class _DuoConversationPrompt extends StatelessWidget {
             textAlign: TextAlign.center,
             style: context.textTheme.titleMedium,
           ),
-          const SizedBox(height: Grid.half),
-          Text(
-            'Read and reply to messages here.',
-            textAlign: TextAlign.center,
-            style: context.textTheme.bodyMedium?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
-          ),
         ],
       ),
     );
