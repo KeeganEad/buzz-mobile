@@ -6,6 +6,7 @@ import '../../shared/verified_profiles/verified_profile_directory.dart';
 import '../../shared/settings/follow_up_behavior.dart';
 import '../../shared/widgets/buzz_setting_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
+import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
@@ -110,6 +111,24 @@ class SettingsPage extends HookConsumerWidget {
 
     final wide = usesConversationPanes(context, strip: strip);
 
+    // Keep the list and its pending sign-out dialog attached across folds.
+    final listMessenger = useMemoized(
+      () => GlobalKey<ScaffoldMessengerState>(),
+    );
+    // A save can fail between the tap to reopen Notifications and its first
+    // frame. Keep the notice above both panes for its entire lifetime.
+    void showNotificationError() {
+      if (!context.mounted) return;
+      showBuzzToast(
+        context,
+        'Couldn’t turn on notifications. Try again.',
+        kind: ToastKind.error,
+      );
+    }
+
+    final controller = useMemoized(ConversationPaneController.new);
+    useEffect(() => controller.dispose, [controller]);
+    useListenable(controller);
     final extensions = _extensionsVisible(ref);
     final diagnostics = ref.watch(diagnosticReporterProvider).reporting;
     final hasKey = ref.watch(relayConfigProvider).nsec?.isNotEmpty ?? false;
@@ -124,8 +143,15 @@ class SettingsPage extends HookConsumerWidget {
         ),
       ),
       ('Appearance', BuzzIcons.sunMoon, const ThemePickerPage()),
-      if (_notificationsVisible(ref))
-        ('Notifications', BuzzIcons.bell, const _NotificationsSection()),
+      if (_useNotificationsVisible(
+        ref,
+        selected: controller.selectedId == 'Notifications',
+      ))
+        (
+          'Notifications',
+          BuzzIcons.bell,
+          _NotificationsSection(onSaveFailed: showNotificationError),
+        ),
       ('Chats', BuzzIcons.messageCircle, const _ChatSettings()),
       if (hasKey || HostedEnvironment.enabled)
         (
@@ -181,8 +207,6 @@ class SettingsPage extends HookConsumerWidget {
         ),
       ),
     );
-    final controller = useMemoized(ConversationPaneController.new);
-    useEffect(() => controller.dispose, [controller]);
     useEffect(
       () {
         final valid = sections.any(
@@ -216,20 +240,21 @@ class SettingsPage extends HookConsumerWidget {
         sections.map((section) => section.$1).join(','),
       ],
     );
-    useListenable(controller);
+
     // Keep feedback local even while Home is mounted during the transition.
     return Theme(
       data: utilitySurfaceThemeData(Theme.of(context)),
-      child: AdaptiveConversationDestination(
-        preferredListWidth: avatarFirst ? 375 : null,
-        emptyLabel: 'Select a setting',
-        listToolbarSlots: 1,
-        controller: controller,
-        persistentSelection: sections.any(
-          (section) => section.$1 == controller.selectedId,
-        ),
-        child: Builder(
-          builder: (paneContext) => ScaffoldMessenger(
+      child: ScaffoldMessenger(
+        child: AdaptiveConversationDestination(
+          preferredListWidth: avatarFirst ? 375 : null,
+          emptyLabel: 'Select a setting',
+          listToolbarSlots: 1,
+          controller: controller,
+          persistentSelection: sections.any(
+            (section) => section.$1 == controller.selectedId,
+          ),
+          child: ScaffoldMessenger(
+            key: listMessenger,
             child: FrostedScaffold(
               useUtilitySurfaceTheme: true,
               appBar: FrostedAppBar(

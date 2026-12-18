@@ -445,7 +445,8 @@ void main() {
     ) async {
       await pumpPicker(tester, cyan);
       await tapSwatch(tester, 'Jade');
-      await cycleModeAndSet(tester);
+      await tester.tap(find.byKey(const ValueKey('theme-preview-set')));
+      await tester.pumpAndSettle(const Duration(seconds: 3));
       expect(container.read(communityThemeProvider).accent, swatch('Jade'));
       expect(publishedAccents(), [swatch('Jade')]);
     });

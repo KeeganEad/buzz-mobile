@@ -1154,6 +1154,37 @@ class RunnerTests: XCTestCase {
   }
 
   @MainActor
+  func testDuoSetButton() throws {
+    let parent = UIViewController()
+    let window = UIWindow(frame: UIScreen.main.bounds)
+    window.windowScene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    window.rootViewController = parent
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    let messenger = NavigationTestMessenger()
+    let factory = IosNavigationBarFactory(messenger: messenger, parent: parent)
+    let bar = factory.create(
+      withFrame: CGRect(x: 0, y: 0, width: 498, height: 68),
+      viewIdentifier: 999982,
+      arguments: ["title": "Appearance", "horizontalControls": true])
+    let view = bar.view()
+    parent.view.addSubview(view)
+    messenger.configure(["title": "Appearance", "horizontalControls": true,
+                         "centerTitleInPane": true, "titleInsetRight": 76.0,
+                         "actions": [["id": "0", "label": "Set", "enabled": true]]])
+    view.layoutIfNeeded()
+    let button = try XCTUnwrap(descendants(of: view).compactMap { $0 as? UIButton }
+      .first { $0.currentTitle == "Set" })
+    let frame = button.convert(button.bounds, to: view)
+    XCTAssertTrue(view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 76)).contains(frame))
+    XCTAssertGreaterThanOrEqual(frame.height, 44)
+    let hit = try XCTUnwrap(view.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil) as? UIButton)
+    XCTAssertTrue(hit === button)
+    hit.sendActions(for: .touchUpInside)
+    XCTAssertEqual(messenger.actions, ["0"])
+  }
+
+  @MainActor
   func testDuoConversationUsesNativeSoftEdgeWithoutExpandingHitArea() throws {
     let parent = UIViewController()
     let window = UIWindow(frame: UIScreen.main.bounds)
