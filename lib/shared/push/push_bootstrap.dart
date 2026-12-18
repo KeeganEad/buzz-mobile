@@ -137,6 +137,8 @@ String buzzPushPublicationAttemptKey({
   // picks it up from the community refresh instead.
   if (defaultTargetPlatform == TargetPlatform.android)
     descriptor.relayMetadataPubkey ?? '',
+  // A relay that starts or stops advertising group push gets a new lease.
+  if (descriptor.pushGroups) 'groups',
   descriptor.hGrammar,
   buzzPushSubscriptionsFingerprint(subscriptions),
 ].join('|');
@@ -644,6 +646,11 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
     // machines. Subscription changes advance only the kind-30350 generation;
     // the opaque grant remains reusable until its own authority changes.
     final notifier = ref.read(communityListProvider.notifier);
+    // Where the relay advertises group push, every subscription opts in; the
+    // accepted lease records it, so the wake knows to read group mentions.
+    final leased = descriptor.pushGroups
+        ? [for (final subscription in desired) subscription.withGroups()]
+        : desired;
     await publishBuzzPushLeaseRecoverably(
       reserveGeneration: () =>
           notifier.reservePushLeaseGeneration(community.id),
@@ -654,12 +661,13 @@ class _BuzzPushLifecycle extends HookConsumerWidget {
         descriptor: descriptor,
         nsec: config.nsec!,
         memberPubkey: memberPubkey,
-        subscriptions: desired,
+        subscriptions: leased,
         relay: relay,
       ),
       markAccepted: (leaseGeneration) => notifier.markPushLeaseAccepted(
         community.id,
         subscriptions: desired,
+        leased: leased,
         generation: leaseGeneration,
       ),
     );

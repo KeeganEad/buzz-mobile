@@ -18,6 +18,7 @@ import '../relay/relay_session.dart' show buildNip98AuthHeader;
 import '../relay/thread_reference.dart' show isBroadcastReply;
 import '../utils/string_utils.dart';
 import 'notification_body.dart';
+import 'push_subscription.dart' show buzzPushLeaseOptsIntoGroups;
 import 'push_wake_avatars.dart';
 import 'push_wake_eligibility.dart';
 import 'shown_message_store.dart';
@@ -421,7 +422,36 @@ class _WakeRun {
     }
     return left;
   }
+
+  /// How long a community whose messages are fetched may still wait for its
+  /// group mentions read: until [pushWakeAnswerMargin] before the advertised
+  /// generic notification while that is ahead, and never past that margin
+  /// before the deadline. A slow read so never costs the fetched messages a
+  /// place they'd have had without it.
+  Duration mentionsWait(PushWakeTimeouts timeouts) {
+    final elapsed = _clock.elapsed;
+    var left = timeouts.total - elapsed - pushWakeAnswerMargin;
+    final generic = timeouts.untilGeneric;
+    if (generic != null) {
+      final beforeGeneric = generic - elapsed - pushWakeAnswerMargin;
+      if (beforeGeneric > Duration.zero && beforeGeneric < left) {
+        left = beforeGeneric;
+      }
+    }
+    return left.isNegative ? Duration.zero : left;
+  }
 }
+
+/// The read a wake makes for a lease that opted into group push: mentions of
+/// [reader] since [since], those that tag it with `p` and those that tag a
+/// group it is in with `g` (NIP-LM, `buzz:mentions-groups`). The relay takes
+/// it only alone in a request.
+Map<String, dynamic> pushWakeMentionsFilter(String reader, int since) => {
+  '#t': const ['buzz:mentions', 'buzz:mentions-groups'],
+  '#p': [reader],
+  'since': since,
+  'limit': pushWakeMessagePageSize,
+};
 
 Future<void> _resolveCommunity(
   Community community, {
@@ -625,13 +655,42 @@ Future<void> _resolveCommunity(
       ),
     );
   }
+  // A lease that opted into group push is woken for mentions of a group I'm
+  // in, which name no `p`, so no subscription's fetch finds them. They come
+  // from a read of mentions of me, made alongside the fetch from the same
+  // [since]. A read that fails, is refused or is slow is no events, so the
+  // wake goes on as it would without it.
+  Future<List<NostrEvent>> fetchMentions() async {
+    if (!buzzPushLeaseOptsIntoGroups(subscriptions)) return const [];
+    try {
+      return await query([
+        pushWakeMentionsFilter(mine, since),
+      ], timeout: timeouts.request);
+    } on Object {
+      return const [];
+    }
+  }
+
+  final mentionsFetch = fetchMentions();
   final fetch = await fetchMessages();
+  final mentions = await mentionsFetch.timeout(
+    run.mentionsWait(timeouts),
+    onTimeout: () => const [],
+  );
+  final mentionIds = {for (final event in mentions) event.id};
   final selected = <({NostrEvent event, PushWakeCategory category})>[];
-  for (final event in fetch.events) {
+  for (final event in {
+    for (final event in [...fetch.events, ...mentions]) event.id: event,
+  }.values) {
     if (event.pubkey.toLowerCase() == mine) continue;
+    // A mention of me matches as the relay matched it, with me `p`-tagged.
+    final mentioned = mentionIds.contains(event.id);
     final matching = [
       for (final subscription in subscriptions)
-        if (pushSubscriptionMatches(subscription, event)) subscription,
+        if (mentioned
+            ? pushSubscriptionMatchesMentioning(subscription, event, mine)
+            : pushSubscriptionMatches(subscription, event))
+          subscription,
     ];
     // Verify last, so events this wake discards cost no signature check.
     if (matching.isEmpty ||

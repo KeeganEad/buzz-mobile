@@ -119,6 +119,20 @@ void main() {
     expect(parse(self).executorPubkey, relay.public);
   });
 
+  test('reads whether the relay takes group push', () {
+    BuzzPushLeaseDescriptor parse(List<String> extra) {
+      final information = _descriptorJson(relay.public);
+      information['supported_extensions'] = [
+        ...information['supported_extensions'] as List,
+        ...extra,
+      ];
+      return BuzzPushLeaseDescriptor.fromRelayInformation(information);
+    }
+
+    expect(parse([buzzPushGroupsExtension]).pushGroups, isTrue);
+    expect(parse(const []).pushGroups, isFalse);
+  });
+
   test('legacy capability does not enable Buzz push', () {
     final information = _descriptorJson(relay.public);
     information['supported_extensions'] = ['nip-pl'];

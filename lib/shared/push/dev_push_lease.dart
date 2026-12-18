@@ -16,6 +16,10 @@ import 'push_subscription.dart';
 
 const buzzPushLeaseKind = 30350;
 const buzzPushTransport = 'apns';
+
+/// The NIP-11 extension of a relay that accepts `"groups": true` on lease
+/// subscriptions, so members of a group an event mentions are woken.
+const buzzPushGroupsExtension = 'buzz-push-groups';
 const _maxSafeJsonInteger = 9007199254740991;
 const _maxLeaseLifetimeSeconds = 2592000;
 const _lowercaseHex64Pattern = r'^[0-9a-f]{64}$';
@@ -40,6 +44,9 @@ class BuzzPushLeaseDescriptor {
   /// [executorPubkey], which only signs push, this is the key a client
   /// trusts for what the relay says.
   final String? relayMetadataPubkey;
+
+  /// Whether the relay advertises [buzzPushGroupsExtension].
+  final bool pushGroups;
   final String transport;
   final int maxLeaseTtlSeconds;
   final int maxContentLength;
@@ -54,6 +61,7 @@ class BuzzPushLeaseDescriptor {
     required this.executorKeyId,
     required this.executorPubkey,
     this.relayMetadataPubkey,
+    this.pushGroups = false,
     required this.transport,
     required this.maxLeaseTtlSeconds,
     required this.maxContentLength,
@@ -217,6 +225,7 @@ class BuzzPushLeaseDescriptor {
       executorKeyId: currentKey['id'] as String,
       executorPubkey: currentKey['pubkey'] as String,
       relayMetadataPubkey: _relaySelf(information['self']),
+      pushGroups: extensions.contains(buzzPushGroupsExtension),
       transport: transport,
       maxLeaseTtlSeconds: maxLeaseTtl,
       maxContentLength: limitation['max_content_len'] as int,

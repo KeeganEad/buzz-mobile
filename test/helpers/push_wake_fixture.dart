@@ -119,8 +119,22 @@ class FakePushRelay {
   final _muted = <String>{};
   var _sequence = 0;
 
-  /// Withholds answers until completed, as a slow relay would.
+  /// Withholds answers until completed, as a slow relay would. A mentions
+  /// read waits for [mentionsHold] instead.
   Completer<void>? hold;
+
+  /// Whether the phone's accepted lease opted into group push, every
+  /// subscription carrying `groups`.
+  bool groupsOptIn = false;
+
+  /// The groups I'm in, which the relay resolves a mentions read against.
+  final myGroups = <String>{'team'};
+
+  /// Withholds mentions answers, already chosen, until completed.
+  Completer<void>? mentionsHold;
+
+  /// Answers mentions reads with this instead.
+  http.Response Function()? mentionsResponse;
 
   /// Never answers.
   bool silent = false;
@@ -152,18 +166,26 @@ class FakePushRelay {
     relayUrl: 'https://$host',
     pubkey: me.pubkey,
     nsec: me.keys.nsec,
-    pushSubscriptionState: BuzzPushLeaseSubscriptionState.desired(
-      desired: buildDesiredBuzzPushSubscriptions(
-        myPubkey: me.pubkey,
-        channelIds: [
-          for (final channel in _channels)
-            if (channel.isDm) channel.id,
-        ],
-        mutedChannelIds: _muted,
-      ),
-    ),
+    pushSubscriptionState: _subscriptionState(),
     addedAt: pushWakeClock,
   );
+
+  BuzzPushLeaseSubscriptionState _subscriptionState() {
+    final desired = buildDesiredBuzzPushSubscriptions(
+      myPubkey: me.pubkey,
+      channelIds: [
+        for (final channel in _channels)
+          if (channel.isDm) channel.id,
+      ],
+      mutedChannelIds: _muted,
+    );
+    final state = BuzzPushLeaseSubscriptionState.desired(desired: desired);
+    if (!groupsOptIn) return state;
+    return state.withAccepted(
+      subscriptions: [for (final s in desired) s.withGroups()],
+      generation: 1,
+    );
+  }
 
   FakeChannel dmChannel() => _addChannel(isDm: true);
   FakeChannel channel({bool forged = false, nostr.Keys? signedBy}) =>
@@ -279,6 +301,7 @@ class FakePushRelay {
     final filters = (jsonDecode(request.body) as List)
         .cast<Map<String, dynamic>>();
     queries.add(filters);
+    if (filters.any(_isMentionsRead)) return _mentions(filters);
     if (silent) await Completer<void>().future;
     await hold?.future;
     final hostile = hostileResponse;
@@ -301,6 +324,63 @@ class FakePushRelay {
     }
     return http.Response(
       jsonEncode([for (final e in result.values) e.toJson()]),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+  }
+
+  /// A message that mentions a group I'm in with `g` and names no `p`.
+  NostrEvent groupMention(
+    FakeChannel channel,
+    FakePerson author,
+    String text, {
+    String group = 'team',
+  }) => message(
+    channel,
+    author,
+    text,
+    extraTags: [
+      ['g', group],
+    ],
+  );
+
+  static bool _isMentionsRead(Map<String, dynamic> filter) =>
+      (filter['#t'] as List?)?.contains('buzz:mentions-groups') ?? false;
+
+  /// The relay's read of mentions of me: events that tag me with `p` or a
+  /// group I'm in with `g`. It takes only its own filter, alone, for the
+  /// signed-in reader.
+  Future<http.Response> _mentions(List<Map<String, dynamic>> filters) async {
+    final filter = filters.single;
+    final limit = filter['limit'];
+    final since = filter['since'];
+    if (filter.keys.toSet().difference({
+          '#t',
+          '#p',
+          'since',
+          'limit',
+        }).isNotEmpty ||
+        jsonEncode(filter['#t']) !=
+            jsonEncode(['buzz:mentions', 'buzz:mentions-groups']) ||
+        jsonEncode(filter['#p']) != jsonEncode([me.pubkey]) ||
+        limit is! int ||
+        since is! int) {
+      return http.Response('bad mentions filter', 400);
+    }
+    bool mentionsMe(NostrEvent e) => e.tags.any(
+      (t) =>
+          t.length > 1 &&
+          ((t[0] == 'p' && t[1] == me.pubkey) ||
+              (t[0] == 'g' && myGroups.contains(t[1]))),
+    );
+    final answer =
+        events.where((e) => e.createdAt >= since && mentionsMe(e)).toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    await mentionsHold?.future;
+    final response = mentionsResponse;
+    if (response != null) return response();
+    return http.Response(
+      jsonEncode([for (final e in answer.take(limit)) e.toJson()]),
       200,
       headers: {'content-type': 'application/json'},
     );

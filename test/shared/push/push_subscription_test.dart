@@ -104,6 +104,24 @@ void main() {
     expect(decoded.acceptedGeneration, 9);
     expect(decoded.generationCursor, 10);
     expect(decoded.toJson(), state.toJson());
+    // A record saved before group push, or by a lease that didn't opt in,
+    // reads as not opted in; one whose every subscription opted in does.
+    expect(buzzPushLeaseOptsIntoGroups(decoded.authoritative), isFalse);
+    final grouped = BuzzPushLeaseSubscriptionState.fromJson(
+      state
+          .withAccepted(
+            subscriptions: [subscription.withGroups()],
+            generation: 10,
+          )
+          .toJson(),
+    );
+    expect(grouped.accepted!.single.toJson()['groups'], isTrue);
+    expect(grouped.desired.single.toJson().containsKey('groups'), isFalse);
+    expect(buzzPushLeaseOptsIntoGroups(grouped.authoritative), isTrue);
+    expect(
+      buzzPushLeaseOptsIntoGroups([subscription.withGroups(), subscription]),
+      isFalse,
+    );
   });
 
   test('a retry reserves beyond a committed but unrecorded generation', () {

@@ -35,6 +35,7 @@ class BuzzPushCommunitySnapshot {
             ],
           if (subscription.suppress != null)
             'suppress': subscription.suppress!.toJson(),
+          if (subscription.groups) 'groups': true,
         },
     ],
   };

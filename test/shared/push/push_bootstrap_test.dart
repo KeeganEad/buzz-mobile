@@ -375,6 +375,26 @@ void main() {
     expect(key('uuid-lowercase'), isNot(key('uuid-v4-lowercase')));
   });
 
+  test('a relay that starts or stops taking group push changes publication '
+      'attempt identity', () {
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+      debugDefaultTargetPlatformOverride = platform;
+      String key(bool groups) => buzzPushPublicationAttemptKey(
+        communityId: 'community',
+        relayBaseUrl: 'https://relay.example',
+        token: 'token',
+        descriptor: _descriptor(
+          keyId: 'relay-v1',
+          pubkey: _hex('b'),
+          pushGroups: groups,
+        ),
+        subscriptions: const [],
+      );
+      expect(key(true), isNot(key(false)), reason: '$platform');
+    }
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   test('default push requires relay capability and respects opt-out', () {
     final enabled = Community.create(
       name: 'Team',
@@ -478,12 +498,14 @@ BuzzPushLeaseDescriptor _descriptor({
   required String pubkey,
   String hGrammar = 'uuid-v4-lowercase',
   String? relayMetadataPubkey,
+  bool pushGroups = false,
 }) => BuzzPushLeaseDescriptor(
   origin: 'wss://relay.example',
   hGrammar: hGrammar,
   executorKeyId: keyId,
   executorPubkey: pubkey,
   relayMetadataPubkey: relayMetadataPubkey,
+  pushGroups: pushGroups,
   transport: 'apns',
   maxLeaseTtlSeconds: 3600,
   maxContentLength: 4096,

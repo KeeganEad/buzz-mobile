@@ -34,6 +34,36 @@ bool pushSubscriptionMatches(
   return true;
 }
 
+/// Whether [subscription] selects [event] as the relay's group matcher would
+/// for [reader] (`buzz-push-groups`): it counts each member of a group the
+/// event mentions as `p`-tagged, under the same filters, ignore filters
+/// (mutes, my own messages) and `p_tags_max`. So [event] is matched as if it
+/// also tagged [reader] with `p`. The relay counts every member the group
+/// adds; the phone only knows itself, so its count can only be lower and the
+/// relay's limit already held for the wake. This is a port of
+/// `PushLeaseMatcher.matchesMentioning` in `BuzzPushKit`.
+bool pushSubscriptionMatchesMentioning(
+  BuzzPushSubscription subscription,
+  NostrEvent event,
+  String reader,
+) => pushSubscriptionMatches(
+  subscription,
+  _hasAnyTag(event, 'p', [reader])
+      ? event
+      : NostrEvent(
+          id: event.id,
+          pubkey: event.pubkey,
+          createdAt: event.createdAt,
+          kind: event.kind,
+          tags: [
+            ...event.tags,
+            ['p', reader],
+          ],
+          content: event.content,
+          sig: event.sig,
+        ),
+);
+
 /// A relay-signed workflow message names its owner in
 /// `["p", owner, "", "owner"]` for attribution, not as a mention. Like the
 /// relay, `p` matching and counting skip that tag on workflow messages.

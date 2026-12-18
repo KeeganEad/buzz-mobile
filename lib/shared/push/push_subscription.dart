@@ -108,11 +108,18 @@ class BuzzPushSubscription {
   final List<BuzzPushFilter> ignore;
   final BuzzPushSuppression? suppress;
 
+  /// Whether this subscription opts into group mentions (`buzz-push-groups`):
+  /// the relay counts each member of a group the event tags with `g` as
+  /// `p`-tagged. A lease opts in only when every subscription does, so it is
+  /// set only on what was leased, never on [BuzzPushLeaseSubscriptionState.desired].
+  final bool groups;
+
   BuzzPushSubscription({
     required this.filter,
     required this.notificationClass,
     Iterable<BuzzPushFilter> ignore = const [],
     this.suppress,
+    this.groups = false,
   }) : ignore = List.unmodifiable(ignore) {
     if (!_supportedNotificationClasses.contains(notificationClass)) {
       throw const FormatException('Unsupported push notification class.');
@@ -135,7 +142,17 @@ class BuzzPushSubscription {
     if (ignore.isNotEmpty)
       'ignore': [for (final filter in ignore) filter.toJson()],
     if (suppress != null) 'suppress': suppress!.toJson(),
+    if (groups) 'groups': true,
   };
+
+  /// This subscription opted into group mentions.
+  BuzzPushSubscription withGroups() => BuzzPushSubscription(
+    filter: filter,
+    notificationClass: notificationClass,
+    ignore: ignore,
+    suppress: suppress,
+    groups: true,
+  );
 
   factory BuzzPushSubscription.fromJson(Map<String, dynamic> json) {
     _rejectUnknownKeys(json, const {
@@ -143,11 +160,16 @@ class BuzzPushSubscription {
       'class',
       'ignore',
       'suppress',
+      'groups',
     }, 'push subscription');
     final filter = json['filter'];
     final notificationClass = json['class'];
     final ignore = json['ignore'];
     final suppress = json['suppress'];
+    final groups = json['groups'] ?? false;
+    if (groups is! bool) {
+      throw const FormatException('Push subscription groups must be a bool.');
+    }
     if (filter is! Map || notificationClass is! String) {
       throw const FormatException('Malformed push subscription.');
     }
@@ -172,9 +194,15 @@ class BuzzPushSubscription {
       suppress: suppress == null
           ? null
           : BuzzPushSuppression.fromJson(Map<String, dynamic>.from(suppress)),
+      groups: groups,
     );
   }
 }
+
+/// Whether a lease with [subscriptions] gets group wakes: the relay counts
+/// it opted in only when every subscription carries `groups`.
+bool buzzPushLeaseOptsIntoGroups(List<BuzzPushSubscription> subscriptions) =>
+    subscriptions.isNotEmpty && subscriptions.every((s) => s.groups);
 
 /// Desired and relay-accepted lease subscriptions are intentionally separate.
 /// Keeping both sets makes relay rejection or expiry detectable instead of

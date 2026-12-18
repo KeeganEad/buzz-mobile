@@ -19,5 +19,22 @@ void main() {
 
     expect(decoded.toJson(), snapshot.toJson());
     expect(decoded.subscriptions, hasLength(1));
+    expect(
+      (snapshot.toJson()['policies'] as List).single,
+      isNot(contains('groups')),
+    );
+
+    // A lease that opted into group push tells the extension so.
+    final grouped = BuzzPushCommunitySnapshot.fromJson({
+      ...snapshot.toJson(),
+      'policies': BuzzPushCommunitySnapshot(
+        id: 'community',
+        name: 'Team',
+        relayUrl: 'https://relay.example.com',
+        subscriptions: [subscription.withGroups()],
+      ).toJson()['policies'],
+    });
+    expect((grouped.toJson()['policies'] as List).single['groups'], isTrue);
+    expect(buzzPushLeaseOptsIntoGroups(grouped.subscriptions), isTrue);
   });
 }
