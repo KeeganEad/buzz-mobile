@@ -175,6 +175,15 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
   }
 
   @override
+  Future<void Function()> subscribeWithStatus(
+    NostrFilter filter,
+    void Function(NostrEvent) onEvent, {
+    void Function(String message)? onClosed,
+    required void Function(RelaySubscriptionStatus) onStatusChanged,
+    bool resumeSince = true,
+  }) => subscribe(filter, onEvent, onClosed: onClosed);
+
+  @override
   Future<void Function()> subscribe(
     NostrFilter filter,
     void Function(NostrEvent) onEvent, {
@@ -270,9 +279,19 @@ class _RecordingSessionNotifier extends RelaySessionNotifier {
       final tagName = entry.key.startsWith('#')
           ? entry.key.substring(1)
           : entry.key;
+      final workflow = event.tags.any(
+        (tag) =>
+            tag.length == 2 && tag.first == 'buzz:workflow' && tag[1] == 'true',
+      );
       final matchesTag = event.tags.any(
         (tag) =>
-            tag.length > 1 && tag[0] == tagName && entry.value.contains(tag[1]),
+            tag.length > 1 &&
+            tag[0] == tagName &&
+            entry.value.contains(tag[1]) &&
+            !(workflow &&
+                tagName == 'p' &&
+                tag.length >= 4 &&
+                tag[3] == 'owner'),
       );
       if (!matchesTag) return false;
     }
@@ -1543,6 +1562,158 @@ void main() {
         expect(feed.mentions, hasLength(51));
         expect(feed.mentions.last.id, 'dm');
       }
+
+      // A short refill still returned the DM past the display cut.
+      session.unseed('old-0');
+      session.unseed('old-1');
+      feed = await refresh(container);
+      expect(feed.mentions.last.id, 'dm');
+
+      // The same exhausted page now omits it.
+      session.unseed('dm');
+      feed = await refresh(container);
+      expect(feed.mentions, hasLength(50));
+      expect(feed.mentions.map((item) => item.id), isNot(contains('dm')));
+    });
+
+    test(
+      'workflow attribution from DM history does not fill the mention page',
+      () async {
+        final session = _RecordingSessionNotifier()
+          ..seed(message('removed', 1, channel: 'dm-1'));
+        final container = await start(session);
+        expect(
+          container.read(activityProvider).requireValue.mentions.single.id,
+          'removed',
+        );
+        session.unseed('removed');
+        for (var i = 0; i < 48; i++) {
+          session.seed(message('channel-$i', 100 + i, channel: 'channel-1'));
+        }
+        for (final explicit in [false, true]) {
+          session.seed(
+            NostrEvent(
+              id: 'workflow-$explicit',
+              pubkey: 'agent_pk',
+              createdAt: 1700000300,
+              kind: 9,
+              content: 'workflow',
+              sig: '',
+              tags: [
+                ['h', 'dm-1'],
+                ['buzz:workflow', 'true'],
+                ['p', 'me_pk', '', 'owner'],
+                if (explicit) ['p', 'me_pk'],
+              ],
+            ),
+          );
+        }
+        // The DM page ends above the deleted mention, then fails to refill.
+        for (var i = 0; i < 28; i++) {
+          session.seed(
+            message(
+              'plain-$i',
+              200 + i,
+              channel: 'dm-1',
+              mention: false,
+              quiet: i == 0,
+            ),
+          );
+        }
+        session.failPages = true;
+        final feed = await refresh(container);
+        expect(feed.complete, isFalse);
+        expect(feed.mentions.map((item) => item.id), [
+          'workflow-true',
+          for (var i = 47; i >= 0; i--) 'channel-$i',
+        ]);
+      },
+    );
+
+    test('a live deletion frees a slot during a failed mention read', () async {
+      final session = _RecordingSessionNotifier();
+      for (final channel in ['channel-1', 'dm-1', 'dm-2']) {
+        for (final kind in [39000, 39002]) {
+          session.seed(
+            NostrEvent(
+              id: '$kind-$channel',
+              pubkey: 'relay',
+              createdAt: 1,
+              kind: kind,
+              tags: [
+                ['d', channel],
+                ['p', 'me_pk'],
+                if (kind == 39000)
+                  ['t', channel == 'channel-1' ? 'stream' : 'dm'],
+              ],
+              content: '',
+              sig: '',
+            ),
+          );
+        }
+      }
+      final container = ProviderContainer(
+        overrides: [
+          relayConfigProvider.overrideWith(_FixedRelayConfigNotifier.new),
+          myPubkeyProvider.overrideWithValue('me_pk'),
+          relaySessionProvider.overrideWith(() => session),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(channelsProvider.future);
+      final channels = container.read(channelsProvider.notifier);
+      await channels.waitForUnreadCatchUp();
+      session.seed(message('older', 1, channel: 'dm-1'));
+      for (var i = 0; i < 50; i++) {
+        session.seed(message('channel-$i', 100 + i, channel: 'channel-1'));
+      }
+      final sub = container.listen(activityProvider, (_, _) {});
+      addTearDown(sub.close);
+      expect(
+        (await container.read(activityProvider.future)).mentions,
+        hasLength(51),
+      );
+      // The cached channel mention and a stale DM response both have
+      // live deletion evidence before the refresh merges its results.
+      session.unseed('channel-0');
+      session.seed(message('stale', 400, channel: 'dm-2'));
+      for (final (channel, target) in [
+        ('channel-1', 'channel-0'),
+        ('dm-2', 'stale'),
+      ]) {
+        session.emit(
+          NostrEvent(
+            id: 'delete-$target',
+            pubkey: 'agent_pk',
+            kind: EventKind.deletion,
+            createdAt: 1700000500,
+            tags: [
+              ['h', channel],
+              ['e', target],
+            ],
+            content: '',
+            sig: '',
+          ),
+        );
+      }
+      await pumpEventQueue();
+      expect(
+        channels.isUnreadDeleted('channel-0', channelId: 'channel-1'),
+        isTrue,
+      );
+      expect(channels.isUnreadDeleted('stale', channelId: 'dm-2'), isTrue);
+      for (var i = 0; i < 29; i++) {
+        session.seed(
+          message('plain-$i', 200 + i, channel: 'dm-2', mention: false),
+        );
+      }
+      session
+        ..failNextQueryRelay = true
+        ..failNextMentionFetch = true;
+      final feed = await refresh(container);
+      expect(feed.complete, isFalse);
+      expect(feed.mentions, hasLength(50));
+      expect(feed.mentions.last.id, 'older');
     });
 
     test('a DM read that fails keeps its mentions past what the mention read '

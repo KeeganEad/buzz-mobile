@@ -711,22 +711,30 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   HomeFeedResponse _keepFailed(HomeFeedResponse shown, HomeFeedResponse next) {
     final reads = _reads[next];
     if (next.complete || reads == null) return next;
-    final loadedIds = {for (final item in next.all) item.id};
+    final channels = ref.read(channelsProvider.notifier);
+    bool live(FeedItem item) =>
+        !channels.isUnreadDeleted(item.id, channelId: item.channelId);
+    final loaded = next.all.where(live).toList();
+    final loadedIds = {for (final item in loaded) item.id};
     bool supplies(int source, FeedItem item) =>
         _supplies(source, item, reads.dmChannels);
-    bool reached(FeedItem item) => reads.reach.entries.any(
+    bool missingFromRead(FeedItem item) => reads.reach.entries.any(
       (read) =>
           supplies(read.key, item) &&
-          (read.value == null || !read.value!.precedes(item)),
+          !read.value.beyondLimit.contains(item.id) &&
+          !(read.value.cursor?.precedes(item) ?? false),
     );
     final missed = [
       for (final item in shown.all)
-        if (!loadedIds.contains(item.id) && !reached(item)) item,
+        if (!loadedIds.contains(item.id) &&
+            live(item) &&
+            !missingFromRead(item))
+          item,
     ];
     final keptIds = <String>{};
     for (final source in reads.failed) {
       final window = [
-        for (final item in [...next.all, ...missed])
+        for (final item in [...loaded, ...missed])
           if (supplies(source, item)) item,
       ]..sort(_feedOrder);
       keptIds.addAll([
@@ -735,7 +743,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
       ]);
     }
     final rows = [
-      ...next.all,
+      ...loaded,
       for (final item in missed)
         if (keptIds.contains(item.id)) item,
     ]..sort(_feedOrder);
@@ -817,7 +825,9 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
   /// the non-quiet events found on those pages, the sources (by index) a
   /// page read failed for, and how far each source whose first page loaded
   /// read ([_Reads.reach]).
-  Future<({List<NostrEvent> events, Set<int> failed, Map<int, _Cursor?> reach})>
+  Future<
+    ({List<NostrEvent> events, Set<int> failed, Map<int, _Coverage> reach})
+  >
   _refillPastQuiet(
     RelaySessionNotifier session,
     List<NostrFilter> filters,
@@ -827,7 +837,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     const maxPages = 3;
     final found = <NostrEvent>[];
     final failed = <int>{};
-    final reach = <int, _Cursor?>{};
+    final reach = <int, _Coverage>{};
     for (final (index, filter) in filters.indexed) {
       if (fetched.failed.contains(index)) continue;
       final seen = <String>{};
@@ -848,8 +858,7 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 
       var page = window(fetched.events);
       var visible = page.where((e) => !isQuietAgentMessage(e.tags)).length;
-      // The last event kept from a page cut short by the original limit.
-      _Cursor? cut;
+      Set<String> beyondLimit = const {};
       for (var i = 0; i < maxPages; i++) {
         if (page.length < filter.limit || visible >= filter.limit) break;
         // The relay's composite cursor, so events sharing the boundary
@@ -872,19 +881,19 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
         final shown = page.where((e) => !isQuietAgentMessage(e.tags)).toList();
         final kept = shown.take(filter.limit - visible).toList();
         if (kept.length < shown.length) {
-          cut = (createdAt: kept.last.createdAt, id: kept.last.id);
+          beyondLimit = {for (final event in shown.skip(kept.length)) event.id};
         }
         found.addAll(kept);
         visible += kept.length;
       }
-      // A page cut short loaded up to its last kept event; otherwise a short
-      // page read to the end, and a full one stopped at its last event, as
-      // when the page read after it failed.
-      reach[index] =
-          cut ??
-          (page.length < filter.limit
-              ? null
-              : (createdAt: page.last.createdAt, id: page.last.id));
+      // The relay covered the whole page even when only part fit. An
+      // overlapping failed source can still keep rows returned past the cut.
+      reach[index] = (
+        cursor: page.length < filter.limit
+            ? null
+            : (createdAt: page.last.createdAt, id: page.last.id),
+        beyondLimit: beyondLimit,
+      );
     }
     return (events: found, failed: failed, reach: reach);
   }
@@ -900,6 +909,10 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
     if (!filter.kinds.contains(event.kind)) return false;
     for (final MapEntry(:key, :value) in filter.tags.entries) {
       final name = key.startsWith('#') ? key.substring(1) : key;
+      if (name == 'p') {
+        if (!value.any((key) => tagsAddress(event.tags, key))) return false;
+        continue;
+      }
       if (!event.tags.any(
         (tag) => tag.length > 1 && tag[0] == name && value.contains(tag[1]),
       )) {
@@ -983,14 +996,14 @@ class ActivityNotifier extends AsyncNotifier<HomeFeedResponse> {
 /// after it, as `until` with `before_id` does.
 typedef _Cursor = ({int createdAt, String id});
 
-/// How a feed's sources read, by index in [ActivityNotifier._fetch]'s
-/// filters: those that failed, on their first page or a later one; how far
-/// each whose first page loaded read, null when it read to the end, else
-/// the raw cursor where what it loaded ends; each source's limit; and the
-/// DM channels the DM source read.
+/// The last raw cursor (null for an exhausted read) and IDs returned
+/// beyond the display limit. A failed first page has no coverage entry.
+typedef _Coverage = ({_Cursor? cursor, Set<String> beyondLimit});
+
+/// Per-source results indexed by the order of filters in [ActivityNotifier._fetch].
 typedef _Reads = ({
   Set<int> failed,
-  Map<int, _Cursor?> reach,
+  Map<int, _Coverage> reach,
   List<int> limits,
   Set<String> dmChannels,
 });
