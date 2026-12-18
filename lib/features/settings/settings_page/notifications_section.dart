@@ -1,6 +1,8 @@
 part of '../settings_page.dart';
 
-bool _notificationsVisible(WidgetRef ref) {
+bool _useNotificationsVisible(WidgetRef ref, {required bool selected}) {
+  final discoveredFor = useRef<String?>(null);
+  if (!selected) discoveredFor.value = null;
   if (defaultTargetPlatform != TargetPlatform.iOS &&
       defaultTargetPlatform != TargetPlatform.android) {
     return false;
@@ -18,20 +20,28 @@ bool _notificationsVisible(WidgetRef ref) {
   }
   final setup = ref.watch(buzzPushSetupStatusProvider);
   final capability = ref.watch(currentRelayPushDescriptorProvider);
-  return (!capability.isLoading &&
-          !capability.hasError &&
-          capability.value != null) ||
+  final available =
+      !capability.isLoading && !capability.hasError && capability.value != null;
+  // Only retain an open page that had a usable gateway. A recovery-only
+  // row still disappears when its outstanding opt-out completes.
+  if (selected && available && Env.pushGatewayConfigured) {
+    discoveredFor.value = community.id;
+  }
+  return available ||
+      discoveredFor.value == community.id ||
       community.pushNotificationsEnabled ||
       community.pushSubscriptionState.pendingTombstoneGeneration != null ||
       setup.hasError;
 }
 
-class _NotificationsSection extends ConsumerWidget {
+class _NotificationsSection extends HookConsumerWidget {
   const _NotificationsSection();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (!_notificationsVisible(ref)) return const SizedBox.shrink();
+    if (!_useNotificationsVisible(ref, selected: true)) {
+      return const SizedBox.shrink();
+    }
     final active = ref.watch(activeCommunityProvider).value!;
     // The list changes in the same frame as each opt-out step, while the
     // active projection trails it by a storage read. Reading the list keeps a
@@ -87,6 +97,7 @@ class _NotificationsSection extends ConsumerWidget {
           Object error,
         ) {
           debugPrint('Turning on notifications failed: $error');
+          if (!messenger.mounted) return;
           messenger.showFeedbackSnackBar(
             const SnackBar(
               content: Text('Couldn’t turn on notifications. Try again.'),

@@ -108,6 +108,9 @@ class SettingsPage extends HookConsumerWidget {
 
     final wide = usesConversationPanes(context, strip: strip);
 
+    final controller = useMemoized(ConversationPaneController.new);
+    useEffect(() => controller.dispose, [controller]);
+    useListenable(controller);
     final extensions = _extensionsVisible(ref);
     final diagnostics = ref.watch(diagnosticReporterProvider).reporting;
     final hasKey = ref.watch(relayConfigProvider).nsec?.isNotEmpty ?? false;
@@ -122,7 +125,10 @@ class SettingsPage extends HookConsumerWidget {
         ),
       ),
       ('Appearance', BuzzIcons.sunMoon, const ThemePickerPage()),
-      if (_notificationsVisible(ref))
+      if (_useNotificationsVisible(
+        ref,
+        selected: controller.selectedId == 'Notifications',
+      ))
         ('Notifications', BuzzIcons.bell, const _NotificationsSection()),
       ('Chats', BuzzIcons.messageCircle, const _FollowUpSetting()),
       if (hasKey || HostedEnvironment.enabled)
@@ -179,8 +185,6 @@ class SettingsPage extends HookConsumerWidget {
         ),
       ),
     );
-    final controller = useMemoized(ConversationPaneController.new);
-    useEffect(() => controller.dispose, [controller]);
     useEffect(
       () {
         final valid = sections.any(
@@ -214,21 +218,23 @@ class SettingsPage extends HookConsumerWidget {
         sections.map((section) => section.$1).join(','),
       ],
     );
-    useListenable(controller);
+
     // Keep feedback local even while Home is mounted during the transition.
+    Widget listFeedback(Widget child) =>
+        wide ? ScaffoldMessenger(child: child) : child;
     return Theme(
       data: utilitySurfaceThemeData(Theme.of(context)),
-      child: AdaptiveConversationDestination(
-        preferredListWidth: avatarFirst ? 375 : null,
-        emptyLabel: 'Select a setting',
-        listToolbarSlots: 1,
-        controller: controller,
-        persistentSelection: sections.any(
-          (section) => section.$1 == controller.selectedId,
-        ),
-        child: Builder(
-          builder: (paneContext) => ScaffoldMessenger(
-            child: FrostedScaffold(
+      child: ScaffoldMessenger(
+        child: AdaptiveConversationDestination(
+          preferredListWidth: avatarFirst ? 375 : null,
+          emptyLabel: 'Select a setting',
+          listToolbarSlots: 1,
+          controller: controller,
+          persistentSelection: sections.any(
+            (section) => section.$1 == controller.selectedId,
+          ),
+          child: listFeedback(
+            FrostedScaffold(
               useUtilitySurfaceTheme: true,
               appBar: FrostedAppBar(
                 useNativeNavigation: !portrait,

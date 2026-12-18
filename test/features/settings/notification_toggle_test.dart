@@ -264,6 +264,9 @@ void main() {
       Future<void> reconnect() async {
         session.setStatus(SessionStatus.disconnected);
         await tester.pumpAndSettle();
+        if (outcome == 'accepted') {
+          expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNull);
+        }
         session.setStatus(SessionStatus.connected);
         await tester.pumpAndSettle();
       }
@@ -365,9 +368,6 @@ void main() {
       // Each reconnect discovers capability again.
       final discovered = discoveries;
       expect(discovered, greaterThan(2));
-      // Disconnecting while opted out removes the unsupported section.
-      await tester.tap(find.text('Notifications'));
-      await tester.pumpAndSettle();
       final offSwitch = tester.widget<Switch>(find.byType(Switch));
       expect(offSwitch.value, isFalse);
       expect(offSwitch.onChanged, isNotNull);
@@ -381,15 +381,45 @@ void main() {
       expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNotNull);
       // Turning on fails to save: the switch stays off and says so, and the
       // next tap retries.
+      final afterBack = outcome == 'accepted';
+      final afterClose = outcome == 'scaled';
+      if (afterBack || afterClose) secure.delayedWrite = Completer<void>();
       secure.failWrites = true;
       await tester.tap(
         find.byKey(const ValueKey('push-notifications-setting')),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.text('Couldn’t turn on notifications. Try again.'),
-        findsOneWidget,
-      );
+      if (afterBack || afterClose) {
+        if (afterBack) {
+          await tester.binding.handlePopRoute();
+        } else {
+          showingSettings.value = false;
+        }
+        await tester.pumpAndSettle();
+        secure.delayedWrite!.completeError(Exception('Write failed'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        secure.delayedWrite = null;
+        if (afterClose) {
+          expect(find.byType(SnackBar), findsNothing);
+          showingSettings.value = true;
+          await tester.pumpAndSettle();
+        } else {
+          expect(find.text('Set status'), findsOneWidget);
+          expect(
+            find.text('Couldn’t turn on notifications. Try again.'),
+            findsOneWidget,
+          );
+        }
+        await tester.tap(find.text('Notifications'));
+        await tester.pumpAndSettle();
+      }
+      if (!afterBack && !afterClose) {
+        expect(
+          find.text('Couldn’t turn on notifications. Try again.'),
+          findsOneWidget,
+        );
+      }
       expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
       secure.failWrites = false;
       await tester.tap(
@@ -533,6 +563,7 @@ final _descriptor = BuzzPushLeaseDescriptor(
 /// disk.
 class _FailableSecureStorage extends FakeSecureStorage {
   bool failWrites = false;
+  Completer<void>? delayedWrite;
 
   @override
   Future<void> write({
@@ -545,6 +576,7 @@ class _FailableSecureStorage extends FakeSecureStorage {
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
   }) {
+    if (delayedWrite != null) return delayedWrite!.future;
     if (failWrites) throw Exception('No space left on device');
     return super.write(key: key, value: value);
   }
