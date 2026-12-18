@@ -548,12 +548,14 @@ class RunnerTests: XCTestCase {
     let window = try await keyWindow(showing: parent)
     defer { window.isHidden = true }
     let coordinator = NativeConfirmationDialogCoordinator(messenger: messenger, parentViewController: parent)
+    defer { withExtendedLifetime(coordinator) {} }
     let arguments: [String: Any] = ["title": "Remove community?",
       "message": "Are you sure you want to remove “Alpha”? You can pair with it again later.",
       "confirmLabel": "Remove", "cancelLabel": "Cancel", "dark": false]
     var replies: [Bool] = []
     let completed = expectation(description: "Native confirmation dismissed")
     messenger.invoke("present", arguments: arguments) {
+      XCTAssertNil(parent.presentedViewController, "The reply must follow dismissal")
       if let value = $0 as? Bool { replies.append(value); completed.fulfill() }
     }
     let alert = try XCTUnwrap(parent.presentedViewController as? UIAlertController)
@@ -578,8 +580,9 @@ class RunnerTests: XCTestCase {
     attachment.name = "Native remove community alert"
     attachment.lifetime = .keepAlways
     add(attachment)
-    coordinator.cancel()
-    coordinator.cancel()
+    // Exercise real dismissal without waiting for the simulator's animation clock.
+    coordinator.cancel(animated: false)
+    coordinator.cancel(animated: false)
     let waited = await XCTWaiter().fulfillment(of: [completed], timeout: 10)
     XCTAssertEqual(waited, .completed, """
       No reply: alert dismissing \(alert.isBeingDismissed), still presented \(parent.presentedViewController != nil), \
