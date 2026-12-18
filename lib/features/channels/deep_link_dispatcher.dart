@@ -70,6 +70,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   // membershipOf]), rather than being reported gone. The notice's Cancel,
   // sign-out, a community switch, a later link, or any navigation drops it.
   BuzzDeepLink? _parked;
+  MembershipWait? _membershipWait;
+  // An answer that came while dispatch was off, acted on when it resumes.
+  ({BuzzDeepLink link, String channelId, Membership? membership})? _deferred;
   ScaffoldFeatureController<MaterialBanner, MaterialBannerClosedReason>?
   _waitingNotice;
 
@@ -90,6 +93,11 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     if (widget.dispatchMessageLinks && !oldWidget.dispatchMessageLinks) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
+        if (_deferred case final answer?) {
+          _deferred = null;
+          _settle(answer.link, answer.channelId, answer.membership);
+          return;
+        }
         _maybeDispatch(ref.read(pendingDeepLinkProvider));
       });
     }
@@ -344,25 +352,27 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       ShareDeepLink() => _shares[link]!.target!.channelId,
       _ => throw StateError('unsupported navigable deep link: $link'),
     };
+    // Waiting on the list's answer ([_wait]); a list change doesn't settle it.
+    if (identical(_parked, link)) return;
+    final channels = ref.read(channelsProvider).asData?.value;
+    // Cached channels stay usable while the session reconnects.
+    final listed = channels?.where((c) => c.id == channelId).firstOrNull;
+    // Before reusing a shown conversation too: a directory preview of an
+    // unsettled channel waits; a kept member row is reused at once.
+    if (channels != null &&
+        ref
+            .read(channelsProvider.notifier)
+            .awaitsMembership(channelId, listed)) {
+      _wait(link, channelId);
+      return;
+    }
     if (_reuseShownChannel(channelId, link)) {
       ref.read(pendingDeepLinkProvider.notifier).consume();
       return;
     }
-    final channels = ref.read(channelsProvider).asData?.value;
     // Channels not loaded yet — keep the link parked; the channelsProvider
     // listener re-attempts once data arrives.
     if (channels == null) return;
-
-    // Waiting on the list's answer ([_wait]); a list change doesn't settle it.
-    if (identical(_parked, link)) return;
-    // Cached channels stay usable while the session reconnects.
-    final listed = channels.where((c) => c.id == channelId).firstOrNull;
-    if (ref
-        .read(channelsProvider.notifier)
-        .awaitsMembership(channelId, listed)) {
-      _wait(link, channelId);
-      return;
-    }
     if (listed != null) {
       _pushChannel(listed, link);
       ref.read(pendingDeepLinkProvider.notifier).consume();
@@ -475,35 +485,54 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   /// and no answer (not named) takes the ordinary path.
   void _wait(BuzzDeepLink link, String channelId) {
     _park(link);
-    final notifier = ref.read(channelsProvider.notifier);
+    final wait = ref
+        .read(channelsProvider.notifier)
+        .settledMembership(channelId);
+    _membershipWait = wait;
     unawaited(
-      notifier.settledMembership(channelId).then((membership) {
-        // Dropped meanwhile, or another link took its place.
-        if (!mounted ||
-            !identical(_parked, link) ||
-            !identical(ref.read(pendingDeepLinkProvider), link)) {
+      wait.future.then((membership) {
+        // Dropped meanwhile ([_unpark] cancels the wait).
+        if (!mounted || !identical(_membershipWait, wait)) return;
+        _membershipWait = null;
+        // Hosted setup is showing: keep the link waiting with its answer.
+        if (!widget.dispatchMessageLinks) {
+          _deferred = (
+            link: link,
+            channelId: channelId,
+            membership: membership,
+          );
           return;
         }
-        // Settled: the push below isn't the user leaving the wait.
-        _unpark();
-        final row = ref
-            .read(channelsProvider)
-            .asData
-            ?.value
-            .where((c) => c.id == channelId && c.isMember)
-            .firstOrNull;
-        switch (membership) {
-          case Membership.removed:
-            ref.read(pendingDeepLinkProvider.notifier).consume();
-            _reportRemoved(link);
-          case Membership.joined when row != null:
-            _pushChannel(row, link);
-            ref.read(pendingDeepLinkProvider.notifier).consume();
-          default:
-            _dispatchNavigableLink(link);
-        }
+        _settle(link, channelId, membership);
       }),
     );
+  }
+
+  /// Follows a settled [membership] for a parked [link], unless it was
+  /// dropped or another link took its place.
+  void _settle(BuzzDeepLink link, String channelId, Membership? membership) {
+    if (!identical(_parked, link) ||
+        !identical(ref.read(pendingDeepLinkProvider), link)) {
+      return;
+    }
+    // Settled: the push below isn't the user leaving the wait.
+    _unpark();
+    final row = ref
+        .read(channelsProvider)
+        .asData
+        ?.value
+        .where((c) => c.id == channelId && c.isMember)
+        .firstOrNull;
+    switch (membership) {
+      case Membership.removed:
+        ref.read(pendingDeepLinkProvider.notifier).consume();
+        _reportRemoved(link);
+      case Membership.joined when row != null:
+        _pushChannel(row, link);
+        ref.read(pendingDeepLinkProvider.notifier).consume();
+      default:
+        _dispatchNavigableLink(link);
+    }
   }
 
   /// Reports a waited-for channel the user isn't a member of. A share's items
@@ -569,6 +598,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
 
   void _unpark() {
     _parked = null;
+    _deferred = null;
+    _membershipWait?.cancel();
+    _membershipWait = null;
     final notice = _waitingNotice;
     _waitingNotice = null;
     notice?.close();
@@ -599,6 +631,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   @override
   void dispose() {
     appRouteObserver.removeNavigationListener(_onNavigation);
+    _membershipWait?.cancel();
     final notice = _waitingNotice;
     _waitingNotice = null;
     notice?.close();

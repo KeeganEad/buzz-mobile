@@ -509,6 +509,124 @@ void main() {
     expect(find.text('Opening conversation…'), findsNothing);
   });
 
+  Future<(FakeRelay, StreamController<Uri>, ProviderContainer)> pumpRelayApp(
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final relay = FakeRelay();
+    final links = StreamController<Uri>();
+    PendingDeepLinkNotifier.debugUriStreamOverride = links.stream;
+    addTearDown(() async {
+      PendingDeepLinkNotifier.debugUriStreamOverride = null;
+      await links.close();
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...relay.overrides,
+          savedPrefsProvider.overrideWithValue(prefs),
+        ],
+        child: MaterialApp(
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: const Scaffold(body: SizedBox()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(DeepLinkDispatcher)),
+    );
+    return (relay, links, container);
+  }
+
+  testWidgets('cancelling waits for a channel whose check keeps failing '
+      'leaves none registered', (tester) async {
+    const target = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    final (relay, links, container) = await pumpRelayApp(tester);
+    final notifier = container.read(channelsProvider.notifier);
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        author: nostr.Keys.generate(),
+        createdAt: 1700000001,
+        tags: [
+          ['d', target],
+          ['membership_authority', 'b' * 64],
+          ['p', relay.pubkey, '', 'member'],
+        ],
+      ),
+    ]);
+    for (var i = 0; i < 40; i++) {
+      relay.failQuery(
+        (filter) =>
+            filter.containsKey('#d') &&
+            !filter.containsKey('#p') &&
+            ((filter['kinds'] as List?)?.contains(39002) ?? false),
+      );
+    }
+
+    for (var attempt = 0; attempt < 3; attempt++) {
+      links.add(Uri.parse('buzz://channel/$target'));
+      await tester.pumpAndSettle();
+      expect(find.text('Opening conversation…'), findsOneWidget);
+      expect(notifier.debugMembershipWaitCount, 1);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Opening conversation…'), findsNothing);
+      expect(notifier.debugMembershipWaitCount, 0);
+    }
+  });
+
+  testWidgets('a channel joined with no readable row gets one extra list '
+      'read, then settles and retries no more', (tester) async {
+    const target = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    final (relay, _, container) = await pumpRelayApp(tester);
+    final notifier = container.read(channelsProvider.notifier);
+    relay.seed([
+      relay.sign(
+        kind: 39002,
+        author: nostr.Keys.generate(),
+        createdAt: 1700000001,
+        tags: [
+          ['d', target],
+          ['p', relay.pubkey, '', 'member'],
+        ],
+      ),
+    ]);
+    int memberListReads() => relay.queries
+        .expand((filters) => filters)
+        .where(
+          (f) =>
+              f.containsKey('#p') &&
+              !f.containsKey('until') &&
+              ((f['kinds'] as List?)?.contains(39002) ?? false),
+        )
+        .length;
+
+    await notifier.refresh();
+    await tester.pumpAndSettle();
+    expect(notifier.membershipOf(target), Membership.unconfirmed);
+    final settled = notifier.settledMembership(target).future;
+    final before = memberListReads();
+
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.pumpAndSettle();
+    expect(memberListReads(), before + 1, reason: 'exactly one retry');
+    expect(await settled, Membership.joined);
+
+    for (var i = 0; i < 600; i += 10) {
+      await tester.pump(const Duration(seconds: 10));
+    }
+    expect(memberListReads(), before + 1, reason: 'no further retries');
+  });
+
   for (final visibility in ['open', 'private']) {
     testWidgets('resolves an unlisted $visibility channel from the relay', (
       tester,

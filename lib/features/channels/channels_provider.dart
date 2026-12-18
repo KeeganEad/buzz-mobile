@@ -109,8 +109,8 @@ class ChannelsNotifier extends AsyncNotifier<List<Channel>> {
   /// Joined, removed, unconfirmed (retried) or null (not named) for [channelId].
   Membership? membershipOf(String channelId) => _publishedOutcomes[channelId];
 
-  /// Completes once the published list settles [channelId]'s membership.
-  Future<Membership?> settledMembership(String channelId) =>
+  /// Waits until the published list settles [channelId]'s membership.
+  MembershipWait settledMembership(String channelId) =>
       _awaitMembership(channelId);
 
   /// Channels the last membership read kept joined without confirming.

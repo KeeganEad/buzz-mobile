@@ -64,6 +64,8 @@ void main() {
     bool Function(ProviderContainer container)? until,
     bool signedIn = false,
     bool observeNavigation = false,
+    BuzzDeepLink? link = const ShareDeepLink(_shareId),
+    ValueNotifier<bool>? dispatch,
   }) async {
     final storage = CommunityStorage(secure: FakeSecureStorage());
     await tester.runAsync(() async {
@@ -75,7 +77,7 @@ void main() {
         communityStorageProvider.overrideWithValue(storage),
         communitySnapshotWriterProvider.overrideWithValue((_) async {}),
         pendingDeepLinkProvider.overrideWith(
-          () => _FakePendingDeepLinkNotifier(const ShareDeepLink(_shareId)),
+          () => _FakePendingDeepLinkNotifier(link),
         ),
         channelsProvider.overrideWith(
           channels ?? () => _FakeChannelsNotifier(Future.value([_channel])),
@@ -93,9 +95,14 @@ void main() {
         child: MaterialApp(
           navigatorKey: navigatorKey,
           navigatorObservers: [if (observeNavigation) appRouteObserver],
-          home: DeepLinkDispatcher(
-            destinationBuilder: (channel, link) => Text('opened ${channel.id}'),
-            child: const Scaffold(body: SizedBox()),
+          home: ValueListenableBuilder<bool>(
+            valueListenable: dispatch ?? ValueNotifier(true),
+            builder: (_, on, _) => DeepLinkDispatcher(
+              dispatchMessageLinks: on,
+              destinationBuilder: (channel, link) =>
+                  Text('opened ${channel.id}'),
+              child: const Scaffold(body: SizedBox()),
+            ),
           ),
         ),
       ),
@@ -252,6 +259,7 @@ void main() {
       WidgetTester tester, {
       List<Channel> rows = const [],
       void Function(NavigatorState navigator)? openPages,
+      ValueNotifier<bool>? dispatch,
     }) async {
       writeShare({
         'version': 1,
@@ -272,6 +280,7 @@ void main() {
         signedIn: true,
         observeNavigation: true,
         openPages: openPages,
+        dispatch: dispatch,
       );
       expect(find.text('Opening conversation…'), findsOneWidget);
       expect(container.read(pendingDeepLinkProvider), isNotNull);
@@ -529,6 +538,70 @@ void main() {
       expect(find.text('Opening conversation…'), findsOneWidget);
     });
 
+    testWidgets('an answer while dispatch is off waits for it to resume', (
+      tester,
+    ) async {
+      final dispatch = ValueNotifier(true);
+      final container = await pumpParked(tester, dispatch: dispatch);
+
+      dispatch.value = false;
+      await tester.pumpAndSettle();
+      channels.answer([_channel, _private], Membership.joined);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('opened'), findsNothing);
+      expect(container.read(pendingDeepLinkProvider), isA<ShareDeepLink>());
+
+      dispatch.value = true;
+      await tester.pumpAndSettle();
+
+      expect(find.text('opened ${_private.id}'), findsOneWidget);
+      expect(container.read(pendingDeepLinkProvider), isNull);
+    });
+
+    testWidgets('a message link into an open directory preview of an '
+        'unsettled channel waits instead of reusing it', (tester) async {
+      final link = MessageDeepLink(
+        channelId: _private.id,
+        messageId: 'm' * 64,
+        threadRootId: null,
+      );
+      final container = await pumpDispatcher(
+        tester,
+        link: null,
+        channels: () => channels = _UncheckedChannelsNotifier(
+          {_private.id},
+          rows: [
+            _channel,
+            Channel(
+              id: _private.id,
+              name: 'open',
+              channelType: 'stream',
+              visibility: 'open',
+              description: '',
+              createdBy: 'creator',
+              createdAt: DateTime(2026),
+              memberCount: 2,
+              isMember: false,
+            ),
+          ],
+        ),
+        openPages: (navigator) => navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => Scaffold(body: _OpenChannel(_private.id)),
+          ),
+        ),
+      );
+      // The community and its relay have settled; the notification arrives.
+      (container.read(pendingDeepLinkProvider.notifier)
+              as _FakePendingDeepLinkNotifier)
+          .arrive(link);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Opening conversation…'), findsOneWidget);
+      expect(container.read(pendingDeepLinkProvider), same(link));
+    });
+
     testWidgets('sign-out drops it, its notice and its items', (tester) async {
       final container = await pumpParked(tester);
 
@@ -560,22 +633,27 @@ String jsonEncodeManifest(Map<String, Object?> manifest) =>
     const JsonEncoder().convert(manifest);
 
 class _OpenChannel extends HookConsumerWidget {
-  const _OpenChannel();
+  const _OpenChannel([this.channelId = 'channel-1']);
+
+  final String channelId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    useOpenChannelRoute(ref, 'channel-1');
-    return const Text('channel-1 already open');
+    useOpenChannelRoute(ref, channelId);
+    return Text('$channelId already open');
   }
 }
 
 class _FakePendingDeepLinkNotifier extends PendingDeepLinkNotifier {
   _FakePendingDeepLinkNotifier(this.link);
 
-  final BuzzDeepLink link;
+  final BuzzDeepLink? link;
 
   @override
   BuzzDeepLink? build() => link;
+
+  /// A link arriving once the app has settled.
+  void arrive(BuzzDeepLink link) => state = link;
 }
 
 class _ConnectedSession extends RelaySessionNotifier {
@@ -660,12 +738,14 @@ class _UncheckedChannelsNotifier extends ChannelsNotifier {
   final _waits = <Completer<Membership?>>[];
 
   @override
-  Future<Membership?> settledMembership(String channelId) {
+  MembershipWait settledMembership(String channelId) {
     final membership = outcomes[channelId];
-    if (membership != Membership.unconfirmed) return Future.value(membership);
+    if (membership != Membership.unconfirmed) {
+      return MembershipWait(Future.value(membership), () {});
+    }
     final wait = Completer<Membership?>();
     _waits.add(wait);
-    return wait.future;
+    return MembershipWait(wait.future, () => _waits.remove(wait));
   }
 
   /// Publishes a read that settled the private channel as [membership].
