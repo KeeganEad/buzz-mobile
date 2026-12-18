@@ -180,13 +180,14 @@ class _ThreadMessageList extends HookWidget {
     final head = this.head;
     if (head == null || headIsDeleted || accessDenied) return null;
     final live = liveMessages.any((message) => message.id == head.id);
-    final inputs = [head.id == highlightedMessageId, live];
+    final inputs = [head.id == highlightedMessageId, live, replies.isEmpty];
     if (rowCache.reuse(head, inputs) case final row?) return row;
     return rowCache.keep(
       head,
       inputs,
       _ThreadMessage(
         message: head,
+        latest: replies.isEmpty,
         startsDay: true,
         channelNames: channelNames,
         channelId: channelId,
@@ -383,6 +384,7 @@ class _ThreadMessageList extends HookWidget {
                         // takes the group's avatar from this reply.
                         final joinsTyping = showsTyping && typingJoins;
                         final inputs = [
+                          nextReply == null,
                           showDayDivider,
                           showAuthor,
                           showAvatar && !joinsTyping,
@@ -442,6 +444,7 @@ class _ThreadMessageList extends HookWidget {
                                       ),
                                     _ThreadMessage(
                                       message: reply,
+                                      latest: nextReply == null,
                                       startsDay: showDayDivider,
                                       endsDay: endsDay,
                                       channelNames: channelNames,

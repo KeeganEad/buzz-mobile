@@ -51,6 +51,7 @@ import 'package:buzz/shared/widgets/buzz_loading_indicator.dart';
 import '../../helpers/message_link_finders.dart';
 
 part 'message_content_bubble_cases.dart';
+part 'message_details_cases.dart';
 part 'message_carousel_preview_cases.dart';
 part 'message_stack_cases.dart';
 
@@ -535,6 +536,7 @@ void main() {
   carouselPreviewTests();
   stackJourneyTests();
   bubbleContentTests();
+  messageDetailsTests();
   editedMarkerTests();
   test('wide voice-note waveforms distribute bars across their full width', () {
     const width = 320.0;

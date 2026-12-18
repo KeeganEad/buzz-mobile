@@ -437,7 +437,14 @@ void main() {
       for (var i = 0; i < 6; i++) post('delete-me-$i', baseTime + 1 + i),
     ];
     final editTarget = post('original body', baseTime + 20, author: alice);
-    final untouchedRoot = post('untouched sibling', baseTime + 25, author: bob);
+    final untouchedRoot = post(
+      'untouched sibling\n\nSupporting details\n\nFinal paragraph',
+      baseTime + 25,
+      author: bob,
+      extraTags: const [
+        ['audience', 'details'],
+      ],
+    );
     final threadRoot = post('thread root', baseTime + 30, author: alice);
     final initialSummary = summary(
       rootId: threadRoot.id,
@@ -572,6 +579,24 @@ void main() {
       if (widgetType == '_MessageList') timelineBuilds++;
       previousRebuildHook?.call(element, builtOnce);
     };
+
+    // The expansion spring belongs to one row. It must not rebuild the
+    // timeline, header or composer as it exposes the rest of the message.
+    for (final label in ['Show more', 'Show less']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle(const Duration(milliseconds: 16));
+      expect(
+        (
+          channelPageBuilds,
+          timelineBuilds,
+          messageListBuilds,
+          headerBuilds,
+          composeBuilds,
+        ),
+        (0, 0, 0, 0, 0),
+        reason: label,
+      );
+    }
 
     final burstMessages = <NostrEvent>[];
     late int otherLastTs;

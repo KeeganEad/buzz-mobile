@@ -16,8 +16,7 @@ class _MessageList extends HookConsumerWidget {
   final bool focusComposer;
   final InitialThreadRouteBehavior initialThreadRouteBehavior;
 
-  /// Replaces the whole channel page with the initial thread, for
-  /// [InitialThreadRouteBehavior.inPlace].
+  /// Replaces the channel page for [InitialThreadRouteBehavior.inPlace].
   final ValueChanged<Widget>? showThreadInPlace;
   final Set<String> initialOrdinaryUnreadMessageIds;
   final String? initialOldestOrdinaryUnreadMessageId;
@@ -1119,6 +1118,7 @@ class _MessageList extends HookConsumerWidget {
                           else ...[
                             _MessageBubble(
                               message: message,
+                              latest: message.id == latestEntryId,
                               startsDay: showDayDivider,
                               endsDay: endsDay,
                               showAuthor: showAuthor,

@@ -1,6 +1,69 @@
 part of '../channel_detail_page_test.dart';
 
 void messageAuthorVisibilityTests() {
+  for (final thread in [false, true]) {
+    testWidgets(
+      'only the latest own agent details start open, thread=$thread',
+      (tester) async {
+        final events = [
+          _textMsg(
+            id: threadIdRoot,
+            pubkey: 'self',
+            content: 'Question',
+            createdAt: 900,
+          ),
+          for (var i = 0; i < 2; i++)
+            _textMsg(
+              id: 'response-$i',
+              pubkey: 'agent',
+              content: 'Brief $i\n\nSupporting material $i',
+              createdAt: 1000 + i,
+              extraTags: [
+                if (thread) ['e', threadIdRoot, '', 'reply'],
+                ['audience', 'details'],
+              ],
+            ),
+        ];
+        final messages = formatTimeline(events);
+        await tester.pumpWidget(
+          _buildTestable(
+            messages: events,
+            signingPubkey: 'self',
+            personalChat: !thread,
+            users: const {
+              'agent': UserProfile(
+                pubkey: 'agent',
+                displayName: 'Agent',
+                ownerPubkey: 'self',
+              ),
+            },
+            home: thread
+                ? ThreadDetailPage(
+                    threadHead: messages.firstWhere(
+                      (m) => m.id == threadIdRoot,
+                    ),
+                    allMessages: messages,
+                    channelId: _channelId,
+                    currentPubkey: 'self',
+                    isMember: true,
+                    isArchived: false,
+                  )
+                : null,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Show more'), findsOneWidget);
+        expect(find.text('Show less'), findsOneWidget);
+        await tester.tap(find.text('Show less'));
+        await tester.pumpAndSettle();
+        expect(find.text('Show more'), findsNWidgets(2));
+        await tester.tap(find.text('Show more').last);
+        await tester.pumpAndSettle();
+        expect(find.text('Show less'), findsOneWidget);
+      },
+    );
+  }
+
   for (final dark in [false, true]) {
     for (final kind in [
       'dm',
