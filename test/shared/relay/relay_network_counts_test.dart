@@ -148,6 +148,42 @@ void main() {
     ]);
     expect(s.counts.events.every((e) => e.backend == 'relay.test'), isTrue);
     expect(s.counts.errors, isEmpty);
+
+    // A send and a read made 100 ms into that second wait out the rest of
+    // it, and each is counted with how long it waited.
+    s.counts.clear();
+    s.run(() => s.session.publish(s.relay.sign(kind: 1, tags: const [])));
+    s.run(() => s.session.fetchHistory(const NostrFilter(kinds: [1])));
+    s.settle(const Duration(milliseconds: 800));
+    expect(s.counts.outcomes, isEmpty);
+    s.settle(const Duration(milliseconds: 200));
+    expect(s.counts.outcomes, [
+      (NetworkEndpoint.relayPublishHeld, null),
+      (NetworkEndpoint.relayReadHeld, null),
+      (_publish, null),
+      (_query, null),
+    ]);
+    expect(s.counts.events.take(2).map((e) => e.duration), [
+      const Duration(milliseconds: 900),
+      const Duration(milliseconds: 900),
+    ]);
+    expect(s.counts.breadcrumbs, hasLength(4));
+
+    // A wait that spans a move to the background measured the time away.
+    s.counts.clear();
+    s.relay.refuseReq(
+      (f) => (f['kinds'] as List).contains(5),
+      'rate-limited: slow down, retry in 1s',
+    );
+    s.run(() => s.session.fetchHistory(const NostrFilter(kinds: [5])));
+    s.settle();
+    s.run(() => s.session.publish(s.relay.sign(kind: 1, tags: const [])));
+    s.session.onAppPaused();
+    s.settle(const Duration(seconds: 2));
+    expect(s.counts.outcomes, [
+      (_query, NetworkFailure.rateLimited),
+      (_publish, null),
+    ]);
   });
 
   journey('operations lost with the socket are counted once each', (async, s) {

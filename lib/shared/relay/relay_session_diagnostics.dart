@@ -27,6 +27,22 @@ extension _RelaySessionDiagnostics on RelaySessionNotifier {
     );
   }
 
+  /// Waits out the relay's rate limit, and counts the wait as [held] with how
+  /// long it was. A rate-limited answer to one request holds every later
+  /// one back, and their own durations start only after this wait.
+  ///
+  /// A wait that spans a move to the background measured the time away, and
+  /// one that outlives the session or its community belongs to no one:
+  /// neither is counted.
+  Future<void> _hold(NetworkEndpoint held) async {
+    final since = _elapsed();
+    final context = _contextGeneration;
+    final pauses = _pauses;
+    await _rateLimitGate.wait();
+    if (_disposed || context != _contextGeneration || pauses != _pauses) return;
+    _noteNetwork(held, duration: _elapsed() - since);
+  }
+
   /// Counts a connection completing AUTH, and the recovery it ends when an
   /// open connection was lost before it.
   void _noteConnected() {
