@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:buzz/shared/push/push_wake_resolver.dart';
 import 'package:buzz/shared/push/push_wake_runner.dart';
 import 'package:buzz/shared/push/shown_message_store.dart';
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -184,6 +185,8 @@ void main() {
           .wake(
             store: _MemoryShownStore(),
             timeouts: const PushWakeTimeouts(untilGeneric: untilGeneric),
+            // The wake's budget follows fake time.
+            stopwatch: clock.stopwatch,
           )
           .then((r) => result = r);
       async.elapse(untilGeneric - const Duration(milliseconds: 1));

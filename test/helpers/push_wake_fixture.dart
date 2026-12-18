@@ -71,6 +71,7 @@ class PushWakeFixture {
     DateTime? at,
     ShownMessageStore? store,
     PushWakeTimeouts timeouts = const PushWakeTimeouts(),
+    Stopwatch Function() stopwatch = Stopwatch.new,
     Future<List<Community>> Function()? loadCommunities,
     Future<String?> Function(Community community)? relayMetadataKey,
   }) => resolvePushWake(
@@ -88,6 +89,7 @@ class PushWakeFixture {
     httpClient: client,
     timeouts: timeouts,
     now: () => at ?? pushWakeClock,
+    stopwatch: stopwatch,
   );
 }
 

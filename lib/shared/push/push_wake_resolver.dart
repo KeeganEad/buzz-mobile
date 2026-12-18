@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 import 'package:nostr/nostr.dart' as nostr;
 
@@ -290,10 +289,12 @@ Future<PushWakeResult> resolvePushWake({
   PushWakeAvatars? avatars,
   PushWakeTimeouts timeouts = const PushWakeTimeouts(),
   DateTime Function()? now,
+  // Times the wake's budget. Tests in fake time pass one that follows it.
+  Stopwatch Function() stopwatch = Stopwatch.new,
 }) async {
   final clock = now ?? DateTime.now;
   // The budget starts here, so reading the community list spends it too.
-  final run = _WakeRun();
+  final run = _WakeRun(stopwatch());
   final deadline = Completer<void>();
   final timer = Timer(timeouts.total, deadline.complete);
   final client = RelayHttpQueryClient(client: httpClient);
@@ -374,6 +375,10 @@ Future<PushWakeResult> resolvePushWake({
 const _claimGrace = Duration(milliseconds: 250);
 
 class _WakeRun {
+  _WakeRun(this._clock) {
+    _clock.start();
+  }
+
   final notifications = <PushWakeNotification>[];
   final failed = <String>[];
   final done = <String>{};
@@ -388,7 +393,9 @@ class _WakeRun {
   final claimed = <String, List<PushWakeNotification>>{};
   bool closed = false;
   bool relayBusy = false;
-  final _clock = clock.stopwatch()..start();
+
+  /// Monotonic by default; fake-time tests pass one that follows their clock.
+  final Stopwatch _clock;
 
   /// Whether the wake's budget is spent, by [PushWakeTimeouts.total] or
   /// because the wake already stopped waiting for its tasks.
