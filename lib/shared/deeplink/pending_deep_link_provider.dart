@@ -99,6 +99,10 @@ class PendingDeepLinkNotifier extends Notifier<BuzzDeepLink?> {
     }
   }
 
+  /// Queues a link from inside the app, such as a tap that must wait for
+  /// the deep-link dispatcher.
+  void enqueue(BuzzDeepLink link) => _enqueue(link);
+
   void _enqueue(BuzzDeepLink link) {
     if (state == null) {
       state = link;

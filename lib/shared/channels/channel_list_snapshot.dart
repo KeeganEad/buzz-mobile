@@ -236,5 +236,9 @@ Map<String, String> _replacedLists(Object? json) {
       }
     }
   }
+  // Only the newest are kept, however many were stored.
+  while (lists.length > maxChannelListSnapshotReplacedLists) {
+    lists.remove(lists.keys.first);
+  }
   return lists;
 }

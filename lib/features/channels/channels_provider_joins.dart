@@ -41,7 +41,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
   }
 
   void _forgetConfirmedMemberships() {
-    _publishedUnchecked = const {};
+    _publishedOutcomes = const {};
     _confirmedJoins.clear();
     _confirmedRemovals.clear();
     _replacedMemberLists.clear();
@@ -127,7 +127,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     // replaced, so neither its roster nor its Huddle owner is read from it.
     Future<List<NostrEvent>> read(bool strong) async {
       _unconfirmedMemberships.clear();
-      _uncheckedMemberships.clear();
+      _memberOutcomes.clear();
       final checks = await checkMembership(
         await _fenced(
           fence,
@@ -144,6 +144,7 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
       );
       final memberships = <NostrEvent>[];
       for (final MapEntry(key: channelId, value: check) in checks.entries) {
+        _memberOutcomes[channelId] = check.membership;
         switch (check.membership) {
           case Membership.joined:
             _replacedMemberLists.remove(channelId);
@@ -158,7 +159,6 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
               _replacedMemberLists.remove(_replacedMemberLists.keys.first);
             }
           case Membership.unconfirmed:
-            _uncheckedMemberships.add(channelId);
             if (previouslyJoined.contains(channelId) ||
                 _confirmedJoins.contains(channelId)) {
               // Listed so its metadata is read, but published with the roster
@@ -184,7 +184,9 @@ extension ChannelsNotifierJoins on ChannelsNotifier {
     if (listed.containsAll(_confirmedJoins) &&
         listed.containsAll(previouslyJoined)) {
       // A join still unchecked stays recorded until an answer settles it.
-      _confirmedJoins.retainAll(_uncheckedMemberships);
+      _confirmedJoins.removeWhere(
+        (id) => _memberOutcomes[id] != Membership.unconfirmed,
+      );
       return memberships;
     }
     // A stale replica can omit a recent join or recovery. Only a writer read

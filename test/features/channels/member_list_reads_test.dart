@@ -630,7 +630,82 @@ void main() {
       reason: 'the writer pass checked it',
     );
     expect((await listed())?.isMember, isTrue);
-    expect(notifier.isMembershipUnchecked(_channel), isFalse);
+    expect(notifier.membershipOf(_channel), Membership.joined);
+  });
+
+  test('a confirmed join stays recorded while its check is unchecked, so the '
+      'next answer that leaves it out is confirmed by the writer', () async {
+    bool newestRead(Map<String, dynamic> filter) =>
+        filter['consistency'] != 'strong' &&
+        filter.containsKey('#d') &&
+        !filter.containsKey('#p') &&
+        ((filter['kinds'] as List?)?.contains(39002) ?? false);
+    await start(() => []);
+    final notifier = container.read(channelsProvider.notifier);
+    expect((await listed())?.isMember ?? false, isFalse);
+
+    // The join lands as a handoff list, the channel's row can't be read yet,
+    // and checking the handoff times out: the join is all that records it.
+    relay
+      ..stored.removeWhere((event) => event.kind == 39000)
+      ..seed([
+        list(authorityA, 300, [teammates[0]], authority: 'b' * 64),
+      ])
+      ..failQuery(newestRead);
+    expect(await notifier.installConfirmedJoin(_channel), isFalse);
+    expect(notifier.membershipOf(_channel), Membership.unconfirmed);
+
+    // B's first list leaves the viewer out. The replica answers removed, and
+    // because the join is still recorded, the writer read confirms it.
+    relay
+      ..seed([
+        list(nostr.Keys.generate(), 100, [teammates[0]], withMe: false),
+      ])
+      ..queries.clear();
+    await notifier.refresh();
+    expect(
+      relay.queries.expand((f) => f).where((f) => f['consistency'] == 'strong'),
+      isNotEmpty,
+      reason: 'the recorded join sent the read to the writer',
+    );
+    expect(notifier.membershipOf(_channel), Membership.removed);
+  });
+
+  test('a held-back list is not read for Huddle owners', () async {
+    await start(() => []);
+    final notifier = container.read(channelsProvider.notifier);
+    expect((await listed())?.isMember ?? false, isFalse);
+
+    // The viewer's join lands as a handoff list that names them owner, and
+    // its check times out. A Huddle start the viewer signed names this
+    // channel as its backing channel. Only an answered list may say who owns
+    // it, so the channel isn't taken for a Huddle's backing room.
+    relay
+      ..seed([
+        list(authorityA, 300, [teammates[0]], authority: 'b' * 64),
+        relay.sign(
+          kind: EventKind.huddleStarted,
+          author: relay.keys,
+          content: '{"ephemeral_channel_id":"$_channel"}',
+          tags: [
+            ['h', _channel],
+          ],
+        ),
+      ])
+      ..failQuery(
+        (filter) =>
+            filter.containsKey('#d') &&
+            !filter.containsKey('#p') &&
+            ((filter['kinds'] as List?)?.contains(39002) ?? false),
+      );
+
+    expect(await notifier.installConfirmedJoin(_channel), isTrue);
+    expect(notifier.membershipOf(_channel), Membership.unconfirmed);
+    expect(
+      (await listed())?.isMember,
+      isTrue,
+      reason: 'not hidden as a Huddle',
+    );
   });
 
   test('a writer check that fails after a replica found the list replaced '

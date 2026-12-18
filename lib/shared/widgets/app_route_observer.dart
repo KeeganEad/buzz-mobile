@@ -13,6 +13,40 @@ class AppRouteObserver extends RouteObserver<ModalRoute<dynamic>> {
   NavigatorObserver createNestedObserver() => _NestedAppRouteObserver(this);
 
   final _revealListeners = <ModalRoute<dynamic>, Set<VoidCallback>>{};
+  final _navigationListeners = <VoidCallback>{};
+
+  /// Registers [listener] for every navigation: a route pushed, popped,
+  /// replaced or removed on any observed navigator, or a Home tab change.
+  void addNavigationListener(VoidCallback listener) =>
+      _navigationListeners.add(listener);
+
+  void removeNavigationListener(VoidCallback listener) =>
+      _navigationListeners.remove(listener);
+
+  /// Reports a navigation that isn't a route change, such as a tab change.
+  void notifyNavigation() {
+    for (final listener in List<VoidCallback>.of(_navigationListeners)) {
+      if (_navigationListeners.contains(listener)) listener();
+    }
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    notifyNavigation();
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    notifyNavigation();
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didRemove(route, previousRoute);
+    notifyNavigation();
+  }
 
   /// Registers a layout refresh for the end of a covering route's transition.
   void addRevealListener(ModalRoute<dynamic> route, VoidCallback listener) {
@@ -29,6 +63,7 @@ class AppRouteObserver extends RouteObserver<ModalRoute<dynamic>> {
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPop(route, previousRoute);
+    notifyNavigation();
     if (route is! TransitionRoute<dynamic> ||
         previousRoute is! ModalRoute<dynamic>) {
       return;

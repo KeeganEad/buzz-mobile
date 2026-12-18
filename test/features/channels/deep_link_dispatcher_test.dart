@@ -355,8 +355,8 @@ void main() {
     expect(find.text('Conversation not found here'), findsNothing);
   });
 
-  testWidgets('a tap on a channel whose membership check failed offers a '
-      'retry instead of reporting it gone', (tester) async {
+  testWidgets('a tap on a channel whose membership check failed waits and '
+      'opens after the retry with no second tap', (tester) async {
     const target = '77777777-7777-4777-8777-777777777777';
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -398,17 +398,21 @@ void main() {
           savedPrefsProvider.overrideWithValue(prefs),
         ],
         child: MaterialApp(
-          home: Scaffold(
-            body: Consumer(
-              builder: (context, ref, _) {
-                ref.watch(channelsProvider);
-                return TextButton(
-                  onPressed: () async => opened.add(
-                    await resolveChannelToOpen(context, ref, target),
-                  ),
-                  child: const Text('link'),
-                );
-              },
+          home: DeepLinkDispatcher(
+            destinationBuilder: (channel, link) =>
+                _CapturedDestination(channel: channel, link: link),
+            child: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) {
+                  ref.watch(channelsProvider);
+                  return TextButton(
+                    onPressed: () async => opened.add(
+                      await resolveChannelToOpen(context, ref, target),
+                    ),
+                    child: const Text('link'),
+                  );
+                },
+              ),
             ),
           ),
         ),
@@ -419,8 +423,23 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(opened, [null]);
+    expect(find.text('Opening conversation…'), findsOneWidget);
     expect(find.text('Conversation not found here'), findsNothing);
-    expect(find.text('Could not open the conversation'), findsOneWidget);
+    expect(find.text('Could not open the conversation'), findsNothing);
+
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<_CapturedDestination>(find.byType(_CapturedDestination).last)
+          .channel
+          .id,
+      target,
+    );
+    expect(find.text('Opening conversation…'), findsNothing);
   });
 
   for (final visibility in ['open', 'private']) {

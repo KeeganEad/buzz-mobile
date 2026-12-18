@@ -116,6 +116,22 @@ void main() {
     expect(kept.replacedMemberLists, isEmpty);
   });
 
+  test('a stored field past the bound reads only its newest entries', () async {
+    final key = ChannelListSnapshotStorage.key(_pubkey, _relay);
+    await storage.write(storage.capture(_pubkey, _relay), _snapshot());
+    final json = jsonDecode(prefs.getString(key)!) as Map<String, dynamic>;
+    json['replaced_member_lists'] = [
+      for (var i = 0; i < maxChannelListSnapshotReplacedLists + 10; i++)
+        ['c$i', 'list$i'],
+    ];
+    await prefs.setString(key, jsonEncode(json));
+
+    final restored = storage.read(_pubkey, _relay)!.replacedMemberLists;
+    expect(restored, hasLength(maxChannelListSnapshotReplacedLists));
+    expect(restored.keys.first, 'c10');
+    expect(restored.keys.last, 'c265');
+  });
+
   test('scopes by identity and relay, folding websocket origins', () async {
     await storage.write(storage.capture(_pubkey, _relay), _snapshot());
 

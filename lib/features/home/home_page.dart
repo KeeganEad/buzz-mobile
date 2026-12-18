@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import '../../shared/widgets/inbox_read_swipe.dart';
+import '../../shared/widgets/app_route_observer.dart';
 import '../../shared/me/me_sync.dart';
 import '../channels/bestie_transcription_control.dart';
 import '../../shared/widgets/native_route_controls.dart';
@@ -429,6 +430,7 @@ class HomePage extends HookConsumerWidget {
         }
         settle(tab);
       }
+      if (selectedTab.value != tab) appRouteObserver.notifyNavigation();
       selectedTab.value = tab;
       return true;
     }

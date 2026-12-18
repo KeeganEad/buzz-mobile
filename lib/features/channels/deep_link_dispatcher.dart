@@ -18,6 +18,7 @@ import 'channel_detail_page.dart';
 import 'channels_provider.dart';
 import 'me/me_page.dart';
 import 'package:buzz/shared/channels/open_channel_routes.dart';
+import '../../shared/widgets/app_route_observer.dart';
 import 'open_conversation.dart';
 
 /// Routes pending `buzz://message` deep links into the channel view.
@@ -64,18 +65,18 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
   bool _lookupInterrupted = false;
   ProviderSubscription<SessionState>? _session;
 
-  // A link whose channel's membership the list couldn't check waits for the
-  // list read's retry to answer, under a notice, rather than being reported
-  // gone. The notice's Cancel, a community switch, sign-out, a later link, or
-  // leaving the screen it was opened from drops it.
+  // A link whose channel's membership the list couldn't check waits under a
+  // notice until the list read's retry answers ([ChannelsNotifier.
+  // membershipOf]), rather than being reported gone. The notice's Cancel,
+  // sign-out, a community switch, a later link, or any navigation drops it.
   BuzzDeepLink? _parked;
-  bool _parkedOnTop = false;
   ScaffoldFeatureController<MaterialBanner, MaterialBannerClosedReason>?
   _waitingNotice;
 
   @override
   void initState() {
     super.initState();
+    appRouteObserver.addNavigationListener(_onNavigation);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _maybeDispatch(ref.read(pendingDeepLinkProvider));
@@ -100,14 +101,18 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     ref.listen<BuzzDeepLink?>(pendingDeepLinkProvider, (previous, link) {
       if (identical(previous, link)) {
         // Another link is queued behind this one.
-        if (link != null && identical(_parked, link)) _dropParked(link);
+        if (link != null && identical(_parked, link)) {
+          _dropParked(link: link, discard: false);
+        }
         return;
       }
       if (_parked != null && !identical(_parked, link)) _unpark();
       _maybeDispatch(link);
     });
-    ref.listen(relayConfigProvider, (_, _) => _dropParked());
-    ref.listen(myPubkeyProvider, (_, _) => _dropParked());
+    ref.listen(relayConfigProvider, (_, _) => _dropParked(discard: false));
+    // Signing out discards a waiting share's items: they shouldn't outlive
+    // the account that was going to send them.
+    ref.listen(myPubkeyProvider, (_, _) => _dropParked(discard: true));
     if (widget.dispatchMessageLinks) {
       ref.listen<AsyncValue<List<Channel>>>(channelsProvider, (_, _) {
         _maybeDispatch(ref.read(pendingDeepLinkProvider));
@@ -339,13 +344,6 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       ShareDeepLink() => _shares[link]!.target!.channelId,
       _ => throw StateError('unsupported navigable deep link: $link'),
     };
-    if (identical(_parked, link) &&
-        _parkedOnTop &&
-        !(ModalRoute.of(context)?.isCurrent ?? true)) {
-      // The user went elsewhere while it waited.
-      _dropParked(link);
-      return;
-    }
     if (_reuseShownChannel(channelId, link)) {
       ref.read(pendingDeepLinkProvider.notifier).consume();
       return;
@@ -357,19 +355,19 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
 
     // Cached channels stay usable while the session reconnects.
     final listed = channels.where((c) => c.id == channelId).firstOrNull;
+    final membership = ref
+        .read(channelsProvider.notifier)
+        .membershipOf(channelId);
+    if (_waitsForMembership(membership, listed)) {
+      _park(link);
+      return;
+    }
     if (listed != null) {
-      _pushChannel(listed, link);
-      ref.read(pendingDeepLinkProvider.notifier).consume();
+      _open(listed, link);
       return;
     }
     // Keep the link parked; the session listener re-attempts on connect.
     if (_watchSession().status != SessionStatus.connected) return;
-    // A membership the list couldn't check stays parked too: the list read is
-    // retried, and its next list re-attempts the link.
-    if (ref.read(channelsProvider.notifier).isMembershipUnchecked(channelId)) {
-      _park(link);
-      return;
-    }
     unawaited(_fetchAndPush(link, channelId));
   }
 
@@ -396,7 +394,7 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     _lookupInterrupted = false;
     Channel? channel;
     Object? failure;
-    var unchecked = false;
+    var wait = false;
     try {
       final notifier = ref.read(channelsProvider.notifier);
       // The cached list can predate a channel the link names, such as a DM
@@ -406,8 +404,8 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       // not read again; a newly listed one still gets its latest message.
       final members = await notifier.fetchFresh(fetchLastMessage: false);
       channel = members.where((c) => c.id == channelId).firstOrNull;
-      unchecked = channel == null && notifier.isMembershipUnchecked(channelId);
-      if (!unchecked) channel ??= await notifier.fetchOpenChannel(channelId);
+      wait = _waitsForMembership(notifier.membershipOf(channelId), channel);
+      if (!wait) channel ??= await notifier.fetchOpenChannel(channelId);
     } catch (error) {
       failure = error;
     } finally {
@@ -421,9 +419,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       _maybeDispatch(ref.read(pendingDeepLinkProvider));
       return;
     }
-    // The list couldn't check this membership. Keep the link: the list read
-    // is retried, and its next list re-attempts it.
-    if (unchecked) {
+    // The list couldn't answer for this membership yet. Keep the link: the
+    // list read is retried, and its next list re-attempts it.
+    if (wait) {
       _park(link);
       return;
     }
@@ -434,6 +432,9 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       _maybeDispatch(link);
       return;
     }
+    // A waiting link outlasts a failed lookup: it isn't an answer, and the
+    // list read's retry re-attempts it.
+    if (failure != null && wasParked) return;
     if (failure != null) {
       final connected = _watchSession().status == SessionStatus.connected;
       if (!connected || _lookupInterrupted) {
@@ -444,12 +445,11 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
       }
     }
     if (channel != null) {
-      _pushChannel(channel, link);
-      ref.read(pendingDeepLinkProvider.notifier).consume();
+      _open(channel, link);
       return;
     }
     ref.read(pendingDeepLinkProvider.notifier).consume();
-    if (link is ShareDeepLink && wasParked && failure == null) {
+    if (link is ShareDeepLink && wasParked) {
       // It waited, and the answer is that the user isn't a member. Its items
       // are kept until the user has seen why.
       debugPrint('share: channel $channelId not joined after its check');
@@ -494,17 +494,39 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
   }
 
+  /// Whether a link to a channel waits for its membership answer: unchecked
+  /// with no member row (a row kept from before the failed check opens, and
+  /// a directory row doesn't count), or joined before its row has arrived.
+  bool _waitsForMembership(Membership? membership, Channel? row) =>
+      switch (membership) {
+        Membership.unconfirmed => !(row?.isMember ?? false),
+        Membership.joined => row == null,
+        _ => false,
+      };
+
+  /// Opens [channel] for [link] and consumes it.
+  void _open(Channel channel, BuzzDeepLink link) {
+    // Settled: the push below isn't the user leaving the wait.
+    if (identical(_parked, link)) _unpark();
+    _pushChannel(channel, link);
+    ref.read(pendingDeepLinkProvider.notifier).consume();
+  }
+
+  /// Any navigation while a link waits means the user went elsewhere.
+  void _onNavigation() {
+    if (_parked != null) _dropParked(discard: false);
+  }
+
   void _park(BuzzDeepLink link) {
     if (identical(_parked, link)) return;
     _unpark();
     _parked = link;
-    _parkedOnTop = ModalRoute.of(context)?.isCurrent ?? true;
     final notice = ScaffoldMessenger.maybeOf(context)?.showMaterialBanner(
       MaterialBanner(
         content: const Text('Opening conversation…'),
         actions: [
           TextButton(
-            onPressed: () => _dropParked(link),
+            onPressed: () => _dropParked(link: link, discard: true),
             child: const Text('Cancel'),
           ),
         ],
@@ -525,9 +547,10 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     notice?.close();
   }
 
-  /// Drops the parked link ([link] only, when given): consumes it, and a
-  /// share's staged items, then dispatches the next link.
-  void _dropParked([BuzzDeepLink? link]) {
+  /// Stops waiting for the parked link ([link] only, when given) and consumes
+  /// it, so the next link dispatches. A share's staged items are deleted only
+  /// when [discard]ed (Cancel, sign-out); otherwise they stay staged.
+  void _dropParked({BuzzDeepLink? link, required bool discard}) {
     final parked = _parked;
     if (parked == null || (link != null && !identical(parked, link))) return;
     _unpark();
@@ -536,13 +559,14 @@ class _DeepLinkDispatcherState extends ConsumerState<DeepLinkDispatcher> {
     }
     if (parked is ShareDeepLink) {
       _shares.remove(parked);
-      unawaited(deletePendingShare(parked.shareId));
+      if (discard) unawaited(deletePendingShare(parked.shareId));
     }
     ref.read(pendingDeepLinkProvider.notifier).consume();
   }
 
   @override
   void dispose() {
+    appRouteObserver.removeNavigationListener(_onNavigation);
     final notice = _waitingNotice;
     _waitingNotice = null;
     notice?.close();
