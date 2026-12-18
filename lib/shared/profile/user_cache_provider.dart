@@ -38,6 +38,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// Restored from the snapshot, or [recheck]ed, and not yet checked with
   /// the relay this scope.
   final Set<String> _unrevalidated = {};
+
+  /// Keys [recheck] found nothing stored for, such as an agent whose
+  /// admitted profile is still being checked. An [admit] that then stores
+  /// one keeps it checked again, and any lookup of it still queued.
+  final Set<String> _recheckOnStore = {};
   final Set<String> _legacyProfiles = {};
 
   /// Lookups whose batch query is on the wire.
@@ -97,6 +102,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     _generation++;
     _profileEventOrders.clear();
     _unrevalidated.clear();
+    _recheckOnStore.clear();
     _legacyProfiles.clear();
     _inFlight.clear();
     _absentSince.clear();
@@ -361,6 +367,11 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     }
     _noteUntracked(keys);
     _savedUntracked.addAll(saved.where(_untracked.contains));
+    // A key rechecked before this stored it is no answer: a lookup of it
+    // still goes out, and its stored profile is checked again.
+    final rechecked = answered.intersection(_recheckOnStore);
+    answered.removeAll(rechecked);
+    _recheckOnStore.removeAll(rechecked);
     // A foreground lookup of them that hasn't gone out is answered too, so
     // it downloads none of them again and holds up no other avatar.
     _pending.removeAll(answered);
@@ -374,7 +385,9 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
     }
     // A name whose record couldn't be read or verified, or was older than
     // the stored one, is still looked up, or checked again if restored.
-    _unrevalidated.removeAll(answered);
+    _unrevalidated
+      ..removeAll(answered)
+      ..addAll(rechecked);
     _linkedUnanswered.removeAll(answered);
     _retriedLive.removeAll(answered);
     _background.removeAll(answered);
@@ -386,9 +399,10 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
   /// restore, while their stored profiles still show.
   void recheck(Iterable<String> keys) {
     if (!ref.mounted) return;
-    _unrevalidated.addAll(
-      keys.map((key) => key.toLowerCase()).where(state.containsKey),
-    );
+    for (final key in keys) {
+      final lower = key.toLowerCase();
+      (state.containsKey(lower) ? _unrevalidated : _recheckOnStore).add(lower);
+    }
   }
 
   /// Stores a profile that was fetched or updated outside the batch loader.
@@ -671,6 +685,7 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
         _unrevalidated.removeAll(
           batch.where((key) => !malformed.contains(key)),
         );
+        _recheckOnStore.removeAll(batch);
         _linkedUnanswered.removeAll(batch);
         _retriedLive.removeAll(batch);
         _background.removeAll(batch);

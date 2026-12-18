@@ -80,9 +80,6 @@ class _AgentDirectoryMemo {
 
   /// Agents whose profiles went to the user cache, until a read drops them.
   final admitted = <String>{};
-
-  /// The user cache's check of the profiles it was last given.
-  Future<void> admission = Future.value();
 }
 
 /// One memo per community, so nothing read in one reaches another.
@@ -129,10 +126,7 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
     });
     memo.admitted.removeAll(left);
     if (left.isNotEmpty && ref.mounted) {
-      final cache = ref.read(userCacheProvider.notifier)..recheck(left);
-      // A profile still being checked is stored after this, so it is
-      // marked again once the check ends.
-      unawaited(memo.admission.then((_) => cache.recheck(left)));
+      ref.read(userCacheProvider.notifier).recheck(left);
     }
   }
   if (agents.isEmpty) return const {};
@@ -161,12 +155,13 @@ final agentOwnersProvider = FutureProvider<Map<String, String>>((ref) async {
     // outlasts its place in the directory. The owners don't wait for its
     // check. One it can't store is fetched when someone needs it, as before.
     if (ref.mounted && profiles.isNotEmpty) {
-      memo
-        ..admitted.addAll(profiles.keys)
-        ..admission = ref
+      memo.admitted.addAll(profiles.keys);
+      unawaited(
+        ref
             .read(userCacheProvider.notifier)
             .admit(profiles.values.toList())
-            .then<void>((_) {}, onError: (Object _) {});
+            .catchError((Object _) => false),
+      );
     }
   }
   return owners;

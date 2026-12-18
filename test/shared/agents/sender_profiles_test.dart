@@ -170,6 +170,51 @@ void main() {
     await _untilOwnerless(container, _agent);
   });
 
+  test('a lookup queued while the directory drops an agent whose profile is '
+      'still being checked still goes out, so its newer profile arrives '
+      'without another preload', () async {
+    final session = _DirectorySession();
+    final parsing = Completer<void>();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        // The directory's profiles here are unsigned, and their check waits.
+        admittedProfileParserProvider.overrideWithValue((events) async {
+          await parsing.future;
+          return parseProfileEventBatchSkippingMalformed(events);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final owners = container.listen(agentOwnersProvider, (_, _) {});
+    addTearDown(owners.close);
+    await container.read(agentOwnersProvider.future);
+    final cache = container.read(userCacheProvider.notifier);
+
+    // An unrelated lookup is on the wire, so the agent's waits behind it.
+    final held = Completer<void>();
+    session.held = held;
+    final queries = session.profileQueries.length;
+    unawaited(cache.preload([_person]));
+    await session.profileQueried(queries + 1);
+    final asked = cache.preload([_agent]);
+
+    // The directory drops the agent, then the cache stores its old profile.
+    session
+      ..listed = false
+      ..owned = false
+      ..reconnectNow();
+    await container.read(agentOwnersProvider.future);
+    parsing.complete();
+    await _untilCached(container, _agent);
+    expect(container.read(userCacheProvider)[_agent]?.ownerPubkey, isNotNull);
+
+    held.complete();
+    expect(await asked.timeout(const Duration(seconds: 5)), isTrue);
+    expect(session.profileQueries.last, [_agent]);
+    await _untilOwnerless(container, _agent);
+  });
+
   test('before the directory owner read ends, asking starts no directory '
       'read', () async {
     final session = _DirectorySession();
@@ -233,6 +278,9 @@ class _DirectorySession extends RelaySessionNotifier {
   final profileQueries = <List<String>>[];
   final _queried = <int, Completer<void>>{};
 
+  /// While set, a query for [_person]'s profile waits for it.
+  Completer<void>? held;
+
   /// Completes once [count] profile queries were made.
   Future<void> profileQueried(int count) => profileQueries.length >= count
       ? Future.value()
@@ -269,6 +317,7 @@ class _DirectorySession extends RelaySessionNotifier {
     final authors = [...?filter.authors];
     profileQueries.add(authors);
     _queried.remove(profileQueries.length)?.complete();
+    if (authors.contains(_person)) await held?.future;
     return [
       for (final author in authors)
         if (author == _agent)
