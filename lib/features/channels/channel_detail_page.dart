@@ -586,13 +586,16 @@ class _ResolvedChannelDetailPage extends HookConsumerWidget {
     final shown = TickerMode.valuesOf(context).enabled;
     // A pop changes route ownership before the next build disables notices.
     final route = ModalRoute.of(context);
-    bool isCurrent() => route?.isCurrent ?? true;
-    final showNotices = shown && isCurrent();
+    // Closing Search pops the pane owner while its detail stays current.
+    final root = Navigator.of(context, rootNavigator: true);
+    bool isCurrent() => route == null || isOpenChannelShown(route, root);
+    final showNotices =
+        shown && ConversationPaneScope.isActiveOf(context) && isCurrent();
     useEffect(
       () => showNotices
           ? messagesNotifier.registerVisibleTimeline(isCurrent: isCurrent)
           : null,
-      [messagesNotifier, route, showNotices],
+      [messagesNotifier, route, root, showNotices],
     );
     useEffect(() {
       if (!shown) return null;

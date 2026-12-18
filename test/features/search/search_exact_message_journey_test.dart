@@ -5,10 +5,13 @@ import 'package:buzz/features/channels/channel_detail_page.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/thread_detail_page.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
+import 'package:buzz/features/search/search_page.dart';
 import 'package:buzz/shared/relay/channel_event_order.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/read_state/read_state_provider.dart';
 import 'package:buzz/shared/theme/theme.dart';
+import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
+import 'package:buzz/shared/widgets/bottom_up_page_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -38,6 +41,8 @@ void main() {
     (17, 'back'),
     (17, 'immediate back'),
     (17, 'other timeline'),
+    (17, 'wide close'),
+    (17, 'wide immediate close'),
     (17, 'thread'),
     (120, 'stay'),
     (120, 'latest'),
@@ -69,7 +74,10 @@ void main() {
     ) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
-      tester.view.physicalSize = const Size(390, 570);
+      final wide = leave.startsWith('wide');
+      tester.view.physicalSize = wide
+          ? const Size(1024, 640)
+          : const Size(390, 570);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final relay = FakeRelay();
@@ -247,18 +255,35 @@ void main() {
         final covered = leave == 'thread';
         await open(closed: true);
         final navigator = tester.state<NavigatorState>(find.byType(Navigator));
-        MaterialPageRoute<void> result() => MaterialPageRoute<void>(
-          builder: (_) => ChannelDetailPage(
-            channel: _channel,
-            initialMessageId: hit.id,
-            targetsAwaitWindow: true,
-          ),
+        Widget detail(BuildContext context) => ChannelDetailPage(
+          channel: _channel,
+          initialMessageId: hit.id,
+          targetsAwaitWindow: true,
         );
+        Future<PageRoute<void>> openResult() async {
+          final route = wide
+              ? BottomUpPageRoute<void>(
+                  reducedMotion: false,
+                  builder: (_) => const AdaptiveConversationDestination(
+                    listToolbarSlots: 1,
+                    child: SearchPage(),
+                  ),
+                )
+              : MaterialPageRoute<void>(builder: detail);
+          unawaited(navigator.push(route));
+          await tester.pump();
+          await tester.pump(route.transitionDuration);
+          if (wide) {
+            final pane = ConversationPaneScope.maybeOf(
+              tester.element(find.byType(SearchPage)),
+            )!;
+            pane.open(hit.id, detail);
+          }
+          return route;
+        }
+
         final held = relay.holdQuery();
-        final route = result();
-        unawaited(navigator.push(route));
-        await tester.pump();
-        await tester.pump(route.transitionDuration);
+        final route = await openResult();
         for (var i = 0; i < 10 && reads() < 2; i++) {
           await tester.pump();
         }
@@ -277,8 +302,13 @@ void main() {
         if (covered) {
           await cover(navigator);
         } else {
-          navigator.pop();
-          if (leave == 'back') {
+          if (wide) {
+            await tester.tap(find.byTooltip('Close search'));
+            expect(route.isCurrent, isFalse);
+          } else {
+            navigator.pop();
+          }
+          if (leave == 'back' || leave == 'wide close') {
             await tester.pump();
             await tester.pump(route.reverseTransitionDuration ~/ 2);
             expect(route.animation!.status, AnimationStatus.reverse);
@@ -293,7 +323,7 @@ void main() {
         if (covered) {
           navigator.pop();
         } else {
-          unawaited(navigator.push(result()));
+          await openResult();
         }
         await tester.pumpAndSettle();
         expect(find.text('row 12'), findsOneWidget);
