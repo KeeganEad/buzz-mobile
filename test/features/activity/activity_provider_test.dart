@@ -959,7 +959,7 @@ void main() {
   });
 
   test('an agent no longer named when a failed refill page finishes is kept, '
-      'with the older mention past that page', () async {
+      'and the feed keeps what a complete read would show', () async {
     final agent = 'a' * 64;
     NostrEvent mention(
       String id,
@@ -981,7 +981,7 @@ void main() {
     );
     String person(int i) => 'person-${i.toString().padLeft(2, '0')}';
     final session = _RecordingSessionNotifier();
-    for (var i = 0; i < 49; i++) {
+    for (var i = 0; i < 50; i++) {
       session.seed(mention(person(i), 100 + i, 'other_pk'));
     }
     final container = _quietContainer(session, agent, const ['channel-1']);
@@ -994,12 +994,12 @@ void main() {
     );
     await container.read(channelsProvider.future);
     var feed = await container.read(activityProvider.future);
-    expect(feed.mentions, hasLength(49));
+    expect(feed.mentions, hasLength(50));
 
-    // A new agent's mention and an agents-only post push the oldest person
-    // out of the first window, so the read pages for one more mention. The
-    // extension stops naming the channel while that page is held, and the
-    // page read fails.
+    // A new agent's mention and an agents-only post push the two oldest
+    // people out of the first window, so the read pages for one more
+    // mention. The extension stops naming the channel while that page is
+    // held, and the page read fails.
     session
       ..seed(mention('agent-new', 200, agent))
       ..seed(mention('agents-only', 201, 'other_pk', agentsOnly: true));
@@ -1017,10 +1017,18 @@ void main() {
     await pumpEventQueue();
     feed = container.read(activityProvider).requireValue;
 
+    // The agent is shown now, so it takes a slot of the mention read's
+    // limit, as it would in a complete read: the oldest person drops.
+    final expected = ['agent-new', for (var i = 49; i >= 1; i--) person(i)];
     expect(feed.complete, isFalse);
-    expect(feed.mentions, hasLength(50));
-    expect(feed.mentions.first.id, 'agent-new');
-    expect(feed.mentions.map((item) => item.id), contains(person(0)));
+    expect(feed.mentions.map((item) => item.id), expected);
+
+    session.failPages = false;
+    await container.read(activityProvider.notifier).refresh();
+    await pumpEventQueue();
+    feed = container.read(activityProvider).requireValue;
+    expect(feed.complete, isTrue);
+    expect(feed.mentions.map((item) => item.id), expected);
   });
 
   test('a pull to refresh that fails on both transports keeps the rows the '
