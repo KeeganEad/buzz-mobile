@@ -11,13 +11,11 @@ class _ThemePreviewExperience extends HookConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final strip = DuoToolbarScope.maybeOf(context)?.strip;
     final view = View.of(context);
-    final split =
-        ConversationPaneScope.isBaseRouteOf(context) &&
-        usesConversationPanes(
-          context,
-          strip: strip,
-          windowSize: view.physicalSize / view.devicePixelRatio,
-        );
+    final split = usesConversationPanes(
+      context,
+      strip: strip,
+      windowSize: view.physicalSize / view.devicePixelRatio,
+    );
     final inRail = !split && strip != null;
     final savedMode = ref.watch(appearanceModeProvider);
     final draftMode = useState(savedMode);
@@ -180,46 +178,6 @@ class _ThemePreviewExperience extends HookConsumerWidget {
         if (!inRail || strip == null) return const SizedBox.shrink();
         final window =
             View.of(context).physicalSize / View.of(context).devicePixelRatio;
-        final wide = usesConversationPanes(
-          context,
-          strip: strip,
-          windowSize: window,
-        );
-        final controls = [
-          _PreviewSheetCircleAction(
-            key: const ValueKey('theme-preview-accent-action-button'),
-            semanticLabel: 'Chat color',
-            color: chatColorForScheme(selectedBaseScheme, draftAccent),
-            onTap: chooseColor,
-          ),
-          _AppearanceCycleAction(
-            mode: draftMode.value,
-            reduceMotion: reduceMotion,
-            onTap: cycleAppearance,
-          ),
-        ];
-        if (wide) {
-          return Positioned(
-            left: strip.side == FoldStripSide.left ? strip.width : 0,
-            right: strip.side == FoldStripSide.right ? strip.width : 0,
-            bottom: mobileTabBarBottom(context),
-            height: mobileTabBarHeight,
-            child: Offstage(
-              offstage:
-                  !(scope?.active ?? true) ||
-                  !(ModalRoute.isCurrentOf(context) ?? true),
-              child: Row(
-                key: const ValueKey('theme-preview-bottom-row'),
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  controls[0],
-                  const SizedBox(width: Grid.xs),
-                  controls[1],
-                ],
-              ),
-            ),
-          );
-        }
         return Positioned(
           left:
               IosNavigationMetrics.of(

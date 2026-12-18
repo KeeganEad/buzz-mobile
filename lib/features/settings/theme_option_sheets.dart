@@ -29,14 +29,22 @@ Future<void> showAccentColorPickerSheet({
   context: context,
   title: 'Chat color',
   showDragHandle: true,
-  builder: (_) => _AccentColorPicker(
-    compact:
-        DuoToolbarScope.maybeOf(context)?.strip != null &&
-        usesConversationPanes(context),
-    colorScheme: colorScheme,
-    pickedIndex: pickedIndex,
-    onSelected: onSelected,
-  ),
+  builder: (sheetContext) {
+    final strip = DuoToolbarScope.maybeOf(sheetContext)?.strip;
+    final view = View.of(sheetContext);
+    return _AccentColorPicker(
+      compact:
+          strip != null &&
+          usesConversationPanes(
+            sheetContext,
+            strip: strip,
+            windowSize: view.physicalSize / view.devicePixelRatio,
+          ),
+      colorScheme: colorScheme,
+      pickedIndex: pickedIndex,
+      onSelected: onSelected,
+    );
+  },
 );
 
 class _AccentColorPicker extends HookConsumerWidget {

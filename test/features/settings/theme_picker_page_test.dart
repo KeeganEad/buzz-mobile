@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:buzz/features/settings/settings_page.dart';
 import 'package:buzz/features/settings/theme_picker_page.dart';
 import 'package:buzz/shared/relay/relay.dart';
 import 'package:buzz/shared/theme/theme.dart';
@@ -43,6 +44,29 @@ Future<SharedPreferences> _pumpPicker(
   return instance;
 }
 
+Future<SharedPreferences> _openAppearance(
+  WidgetTester tester,
+  _RecordingCommunityThemeNotifier notifier,
+) async {
+  final prefs = await _prefs({});
+  await tester.pumpWidget(
+    WidgetHelpers.testable(
+      child: SettingsPage(
+        profileHeader: const SizedBox.shrink(),
+        identityRecoveryPageBuilder: (_) => const SizedBox.shrink(),
+      ),
+      overrides: [
+        savedPrefsProvider.overrideWithValue(prefs),
+        communityThemeProvider.overrideWith(() => notifier),
+      ],
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Appearance'));
+  await tester.pumpAndSettle();
+  return prefs;
+}
+
 void main() {
   testWidgets(
     'Appearance preserves its draft inside Duo content bounds across folds',
@@ -50,22 +74,12 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      final instance = await _prefs({});
       final notifier = _RecordingCommunityThemeNotifier();
       try {
         tester.view.physicalSize = const Size(466, 678);
         tester.view.viewPadding = const FakeViewPadding(right: 76, bottom: 21);
         tester.view.padding = const FakeViewPadding(right: 76, bottom: 21);
-        await tester.pumpWidget(
-          WidgetHelpers.testable(
-            child: const ThemePickerPage(),
-            overrides: [
-              savedPrefsProvider.overrideWithValue(instance),
-              communityThemeProvider.overrideWith(() => notifier),
-            ],
-          ),
-        );
-        await tester.pumpAndSettle();
+        final instance = await _openAppearance(tester, notifier);
         // The OS button is the only mocked boundary.
         IosNavigationAction railAction(String label) => tester
             .widget<IosNavigationBar>(
@@ -134,23 +148,16 @@ void main() {
               const ValueKey('theme-device-pair-preview-$buzzThemeName'),
             ),
           );
-          expect(images.dy, closeTo(size.height / 2, 1));
-          expect(images.dx, closeTo((size.width + (left ? 76 : -76)) / 2, 1));
-          final wide = size.width - 76 >= 640 && size.width > size.height;
-          final controls = tester.getRect(
-            find.byKey(
-              ValueKey(
-                wide ? 'theme-preview-bottom-row' : 'theme-preview-rail-bottom',
-              ),
-            ),
-          );
+          expect(images.dx, closeTo(preview.center.dx, 1));
           final top = tester.getRect(
             find.byKey(const ValueKey('duo-toolbar-Set')),
           );
-          expect(controls.top, greaterThan(top.bottom));
-          expect(controls.bottom, lessThanOrEqualTo(size.height));
+          final wide = size.width - 76 >= 640 && size.width > size.height;
           if (wide) {
-            expect(controls.bottom, size.height - 21);
+            expect(
+              preview.left,
+              greaterThan(tester.getCenter(find.text('Set status')).dx),
+            );
             final colorButton = tester.getCenter(
               find.byKey(const ValueKey('theme-preview-accent-action-button')),
             );
@@ -160,7 +167,7 @@ void main() {
               ),
             );
             expect(colorButton.dy, appearanceButton.dy);
-            expect(controls.height, 56);
+            expect(colorButton.dx, greaterThan(preview.left));
             tester
                 .widget<IosGlassNavigationButton>(
                   find.descendant(
@@ -177,6 +184,12 @@ void main() {
             Navigator.of(tester.element(grid)).pop();
             await tester.pumpAndSettle();
           } else {
+            expect(images.dy, closeTo(size.height / 2, 1));
+            final controls = tester.getRect(
+              find.byKey(const ValueKey('theme-preview-rail-bottom')),
+            );
+            expect(controls.top, greaterThan(top.bottom));
+            expect(controls.bottom, lessThanOrEqualTo(size.height));
             expect(controls.center.dx, closeTo(top.center.dx, 1));
           }
           final swatch = tester.widget<IosGlassNavigationButton>(
@@ -584,18 +597,32 @@ void main() {
     });
   }
 
-  testWidgets('Back discards mode changes', (tester) async {
-    final notifier = _RecordingCommunityThemeNotifier();
-    final prefs = await _pumpPicker(tester, themeNotifier: () => notifier);
-    await tester.tap(
-      find.byKey(const ValueKey('theme-preview-appearance-action-button')),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Back'));
-    await tester.pumpAndSettle();
-    expect(notifier.preferenceWrites, 0);
-    expect(prefs.getString(appearanceModeKey), isNull);
-  });
+  testWidgets(
+    'phone Back keeps the draft visible until dismissal without saving it',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final notifier = _RecordingCommunityThemeNotifier();
+      final prefs = await _openAppearance(tester, notifier);
+      final cycle = find.byKey(
+        const ValueKey('theme-preview-appearance-action-button'),
+      );
+      await tester.tap(cycle);
+      await tester.pumpAndSettle();
+      await tester.tap(cycle);
+      await tester.pumpAndSettle();
+      expect(find.text('Dark'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.text('Dark'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.text('Set status'), findsOneWidget);
+      expect(notifier.preferenceWrites, 0);
+      expect(prefs.getString(appearanceModeKey), isNull);
+    },
+  );
 
   testWidgets(
     'appearance cycles through Light Dark System with reduced motion',
