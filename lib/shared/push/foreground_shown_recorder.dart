@@ -99,7 +99,7 @@ class ForegroundShownRecorder {
     if (!subscriptions.any(
       (s) => mentioned
           ? pushSubscriptionMatchesMentioning(s, event, myPubkey.toLowerCase())
-          : pushSubscriptionMatches(s, event, countPTags: !groups),
+          : pushSubscriptionMatches(s, event),
     )) {
       return;
     }

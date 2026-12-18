@@ -690,21 +690,22 @@ Future<void> _resolveCommunity(
     run.mentionsWait(timeouts),
     onTimeout: () => const [],
   );
-  final mentionIds = {for (final event in mentions) event.id};
+  // Group candidates: mentions of me that no subscription's fetch found.
+  final groupOnly = {for (final event in mentions) event.id}
+    ..removeAll(fetch.events.map((event) => event.id));
   final selected = <({NostrEvent event, PushWakeCategory category})>[];
   for (final event in {
     for (final event in [...fetch.events, ...mentions]) event.id: event,
   }.values) {
     if (event.pubkey.toLowerCase() == mine) continue;
-    // A mention of me matches as a `p` mention does. With group push the
-    // relay's count of each group's members decides the hellthread limit,
-    // and eligibility carries it.
-    final mentioned = mentionIds.contains(event.id);
+    // A group candidate matches as a `p` mention does, but the relay's count
+    // of each group's members decides the hellthread limit, and eligibility
+    // carries it. Everything else matches exactly as without group push.
     final matching = [
       for (final subscription in subscriptions)
-        if (mentioned
+        if (groupOnly.contains(event.id)
             ? pushSubscriptionMatchesMentioning(subscription, event, mine)
-            : pushSubscriptionMatches(subscription, event, countPTags: !groups))
+            : pushSubscriptionMatches(subscription, event))
           subscription,
     ];
     // Verify last, so events this wake discards cost no signature check.
@@ -732,18 +733,20 @@ Future<void> _resolveCommunity(
 
   final installation =
       community.pushSubscriptionState.eligibilityInstallationId;
-  if (installation != null && selected.isNotEmpty) {
+  // Which of [ids] the relay may preview for this installation (preview
+  // eligibility). Throws when it can't say.
+  Future<Set<String>> eligible(String installation, List<String> ids) async {
     if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(installation)) {
       throw const FormatException('Invalid lease installation');
     }
     final allowed = <String>{};
     // Validate every batch before the first claim. An error in a later
     // batch must not leave a partially presented community.
-    for (var i = 0; i < selected.length; i += 64) {
-      final ids = selected.skip(i).take(64).map((e) => e.event.id).toList();
+    for (var i = 0; i < ids.length; i += 64) {
+      final batch = ids.skip(i).take(64).toList();
       final response = await post(
         url.resolve('/buzz/v1/push/eligible'),
-        {'installation_id': installation, 'event_ids': ids},
+        {'installation_id': installation, 'event_ids': batch},
         timeouts.request,
         8192,
       );
@@ -755,14 +758,40 @@ Future<void> _resolveCommunity(
       }
       var previous = -1;
       for (final id in body['eligible_event_ids'] as List) {
-        final index = id is String ? ids.indexOf(id) : -1;
+        final index = id is String ? batch.indexOf(id) : -1;
         if (index <= previous) {
           throw const FormatException('Invalid eligibility subset');
         }
         previous = index;
-        allowed.add(ids[index]);
+        allowed.add(batch[index]);
       }
     }
+    return allowed;
+  }
+
+  if (groups) {
+    // Group push: only group candidates need the relay's word, and without
+    // it they alone are dropped. Messages the subscriptions fetched show as
+    // they would without group push.
+    final candidates = [
+      for (final e in selected)
+        if (groupOnly.contains(e.event.id)) e.event.id,
+    ];
+    if (candidates.isNotEmpty) {
+      Set<String> allowed;
+      try {
+        allowed = await eligible(installation!, candidates);
+      } on Object {
+        allowed = const {};
+      }
+      selected.removeWhere(
+        (e) => groupOnly.contains(e.event.id) && !allowed.contains(e.event.id),
+      );
+    }
+  } else if (installation != null && selected.isNotEmpty) {
+    final allowed = await eligible(installation, [
+      for (final e in selected) e.event.id,
+    ]);
     selected.removeWhere((e) => !allowed.contains(e.event.id));
   }
 

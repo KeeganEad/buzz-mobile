@@ -226,7 +226,7 @@ void main() {
     final result = await fixture.wake(timeouts: _timeouts);
 
     expect(result.notifications.map((n) => n.eventId), [queued.id]);
-    // Every candidate went to eligibility under the lease's address.
+    // Every group candidate went to eligibility under the lease's address.
     final asked = relay.eligibilityRequests.single;
     expect(asked['installation_id'], FakePushRelay.eligibilityInstallation);
     expect(asked['event_ids'], hasLength(3));
@@ -237,39 +237,59 @@ void main() {
     expect(next.notifications.map((n) => n.eventId), [unqueued.id]);
   });
 
-  test(
-    'a mention near the hellthread limit shows when the relay queued it',
-    () async {
-      final relay = fixture.addCommunity()..groupsOptIn = true;
-      final room = relay.channel();
-      final friend = relay.person('Friend');
-      // 20 named besides me: over the literal limit with me, within the
-      // relay's union decision, which eligibility carries.
-      final crowded = relay.message(
-        room,
-        friend,
-        'crowded',
-        mention: relay.me,
-        extraMentions: List.generate(20, (_) => nostr.Keys.generate().public),
-      );
-
-      final result = await fixture.wake(timeouts: _timeouts);
-
-      expect(result.notifications.map((n) => n.eventId), [crowded.id]);
-    },
-  );
-
-  test('a failed eligibility check fails the community, as on main', () async {
+  test('ordinary alerts on an opted-in lease are exactly as on main', () async {
     final relay = fixture.addCommunity()..groupsOptIn = true;
     final room = relay.channel();
+    final dm = relay.dmChannel();
     final friend = relay.person('Friend');
-    final group = relay.groupMention(room, friend, 'the team');
-    relay.eligibleResponse = () => http.Response('busy', 503);
+    final mention = relay.message(room, friend, 'you', mention: relay.me);
+    final direct = relay.message(dm, friend, 'hi');
+    // 20 named besides me: over the hellthread limit, which still counts
+    // for a message the subscriptions fetched.
+    relay.message(
+      room,
+      friend,
+      'crowded',
+      mention: relay.me,
+      extraMentions: List.generate(20, (_) => nostr.Keys.generate().public),
+    );
+    // The relay would refuse them all, but ordinary alerts never ask it.
+    relay.queued = {};
 
     final result = await fixture.wake(timeouts: _timeouts);
 
-    expect(result.notifications, isEmpty);
-    expect(result.failedCommunityIds, [relay.communityId]);
+    expect(result.notifications.map((n) => n.eventId).toSet(), {
+      mention.id,
+      direct.id,
+    });
+    expect(relay.eligibilityRequests, isEmpty);
+  });
+
+  test('a failed eligibility check drops only the group mentions', () async {
+    final relay = fixture.addCommunity()..groupsOptIn = true;
+    final room = relay.channel();
+    final friend = relay.person('Friend');
+    final mention = relay.message(room, friend, 'you', mention: relay.me);
+    final group = relay.groupMention(room, friend, 'the team');
+    final failures = <String, http.Response Function()>{
+      'busy': () => http.Response('busy', 503),
+      'malformed': () => http.Response(
+        '{"eligible_event_ids":"no"}',
+        200,
+        headers: {'content-type': 'application/json'},
+      ),
+    };
+    for (final MapEntry(:key, :value) in failures.entries) {
+      relay.eligibleResponse = value;
+      final result = await fixture.wake(timeouts: _timeouts);
+      expect(
+        result.notifications.map((n) => n.eventId),
+        key == 'busy' ? [mention.id] : isEmpty,
+        reason: key,
+      );
+      expect(result.failedCommunityIds, isEmpty, reason: key);
+    }
+    // Nothing was claimed for it, so the next wake shows it.
     relay.eligibleResponse = null;
     final next = await fixture.wake(timeouts: _timeouts);
     expect(next.notifications.map((n) => n.eventId), [group.id]);
