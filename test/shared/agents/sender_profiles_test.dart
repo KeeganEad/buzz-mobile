@@ -133,6 +133,43 @@ void main() {
     expect(session.profileQueries, hasLength(2));
   });
 
+  test('an agent a newer directory read leaves out while its profile is '
+      'still being checked is checked again on its next preload', () async {
+    final session = _DirectorySession();
+    final parsing = Completer<void>();
+    final container = ProviderContainer(
+      overrides: [
+        relaySessionProvider.overrideWith(() => session),
+        // The directory's profiles here are unsigned, and their check waits.
+        admittedProfileParserProvider.overrideWithValue((events) async {
+          await parsing.future;
+          return parseProfileEventBatchSkippingMalformed(events);
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    final owners = container.listen(agentOwnersProvider, (_, _) {});
+    addTearDown(owners.close);
+    await container.read(agentOwnersProvider.future);
+    expect(container.read(userCacheProvider)[_agent], isNull);
+
+    // The directory drops the agent before the cache stores its profile.
+    session
+      ..listed = false
+      ..owned = false
+      ..reconnectNow();
+    await container.read(agentOwnersProvider.future);
+    expect(session.directoryReads, 2);
+    parsing.complete();
+    await _untilCached(container, _agent);
+    expect(container.read(userCacheProvider)[_agent]?.ownerPubkey, isNotNull);
+
+    final cache = container.read(userCacheProvider.notifier);
+    expect(await cache.preload([_agent]), isTrue);
+    await session.profileQueried(2).timeout(const Duration(seconds: 5));
+    await _untilOwnerless(container, _agent);
+  });
+
   test('before the directory owner read ends, asking starts no directory '
       'read', () async {
     final session = _DirectorySession();

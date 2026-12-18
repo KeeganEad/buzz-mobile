@@ -384,9 +384,12 @@ class UserCacheNotifier extends Notifier<Map<String, UserProfile>> {
 
   /// Checks [keys] with the relay again when next asked for, as after a
   /// restore, while their stored profiles still show.
-  void recheck(Iterable<String> keys) => _unrevalidated.addAll(
-    keys.map((key) => key.toLowerCase()).where(state.containsKey),
-  );
+  void recheck(Iterable<String> keys) {
+    if (!ref.mounted) return;
+    _unrevalidated.addAll(
+      keys.map((key) => key.toLowerCase()).where(state.containsKey),
+    );
+  }
 
   /// Stores a profile that was fetched or updated outside the batch loader.
   void put(UserProfile profile) {
