@@ -61,6 +61,13 @@ extension SavedMessageCatchUp on SavedMessageStore {
     if (active?.call() == false) return const {};
     final incorporated = <String>{};
     void finish(String id, PageMerge result) {
+      // A live edit can retire the ticket at any point, even during a
+      // reply-only check. Retry that interval with the last confirmed page
+      // coverage intact. Ordinary reads already advanced their cursor.
+      if (active != null && !isCurrent(tickets[id]!)) {
+        onPage?.call(id, PageMerge.retry);
+        return;
+      }
       if (result == PageMerge.saved) incorporated.add(id);
       onPage?.call(id, result);
     }
@@ -93,7 +100,7 @@ extension SavedMessageCatchUp on SavedMessageStore {
       finish(channelId, switch (written) {
         // Ordinary catch-up keeps credit for a completed write. A deletion
         // queued during the write applies afterwards, even for unrelated IDs.
-        true when active == null || isCurrent(ticket) => PageMerge.saved,
+        true => PageMerge.saved,
         null when isCurrent(ticket) => PageMerge.retry,
         _ => PageMerge.ineligible,
       });

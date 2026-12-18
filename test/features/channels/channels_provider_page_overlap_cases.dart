@@ -131,6 +131,80 @@ void _pageOverlapCases() {
     },
   );
 
+  for (final write in [false, true]) {
+    test(
+      'live edit interrupts a background ${write ? "write" : "reply check"}',
+      () async {
+        final directory = await Directory.systemTemp.createTemp('buzz-edit');
+        addTearDown(() => directory.delete(recursive: true));
+        final session = _GrantRelay();
+        var clock = DateTime.now();
+        var interrupt = -1;
+        late final ProviderContainer container;
+        container = _containerWithSavedPages(
+          session,
+          directory,
+          clock: () => clock,
+          root: () async {
+            if (--interrupt == 0) {
+              Timer.run(() {
+                container.read(savedMessageStoreProvider).removeChannelEvents(
+                  _savedPageScope,
+                  _channelB,
+                  {'d' * 64},
+                  edited: true,
+                );
+              });
+            }
+            return directory;
+          },
+        );
+        await container.read(channelsProvider.future);
+        final notifier = container.read(channelsProvider.notifier);
+        await notifier.waitForUnreadCatchUp();
+        final now = clock.millisecondsSinceEpoch ~/ 1000;
+        session.memberships.add(_membership(_channelB, _activityPk));
+        session.metadata.add(_meta(id: _channelB, name: 'new'));
+        final old = _othersPost(_channelB, now - 3600, 'saved');
+        await _savePage(container, _channelB, [old]);
+        final reply = _othersPost(
+          _channelB,
+          now,
+          'thread',
+          tags: [
+            ['e', 'a' * 64, '', 'reply'],
+          ],
+        );
+        session.recentMessages = [reply];
+        final run = BackgroundRefresh(
+          prepare: () async => true,
+          refresh: notifier.refreshForBackgroundRun,
+        );
+        expect(await run.run(), BackgroundRefreshOutcome.completed);
+        final first = session.starts[_channelB]!;
+        clock = clock.add(const Duration(seconds: 10));
+        final middle = _othersPost(_channelB, now + 5, 'middle');
+        if (write) session.recentMessages = [reply, middle];
+        interrupt = write ? 2 : 1;
+        final outcome = await run.run();
+        final interrupted = session.starts[_channelB]!;
+        expect(interrupted, greaterThan(first));
+        await _pageIds(container, _channelB);
+        clock = clock.add(const Duration(seconds: 10));
+        final later = _othersPost(_channelB, now + 15, 'later');
+        session.recentMessages = [reply, if (write) middle, later];
+        expect(await run.run(), BackgroundRefreshOutcome.completed);
+        expect(await _pageIds(container, _channelB), [
+          old.id,
+          if (write) middle.id,
+          later.id,
+        ]);
+        expect(session.starts[_channelB], interrupted);
+        expect(outcome, BackgroundRefreshOutcome.incomplete);
+      },
+    );
+  }
+
   for (final scenario in _PageOverlap.values) {
     test(
       switch (scenario) {
@@ -390,11 +464,13 @@ void _pageOverlapCases() {
             events: [_othersPost(id, now, 'new')],
           );
         }
+        PageMerge? pending;
         final saved = await store.mergeCatchUp(
           _savedPageScope,
           windows,
           active: () => true,
           onPage: (id, result) {
+            if (id == _channelB) pending = result;
             if (id == _channelA) {
               store.removeChannelEvents(_savedPageScope, _channelB, {
                 windows[_channelB]!.events.single.id,
@@ -404,6 +480,7 @@ void _pageOverlapCases() {
         );
         expect(saved, {_channelA});
         expect(await _pageIds(container, _channelB), hasLength(1));
+        expect(pending, PageMerge.retry);
       },
     );
   }
