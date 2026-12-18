@@ -4,6 +4,7 @@ import '../../shared/extensions/extension_visibility.dart';
 import '../../shared/settings/follow_up_behavior.dart';
 import '../../shared/widgets/buzz_setting_menu.dart';
 import 'package:buzz/shared/widgets/feedback_snackbar.dart';
+import 'package:buzz/shared/widgets/buzz_toast.dart';
 import 'package:buzz/shared/widgets/adaptive_conversation_pane.dart';
 
 import 'dart:async';
@@ -112,16 +113,18 @@ class SettingsPage extends HookConsumerWidget {
     final listMessenger = useMemoized(
       () => GlobalKey<ScaffoldMessengerState>(),
     );
-    final detailMessenger = useMemoized(
-      () => GlobalKey<ScaffoldMessengerState>(),
-    );
+    // A save can fail between the tap to reopen Notifications and its first
+    // frame. Keep the notice above both panes for its entire lifetime.
+    void showNotificationError() {
+      if (!context.mounted) return;
+      showBuzzToast(
+        context,
+        'Couldn’t turn on notifications. Try again.',
+        kind: ToastKind.error,
+      );
+    }
+
     final controller = useMemoized(ConversationPaneController.new);
-
-    // The original detail route may have closed and reopened during a save.
-    ScaffoldMessengerState? visibleMessenger() => controller.selectedId == null
-        ? listMessenger.currentState
-        : detailMessenger.currentState;
-
     useEffect(() => controller.dispose, [controller]);
     useListenable(controller);
     final extensions = _extensionsVisible(ref);
@@ -145,7 +148,7 @@ class SettingsPage extends HookConsumerWidget {
         (
           'Notifications',
           BuzzIcons.bell,
-          _NotificationsSection(visibleMessenger: visibleMessenger),
+          _NotificationsSection(onSaveFailed: showNotificationError),
         ),
       ('Chats', BuzzIcons.messageCircle, const _FollowUpSetting()),
       if (hasKey || HostedEnvironment.enabled)
@@ -240,7 +243,6 @@ class SettingsPage extends HookConsumerWidget {
     return Theme(
       data: utilitySurfaceThemeData(Theme.of(context)),
       child: ScaffoldMessenger(
-        key: detailMessenger,
         child: AdaptiveConversationDestination(
           preferredListWidth: avatarFirst ? 375 : null,
           emptyLabel: 'Select a setting',

@@ -34,6 +34,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../shared/community/community_storage_test.dart';
 
+enum _ReopenFailure { beforeTap, beforeFrame, settled }
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -41,15 +43,16 @@ void main() {
       ..addFont(rootBundle.load('assets/fonts/InterVariable.ttf'));
     await fonts.load();
   });
-  for (final outcome in [
-    'accepted',
-    'refused',
-    'unanswered',
-    'still active',
-    'scaled',
-    'unset preference',
+  for (final (outcome, timing) in [
+    ('accepted', null),
+    ('refused', null),
+    for (final timing in _ReopenFailure.values) ('unanswered', timing),
+    ('still active', null),
+    ('scaled', null),
+    ('unset preference', null),
   ]) {
-    testWidgets('off then on remains usable with $outcome cleanup', (
+    final suffix = timing == null ? '' : ' (failure ${timing.name})';
+    testWidgets('off then on remains usable with $outcome cleanup$suffix', (
       tester,
     ) async {
       final semantics = tester.ensureSemantics();
@@ -97,6 +100,17 @@ void main() {
       const nativePush = MethodChannel('buzz/push');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      // The toast waits for its iOS composition layer to be created.
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform_views,
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          SystemChannels.platform_views,
+          null,
+        ),
+      );
       messenger.setMockMethodCallHandler(
         nativePush,
         (call) async => switch (call.method) {
@@ -383,7 +397,7 @@ void main() {
       // next tap retries.
       final afterBack = outcome == 'accepted';
       final afterClose = outcome == 'scaled';
-      final reopen = outcome == 'unanswered';
+      final reopen = timing != null;
       if (afterBack || afterClose || reopen) {
         secure.delayedWrite = Completer<void>();
       }
@@ -399,16 +413,26 @@ void main() {
           showingSettings.value = false;
         }
         await tester.pumpAndSettle();
+        Future<void> failWrite() async {
+          secure.delayedWrite!.completeError(Exception('Write failed'));
+          // Drain the write callbacks without drawing the next frame.
+          await tester.idle();
+        }
+
+        if (timing == _ReopenFailure.beforeTap) await failWrite();
         if (reopen) {
           await tester.tap(find.text('Notifications'));
-          await tester.pumpAndSettle();
+          if (timing == _ReopenFailure.settled) await tester.pumpAndSettle();
         }
-        secure.delayedWrite!.completeError(Exception('Write failed'));
+        if (timing != _ReopenFailure.beforeTap) await failWrite();
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         secure.delayedWrite = null;
         if (afterClose) {
-          expect(find.byType(SnackBar), findsNothing);
+          expect(
+            find.text('Couldn’t turn on notifications. Try again.'),
+            findsNothing,
+          );
           showingSettings.value = true;
           await tester.pumpAndSettle();
         } else if (afterBack) {
@@ -437,6 +461,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
       expect((await storage.loadAll()).single.pushNotificationsEnabled, isTrue);
+      await tester.pump(const Duration(seconds: 8));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Couldn’t turn on notifications. Try again.'),
+        findsNothing,
+      );
       if (reopen) {
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();

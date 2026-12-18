@@ -35,9 +35,9 @@ bool _useNotificationsVisible(WidgetRef ref, {required bool selected}) {
 }
 
 class _NotificationsSection extends HookConsumerWidget {
-  const _NotificationsSection({required this.visibleMessenger});
+  const _NotificationsSection({required this.onSaveFailed});
 
-  final ScaffoldMessengerState? Function() visibleMessenger;
+  final VoidCallback onSaveFailed;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -98,14 +98,7 @@ class _NotificationsSection extends HookConsumerWidget {
           Object error,
         ) {
           debugPrint('Turning on notifications failed: $error');
-          final messenger = visibleMessenger();
-          if (messenger == null || !messenger.mounted) return;
-          messenger.showFeedbackSnackBar(
-            const SnackBar(
-              content: Text('Couldn’t turn on notifications. Try again.'),
-            ),
-            kind: ToastKind.error,
-          );
+          onSaveFailed();
         }),
       );
     }
