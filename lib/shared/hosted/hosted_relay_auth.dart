@@ -334,6 +334,30 @@ class HostedRelayAuth extends ChangeNotifier {
     final relay = Uri.parse(config.wsUrl).replace(path: '').toString();
     final pubkey = pubkeyFromNsec(config.nsec);
     if (pubkey == null) throw AccountFailure.denied;
+    // A key backup belongs to the account. Start it on first ordinary use,
+    // outside the assertion's cancellation scope, even for a fresh token.
+    Map<String, String> useToken(String token) {
+      final key = (relay: relay, pubkey: pubkey);
+      final cached = _cached[key];
+      if (!background &&
+          !refreshOnly &&
+          cached != null &&
+          cached.backupPending &&
+          cached.token == token &&
+          identical(cached.account, client.account) &&
+          active() &&
+          !_disposed) {
+        _cached[key] = (
+          token: token,
+          receipt: cached.receipt,
+          account: cached.account,
+          backupPending: false,
+        );
+        unawaited(organizationBackup?.afterAssertion(config.nsec!, pubkey));
+      }
+      return {'Nostr-Federated-Identity': 'Bearer $token'};
+    }
+
     while (!_disposed) {
       if (!active()) throw StateError('Relay request expired');
       final cached = background
@@ -342,16 +366,7 @@ class HostedRelayAuth extends ChangeNotifier {
       if (cached != null &&
           identical(cached.account, client.account) &&
           cached.receipt.usable(_elapsed(), _now())) {
-        if (cached.backupPending && !refreshOnly) {
-          _cached[(relay: relay, pubkey: pubkey)] = (
-            token: cached.token,
-            receipt: cached.receipt,
-            account: cached.account,
-            backupPending: false,
-          );
-          unawaited(organizationBackup?.afterAssertion(config.nsec!, pubkey));
-        }
-        return {'Nostr-Federated-Identity': 'Bearer ${cached.token}'};
+        return useToken(cached.token);
       }
       final pending = _pending[client];
       if (pending != null) {
@@ -385,7 +400,6 @@ class HostedRelayAuth extends ChangeNotifier {
         pubkey,
         background,
         () => !_disposed && callers.any((caller) => caller()),
-        refreshOnly,
       );
       _pending[client] = (
         operation: operation,
@@ -396,9 +410,7 @@ class HostedRelayAuth extends ChangeNotifier {
       );
       try {
         final token = await operation;
-        if (token != null) {
-          return {'Nostr-Federated-Identity': 'Bearer $token'};
-        }
+        if (token != null) return useToken(token);
       } finally {
         if (identical(_pending[client]?.operation, operation)) {
           _pending.remove(client);
@@ -416,7 +428,6 @@ class HostedRelayAuth extends ChangeNotifier {
     String pubkey,
     bool background,
     bool Function() active,
-    bool refreshOnly,
   ) => BuilderlabAccountClient.whileActive(
     active,
     () => BuilderlabAccountClient.observingRefusals(
@@ -428,7 +439,6 @@ class HostedRelayAuth extends ChangeNotifier {
         background,
         active,
         clockHint,
-        refreshOnly,
       ),
     ),
   );
@@ -442,7 +452,6 @@ class HostedRelayAuth extends ChangeNotifier {
     bool background,
     bool Function() active,
     int? Function() clockHint,
-    bool refreshOnly,
   ) async {
     final started = ++_sequence;
     try {
@@ -534,7 +543,7 @@ class HostedRelayAuth extends ChangeNotifier {
         token: token,
         receipt: CachedReceipt(receipt, wall, refreshAt - receipt),
         account: session,
-        backupPending: refreshOnly && identical(account, organization),
+        backupPending: identical(account, organization),
       );
       if (_clockHint != null &&
           failedRelay == config.baseUrl &&
@@ -544,9 +553,6 @@ class HostedRelayAuth extends ChangeNotifier {
       }
       // Issuance alone cannot prove admission after a relay refusal.
       if (failure != AccountFailure.denied) connected(config);
-      if (!refreshOnly && active() && identical(account, organization)) {
-        unawaited(organizationBackup?.afterAssertion(config.nsec!, pubkey));
-      }
       return token;
     } on AccountFailure catch (error) {
       if (!active()) return null;

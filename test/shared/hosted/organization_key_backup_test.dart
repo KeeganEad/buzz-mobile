@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -57,6 +58,7 @@ void main() {
   late DateTime now;
   late _FakeHpke hpke;
 
+  Future<void>? statusReady;
   BuilderlabAccountClient organizationClient() => BuilderlabAccountClient(
     accountOrigin: organization,
     httpClient: MockClient((request) async {
@@ -64,6 +66,7 @@ void main() {
       expect(request.headers['X-BB-Session-Credential'], 'org-secret');
       final path = request.url.path.replaceFirst('/api/goose', '');
       paths.add(path);
+      if (path.endsWith('/nsec-backups/status')) await statusReady;
       return switch (path) {
         '/v1/auth/me' => http.Response(
           jsonEncode({
@@ -114,21 +117,23 @@ void main() {
     }),
   );
 
+  HostedRelayAuth relayAuth(OrganizationKeyBackup backup) => HostedRelayAuth(
+    BuilderlabAccountClient(
+      httpClient: MockClient(
+        (request) async => fail('Hosted account must not be used'),
+      ),
+    ),
+    organization: backup.account,
+    organizationBackup: backup,
+    organizationRelay: (relay) =>
+        BuilderlabBuild.matchesRelay(relay, [relayHost]),
+    enabled: true,
+  );
+
   /// Issues an organization assertion on a fresh relay connection, as a
   /// reconnect does, without waiting for the backup it starts.
   Future<void> assert_(OrganizationKeyBackup backup) async {
-    final auth = HostedRelayAuth(
-      BuilderlabAccountClient(
-        httpClient: MockClient(
-          (request) async => fail('Hosted account must not be used'),
-        ),
-      ),
-      organization: backup.account,
-      organizationBackup: backup,
-      organizationRelay: (relay) =>
-          BuilderlabBuild.matchesRelay(relay, [relayHost]),
-      enabled: true,
-    );
+    final auth = relayAuth(backup);
     expect(await auth.headers(relay), {
       'Nostr-Federated-Identity': 'Bearer ${testAssertion('org-token')}',
     });
@@ -157,6 +162,7 @@ void main() {
     now = DateTime.utc(2026, 11, 3);
     paths = [];
     uploads = [];
+    statusReady = null;
     statusCode = 200;
     listed = [];
     current = keys.public;
@@ -166,6 +172,40 @@ void main() {
 
   List<String> backupPaths() =>
       paths.where((path) => path.contains('nsec-backups')).toList();
+
+  test(
+    'a foreground query can finish before key backup status arrives',
+    () async {
+      final status = Completer<void>();
+      statusReady = status.future;
+      final backup = backupFor(organizationClient());
+      var active = true;
+      final client = HostedRelayHttpClient(
+        relayAuth(backup),
+        relay,
+        canSend: () => active,
+        inner: MockClient((request) async {
+          expect(
+            request.headers['Nostr-Federated-Identity'],
+            'Bearer ${testAssertion('org-token')}',
+          );
+          return http.Response('[]', 200);
+        }),
+      );
+      addTearDown(client.close);
+      expect(
+        (await client.post(Uri.parse('${relay.baseUrl}/query'))).statusCode,
+        200,
+      );
+      active = false;
+      await pumpEventQueue();
+      expect(backupPaths(), ['/v1/buzz/nsec-backups/status']);
+      status.complete();
+      await pumpEventQueue(times: 200);
+      expect(uploads, hasLength(1));
+      expect(backup.lastFailure, isNull);
+    },
+  );
 
   test(
     'a bound key is backed up once, replaying an uncertain upload exactly',
